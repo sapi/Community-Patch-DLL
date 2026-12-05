@@ -218,7 +218,7 @@
 
             <!--The box full of stuff we can gain from this tech-->
             <Grid Anchor="L,T" Offset="64,20" Size="200,38" Padding="0,0" Style="GridBlackIndent8" ID="StuffBox">
-                <Stack Anchor="L,T" Offset="0,-22" Padding="-7" StackGrowth="Right" WrapGrowth="Down" WrapWidth="200" WrapPadding="-7">
+                <Stack Anchor="L,T" Offset="0,-22" Padding="-7" StackGrowth="Right" WrapGrowth="Down" WrapWidth="200" WrapPadding="-7" ID="SmallButtonStack">
                     <Button NoStateChange="1" Anchor="L,C" Size="45,45" ID="B1" ToolTipType="TechTreeTooltip"/>
                     <Button NoStateChange="1" Anchor="L,C" Size="45,45" ID="B2" ToolTipType="TechTreeTooltip"/>
                     <Button NoStateChange="1" Anchor="L,C" Size="45,45" ID="B3" ToolTipType="TechTreeTooltip"/>

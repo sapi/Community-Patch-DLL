@@ -376,6 +376,64 @@ engine re-anchors every control from the XML on ScreenResize and so undoes what 
 affected Lua screens rebuilt after it (for the tech tree, re-running its button setup), with a check of other
 Lua-built screens (city screen, leader screen, Civilopedia, EUI panels).
 
+**A narrower trigger (2026-12-05, a fresh load) [L].** What ScreenResize does was rebuilt by hand from the Lua channel,
+one piece at a time, at s = 2 with the size fields written and no ScreenResize:
+
+| Step | Result |
+|---|---|
+| `ReprocessAnchoring()` on `/InGame/TopPanel` and `/InGame/WorldView` | No change. Every context keeps its old size (2554x1560) while `UIManager:GetScreenSizeVal()` reads 1277x780: re-anchoring needs the size first |
+| `SetSizeVal(W, H)` then `ReprocessAnchoring()` on TopPanel, WorldView and WorldView's 17 child contexts (CP's `Overrides/WorldView.xml`) | The top bar, advisor and diplomacy buttons, minimap and notifications re-laid out at 2x. The unit panel stayed off screen |
+| In the unit panel's own Lua state: every control in `Controls` whose width or height equals the old screen size gets the new one (`Size="Full"` is resolved once, not by re-anchoring), then the context is resized and re-anchored | **The whole HUD re-laid out at 2x, as with ScreenResize**, and the tech tree untouched. But the tree, not re-laid out, then draws its content off screen (its context is still 2554x1560 in layout pixels) |
+| The same on the tech tree's context | The tree re-laid out, **and its one-row icon boxes broken again**, as after ScreenResize |
+| `Events.SystemUpdateUI(ReloadUI)` (the stock language-change reload), at s = 2 | **The game crashed** (a Windows crash dump at that moment; the compositor log just stops). Not analysed; untried at s = 1; whether VP64, EUI or the scaled state causes it is open |
+
+**What this decides.** A narrower trigger exists for the HUD (resize the chosen contexts, re-resolve their `Full` sizes,
+re-anchor), but it cannot avoid the damage: every screen needs laying out at the new size, and re-anchoring the tech
+tree breaks it whatever starts it. The cause is in the tree's XML: each tech box's icon row is a wrapping `Stack`
+(offset -22) whose buttons are anchored `L,C`, so re-anchoring re-centres them on a stack size the Lua never
+recalculated; two-row boxes escape because the Lua resizes them (`SetSizeY(102)`, `StuffBox:SetSizeY(76)`). EUI's
+tree has no resize handler, and its button table is a local the channel cannot reach (no `debug` library). So the
+fix belongs in the screens, not in the trigger: **keep ScreenResize and give the screens that break a handler for it**
+(for the tree: `CalculateSize()` and `ReprocessAnchoring()` on each button's icon stack after the resize). Those files
+are in this repository (`(3a) VP - EUI Compatibility Files/ImprovedTechTree/`, CP's `TechButtonInclude.lua`). The
+other Lua-built screens still need the same check.
+
+**The tech tree fixed (2026-12-05) [L].** Two changes in EUI's tree (`ImprovedTechTree/TechTree.lua` and `.xml`):
+1. *The icon rows.* The look players know is a stale layout: each icon stack keeps the two-row height it had when the
+   instance was built with all ten buttons shown (2 x 45 - 7 = 83), so a single row sits 19 lower than an accurate
+   layout puts it ((83 - 45) / 2), which is exactly the shift seen after a re-anchor. The stack now has an ID
+   (`SmallButtonStack`), and after each full refresh `LayoutSmallButtonStack` gives it its real layout: Y offset -22
+   for two rows (as before), -3 for one row (-22 + 19, the same place as before), then `CalculateSize()` and
+   `ReprocessAnchoring()`. With an accurate layout there is nothing for a later re-anchor to move.
+2. *The Close button.* The Lua narrows the scroll bar to the panel width - 150 at load to leave room for the button;
+   a re-anchor resets it to the full width, over the button. A `SystemUpdateUI` handler fits it again on the next
+   frame after a ScreenResize (the width follows the screen, so this one needs a handler).
+
+Checked from fresh loads with the two files installed in the Steam instance's mod (originals backed up by SHA-256 and
+put back after): one-row and two-row boxes and the Close button are pixel-identical to the unmodified game on a fresh
+load, after a ScreenResize at s = 1, and after s = 2 and back; at s = 2 the names, icons, Close button and scroll bar
+are right at 2x (the content is still cut off by the blit size of the section above). No Lua errors.
+
+**Which other screens ScreenResize damages (2026-12-05, a turn-91 save with four cities) [L].** Before any resize, the
+HUD and 15 screens were opened from the Lua channel and photographed twice (to measure animation noise): tech tree,
+social policies, economic, military and diplomatic overviews, notification log, victory progress, demographics,
+religion, culture and trade-route overviews, World Congress, espionage, the Civilopedia and the capital's city
+screen. After one ScreenResize at s = 1 they were photographed again, and only the pixels that were stable between
+the two first shots but changed after the resize were counted and mapped.
+
+| Screen | After the resize |
+|---|---|
+| Tech tree (unmodified EUI files) | **Changed: every icon row** (127,000 px, all on the tech boxes) |
+| HUD (top bar, unit panel and list, minimap), city screen side columns, Civilopedia, the 12 other popups | No change on any panel; the counted pixels (about 25,000 per popup) are the animated world behind them |
+| The unit panel's unit list (the portraits above the unit name), checked on its own | Identical before and after a ScreenResize at s = 1, and after s = 2 and back. **At s = 2 it is empty**: that is the offscreen target and blit size of the section above, not ScreenResize, and it stays broken until that is fixed |
+
+So among the screens reachable this way, **only the tech tree is damaged**, which fits the cause: the other screens
+fill their controls each time they open, while the tree builds its icon rows once, at load, from a stale layout. The
+per-file fix above is enough for now; a general mechanism is not needed for these screens. Not covered: the leader
+and trade screens, the production and choose-* popups, the game menu and options, and screens that read
+`UIManager:GetScreenSizeVal()` once at load (a separate risk, which shows only with a real size change, not at s = 1;
+66 Lua files in the game and installed mods read it).
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
@@ -434,8 +492,10 @@ on a contributor's own Steam install, with their consent, without changing any g
    stored size. Two data writes fix the tree and the unit list, but the blit size is shared with the 3D scene, which
    then breaks. **Next: separate the scene's use of the blit size from the popups'** (6d point 3), then test the
    tree, the unit list and other scroll panels, the leader screen and the city screen.
-3a. **ScreenResize side effect (6d):** the event itself misplaces icons in the tech tree until a reload. Find a narrower
-   re-layout trigger, or rebuild the affected screens after it; survey the other Lua-built screens. The redirect of section 2 remains the fallback, since it makes every layout-pixel clip right at once.
+3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
+   trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
+   (6d): stable icon-stack layout and a scroll-bar fit after ScreenResize.** Next: survey the other Lua-built screens
+   (city screen, leader screen, Civilopedia, EUI panels) after a ScreenResize. The redirect of section 2 remains the fallback, since it makes every layout-pixel clip right at once.
    Then test the tech tree, the unit list and other scroll panels, the leader screen and the city screen.
 4. **Texture memory:** sum width x height x format of every object in the UIManager's texture cache in a live game
    (exact), or the UI `.dds` files of the install (upper bound); record it in `../04-memory-investigation/`.

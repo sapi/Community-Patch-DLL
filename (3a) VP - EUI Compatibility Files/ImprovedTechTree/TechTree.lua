@@ -232,6 +232,21 @@ end
 -- Display Refresh Management
 -------------------------------------------------
 
+-- Lay a tech's small-button stack out for the rows it really has. Left alone, the stack keeps the two-row layout it
+-- was built with (all ten buttons shown); the first re-anchoring (e.g. SystemUpdateUI ScreenResize) then centres a
+-- single row on its real height and moves it up over the tech name. One row sits 19 lower ((83 - 45) / 2: two rows
+-- are 2 * 45 - 7 high) so it stays where it has always been drawn.
+local function LayoutSmallButtonStack( thisTechButton )
+	local stack = thisTechButton.SmallButtonStack
+	if not stack then
+		return
+	end
+	local bTwoRows = thisTechButton.B6 and not thisTechButton.B6:IsHidden()
+	stack:SetOffsetY( bTwoRows and -22 or -3 )
+	stack:CalculateSize()
+	stack:ReprocessAnchoring()
+end
+
 local function RefreshDisplayOfSpecificTech( tech )
 	local techID = tech.ID
 --  print("RefreshDisplayOfSpecificTech:", techID, L(tech.Description), "  ", g_NeedsFullRefresh)
@@ -373,6 +388,9 @@ local function RefreshDisplayOfSpecificTech( tech )
 			thisTechButton.FreeTechAnim3:SetSizeY(102)
 			thisTechButton.StuffBox:SetSizeY(76)
 		end
+	end
+	if g_NeedsFullRefresh then
+		LayoutSmallButtonStack( thisTechButton )
 	end
 	thisTechButton.AlreadyResearched:SetHide( not showAlreadyResearched )
 	thisTechButton.FreeTech:SetHide( not showFreeTech )
@@ -611,6 +629,20 @@ Controls.TechTreeScrollBar:SetSizeX( Controls.TechTreeScrollPanel:GetSizeX() - 1
 Controls.EraStack:CalculateSize()
 Controls.EraStack:ReprocessAnchoring()
 Controls.TechTreeScrollPanel:CalculateInternalSize()
+
+-- SystemUpdateUI ScreenResize re-anchors every control, and the scroll bar goes back to the panel's full width (over
+-- the Close button). Fit it again on the next frame, once that re-layout is done.
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+	Controls.TechTreeScrollBar:SetSizeX( Controls.TechTreeScrollPanel:GetSizeX() - 150 )
+	Controls.TechTreeScrollPanel:CalculateInternalSize()
+end
+Events.SystemUpdateUI.Add( function( eType )
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+		Events.LocalMachineAppUpdate.Add( OnScreenResizeDone )
+	end
+end )
 
 -------------------------------------------------
 -- Find techs without space to grow (must be before InitActivePlayerData)
