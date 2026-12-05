@@ -542,6 +542,31 @@ factors for a given screen are bounded by the layout, not the clip: s should kee
 (1080 / 768 = 1.4 at most for a 1080-high screen), so a later product setting should cap s at screen height / 768 or
 offer steps that respect it.
 
+**`ui_mouse_scale`: the mouse in the same build (2026-12-05, the turn-91 save, 2554x1560 at s = 2, three builds) [L].**
+A second ini key (default 0) maps the mouse messages' coordinates by layout / client per axis while the layout is
+smaller than the client area. It was tested by hand: hover, clicks, map drag, the right-button path preview, the wheel
+and scroll-bar drags. What the three builds showed:
+- **A window subclass is not enough.** With the mapping in a subclassed window procedure, clicks worked, but hover
+  flickered between two controls several times a second (in the city screen a building's hover jumped to a unit
+  above it), and map drags and the path preview jumped: two positions alternated.
+- **Hooking the EXE's `PeekMessageW` import gave the same.** Mapping each queued message as the EXE's loop takes it
+  (`lParam`, and `pt` too), so the loop and the window procedure see the same value, did not change it. The EXE reads
+  the mouse only through messages: no module in the process imports or names `GetCursorPos`, `GetMessagePos` or raw
+  input, its only `SetWindowsHookExA` calls install `WH_KEYBOARD_LL`, and its `GetCursorInfo` is resolved by name in
+  OpenSSL-style entropy gathering, not used for the mouse.
+- **The cause: a synthetic `WM_MOUSEMOVE` about every 0.4 s at a stored position.** It carries the game's own last
+  position, not the cursor, so mapping it again halved an already-mapped value (the jump upwards). Stage 2 never saw
+  this because its posted moves needed no mapping. The build now maps only messages Windows made from the cursor
+  (`lParam` equal to `pt` in client coordinates, or to `pt` itself for the wheel) and passes the others on unchanged.
+  In 30 s of use, about 2,400 messages were mapped and about 100 synthetic moves passed on.
+- **Result:** hover, tooltips, clicks, map drag, the path preview, the wheel and scroll-bar drags all follow the
+  cursor at 2x. No exception was logged.
+
+**What this decides.** With `ui_clip_scale`, `ui_mouse_scale`, the layout write and ScreenResize (with EUI's tech tree
+fix), the game can be used at 2x. What is still missing for a feature is the part done by the local tools: writing
+the layout size, the ortho matrix and `g_Viewport`, firing ScreenResize, and doing both again after every run of the
+video-mode function (a window resize or a mode change rewrites the fields).
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
@@ -598,8 +623,9 @@ on a contributor's own Steam install, with their consent, without changing any g
 3. ~~Scissors~~ tried (section 6c): the EXE sets no scissor rectangles, and test 2 (6c) found no GPU clip at all.
    **Cause found and fixed (6d):** the clip is a pixel-shader test against a rectangle in layout pixels, and
    `ui_clip_scale` scales it for all 11 clip programs. The tech tree, Civilopedia, city screen, policies and economic
-   overview draw correctly at 2x. **Next: the mouse scaling of Stage 2 in the same build**, so that s = 2 can be used,
-   then the leader screen and the remaining EUI panels.
+   overview draw correctly at 2x. The mouse is mapped in the same build (`ui_mouse_scale`, 6d), so s = 2 can be used.
+   **Next: the layout write and ScreenResize in the compositor** (now done by local tools), re-applied after each
+   video-mode change; then the leader screen and the remaining EUI panels.
 3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
    trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
    (6d): stable icon-stack layout and a scroll-bar fit after ScreenResize.** Next: survey the other Lua-built screens

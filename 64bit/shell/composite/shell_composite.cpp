@@ -263,6 +263,8 @@ struct Config
 	int depthProbe = 0;         // epic 3200, issue 3208: log the EXE's depth clears and depth-stencil states (diagnostic)
 	int uiClipScale = 0;        // UI scaling (research/05-graphics-composition/idea-ui-scaling.md 6d, experimental): 1 = while
 	                            // the UI layout is smaller than the back buffer, scale the UI clip shaders' rectangles to match
+	int uiMouseScale = 0;       // UI scaling (idea-ui-scaling.md 6b, experimental): 1 = while the UI layout is smaller than the
+	                            // window's client area, the game window's mouse messages carry layout coordinates (UiMouse*)
 	int lockstepProbe = 0;      // issue 9039: time from UpdateViews to the scene-clear list, per frame (diagnostic)
 	// issue 3304 (lockstep, hand-over, depth; vp_frame.h, research/05-graphics-composition/renderer-in-server-design.md 3-5)
 	int lockstep = 1;           // 1 = publish the camera at UpdateViews (the 9039 hook) and wait for that frame at the insertion; 1 since 0490
@@ -509,6 +511,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"tap_chunk_kb", v, MAX_PATH) && v[0]) c.tapChunkKb = std::max(1024, std::min(65536, _wtoi(v)));
 	if (get(L"depth_probe", v, MAX_PATH) && v[0]) c.depthProbe = _wtoi(v) != 0;
 	if (get(L"ui_clip_scale", v, MAX_PATH) && v[0]) c.uiClipScale = _wtoi(v) != 0;
+	if (get(L"ui_mouse_scale", v, MAX_PATH) && v[0]) c.uiMouseScale = _wtoi(v) != 0;
 	if (get(L"lockstep_probe", v, MAX_PATH) && v[0]) c.lockstepProbe = _wtoi(v) != 0;
 	if (get(L"lockstep", v, MAX_PATH) && v[0]) c.lockstep = _wtoi(v) != 0;
 	if (get(L"lockstep_bound_us", v, MAX_PATH) && v[0])
@@ -5974,7 +5977,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags);
 	t_inPresent = 1;
 	SafeOnPresent(sc);
-	if (g_cfg.uiClipScale && sc == g_target) UiClipTick();   // UI scaling
+	if ((g_cfg.uiClipScale || g_cfg.uiMouseScale) && sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
 	if (LsRows() && sc == g_target) g_lsPrevRet = Qpc();
@@ -5988,7 +5991,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags, pp);
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
-	if (g_cfg.uiClipScale && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
+	if ((g_cfg.uiClipScale || g_cfg.uiMouseScale) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
 	if (LsRows() && (IDXGISwapChain*)sc == g_target) g_lsPrevRet = Qpc();
@@ -6393,6 +6396,121 @@ static bool UiClipResolve(int* objects, char* why, size_t whyN)
 	return true;
 }
 
+// ---- UI scaling: the mouse (ui_mouse_scale; research/05-graphics-composition/idea-ui-scaling.md 6b) ----
+// With the layout at W/s x H/s the EXE hit-tests the UI, places tooltips and picks hexes in layout pixels, but the
+// window's mouse messages carry real client pixels. Stage 2 (6b) showed that posting those messages with their
+// coordinates divided by s makes all of that right, with no change to picking or anchors. Mapping them in the window
+// procedure is not enough: the EXE's message loop reads the queued MSG itself (PeekMessageW) before DispatchMessage,
+// so a subclass left two positions alternating (hover flicker, path and drag jumps). This hooks the EXE's own
+// PeekMessageW import instead: each mouse message it takes for the game window has lParam (client coordinates; screen
+// coordinates for the wheel) and pt (screen) mapped by layout / client per axis, so the loop and the window procedure
+// see the same layout position. Windows' own hit-testing and the cursor image are left alone.
+typedef BOOL (WINAPI* PFN_PeekMessageW)(LPMSG, HWND, UINT, UINT, UINT);
+static PFN_PeekMessageW g_uiMouseOrig;
+static volatile LONG g_uiMouseOn, g_uiMouseLw, g_uiMouseLh;
+static volatile LONG g_uiMouseScaled, g_uiMouseSkipped;   // messages mapped / left as they were (30 s log line)
+static volatile LONG g_uiMouseSkipLogged;
+
+static void UiMouseMap(HWND hw, LONG lw, LONG lh, const RECT& rc, POINT* p, bool screen)
+{
+	POINT o = { 0, 0 };
+	if (screen) { ClientToScreen(hw, &o); p->x -= o.x; p->y -= o.y; }
+	p->x = (LONG)((LONGLONG)p->x * lw / rc.right);
+	p->y = (LONG)((LONGLONG)p->y * lh / rc.bottom);
+	if (screen) { p->x += o.x; p->y += o.y; }
+}
+
+static BOOL WINAPI UiMousePeek(LPMSG m, HWND hw, UINT lo, UINT hi, UINT rm)
+{
+	const BOOL got = g_uiMouseOrig(m, hw, lo, hi, rm);
+	if (!got || !m || !g_uiMouseOn || m->hwnd != g_targetHwnd) return got;
+	const UINT msg = m->message;
+	const bool client = (msg >= WM_MOUSEFIRST && msg <= WM_MBUTTONDBLCLK) || (msg >= WM_XBUTTONDOWN && msg <= WM_XBUTTONDBLCLK)
+	                    || msg == WM_MOUSEHOVER;   // WM_MOUSEMOVE .. WM_MBUTTONDBLCLK, the X buttons, hover
+	const bool screen = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
+	if (!client && !screen) return got;
+	RECT rc;
+	const LONG lw = g_uiMouseLw, lh = g_uiMouseLh;
+	if (lw <= 0 || lh <= 0 || !GetClientRect(m->hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return got;
+	POINT p = { (short)LOWORD(m->lParam), (short)HIWORD(m->lParam) };
+	// Only input as Windows made it: its lParam is where pt (the cursor, screen) was. A message whose position does not
+	// match pt was posted by someone with coordinates of their own (the EXE re-posts mouse messages it has already
+	// read, in layout pixels): mapping it again would halve it twice.
+	POINT c = m->pt;
+	if (!screen) ScreenToClient(m->hwnd, &c);
+	if (c.x != p.x || c.y != p.y)
+	{
+		InterlockedIncrement(&g_uiMouseSkipped);
+		if (InterlockedIncrement(&g_uiMouseSkipLogged) <= 8)
+			Log("ui mouse scale: message 0x%04X left as it was: position %ld,%ld, cursor %ld,%ld (%s)", msg, p.x, p.y, c.x, c.y, screen ? "screen" : "client");
+		return got;
+	}
+	UiMouseMap(m->hwnd, lw, lh, rc, &p, screen);
+	m->lParam = MAKELPARAM((WORD)(short)p.x, (WORD)(short)p.y);
+	UiMouseMap(m->hwnd, lw, lh, rc, &m->pt, true);
+	InterlockedIncrement(&g_uiMouseScaled);
+	return got;
+}
+
+// The EXE's import slot for user32!PeekMessageW (found by name, so a hook already in the slot is chained), or null.
+static void** UiMouseImportSlot(uintptr_t base)
+{
+	const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+	const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	if (!dir.VirtualAddress) return nullptr;
+	for (const IMAGE_IMPORT_DESCRIPTOR* id = (const IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); id->Name; ++id)
+	{
+		if (_stricmp((const char*)(base + id->Name), "USER32.dll") || !id->OriginalFirstThunk) continue;
+		const IMAGE_THUNK_DATA32* names = (const IMAGE_THUNK_DATA32*)(base + id->OriginalFirstThunk);
+		void** slots = (void**)(base + id->FirstThunk);
+		for (int i = 0; names[i].u1.AddressOfData; ++i)
+			if (!(names[i].u1.Ordinal & IMAGE_ORDINAL_FLAG32) &&
+			    !strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(base + names[i].u1.AddressOfData))->Name, "PeekMessageW"))
+				return &slots[i];
+	}
+	return nullptr;
+}
+
+// From the Present tick with the layout it read (0 when unknown).
+static void UiMouseTick(int32_t w, int32_t h, DWORD now)
+{
+	static DWORD lastLog;
+	static bool loggedFail;
+	static LONG loggedOn = -1;
+	static HWND hw;
+	if (!g_uiMouseOrig && !loggedFail)
+	{
+		void** slot = nullptr;
+		__try { slot = g_exeBase ? UiMouseImportSlot(g_exeBase) : nullptr; }
+		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); slot = nullptr; }
+		DWORD old = 0;
+		if (!slot || !*slot || !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
+		{ Log("ui mouse scale: off: the EXE's PeekMessageW import %s", slot ? "is not writable" : "was not found"); loggedFail = true; return; }
+		g_uiMouseOrig = (PFN_PeekMessageW)*slot;
+		InterlockedExchangePointer(slot, (void*)UiMousePeek);
+		VirtualProtect(slot, sizeof(void*), old, &old);
+		Log("ui mouse scale: the EXE's PeekMessageW import hooked (it held %p)", (void*)g_uiMouseOrig);
+	}
+	if (!g_uiMouseOrig) return;
+	if (!hw) hw = g_targetHwnd;
+	RECT rc = {};
+	if (hw) GetClientRect(hw, &rc);
+	const bool on = w > 0 && h > 0 && rc.right > 0 && rc.bottom > 0 && w <= rc.right && h <= rc.bottom && (w < rc.right || h < rc.bottom);
+	g_uiMouseLw = w; g_uiMouseLh = h;
+	InterlockedExchange(&g_uiMouseOn, on ? 1 : 0);
+	if ((LONG)on != loggedOn)
+	{
+		Log("ui mouse scale: %s (layout %dx%d, client %ldx%ld)", on ? "on" : "off", w, h, rc.right, rc.bottom);
+		loggedOn = on;
+	}
+	if (now - lastLog >= 30000 && (g_uiMouseScaled || g_uiMouseSkipped))
+	{
+		const LONG sk = InterlockedExchange(&g_uiMouseSkipped, 0);
+		Log("ui mouse scale: %ld messages mapped, %ld left as they were (last 30 s)", InterlockedExchange(&g_uiMouseScaled, 0), sk);
+		lastLog = now;
+	}
+}
+
 static void UiClipTick()
 {
 	static DWORD lastResolve, lastLog;
@@ -6400,7 +6518,7 @@ static void UiClipTick()
 	static int loggedObjects;
 	static float loggedSx = 1.0f, loggedSy = 1.0f;
 	const DWORD now = GetTickCount();
-	if (!resolved || now - lastResolve >= 2000)
+	if (g_cfg.uiClipScale && (!resolved || now - lastResolve >= 2000))
 	{
 		lastResolve = now;
 		char why[256] = "";
@@ -6438,6 +6556,7 @@ static void UiClipTick()
 		Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", InterlockedExchange(&g_uiClipScaled, 0), g_uiClipCbN);
 		lastLog = now;
 	}
+	if (g_cfg.uiMouseScale) UiMouseTick(w, h, now);
 }
 
 static bool UiClipIsCb(void* r)
@@ -6891,6 +7010,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("tap_test_load", "%d", c.tapTestLoad);
 	add("depth_probe", "%d", c.depthProbe);
 	add("ui_clip_scale", "%d", c.uiClipScale);
+	add("ui_mouse_scale", "%d", c.uiMouseScale);
 	add("lockstep_probe", "%d", c.lockstepProbe);
 	add("lockstep", "%d", c.lockstep);
 	add("lockstep_bound_us", "%u", c.boundUs);
