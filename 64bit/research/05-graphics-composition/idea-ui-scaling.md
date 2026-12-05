@@ -2,10 +2,10 @@
 
 Written 2026-12-05 from a design conversation with the owner. No ticket number yet, nothing built; Stage 0 (static
 analysis) done the same day, section 6; the texture checks in section 7; Stages 1 and 2 (live, Windows) done the same
-day, sections 6a and 6b. It
+day, sections 6a and 6b; Stage 3 (the scissor hook) run live the same day, section 6c: it rules the scissor out; section 6d finds the real cause (an offscreen target and its blit). It
 records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
 (3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
-(6a) the Stage 1 results, (6b) the Stage 2 results, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
+(6a) the Stage 1 results, (6b) the Stage 2 results, (6c) the Stage 3 results, (6d) the cause of the clipping, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
 Addresses are DX11 VAs at ImageBase 0x400000 of build 4390913 unless stated.
 
 ## 1. The goal and why it narrows the problem
@@ -221,7 +221,7 @@ method in section 4 was replaced:
 |---|---|
 | s = 2: write 1277x780, the matching matrix and `g_Viewport`; no trigger | The existing layout was at once drawn twice as large over the full back buffer, so the right and bottom HUD fell off screen. Text and edges were crisp because the UI is rasterised at full resolution. The world did not change. World-anchored UI (yield icons, unit flags, the goody and barbarian markers) stayed on its hexes at twice its size. `GetScreenSizeVal()` returned 1277, 780 |
 | `Events.SystemUpdateUI(SystemUpdateUIType.ScreenResize)`, from a one-shot `LocalMachineAppUpdate` handler | **Live re-layout.** The whole HUD (top panel, unit panel, minimap, notifications, advisor buttons) moved into place for 1277x780 and filled the screen at 2x. **The trigger is ScreenResize: no UI reload and no restart is needed** |
-| Tech tree opened (`BUTTONPOPUP_TECH_TREE`) at s = 2 | **Scissor rectangles are in layout pixels.** The scroll panel's contents were clipped to the top-left 1277x780 real pixels, while the frame and the dimmed background drew at full size. The unit panel's small unit list (the box above the unit name) was empty for the same reason: its clip rectangle lands in the wrong place |
+| Tech tree opened (`BUTTONPOPUP_TECH_TREE`) at s = 2 | *Corrected by 6c: the clip is not a D3D scissor (the EXE sets no scissor rectangles); the cause is open.* ~~**Scissor rectangles are in layout pixels.**~~ The scroll panel's contents were clipped to the top-left 1277x780 real pixels, while the frame and the dimmed background drew at full size. The unit panel's small unit list (the box above the unit name) was empty for the same reason: its clip rectangle lands in the wrong place |
 | s = 1.5 (1703x1040) + ScreenResize | Re-laid out correctly. Glyphs were slightly uneven, as expected for a fractional factor (section 2, Quality) |
 | Original values written back + ScreenResize | Back to normal, unit list included |
 
@@ -232,7 +232,8 @@ Not checked: the mouse. While scaled, the NDC written at `WM_MOUSEMOVE` is off b
 **What this decides.**
 1. Section 6's design holds live. One data write and ScreenResize re-lay out the HUD at a larger size, drawn sharply by
    the EXE. Anchors are right with no further work, and the 3D is unaffected.
-2. **The full offscreen redirect (section 2.2-2.3) is still not needed, but scissors must be scaled.** The UI pass's
+2. *(Corrected by 6c: the clipping below is not done with D3D scissor rectangles; the hook proposed here was built and
+   changes nothing.)* **The full offscreen redirect (section 2.2-2.3) is still not needed, but scissors must be scaled.** The UI pass's
    viewport is full-size; its scissor rectangles are not. The smallest fix is a `RSSetScissorRects` hook on the UI list
    that multiplies each rectangle by s (rounding outwards). The compositor already hooks the UI list's
    `OMSetRenderTargets` on the deferred contexts, so this is a D3D11 method hook in our own module, not an EXE code
@@ -267,6 +268,96 @@ on screen); drags; and `WM_LBUTTONDBLCLK`.
 EXE sees them makes UI hit-testing, tooltips, hex picking and clicks all correct. No change to picking or to the
 anchors is needed. A window subclass in the proxy that does this, for every message carrying client coordinates in
 `lParam` (`WM_MOUSEMOVE`, the button messages and double-clicks), is the whole mouse part of the feature.
+
+## 6c. Stage 3 results (2026-12-05) [L: same setup as 6a, a new session; build 26577625]
+
+**Setup.** A local build of the compositor with a new ini key `ui_scissor_scale` (default 0). With it on, the compositor
+hooks `RSSetScissorRects` and, while the back buffer is bound without a depth view (the UI pass), multiplies the
+rectangles by back buffer / layout size, read once per Present from the UIManager (`uid_uimanager`, +0x644/+0x648).
+A trace build also logged every distinct scissor rectangle and viewport (`RSSetViewports`, trace only) with its
+context and bind while the factor was not 1. The EXE tables for build 26577625 were generated on this machine first
+(the compositor refuses a build without a complete table). The installed `shell_composite.dll`, its ini and its
+manifest were backed up by SHA-256 and the manifest rewritten for the test DLL (`proxy/tools/shell_manifest.py`); the
+originals are put back afterwards. Stand-in checks first: the shipped ini still equals the built-in defaults, and with
+the key on the hook installs on both vtable variants and the host exits 0.
+
+| Check | Result |
+|---|---|
+| s = 2 (1277x780) + ScreenResize, as in 6a | The compositor read the layout and logged a factor of 2.0 x 2.0. Back at s = 1 it logged 1.0 (off) |
+| Tech tree at s = 2, scaling on | **Unchanged: still clipped to the top-left 1277x780 real pixels**, although every `RSSetScissorRects` call of the UI pass was passed on scaled (3,600 in 30 s) |
+| Trace: what the EXE sets | **The only scissor call in the whole process is `RSSetScissorRects(0, NULL)`** on the immediate context with the back buffer bound, about once a frame: it never sets a rectangle, on any context. The UI pass's viewport is the full 2554x1560. The other viewports seen are offscreen passes (minimap-sized, shadow-map-sized) |
+
+**What this decides.**
+1. The clipping of 6a is **not** done with D3D scissor rectangles, and not with the viewport. Scaling them cannot fix
+   it; the `ui_scissor_scale` hook is not needed in this form.
+2. The clip edge is still exactly the layout size in real pixels (1277x780 at s = 2): a clip region given in layout
+   pixels that is not passed through the UI's ortho projection. Candidates, by what the trace leaves possible [I]:
+   clipping of the quads on the CPU against a rectangle derived from a real-pixel size, a stencil mask drawn with a
+   different transform, or a render-to-texture of the scroll panel's contents. A frame capture of the tech tree at
+   s = 2 (the draws of the scroll panel and their state) tells these apart; a draw-level trace in the compositor
+   (stencil state, render targets and vertex extents of the UI list's draws) is the in-repo alternative.
+3. Nothing else changes: the layout, the mouse (6b) and the anchors still work; only clipped controls (scroll panels,
+   the unit list, the Civilopedia article) are wrong at s != 1.
+
+**Test 2: the UI pass's shaders and constants** (same day, a second trace build). With the trace armed (a trigger
+file), each draw in the UI pass logged its VS/PS pair and every float of its bound constant buffers, once per distinct
+combination, at s = 2 and at s = 1, with the tech tree open. The bindings were read from the context at the draw
+(`VSGetConstantBuffers`/`PSGetConstantBuffers`), since they may predate the hooks, and the VS bytecode came from the
+EXE's own shader table (`uf_vs_bc`).
+
+| Check | Result |
+|---|---|
+| Shaders of the UI list (the deferred context that binds the back buffer) | **One VS/PS pair for every UI draw** (VS handle 51, 332 B; PS handle 191), at both factors |
+| Constant buffers | **None bound** in VS or PS slots 0-3 |
+| The VS, disassembled (local only) | Two inputs, two `mov`s, no constant buffer: a pass-through. **The UI's vertices arrive in clip space**, already projected |
+
+**What test 2 decides.**
+1. The pixel-shader clip of point 2 is ruled out: with no constants, the PS has no clip rectangle to compare against.
+2. The UI is projected **on the CPU** (the draw-list job applies the ortho matrix of `+0x5F4` while it builds the
+   vertices), so the clipping is on the CPU too. Point 2's argument above ("anything before the projection comes out
+   right") holds only if the clip goes through the same projection. Here it does not: the geometry goes through the
+   rewritten `+0x5F4`, while the clip rectangle reaches clip space through a projection or a screen size that is still
+   the back buffer's (2554x1560). That is exactly a clip at the layout size in real pixels [I].
+3. Next: find that second size or matrix. Live, with no decompile: scan the process's data for the real size as
+   float or int pairs and for an ortho matrix of the real size (2/2554, -2/1560) outside `+0x5F4`, then write the layout
+   values into each candidate with the tech tree open at s = 2 and watch the clip (data writes, put back after). Statically:
+   the draw-list job's clipping of a record against its clip rectangle (Stage 0 noted a second copy of the UI
+   projection, used by a centred overlay draw: a first candidate). Whichever it is, the fix is then one more data
+   write beside `+0x644/+0x648` and `+0x5F4`, with no D3D hook.
+
+## 6d. The cause of the clipping: an offscreen target and its blit (2026-12-05) [L: same setup as 6a, original compositor]
+
+**Method.** No new build. With the layout at s = 1, every committed writable page of the process was scanned for the
+real size (2554x1560) as int, float and double pairs, as half and inverse sizes, and as an ortho matrix (2/W at m00,
+-2/H at m11). That gave 1,322 hits. After s = 2, ScreenResize and opening the tech tree, 399 still held the real size;
+the rest had followed the layout (mostly per-control rectangles). Layout values were then written into groups of the
+399, held, with the tech tree open, a screenshot taken, and the originals written back (bisection). The tech-tree popup
+event is a toggle: a second one closes the tree. VAs local (D202).
+
+| Candidates written (held, tree open) | Result |
+|---|---|
+| Five heap copies of the real-size UI ortho matrix (same form as `+0x5F4`), a heap (1/W, 1/H), an EXE float (W, H) pair in a viewport-shaped struct, an EXE (W/2, H/2) | No change, also when held across a close and reopen of the tree and across ScreenResize. Nothing in the clip path reads them |
+| 64 heap viewport-shaped structs (0, 0, W, H, 0, 1) and all 161 unchanged heap float pairs | No change; most are rewritten every frame from the real size |
+| The seven EXE int (W, H) pairs, one at a time | Two act, within the frame: **(a) an EXE global int pair, the size of an offscreen render target**: the tree box shows the whole tree, at 1x, and the popup's dimming goes; **(b) another EXE int pair**: a half-size copy of the whole dimmed frame appears in the box (it looks like the screen-grab texture behind popups) |
+| All 186 unchanged heap int pairs | The tree box is drawn over the whole screen, magnified again: the blit quad's size is among them |
+| (a) plus the heap pairs, bisected | **One heap int pair, at `+0x11C` of an object an EXE global points to, together with (a) fixes the tree**: complete and filling the screen at 2x. The object looks like a surface description ((0, 0, W, H), (0, 0, W, H), (W, H), 1.0f). Both values hold after one write. The unit panel's unit list (6a) is fixed too |
+| The same two values, with the tree closed | **The 3D world is drawn wrong**: magnified, about its top-left quarter, while unit flags and yield icons stay on their hexes. (a) alone leaves the world right, so the object at `+0x11C` is shared with the path that puts the 3D scene on screen [I: with `ServerRenderer = 1`; whether this is the EXE's scene blit or the compositor's insertion is not separated] |
+
+**What this decides.**
+1. **The clip is neither a scissor nor a CPU clip: it is a render-to-texture.** Popups such as the tech tree (and the
+   unit list) are drawn into an offscreen target whose size is the real screen size, magnified correctly by `+0x5F4`.
+   The target is then put on the screen by a blit whose quad is placed in pixels from a separate stored size (the
+   object at `+0x11C`), sampling the target 1:1. With a layout of W/s the quad is W/s real pixels: the top-left 1/s of
+   the target, the right size, cut off. The earlier traces fit: no scissor, no constants, no viewport at the layout
+   size.
+2. **A data-write fix exists for the UI** (two int pairs set to the layout size), but it is not yet usable: the blit
+   size is shared with the 3D scene's path, which then breaks. The target at the layout size also makes popups 1x
+   upscaled 2x (softer than the rest of the UI). A seam near x ≈ 2180 in the tree and the header bar ending there are
+   not explained.
+3. Next: separate the two users of the blit size. Options: find the scene's own blit and give it its own size; set the
+   blit size only around the popup layer (a frame-timed write is fragile; a hook on the blit is code); or fix the
+   popup path at the D3D level in the compositor (the blit's draw is known now: an offscreen target sampled into the
+   back buffer by a quad), scaling that one quad. Static work on the blit function would decide between them.
 
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
@@ -321,9 +412,12 @@ on a contributor's own Steam install, with their consent, without changing any g
 2. ~~Stage 2~~ done (section 6b): with divided mouse coordinates, picking, anchors, hover, clicks and tooltips are all
    right, and the scaled values survive a minimise. Still open: `WM_MOUSEWHEEL`, drags, and a live check that a window
    resize or a windowed/full-screen toggle rewrites the fields (expected from Stage 0).
-3. **Scissors (now required):** an `RSSetScissorRects` hook on the UI list that scales the rectangles by s. Test it in
-   the tech tree, the unit panel's unit list and other scroll panels. Check the leader screen and the city screen too.
-   Fall back to the redirect of section 2 only if scaling the rectangles is not enough.
+3. ~~Scissors~~ tried (section 6c): the EXE sets no scissor rectangles, and test 2 (6c) found no GPU clip at all.
+   **Cause found (6d):** popups are drawn into an offscreen target and blitted with a quad placed from a separate
+   stored size. Two data writes fix the tree and the unit list, but the blit size is shared with the 3D scene, which
+   then breaks. **Next: separate the scene's use of the blit size from the popups'** (6d point 3), then test the
+   tree, the unit list and other scroll panels, the leader screen and the city screen. The redirect of section 2 remains the fallback, since it makes every layout-pixel clip right at once.
+   Then test the tech tree, the unit list and other scroll panels, the leader screen and the city screen.
 4. **Texture memory:** sum width x height x format of every object in the UIManager's texture cache in a live game
    (exact), or the UI `.dds` files of the install (upper bound); record it in `../04-memory-investigation/`.
 5. **Fonts:** one 2x font texture with its unchanged `.ggxml`, through a mod, as the live test of section 7.
