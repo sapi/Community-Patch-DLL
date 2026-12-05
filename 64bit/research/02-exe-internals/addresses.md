@@ -380,7 +380,7 @@ event names it carries. The engine symbol `g_EventSystemLocalMachine` is **0x1A0
 | 0x2D6F5F8 | UnitSimSystem static object | C | C |
 | 0x2D701A8 | Combat_System static object | C | C |
 | 0x2D70310 | cvLandmarkSimSystem static object | L | C |
-| 0x2DD1D1C | renderer/UI object pointer: +0x644/+0x648 backbuffer size, +0x6F0 = 1 MB draw-list object (EXE+0x29D1D1C) | CAM,UM | C |
+| 0x2DD1D1C | renderer/UI object pointer (UIManager): +0x644/+0x648 backbuffer size, +0x6F0 = 1 MB draw-list object (EXE+0x29D1D1C). *Added 2026-12-05 (Ghidra of 26577625, offsets build-independent): +0x5F4 the UI ortho matrix built from +0x644/+0x648; +0x654/+0x658 mouse pixels, +0x66C/+0x670 mouse NDC (`camera-and-picking.md` 13)* | CAM,UM | C |
 | 0x2DD1FB8 | g_Viewport (D3DVIEWPORT9) | CAM | C |
 | 0x2DD1FD0 | identity world matrix for projection | CAM | C |
 | 0x2DD202C | pointer to the game-core thread object (0x44 B) (0335) | GT | C |

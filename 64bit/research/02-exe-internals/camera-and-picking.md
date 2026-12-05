@@ -1053,3 +1053,19 @@ for the order of layout and drawing within a frame, not measured]. The rectangle
 - An undisturbed repeat of the quiet series (this one ran with foreign cores 0.161 against 0.10).
 - The order of layout and drawing within a frame (12.7).
 - Without EUI (stock's flag file, 12.2): the count of hidden anchors.
+
+## 13. Where the mouse NDC and the viewport size come from (2026-12-05) [C: Ghidra of build 26577625; offsets build-independent, VAs local (D202)]
+
+Found by Stage 0 of the UI scaling idea (`../05-graphics-composition/idea-ui-scaling.md` 6), described in our own words:
+
+- **One screen size.** The UIManager object (4390913 pointer `0x2DD1D1C`) holds the screen width and height as ints at
+  +0x644/+0x648. Only its constructor and its video-mode function write them; the video-mode function takes them from
+  the window's client rectangle and passes the same values to the renderer's reset, which recreates the swap chain.
+  It then rebuilds the UI's ortho matrix at +0x5F4 (`D3DXMatrixOrthoOffCenterRH`, left 0, right W, bottom H, top 0) and
+  `g_Viewport`'s W/H (section 4 table) from the fields. No 3D or camera code reads +0x644/+0x648.
+- **Mouse.** The UIManager's window-message handler, on `WM_MOUSEMOVE`, stores the cursor in pixels at +0x654/+0x658
+  (from `lParam`), the NDC at +0x66C/+0x670 (x·2/W − 1, 1 − y·2/H) and the NDC delta at +0x674/+0x678. The view code
+  copies +0x66C/+0x670 into GVS+0x760/+0x764 (section 2 table), which `UpdateMouseOverHex` unprojects (section 5).
+  The EXE does not import `GetCursorPos`: the mouse reaches it only through window messages.
+- So world anchors (section 5, "World -> screen") project into the UIManager's size, and picking depends only on the
+  ratio of cursor pixels to that size.

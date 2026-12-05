@@ -1,0 +1,263 @@
+# Idea: a resolution-independent (scaled) interface
+
+Written 2026-12-05 from a design conversation with the owner. No ticket number yet, nothing built; Stage 0 (static
+analysis) done the same day, section 6; the texture checks in section 7. It
+records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
+(3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
+(7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
+Addresses are DX11 VAs at ImageBase 0x400000 of build 4390913 unless stated.
+
+## 1. The goal and why it narrows the problem
+
+**Goal (the owner's):** redraw the interface so it does not become very small at high resolutions (1440p, 4K).
+
+The first question asked was the broader one: what would it take to move UI rendering from the EXE into the patch,
+reversing D80 (only the DLL and the world renderer move), D21/D30 (UI Lua in the EXE's VM) and D132 R3 (UI Lua runs
+unmodified). Three levels were considered:
+
+| Level | What moves | Verdict |
+|---|---|---|
+| 1. Drawing only | The EXE keeps Lua, XML/Controls layout and input; the patch replays the EXE's per-frame 2D draw list (`../02-exe-internals/message-queue-and-fixed-buffers.md` 2) instead of the EXE's UI pass | Possible but expensive: texture handle mapping, fonts, UI shaders, blend and sort order, the leader screen's 3D. Little gain if drawn in the server (lag, no memory win); the draw-list crash is already fixed by D235 |
+| 2. UI framework, Lua stays in the EXE | Controls and layout in the patch | Not workable: every `Controls.X:Set*` call would cross IPC synchronously |
+| 3. UI Lua VM and framework to the server | Everything UI | Reverses D80/D21/D132; a clean-room Forge-style UI engine, the EXE's Lua API (`UI`, `ContextPtr`, `Events`, `Locale`, `GameInfo`, `OptionsManager`, `PreGame`, `Network`, ...), mod VFS, input inversion, back-channels for saves, menus, audio and leader screens. Close to the pure port the README rules out. Gains: Lua locality (0.24-0.27 s/AI turn, `../03-dll-engine-boundary/proxy-design.md` 6) and the 82-109 MB Lua heap (`../04-memory-investigation/ownership-and-ceiling.md` 6) |
+
+**Narrowed to scaling, none of that is needed.** Scaling is presentation only: the UI keeps running and drawing in
+the EXE, unmodified; the patch only changes the size it lays out at and where its pixels land. The server is not
+involved; the work is in the proxy and the compositor (`shell/composite/`) on the EXE's own D3D11 device, with no IPC
+and no added latency. It is an `[Extras]` visual addition (D169, `CONTRIBUTING-extras.md`): off by default, no game
+state, no save change.
+
+## 2. The design: lay out small, draw offscreen, stretch
+
+*Superseded in part 2026-12-05 by Stage 0 (section 6): the UI's own ortho projection is built from the same size, so
+the EXE can draw the smaller layout magnified over the full back buffer by itself; steps 2-3 below (offscreen target
+and stretch) are kept only as the fallback if Stage 1 shows the UI pass's viewport or scissors use layout pixels.*
+
+Let s be the scale factor (2 at 4K gives the 1920x1080 layout):
+
+1. **Virtual screen size for the UI.** Make the UI believe the screen is W/s x H/s (a data write, allowed by D4),
+   without the 3D views, camera or picking seeing a wrong size.
+2. **Redirect the UI list.** The compositor already inline-hooks `OMSetRenderTargets` on every deferred context and
+   already recognises the UI list (context 0, binds the back buffer, no DSV, last in the frame;
+   `insertion-point-and-frame-structure.md` 9.1). While it records, substitute an offscreen target of the virtual
+   size; add `RSSetViewports` / `RSSetScissorRects` hooks (none today) to clamp viewport and scissors. Same idea as the
+   existing `inlist` mode.
+3. **Stretch back.** After the UI list executes, draw the offscreen target over the back buffer, alpha-blended, on the
+   immediate context (reuse the world composite's full-screen draw).
+4. **Mouse.** UI hit-testing must see virtual coordinates; world picking must stay right (see 3).
+5. **World-anchored UI** (flags, banners, yield icons, plot tooltips) must project into virtual space (see 3).
+6. **Edges.** Resolution change (a new swap chain: resize the target; adoption already handled); leader screen,
+   city view unit preview and other 3D inside the UI list get the virtual resolution and are upscaled (softer);
+   load screen and menus.
+
+**Quality.** This is upscaling, not vector independence. Integer factors look like native play at the lower
+resolution (crisp text, larger); fractional factors (1.5x at 1440p) are slightly soft. Scaling the draw-list record
+floats in place instead would only be sharper if the EXE's font atlases could be rasterised larger; how text records
+refer to glyphs is not in the notes [I]. A zero-code preview of the look: the game is DPI-unaware and Windows already
+upscales it at 250 % (`../06-tooling-and-workflows/installer-notes.md`, `../08-performance/frame-rate-triage.md`), but
+that scales the world too.
+
+## 3. What the notes already settle
+
+From `../02-exe-internals/camera-and-picking.md` and `addresses.md`:
+
+- **Picking is resolution-independent** [C]: the mouse is kept in NDC (GVS+0x760/+0x764) and `UpdateMouseOverHex`
+  0x6668F0 unprojects NDC onto a flat plane. If the screen size and the cursor are scaled consistently, NDC is
+  unchanged.
+- **World anchors project into a viewport global** [C]: `WorldAnchor` 0x522910 uses `D3DXVec3Project` with
+  `g_Viewport` 0x2DD1FB8, whose W/H come from `[[0x2DD1D1C]+0x644/+0x648]`, giving back-buffer pixels.
+- `0x2DD1D1C` is the renderer/UI object: +0x644/+0x648 back-buffer size, +0x6F0 the 1 MB draw-list object [C].
+- `UIManager:GetScreenSizeVal()` returned the client size (2554x1411, 1914x1051) [L]
+  (`../06-tooling-and-workflows/human-input-testing.md`); EUI scales its unit panel with the client.
+
+**Central question:** is `+0x644/+0x648` the single "screen size" for UI layout, anchors and the cursor-to-NDC
+conversion, while the 3D pass takes its real D3D11 viewport from the swap chain or target? If yes, one data write
+covers layout, anchors and picking, and only the redirect (2.2-2.3) remains.
+
+## 4. Probe plan
+
+Stages 1-3 on a claimed pool instance with a Tiny save copy, hidden, through the harness (runbook 3.1, 3.5, 3.6), under
+the safety rules of `../06-tooling-and-workflows/README.md`. The `server/evidence/...` scripts named below are the
+project's private evidence scripts, not part of the public export (`../README.md`, "What is not exported"); the
+runtime equivalents are short to rewrite. Stages 1-2 can run on the stock route (32-bit DLL with the
+Lua channel, no proxy): they test EXE behaviour only.
+
+**Stage 0, static (Ghidra, about half a day, no game).** Behaviour and addresses only, no decompiler output committed
+(D83).
+1. Every writer (swap-chain creation, `WM_SIZE`, the resolution-change path) and every reader of `+0x644/+0x648`,
+   classed UI / 3D / both: `GetScreenSizeVal`'s Lua C function, anchors, layout, cursor -> NDC, anything in 3D.
+2. Where the 3D pass's real `RSSetViewports` values come from.
+3. How the mouse reaches the UI (window procedure -> UI input manager): pixel hit-testing against Control rectangles,
+   and where GVS+0x760 is computed.
+4. The UI renderer's ortho projection / viewport and which size it reads.
+
+**Stage 1, does the UI re-lay out (about 1 h live).** Read `GetScreenSizeVal()` and `+0x644/+0x648`; write half
+values (a small writer in the style of `server/evidence/0552/mm_cells.py`, from a one-shot
+`Events.LocalMachineAppUpdate` handler, never from inside a channel call: safety rule 8); trigger re-layout (UI reload,
+`Events.SystemUpdateUI`, or the EXE's own resize notification from Stage 0); shots each step. Expected: UI in the top
+left quarter at normal pixel size; whether the world is untouched or squashed answers Stage 0 item 2 live.
+
+**Stage 2, anchors and picking (about 1 h live, same session).** `UI.LookAt` a unit/city (revealed plot:
+`server/evidence/0683/look_near.lua`) and compare flag vs model positions (crop method of runbook 4.21); posted
+`WM_MOUSEMOVE` vs `UI.GetMouseOverHex()` before and after (the method of issue 3008); posted moves/clicks at the
+virtual position of a UI button with a Lua counter. Decides the cursor mapping: scale everything at the window
+procedure (the focus guard already hooks `user32`), or nothing.
+
+**Stage 3, the redirect (about a day: compositor change + live run).** `RSSetViewports`/`RSSetScissorRects` hooks
+recorded into the list tags (the `.trace` then shows the UI list's viewport); an experimental `ui_redirect=1`;
+stand-in first (`shell/standin/test_host.cpp --game`, a test beside `shell/tests/test_tagged.py`), then live with the
+Stage 1 write. Pass: HUD full-size and crisp at an integer factor, flags on units, hover and clicks right, world
+unchanged, `missed_ins`/`ins_wrong` as before, frame cost within noise (`measure_tagged.py` method); check the leader
+screen, city screen and tech tree. A RenderDoc capture of one stock frame first (runbook 4.7, small save) shows what
+the UI list holds and sets.
+
+**Decision points.**
+
+| Result | Means | Next |
+|---|---|---|
+| One field drives UI, anchors and mouse; 3D viewport from the swap chain | Best case | Build: size write + redirect + resize handling, an `[Extras]` key |
+| 3D also reads the field | The size lie breaks the world | Redirect the UI-only readers, or answer the size read per caller |
+| Anchors use back-buffer size, layout something else | Flags misplaced | Correct the anchor projection (a UI-only viewport) |
+| UI ignores the change until restart | No live re-layout | Apply the size before the UI contexts load (early proxy timing) |
+| Redirect breaks something in the UI list | Pipeline-state surprises | Read the RenderDoc capture |
+
+Deliverables: this note updated with the readers table and live results; screenshots in Visual Checks; runbook entries
+(rule 32); an `exebuild/` pattern for every address the feature uses; if go, a proposal in the
+`CONTRIBUTING-extras.md` shape (key such as `[Extras] UiScale = 1|2|auto`, default off, picture tests). Rough total
+about two days; Stages 0-2 are cheap and can stop the idea before compositor code exists.
+
+## 5. What Stage 0 needs (status 2026-12-05: done, section 6)
+
+- **A copy of `CivilizationV_DX11.exe`**, outside the repository (D83: nothing of the game is committed). The notes and
+  `exebuild/patterns.txt` are not enough to enumerate readers.
+- **Build caveat.** The notes' addresses are for 4390913 (PE TimeDateStamp 0x546CD0A8). Steam has served 26577625
+  since 2026-11-19, whose address table is local only (D202); on that build the addresses are re-found from the
+  repository's patterns first. A kept 4390913 copy is faster.
+- **Ghidra, run headless** with a post script that decompiles chosen functions and lists their references (runbook,
+  the headless Ghidra entries). Output stays outside the repository (D83, rule G2).
+- **Stages 1-3 need the game running**: live harness runs, and `shell\build.cmd` for the compositor.
+
+## 6. Stage 0 results (2026-12-05) [C: Ghidra 12.2 of build 26577625]
+
+Done against a copy of build 26577625 (PE TimeDateStamp 0x6AF3837D) kept outside the repository. That build's VAs are local only (D202) and are not given here; functions are named by behaviour. VAs of
+4390913 are given where the notes already had them. Ties to the notes: the repository patterns for the WorldAnchor
+projection site (4390913 `0x522B70`, giving `g_Viewport` `0x2DD1FB8` as its operand) and the UpdateViews head
+(`0x51DF70`) each match exactly once; the UIManager object pointer (`0x2DD1D1C`) was found through the Lua function
+`UIManager::GetScreenSizeVal`, which reads +0x644/+0x648 through it. No decompiler output is committed
+(D83).
+
+**Writers of `+0x644/+0x648`.** Two: the UIManager constructor, and one UIManager function that applies the video
+mode. That function takes the size from the window's client rectangle (`GetClientRect`, or the requested mode), passes
+the same width and height to the renderer's reset (which releases and recreates the swap chain), then rebuilds the UI
+projection and `g_Viewport` from the fields, and ends by posting an engine event [I: probably the re-layout
+notice]. Nothing writes the fields per frame.
+
+**Readers, classed** (all [C]):
+
+| Reader | Class | What it does with the size |
+|---|---|---|
+| UI projection rebuild (inside the video-mode function, and a second copy used by a centred overlay draw) | UI draw | `D3DXMatrixOrthoOffCenterRH(&UIManager+0x5F4, 0, W, H, 0, 0, far)`: maps layout pixels to clip space |
+| UI frame render | UI draw | copies the 64-byte `+0x5F4` matrix into constant-buffer slot 0 each frame |
+| `g_Viewport` rebuild | anchors | copies W/H into `g_Viewport`, which only the WorldAnchor projection uses, so flags, banners and yield icons project into layout pixels |
+| Window-message handler, `WM_MOUSEMOVE` | mouse | stores the cursor in pixels (`+0x654/+0x658`, from `lParam`), normalised `x·2/W − 1`, `1 − y·2/H` (`+0x66C/+0x670`) and normalised deltas (`+0x674/+0x678`) |
+| UpdateViews area | picking | copies `+0x66C/+0x670` into GVS+0x760/+0x764, the NDC that `UpdateMouseOverHex` unprojects |
+| Lua `UIManager::GetScreenSizeVal` / `GetMousePos` | Lua | return `+0x644/+0x648` / `+0x654/+0x658` |
+| `LuaContext` creation; XML size parser (`"full"`); Controls with full-width/height flags; child layout with screen extents (4 variants); tooltip clamp | UI layout | size the root, full-size controls and tooltip placement |
+| renderer, 3D passes, camera | none | no reader found: the renderer keeps its own size from the reset call [I: the D3D11 viewport the UI pass sets is not traced statically] |
+
+The mouse reaches the UI only through window messages: `GetCursorPos` is not imported.
+
+**What this means for the design.**
+
+1. **The central question in 3 is answered yes.** `+0x644/+0x648` is the single screen size for UI layout, the UI
+   projection, world anchors and the cursor-to-NDC conversion, and no 3D reader uses it.
+2. **The offscreen redirect (2.2, 2.3, Stage 3) is probably not needed.** The UI projection maps `0..W` onto the
+   full clip space. If the fields hold W/s × H/s and the projection is rebuilt from them, the EXE itself draws the
+   layout magnified over the full back buffer, rasterised at full resolution: sharper than stretching a texture, with
+   only textures and glyph atlases magnified by the sampler. Provided [I] the UI pass's D3D11 viewport stays
+   full-size (it comes from the renderer, not from these fields) and the UI's scissor rectangles (scroll panels and
+   other clipped controls) do not use layout pixels. Both are checked live in Stage 1.
+3. **Mouse.** Divide the `lParam` of mouse messages by s before the EXE sees them, by subclassing the window in the
+   proxy (a `user32` call, no code bytes). The stored pixel position and the NDC then agree, picking stays correct
+   (the NDC is unchanged) and hit-testing works in layout pixels. `WM_MOUSEWHEEL` carries screen coordinates and needs
+   the same treatment if the UI reads them [I].
+4. **Feature outline.** After each run of the video-mode function: write W/s and H/s, rebuild `+0x5F4` with the same
+   ortho call, rebuild `g_Viewport`, and trigger re-layout. Contexts created later read the scaled size by
+   themselves. Data writes plus one call to the EXE's own D3DX import, within D4 and D136's precedent.
+
+**Open for Stage 1:** the re-layout trigger (the event the video-mode function posts, `Events.SystemUpdateUI`, or a
+UI reload); the UI pass's viewport and scissor use (an `RSSetViewports`/`RSSetScissorRects` trace in the compositor, or
+just pictures); text quality at s = 2; the leader screen and other 3D inside the UI; the 4390913 VAs of the new
+functions, if build 4390913 is to be supported (from a 4390913 copy through `tools/exebuild/gen_table.py`).
+
+## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
+
+Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
+replaced by 2x versions without breaking layouts? Two checks, by behaviour (VAs local, D202):
+
+**Images (Image, Grid/nine-patch and the other sprite-based controls).** `UIManager::GetTexture(name)` returns a
+cached texture object (cache by name, with a reference count). At load it stores the texture's width and height as
+integers in the object, from the EXE's own DDS header parse (the EXE does not load textures through D3DX: only
+`D3DX11SaveTextureToMemory` is imported). Every texture coordinate is computed from those stored values: the sprite
+update divides the control's pixel `TextureOffset` and `TextureSize` by them, the grid layout does the same, and
+`SetTextureAndResize` sizes the control from them. The GPU texture's real size is not read on these paths; sampling
+uses the resulting normalised coordinates. The EXE already has a case where the stored size is not the GPU texture's
+size: a file carrying a block tag with a factor n gets a companion index texture and a stored size of the companion's
+dimensions times n [C; what the scheme is for: I].
+
+So a dropped-in 2x file breaks layouts (its stored size doubles: offsets land in the wrong place and self-sized
+controls double), **unless the stored size is the logical one**. Ways to get that:
+
+| Route | How | Rules |
+|---|---|---|
+| A. Seed the cache (recommended to probe) [I] | The proxy calls the EXE's own `GetTexture` for each replaced name early on the main thread, writes the logical width and height into the returned object, and keeps a reference. Every later request for that name returns the cached object, so texture coordinates come out right when each control sets its texture. Re-seed for each new front-end Lua state (the proxy already sees them) | Data writes plus a call of an EXE function by address, the precedent of D136. No code bytes |
+| B. Hook the load | Adjust the size inside `GetTexture` after the parse | Code bytes: only under `[Extras] FullExeOptimizations` (D228), and the patch must work without it |
+| C. Assets and XML only | Give `TextureOffset`/`TextureSize` in the 2x texture's pixels in every XML, Lua call and icon-atlas row, keeping control `Size` logical | No patch code, but edits across VP, EUI and every UI mod |
+
+To verify for A: that the cache is not flushed while the proxy holds its reference (and when it is flushed:
+re-seed); that nothing else reads the stored size (no other reader found on the image paths checked: Image, Grid,
+SetTextureAndResize); skip the block-tagged textures.
+
+**Fonts.** `.ggxml` fonts are pre-rendered glyph textures plus metrics. The loader requires the texture `width` and
+`height` to be declared in the `.ggxml` (it refuses the font with an error otherwise), and the glyph parser computes each
+glyph's texture coordinates once, at load, as its pixel rectangle divided by those declared values; glyph quad sizes
+come from the `.ggxml` metrics. The font texture's real size is not read there. So **a 2x font texture with the
+unchanged `.ggxml` should just work**: no patch code, an asset swap through the mod file system [I until a live test
+with one 2x font texture: the font texture's load path itself was not traced].
+
+**Unchanged by this:** scaling first (sections 2 and 6), textures as a later extra; D83 still rules out shipping game
+art or upscales of it (original art, a separate pack, or 2x versions generated on the player's machine); 2x textures
+cost four times their memory, so replace selectively and measure. *Corrected 2026-12-05: this said "in the 32-bit
+EXE". Texture pixel data lives in VRAM, not in the EXE's address space: a scan of all 2,640 MB committed found 0.1 MB of
+DDS-form data, and the GPU counters gave 1,368 MB dedicated and 62 MB shared system RAM for the whole stock game, world
+and UI together (`../04-memory-investigation/ownership-and-ceiling.md` 7). There is no UI-only figure; it can be
+measured by summing the stored size and format of every object in the UIManager's texture cache in a live game, or by
+summing the UI `.dds` files of the install.*
+
+## 8. Next steps (2026-12-05)
+
+On the Windows machine with the game (claimed pool instance or a test copy, never the Steam install or the owner's
+saves):
+
+1. **Stage 1, simplified by section 6:** in a loaded Tiny game, write W/2 and H/2 into +0x644/+0x648, rebuild +0x5F4
+   with `D3DXMatrixOrthoOffCenterRH(0, W/2, H/2, 0, 0, far)` (the far value read back from the existing matrix) and
+   `g_Viewport`'s W/H, then try the re-layout triggers in order (the engine event the video-mode function posts,
+   `Events.SystemUpdateUI`, a UI reload). Shots before and after. Pass: the HUD fills the screen at twice its size,
+   the world unchanged.
+2. **Stage 2:** with the mouse scaled at the window (subclass), check hover, clicks, `UI.GetMouseOverHex()` and flag
+   positions (section 4).
+3. **Viewport and scissors:** if clipped panels (scroll lists, the tech tree) cut off wrongly, trace
+   `RSSetViewports`/`RSSetScissorRects` on the UI list; only then fall back to the redirect of section 2.
+4. **Texture memory:** sum width x height x format of every object in the UIManager's texture cache in a live game
+   (exact), or the UI `.dds` files of the install (upper bound); record it in `../04-memory-investigation/`.
+5. **Fonts:** one 2x font texture with its unchanged `.ggxml`, through a mod, as the live test of section 7.
+6. The 4390913 VAs of the new functions, if that build is to be supported (`tools/exebuild/gen_table.py` with a 4390913
+   copy).
+
+Sources: the design conversation of 2026-12-05; `insertion-point-and-frame-structure.md` 9; `overlay-system.md` 1;
+`hooks-overlays-and-ceg.md` 2-4; `../02-exe-internals/camera-and-picking.md` 4-5; `../02-exe-internals/addresses.md`;
+`../02-exe-internals/message-queue-and-fixed-buffers.md` 2; `../03-dll-engine-boundary/proxy-design.md` 6, 24;
+`../03-dll-engine-boundary/upstream-13406-product.md` 4-5; `../04-memory-investigation/ownership-and-ceiling.md` 6;
+`../07-architecture-decisions/ownership-end-product.md`, `decision-digest.md`, `port-comparison.md`;
+`../06-tooling-and-workflows/runbook.md` 3.5, 3.6, 4.7, 4.21; `../02-exe-internals/camera-and-picking.md` 13 (written from
+section 6); `../04-memory-investigation/ownership-and-ceiling.md` 7.
