@@ -6588,9 +6588,11 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 // view goes away (front end, loading). It writes data only; the re-layout is fired by the mod's in-game UI add-in
 // UIScaleWatch.lua (Community Patch), which fires ScreenResize when the screen size has changed without one, since
 // the compositor has no Lua. s is capped so the layout stays at least 768 high (the game's screens assume that; 6d).
-// A game ends when the EXE unloads the game DLL (the proxy; seen by UiMouseOnDll): the camera's status is no guide
-// there, since it stays VPCAM_OK in the front end. The full size goes back then, and the next scale waits for a new
-// game: the camera status leaving VPCAM_OK (as it does while a game loads) and coming back.
+// The end of a game: the camera's status is no guide (it stays VPCAM_OK in the front end), and the EXE unloads the game
+// DLL (the proxy) only once the main menu is up, so the game is taken to be on while the camera block's map grid is
+// valid (gridValid, as the cut tap's NO_GRID): it goes as the game ends, while frames are still presented, and the full
+// size goes back then. A game DLL unload (UiMouseOnDll) also ends it, and the next scale then waits for the grid to have
+// gone and come back (a new load).
 static bool g_uiScaleActive;   // our size is written (the game view was there)
 static void* g_uiScaleUi;      // the UIManager it was written to
 
@@ -6615,9 +6617,10 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	static bool waitNewGame;   // the game DLL was unloaded: the next scale needs the camera to leave VPCAM_OK first
 	const uint32_t st = g_camLastStatus;
 	const LONG unloads = g_uiGameUnloads;
-	bool view = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;   // a game view is there
+	const bool grid = g_camBlk.gridValid == 1;   // a map is loaded (the last camera read's grid)
+	bool view = grid && (st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN);   // a game view is there
 	if (unloads != seenUnloads) { seenUnloads = unloads; waitNewGame = true; view = false; }
-	else if (waitNewGame && st != VPCAM_OK && st != VPCAM_NOT_MAP) waitNewGame = false;   // a load: the view is rebuilt
+	else if (waitNewGame && !grid) waitNewGame = false;   // the old map is gone: the next valid grid is a new load
 	if (waitNewGame) view = false;
 	if (st == VPCAM_OFF || st == VPCAM_REFUSED || st == VPCAM_EXCEPTION)
 	{
@@ -6646,8 +6649,10 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 			// Only into the object scaled, and only while it still holds this size (the EXE may have written its own)
 			const bool ours = ui == g_uiScaleUi && *w == nw && *h == nh;
 			if (ours) UiScaleWrite(ui, cw, ch);
-			what = waitNewGame ? (ours ? "full size back (the game DLL was unloaded: the game ended)" : "left as the EXE wrote it (the game DLL was unloaded)")
-			                   : (ours ? "full size back (no game view)" : "left as the EXE wrote it (no game view)");
+			const char* why = waitNewGame ? "the game DLL was unloaded" : !grid ? "the map grid is gone: the game ended" : "no game view";
+			static char buf[128];
+			_snprintf_s(buf, _TRUNCATE, "%s (%s)", ours ? "full size back" : "left as the EXE wrote it", why);
+			what = buf;
 			g_uiScaleActive = false; g_uiScaleUi = nullptr;
 		}
 	}

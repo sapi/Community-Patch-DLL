@@ -578,9 +578,11 @@ key, `ui_scale` (percent; 200 = 2x; 0 = off), makes the compositor do what `stag
   `Events.SystemUpdateUI(ScreenResize)` when `UIManager:GetScreenSizeVal()` has differed for 10 frames from the size of
   the last ScreenResize. The engine's own size changes come with their own ScreenResize, so it is inert without VP64.
 - **Result:** the UI scaled to 2x by itself on load, at 2554x1560 and at 5114x2120, with clicks and hover right.
-- **The end of a game.** The camera status stays `VPCAM_OK` in the front end, so the end of a game is taken from the
-  EXE unloading the game DLL (the proxy), seen through `LdrRegisterDllNotification`; the next scale waits for the
-  camera to leave `VPCAM_OK` and come back (a load). The first build without this left the main menu at 2x.
+- **The end of a game.** The camera status stays `VPCAM_OK` in the front end, and the EXE unloads the game DLL (the
+  proxy) only once the main menu is already up (its show handler runs `Modding.ActivateDLC()`), so neither marks the
+  end in time: two builds that used them left the main menu at 2x. The game is now taken to be on while the camera
+  block's map grid is valid (`gridValid`, the cut tap's `NO_GRID`): it goes as the game ends, while frames are still
+  presented, and the full size is written back then. With that, the main menu came back at normal size [L, VP64 0.1b7].
 - **A crash it caused, fixed.** The proxy's FixSmoothWheel (ticket 0755) already holds the EXE's `PeekMessageW` import
   slot, so `ui_mouse_scale`'s hook chained to the proxy's thunk and, after the proxy unloaded at Exit to Main Menu,
   called into the unloaded image. The same loader notification now switches the hook to user32 when that happens.
@@ -588,7 +590,10 @@ key, `ui_scale` (percent; 200 = 2x; 0 = off), makes the compositor do what `stag
   (an access violation returning into the unloaded proxy at the instruction after FixSmoothWheel's thunk calls the
   previous `PeekMessageW`: the unload happens while the thunk is on the stack), at the first or second exit, and
   combat hanging for 22 s until route S disarms (`combat hold: ... never started by the server`). Both happen
-  without UI scaling. Because of the first, the main menu's size after the end-of-game fix is not yet confirmed.
+  without UI scaling. On VP64 0.1b7 (installed later the same day) both remain: the crash is at the same place in the
+  new proxy (after `PeekThunk`'s call to the previous `PeekMessageW`), and one ranged attack on the turn-91 save still
+  disarms route S while other attacks animate. Because of the crash, the rescale on a second load after Exit to Main
+  Menu is not yet confirmed (the first load's scale and a second game in a fresh process both work).
 
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
