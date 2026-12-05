@@ -434,6 +434,68 @@ and trade screens, the production and choose-* popups, the game menu and options
 `UIManager:GetScreenSizeVal()` once at load (a separate risk, which shows only with a real size change, not at s = 1;
 66 Lua files in the game and installed mods read it).
 
+**The blit size: a first D3D-level attempt (2026-12-05, the turn-91 save) [L].** A compositor build (ini key
+`ui_blit_scale`, not committed) scaled the viewport by s for each UI-pass draw whose pixel-shader texture 0 is a render
+target, so the quad would be magnified without writing the shared blit size. What it showed:
+
+| Step | Result |
+|---|---|
+| The target-size write before ScreenResize | ScreenResize resets it to the back buffer's size: write it after the re-layout |
+| Which render targets the UI pass samples | One only: 2554x1560, 16-bit float (format 10), on the UI's deferred context. Writing the target size does not reallocate it; it only sets the viewport the popup layer is drawn with (at 1x, into the top-left W/s x H/s) |
+| Target size written after the resize, tech tree open, old DLL | The box shows the whole tree at 1x, **and the HUD and dimming only inside the box**: while a popup is open, the whole UI is drawn into the target and blitted as one image; the 3D world outside is bright and at its normal scale |
+| Viewport x s on draws sampling that target, target size written | **With the tree open: the whole UI right at 2x** (tree complete, dimmed HUD behind, unit list populated; a little soft, 1x upscaled). **With no popup: the HUD right, unit list populated, but the 3D world magnified** (about its top-left quarter), as with the blit-size write |
+
+**What this decides.** Two different draws sample the same target in the UI pass: the 3D world's, which covers the
+screen with texture coordinates 0..1, and the popup layer's, whose quad and texture coordinates are of the layout's
+size (W/s pixels, coordinates up to (W/s)/W). Scaling every draw of that target magnifies the world. The fix has to
+pick out the popup layer's draw, and the crisp version would scale both its position (viewport x s) and its texture
+coordinates (x s, by a replacement pixel shader for that draw) without any target-size write, so the UI stays at 2x
+in the target. What tells the two draws apart is not known yet: their vertex data (the UI's vertices are CPU-built in
+a dynamic buffer), their order, or their state. A frame capture of one popup frame at s = 2 (RenderDoc; not installed
+on this machine), a compositor trace of those draws' vertices, or the blit function statically would answer it.
+
+**A draw trace of the target (2026-12-05, the turn-91 save, three trace builds) [L].** With `ui_blit_scale=2` (trace
+only), armed by a trigger file, at s = 1 and s = 2, with and without the tech tree open and with and without the
+target-size write:
+- Only **two draws ever sample the 2554x1560 target**, the same in every phase: the 1:1 copy to the back buffer (draw
+  #3 of the UI's command list; a 6-index quad from static buffers, opaque, viewport 2554x1560) and a copy into a
+  2048x2048 single-channel target (a luminance or downsample step). Neither changes when a popup opens. So the
+  clipped popup is not a separate composite of that target, and the "blit size" is not a draw that samples it.
+- Draws **into** the 2554x1560 targets without a depth view are world overlays and screen-space passes (terrain-sized
+  batches; 6-vertex quads with small single-channel textures). One group of those passes uses a viewport that follows
+  the written target size (1277x780 when written, 2554x1560 otherwise), which fits what the writes did to the world.
+- The back buffer receives only the copy and a 4-vertex immediate draw (an overlay such as the FPS counter). **The
+  UI's own draws were not seen**: they go to a target of another size, which none of these filters covered.
+
+So the mechanism behind the clip is still open. The next step is to find the UI's target: a trace of all targets
+(any size), or one RenderDoc capture of a popup frame at s = 2, which shows every pass at once and costs one run
+instead of one per filter.
+
+**The clip, from RenderDoc captures (2026-12-05) [L + C: RenderDoc 1.47 captures of an unmodded game, shader
+disassembly local].** The modded game crashes under RenderDoc when the mod DLLs load (twice; no dump), so the capture
+used a base-game game (no mods, `steam_appid.txt` beside the EXE for the run, `ServerRenderer = 0`; all undone
+after), at s = 1, s = 2 (layout written, no re-layout: there is no Lua channel without the mods) and s = 2 with the
+target size written. What the captures show:
+- **The UI is drawn into the 2554x1560 16-bit float scene target** (about 800 draws on one deferred context, no depth
+  view), which one final draw copies 1:1 to the back buffer. The in-process traces missed it: the back buffer's view is
+  multisampled, and the UI's target is not the back buffer.
+- The UI pass's **viewport is the EXE's stored target size**: 2554x1560, or 1277x780 when that is written. The UI's
+  constants are identical in both captures.
+- **The clip is in the pixel shader.** Clipped controls use a variant of the UI pixel shader that reads `SV_Position`
+  and discards every pixel outside a rectangle from its constant buffer (`cb0[6]` = left, right, top, bottom); the
+  unclipped variant is the same shader without that input and test. The rectangle comes in **layout pixels**, the
+  position in **viewport pixels**: at s = 2 a full-screen scroll panel (0..1277, 0..780) keeps only the top-left quarter
+  of the screen. Writing the target size un-clipped it only because the viewport became 1277x780 (the UI drawn at 1x);
+  restoring the full viewport in the compositor (a build of `ui_blit_scale` that did that) brought the clip back. The
+  shaders (two pixel, two vertex) are blobs embedded in the EXE.
+
+**What this decides (replaces the conclusions above about the target and blit sizes).** Neither stored size is the
+fix, and no viewport change is: the fix is to **multiply the clip rectangle `cb0[6]` by s** in the constants of the
+clipping pixel shader (for example at the `Unmap` of its constant buffer, while it is still mapped), with everything
+else drawn as the EXE draws it (2x, sharp, the 3D world untouched). What is left is identifying that shader at run time:
+it is created from an EXE blob before the compositor loads, so the way the unit filter identifies its shaders fits (the
+create site, the handle it stores, `uf_ps_obj[handle]`), with a new catalogue symbol and the tables of both builds.
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
