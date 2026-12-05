@@ -2,7 +2,7 @@
 
 Written 2026-12-05 from a design conversation with the owner. No ticket number yet, nothing built; Stage 0 (static
 analysis) done the same day, section 6; the texture checks in section 7; Stages 1 and 2 (live, Windows) done the same
-day, sections 6a and 6b; Stage 3 (the scissor hook) run live the same day, section 6c: it rules the scissor out; section 6d finds the real cause (an offscreen target and its blit). It
+day, sections 6a and 6b; Stage 3 (the scissor hook) run live the same day, section 6c: it rules the scissor out; section 6d finds the real cause (an offscreen target and its blit) and a side effect of ScreenResize. It
 records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
 (3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
 (6a) the Stage 1 results, (6b) the Stage 2 results, (6c) the Stage 3 results, (6d) the cause of the clipping, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
@@ -359,6 +359,23 @@ event is a toggle: a second one closes the tree. VAs local (D202).
    popup path at the D3D level in the compositor (the blit's draw is known now: an offscreen target sampled into the
    back buffer by a quad), scaling that one quad. Static work on the blit function would decide between them.
 
+**ScreenResize damages the tech tree (2026-12-05, two fresh loads) [L].** The tree's icons (each tech box's row of
+small buttons) were found over the tech names in the shots above. Re-tested from fresh loads, with no trial writes:
+
+| Steps (fresh load each time) | Tech tree |
+|---|---|
+| Opened at s = 1, nothing changed | Correct: icons in the row below each name |
+| s = 2 + ScreenResize, then the tree | Icons over the names, in every box with **one** row of icons (Pottery, Trapping, The Wheel, Fishing, Theology, Steel and so on); boxes with two rows (Sailing, Writing, Philosophy, Currency, Education, Guilds and so on) stay right |
+| Back to s = 1 + ScreenResize | **Still broken**, and the Close button's label is gone: the damage lasts until a reload |
+| Second fresh load: ScreenResize at s = 1 (no size change), then the tree | **The same damage** |
+
+So **the ScreenResize event itself** breaks the tree, whatever the size: not the scaling, the scan or the trial writes.
+The tree's Lua (EUI's `TechTree.lua`, CP's `TechButtonInclude.lua`) has no resize handler; the likely cause is that the
+engine re-anchors every control from the XML on ScreenResize and so undoes what the Lua set when it built the buttons
+[I]. Stage 1 counted ScreenResize as the re-layout trigger (6a); this is its cost. Options: a narrower trigger, or the
+affected Lua screens rebuilt after it (for the tech tree, re-running its button setup), with a check of other
+Lua-built screens (city screen, leader screen, Civilopedia, EUI panels).
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
@@ -416,7 +433,9 @@ on a contributor's own Steam install, with their consent, without changing any g
    **Cause found (6d):** popups are drawn into an offscreen target and blitted with a quad placed from a separate
    stored size. Two data writes fix the tree and the unit list, but the blit size is shared with the 3D scene, which
    then breaks. **Next: separate the scene's use of the blit size from the popups'** (6d point 3), then test the
-   tree, the unit list and other scroll panels, the leader screen and the city screen. The redirect of section 2 remains the fallback, since it makes every layout-pixel clip right at once.
+   tree, the unit list and other scroll panels, the leader screen and the city screen.
+3a. **ScreenResize side effect (6d):** the event itself misplaces icons in the tech tree until a reload. Find a narrower
+   re-layout trigger, or rebuild the affected screens after it; survey the other Lua-built screens. The redirect of section 2 remains the fallback, since it makes every layout-pixel clip right at once.
    Then test the tech tree, the unit list and other scroll panels, the leader screen and the city screen.
 4. **Texture memory:** sum width x height x format of every object in the UIManager's texture cache in a live game
    (exact), or the UI `.dds` files of the install (upper bound); record it in `../04-memory-investigation/`.
