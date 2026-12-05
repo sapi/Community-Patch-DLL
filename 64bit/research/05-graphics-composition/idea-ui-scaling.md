@@ -1,10 +1,11 @@
 # Idea: a resolution-independent (scaled) interface
 
 Written 2026-12-05 from a design conversation with the owner. No ticket number yet, nothing built; Stage 0 (static
-analysis) done the same day, section 6; the texture checks in section 7. It
+analysis) done the same day, section 6; the texture checks in section 7; Stage 1 (live, Windows) done the same day,
+section 6a. It
 records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
 (3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
-(7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
+(6a) the Stage 1 results, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
 Addresses are DX11 VAs at ImageBase 0x400000 of build 4390913 unless stated.
 
 ## 1. The goal and why it narrows the problem
@@ -185,10 +186,58 @@ The mouse reaches the UI only through window messages: `GetCursorPos` is not imp
    ortho call, rebuild `g_Viewport`, and trigger re-layout. Contexts created later read the scaled size by
    themselves. Data writes plus one call to the EXE's own D3DX import, within D4 and D136's precedent.
 
-**Open for Stage 1:** the re-layout trigger (the event the video-mode function posts, `Events.SystemUpdateUI`, or a
+**Open for Stage 1** (*answered 2026-12-05 in 6a: trigger ScreenResize, viewport full-size, scissors in layout
+pixels, text crisp at s = 2; the leader screen and the 4390913 VAs are still open*): the re-layout trigger (the event the video-mode function posts, `Events.SystemUpdateUI`, or a
 UI reload); the UI pass's viewport and scissor use (an `RSSetViewports`/`RSSetScissorRects` trace in the compositor, or
 just pictures); text quality at s = 2; the leader screen and other 3D inside the UI; the 4390913 VAs of the new
 functions, if build 4390913 is to be supported (from a 4390913 copy through `tools/exebuild/gen_table.py`).
+
+## 6a. Stage 1 results (2026-12-05) [L: build 26577625, VP64 0.1b5h3, Windows 11]
+
+**Setup.** Run on a contributor's machine that has no harness, instance pool or private evidence scripts, so the
+method in section 4 was replaced:
+- The game was started by hand from the Steam install with the installed VP64 patch, windowed at 2554x1560. A new
+  Duel game was used, at turn 0.
+- No game file or save was changed.
+- A throwaway client outside the repository did the work through the proxy's own Lua channel (`proxy_luaexec.cpp`;
+  `<cache>\luaexec.enabled` was created for the run and removed afterwards). It also read and wrote the EXE's memory
+  from outside (`ReadProcessMemory` / `WriteProcessMemory`) and took screenshots of the window.
+- Addresses came from two repository patterns, each matching once on this build: `uid_read_uimanager` (the UIManager
+  pointer) and `cam_worldanchor_site` (`g_Viewport`).
+- **The EXE is relocated at run time** (ASLR: it was not at its preferred ImageBase 0x400000), so every VA has to be
+  rebased on the module's real base. The proxy already does this; a by-hand tool must too.
+- Instead of calling D3DX, the ortho matrix was computed with the `D3DXMatrixOrthoOffCenterRH` formula, keeping
+  `m22` and `m32` from the live matrix (far = 10).
+
+**Readings at the real size** (all as Stage 0 predicted):
+- `+0x644/+0x648` = 2554x1560, the window's client size; `GetScreenSizeVal()` gives the same.
+- `+0x5F4` is exactly `OrthoOffCenterRH(0, W, H, 0, 0, 10)`.
+- `g_Viewport` = (0, 0, 2554, 1560, 0, 1).
+- `+0x654/+0x658` holds floats, not integers.
+
+**Steps and results** (each with a screenshot, kept outside the repository, D83):
+
+| Step | Result |
+|---|---|
+| s = 2: write 1277x780, the matching matrix and `g_Viewport`; no trigger | The existing layout was at once drawn twice as large over the full back buffer, so the right and bottom HUD fell off screen. Text and edges were crisp because the UI is rasterised at full resolution. The world did not change. World-anchored UI (yield icons, unit flags, the goody and barbarian markers) stayed on its hexes at twice its size. `GetScreenSizeVal()` returned 1277, 780 |
+| `Events.SystemUpdateUI(SystemUpdateUIType.ScreenResize)`, from a one-shot `LocalMachineAppUpdate` handler | **Live re-layout.** The whole HUD (top panel, unit panel, minimap, notifications, advisor buttons) moved into place for 1277x780 and filled the screen at 2x. **The trigger is ScreenResize: no UI reload and no restart is needed** |
+| Tech tree opened (`BUTTONPOPUP_TECH_TREE`) at s = 2 | **Scissor rectangles are in layout pixels.** The scroll panel's contents were clipped to the top-left 1277x780 real pixels, while the frame and the dimmed background drew at full size. The unit panel's small unit list (the box above the unit name) was empty for the same reason: its clip rectangle lands in the wrong place |
+| s = 1.5 (1703x1040) + ScreenResize | Re-laid out correctly. Glyphs were slightly uneven, as expected for a fractional factor (section 2, Quality) |
+| Original values written back + ScreenResize | Back to normal, unit list included |
+
+The FPS readout in the top-right corner kept its native size at every factor: something outside the UI layout draws it.
+Not checked: the mouse. While scaled, the NDC written at `WM_MOUSEMOVE` is off by the factor because nothing divides
+`lParam` yet; that is Stage 2.
+
+**What this decides.**
+1. Section 6's design holds live. One data write and ScreenResize re-lay out the HUD at a larger size, drawn sharply by
+   the EXE. Anchors are right with no further work, and the 3D is unaffected.
+2. **The full offscreen redirect (section 2.2-2.3) is still not needed, but scissors must be scaled.** The UI pass's
+   viewport is full-size; its scissor rectangles are not. The smallest fix is a `RSSetScissorRects` hook on the UI list
+   that multiplies each rectangle by s (rounding outwards). The compositor already hooks the UI list's
+   `OMSetRenderTargets` on the deferred contexts, so this is a D3D11 method hook in our own module, not an EXE code
+   byte. A route with no hook would need to find where the EXE builds the rectangle, which is static work for later.
+3. Next comes Stage 2 (the mouse), then the scissor hook.
 
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
@@ -239,15 +288,13 @@ summing the UI `.dds` files of the install.*
 On the Windows machine with the game (claimed pool instance or a test copy, never the Steam install or the owner's
 saves):
 
-1. **Stage 1, simplified by section 6:** in a loaded Tiny game, write W/2 and H/2 into +0x644/+0x648, rebuild +0x5F4
-   with `D3DXMatrixOrthoOffCenterRH(0, W/2, H/2, 0, 0, far)` (the far value read back from the existing matrix) and
-   `g_Viewport`'s W/H, then try the re-layout triggers in order (the engine event the video-mode function posts,
-   `Events.SystemUpdateUI`, a UI reload). Shots before and after. Pass: the HUD fills the screen at twice its size,
-   the world unchanged.
+1. ~~Stage 1~~ done (section 6a): it passes, re-layout comes from ScreenResize, and scissors are in layout pixels.
 2. **Stage 2:** with the mouse scaled at the window (subclass), check hover, clicks, `UI.GetMouseOverHex()` and flag
-   positions (section 4).
-3. **Viewport and scissors:** if clipped panels (scroll lists, the tech tree) cut off wrongly, trace
-   `RSSetViewports`/`RSSetScissorRects` on the UI list; only then fall back to the redirect of section 2.
+   positions (section 4). Also check whether the EXE ever writes the size fields back without a mode change (alt-tab,
+   minimise, toggling windowed mode). Each such write would need the scaled values applied again.
+3. **Scissors (now required):** an `RSSetScissorRects` hook on the UI list that scales the rectangles by s. Test it in
+   the tech tree, the unit panel's unit list and other scroll panels. Check the leader screen and the city screen too.
+   Fall back to the redirect of section 2 only if scaling the rectangles is not enough.
 4. **Texture memory:** sum width x height x format of every object in the UIManager's texture cache in a live game
    (exact), or the UI `.dds` files of the install (upper bound); record it in `../04-memory-investigation/`.
 5. **Fonts:** one 2x font texture with its unchanged `.ggxml`, through a mod, as the live test of section 7.
