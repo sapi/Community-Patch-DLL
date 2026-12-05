@@ -429,6 +429,7 @@
     <File md5="1E1C98449085134A44DB1129A058726B" import="1">Assets/Yields/YieldAtlas_128_Culture.dds</File>
     <File md5="A78571D7FE1C4EBF9FB3803DC27F9281" import="1">Assets/Yields/YieldAtlas_128_Faith.dds</File>
     <File md5="6B8F875DF68C21063092779B171F8553" import="0">Core Files/New Lua/Destination.lua</File>
+    <File md5="3C095083F742C026C3E59E777966DBFD" import="0">Core Files/New Lua/UIScaleWatch.lua</File>
     <File md5="9E9413423E76DAA8D884CC45D0516E72" import="0">Core Files/New Lua/GlobalCityBombardRange.lua</File>
     <File md5="537D623D706E211308873BC810D24382" import="0">Core Files/New UI/CameraView.lua</File>
     <File md5="EC9F55158D08EF43FA8D3190C7E36AEA" import="0">Core Files/New UI/CameraView.xml</File>
@@ -1004,6 +1005,10 @@
     <EntryPoint type="InGameUIAddin" file="Core Files/New Lua/Destination.lua">
       <Name>Destination</Name>
       <Description>Destination</Description>
+    </EntryPoint>
+    <EntryPoint type="InGameUIAddin" file="Core Files/New Lua/UIScaleWatch.lua">
+      <Name>UIScaleWatch</Name>
+      <Description>UIScaleWatch</Description>
     </EntryPoint>
     <EntryPoint type="InGameUIAddin" file="Core Files/New Lua/GlobalCityBombardRange.lua">
       <Name>GlobalCityBombardRange</Name>

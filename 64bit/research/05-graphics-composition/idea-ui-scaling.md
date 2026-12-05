@@ -567,6 +567,29 @@ fix), the game can be used at 2x. What is still missing for a feature is the par
 the layout size, the ortho matrix and `g_Viewport`, firing ScreenResize, and doing both again after every run of the
 video-mode function (a window resize or a mode change rewrites the fields).
 
+**`ui_scale`: the layout write and the re-layout without local tools (2026-12-05, the turn-91 save) [L].** A third ini
+key, `ui_scale` (percent; 200 = 2x; 0 = off), makes the compositor do what `stage1.py` and the Lua channel did:
+- **The write.** The Present tick writes `+0x644/+0x648`, the ortho matrix at `+0x5F4` and `g_Viewport` (catalogue
+  symbols `uid_uimanager`, `cam_viewport`) once the map camera reads `VPCAM_OK`, again whenever the EXE has written the
+  client size back, and writes the full size back when the game ends. s is capped so the layout stays at least 768
+  high. `ui_clip_scale` and `ui_mouse_scale` act as if set.
+- **The re-layout.** The compositor has no Lua, and the proxy's Lua runner would mean a proxy build paired with the
+  server. Instead a small in-game add-in in the Community Patch, `Core Files/New Lua/UIScaleWatch.lua`, fires
+  `Events.SystemUpdateUI(ScreenResize)` when `UIManager:GetScreenSizeVal()` has differed for 10 frames from the size of
+  the last ScreenResize. The engine's own size changes come with their own ScreenResize, so it is inert without VP64.
+- **Result:** the UI scaled to 2x by itself on load, at 2554x1560 and at 5114x2120, with clicks and hover right.
+- **The end of a game.** The camera status stays `VPCAM_OK` in the front end, so the end of a game is taken from the
+  EXE unloading the game DLL (the proxy), seen through `LdrRegisterDllNotification`; the next scale waits for the
+  camera to leave `VPCAM_OK` and come back (a load). The first build without this left the main menu at 2x.
+- **A crash it caused, fixed.** The proxy's FixSmoothWheel (ticket 0755) already holds the EXE's `PeekMessageW` import
+  slot, so `ui_mouse_scale`'s hook chained to the proxy's thunk and, after the proxy unloaded at Exit to Main Menu,
+  called into the unloaded image. The same loader notification now switches the hook to user32 when that happens.
+- **Not caused by this [L, a control run with the original files, no scaling code]:** a crash at Exit to Main Menu
+  (an access violation returning into the unloaded proxy at the instruction after FixSmoothWheel's thunk calls the
+  previous `PeekMessageW`: the unload happens while the thunk is on the stack), at the first or second exit, and
+  combat hanging for 22 s until route S disarms (`combat hold: ... never started by the server`). Both happen
+  without UI scaling. Because of the first, the main menu's size after the end-of-game fix is not yet confirmed.
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be

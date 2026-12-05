@@ -1029,6 +1029,12 @@
       </Content>
       <Content>
         <Type>InGameUIAddin</Type>
+        <Name>UIScaleWatch</Name>
+        <Description>UIScaleWatch</Description>
+        <FileName>Core Files/New Lua/UIScaleWatch.lua</FileName>
+      </Content>
+      <Content>
+        <Type>InGameUIAddin</Type>
         <Name>GlobalCityBombardRange</Name>
         <Description>GlobalCityBombardRange</Description>
         <FileName>Core Files/New Lua/GlobalCityBombardRange.lua</FileName>
@@ -2737,6 +2743,10 @@
       <ImportIntoVFS>True</ImportIntoVFS>
     </Content>
     <Content Include="Core Files\New Lua\Destination.lua">
+      <SubType>Lua</SubType>
+      <ImportIntoVFS>False</ImportIntoVFS>
+    </Content>
+    <Content Include="Core Files\New Lua\UIScaleWatch.lua">
       <SubType>Lua</SubType>
       <ImportIntoVFS>False</ImportIntoVFS>
     </Content>
