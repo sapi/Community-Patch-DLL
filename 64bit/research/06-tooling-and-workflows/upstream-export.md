@@ -690,8 +690,9 @@ stands in), and no real export tag exists in this repository yet; an upstream th
 ### 9.4 The public parent as the base, new files, the DLL part (ticket 0873, D306, 2026-11-28) [C: tests below]
 
 Step 1 of `../07-architecture-decisions/architect-2026-11-28-public-branch-source-of-truth.md` (section 5, item 5):
-outside pull requests are merged on the public `x64` branch, so the import must take a change whose base is a public
-commit that no export tag of ours equals (fork pull request 7 was refused with "base is not an export tag", the
+outside pull requests are merged on the public branch (`master` since ticket 5114, 2026-12-01; it was `x64` when this
+was written, section 28), so the import must take a change whose base is a public commit that no export tag of ours
+equals (fork pull request 7 was refused with "base is not an export tag", the
 Architect's note section 2). New option: `--dll-out FILE`.
 
 - **The base.** An export tag that fits (step 3) is still taken first: its blobs equal the public ones. Without one,
@@ -716,7 +717,8 @@ Architect's note section 2). New option: `--dll-out FILE`.
   on the DLL fork). The `64bit/` part is applied alone. A change with no file under `64bit/` is refused ("nothing to
   import here"). A rename across the boundary is refused.
 - **Patch id.** The message carries `Patch-Id: <git patch-id --stable of the whole change>` (one per commit of a
-  format-patch series), which `tools/export/sync_check.py` compares with a squash merge of the same change on `x64`.
+  format-patch series), which `tools/export/sync_check.py` compares with a squash merge of the same change on the
+  public branch (`master` since 5114; `x64` before, section 28).
 - **The ledger** `ops/export/imports.tsv` has four more columns: `public_base` (the public parent when no tag was
   the base), `patch_id`, `outside`, `allowlist` (';'-separated). *The file did not exist anywhere before (no import had
   run), so the header changed without a migration.*
@@ -1730,3 +1732,190 @@ safety-static: 55 passed.
 **Rule for the next test** [C]: a test in an exported folder imports a stage as `stages.<name>`, or loads a script by
 path under its own module name (as `tierlib.original` does). It never puts a module folder on `sys.path` where its
 file names can shadow another tool's top-level module.
+
+## 27. The installer's source is exported: `tools/installer/` in [product] (ticket 0993, after 0992, 2026-12-01) [C: check runs and tests on the branch; no export pushed]
+
+**Why.** 0992 found that the installer's notice named `64bit/tools/installer/` and no export carried it
+(release-builds.md section 15). Under D346 the release's full source is public, so the folder is exported and the
+notice names it again (release-builds.md section 15 has the notice and `publish_check.py` side).
+
+**What the check found, and what each finding was** (`check.py` on the working tree with the line added, 2026-12-01):
+9 findings in 6 files. 7 were the owner's first name in prose (`README.md`, `build_installer.py` twice, `install.iss`,
+two test docstrings or comments, `vp_lua_fixes.py`), rewritten as "the owner" or "the workstation's". The 2 e-mail
+findings in `install.iss` were NOT addresses: Inno Setup's Pascal Script imports a DLL function as `external
+'<function>@<dll>.dll stdcall'`, and that form with `MoveFileExW` and `kernel32` filled in matches the e-mail pattern. They keep their text
+and carry the check's same-line pragma `// export-check: allow=e-mail` (e-mail is one of the two silenceable rules);
+no [verbatim] entry was needed. A later Inno import in an exported `.iss` needs the same pragma.
+
+**What else the folder needed** (`export_deps.py --worktree`, 2026-12-01: first 2 NEW-REF, then PASS):
+- `notices.py`'s docstring named the 0324 staging script under `research/.../evidence/` by path; it now names the
+  script by what it is (the evidence stays private).
+- `build_installer.py`'s `gate()` loads `perf/quietlock/gate.py` and goes on with one line when it cannot: listed in
+  `tools/export/tests/export_refs_allow.tsv` (kind (c), 78 lines now).
+- Rule B of 0856 for the installer's own tests: 11 files under `tools/installer/tests/` need the test farm's harness,
+  which is not exported, and are listed in [unclear]: `hidden_run.py` (imports `tools/harness/tests/desktops.py`),
+  `test_install_removal.py`, `test_no_foreground.py`, `test_vpfix.py` (through `hidden_run.py`), `negative_control.py`
+  (runs `test_install_removal.py`), `test_both_forms.py`, `test_thin_refused.py`, `test_vp55.py`,
+  `test_vpfix_build.py` (fixtures of `tools/harness/tests/test_installer.py`), and the inputs only those use,
+  `p64test.iss` and `standin_vp64helper.c`. Exported tests: `test_ignore_running.py`, `test_options_schema.py`
+  (clang++ for its stand-in server), `test_vp_own_fixes.py` and `test_vp_own_fixes_actions.py` (they need `lupa`).
+  `tests/evidence/` stays private (`**/evidence/`).
+
+**Results (2026-12-01, workstation, branch `task-0993-export-installer`):** `check.py --rev HEAD --since 33c3fcb44`
+PASS; `export_deps.py --worktree` PASS (0 of 150 `--help` failed, 0 new references, 0 stale); `test_check_*.py` and
+`test_export.py` 68 passed; `tools/installer/tests` 173 passed under the quiet lock (10.5 min; `-I` without the two
+`lupa` files, which ran under plain `python`: 7 + 7 OK, as runbook says); `test_publish_check.py` 40 passed.
+
+**Not done, for a later ticket:** `tools/release/tests/test_pack_x64_name.py` stays [unclear] (rule 3 of 0856: its
+subject was the unexported installer). It imports only `pack.py` and `build_installer.py`, both exported now, so it
+could go once `export_suites.py`'s release suite passes with it. The installer tests are not one of
+`export_suites.py`'s suites, so nothing runs them in an export.
+
+## 28. Outside pull requests go to the fork's `master`; `x64` in lockstep until it is retired (ticket 5114, D361, 2026-12-01) [C: tests; nothing pushed]
+
+**The change and why.** The fork's `x64` branch was the public branch while an upstream integration was planned
+(D277, D306); D344/D346 ended that route. The owner left the choice of the pull-request branch to the MC (2026-12-01
+22:2x), who chose `master`: it is the fork's default branch (GitHub opens a new pull request against it), the usual
+convention, and after D356's rewrite `master` and `x64` carry the same commits, so one branch is half the upkeep. D361
+(22:3x) gave `master` `x64`'s protection (no force-push, no deletion). `git ls-remote` of the fork, 2026-12-01 22:16 EST:
+`master` = `x64` = `3cecd3cd3` [C].
+
+**What changed in this repository (branch `task-5114-fork-prs-to-master`):**
+- `CONTRIBUTING.md` section 7 (exported as `64bit/CONTRIBUTING.md`): open a pull request against `master`, based on
+  `master` as it is; `master` changes only with a release; a pull request is merged into `master` as one squashed commit
+  under its author's name, and the maintainers do not rewrite it as their own; no pull requests against `x64`.
+- `tools/export/sync_check.py`: `DEFAULT_PUBLIC` is `origin/master` (was `origin/x64`). New `DEFAULT_LOCKSTEP =
+  ("origin/x64",)`, the branches the same push moves; `--lockstep BRANCH` (repeatable) names others, `--no-lockstep`
+  none. `before` check 7: each lockstep branch is in the clone and is an ancestor of the export commit, so one push moves
+  it by a fast-forward (protected branches take no force-push); a lockstep branch with a commit the public branch lacks
+  (an outside pull request merged on `x64` by mistake) refuses with its count and first commit: bring it onto `master`
+  first. `after`: each lockstep branch must equal the public branch's commit.
+- `tools/export/package.py`: `--public-tip` default `origin/master` (from `sync_check.DEFAULT_PUBLIC`); `--lockstep` and
+  `--no-lockstep` as above (tip mode only; with `--from-base` a usage error); `--fetch` fetches the lockstep branches
+  too; the sync check it runs includes check 7; `summary.txt` has a `lockstep` line and prints the push as one command,
+  `git push origin <E>:refs/heads/master <E>:refs/heads/x64`.
+- Kept as they were, on purpose: the export tag `export/x64-<rev7>` (its name is checked by `publish_check.py` and
+  the installer, and names the 64-bit build, not the branch); the local branch `x64-export-<rev7>` in the package's
+  fork clone; `import_patch.py`'s default branch `import/x64-<source id>` here. None is the fork's `x64` branch.
+
+**The release step (where the push lives).** No release tool pushes: the MC pushes by hand, in the order of
+`runbook.md` 1.13a: `package.py` (runbook "The export commit on the public tip"), `sync_check.py before` again right
+before the push, then the one push of the same export commit to `master` and `x64` (the line `summary.txt` prints),
+then `sync_check.py after` (checks both), then the export tag and the release, then `publish_check.py`.
+
+**The release tooling's other defaults, moved too (the ticket widened on #26769 / #26775):**
+`tools/installer/notices.py` `DEFAULT_SOURCE_BRANCH` is `'master'` (was `'x64'`): the installer's GPL source line
+(D261) names `master`, so a shipped notice stays true after `x64` is deleted; `build_installer.py --source-branch`
+takes its default from there (its docstring still says "default x64": stale, outside the ticket's files).
+`tools/release/publish_check.py` `DEFAULT_BRANCH = 'master'`: `tag-on-branch` uses `--branch`, else the build record's
+`source.branch`, else `master`. A record built before 5114 names `source.branch` `x64` and is still checked against
+`x64` (true while the branches are in lockstep). Tests: `tools/release/tests/test_publish_check.py`
+`test_default_branch_is_master` (a record without `source.branch`: FAIL while the fork has no `master`, PASS with
+`master` = `x64`, FAIL when `master` lacks the tag) and `test_installer_notice_names_master_by_default` (there is no
+`test_notices.py`; the notices' tests live in this file). The hermetic installer suite
+`tools/harness/tests/test_installer.py` asserted the old default in `test_d261_a_release_names_its_public_source` and
+`test_0884_the_source_line_names_the_export_tag` (the record's `source.branch` and the notice's "Source code (..., branch
+x64):" line); both now expect `master` (the ticket widened on #26803).
+
+**The public ledger and `--last-export` after D356 [C: file read 2026-12-01 22:3x].** The main checkout's untracked
+`ops/export/public.tsv` holds two `from-base` lines of 2026-11-29 (export commits `83d2d5efb` and `f51a92fba`, the
+latter the deleted `pr-dll`'s) and no line of the beta 6 or 0.1b6h1 export, and D356 rewrote every public commit
+since. So the first package on `master` gives `--last-export` with the public commit of the last export as `master`
+has it now (`3cecd3cd3` on 2026-12-01 22:16, if no export follows before then) [I: which commit the MC names].
+
+**Plan for retiring `x64` (not done here; after beta 7, D352: Fri 2026-12-04):** (1) one release pushed with both
+branches in lockstep by the tooling above; (2) a notice first: a line in the fork's README and a
+pinned issue saying that `x64` will be deleted, that `master` holds the same commits, and that pull requests go to
+`master`; any open pull request against `x64` retargeted to `master` on GitHub; (3) the deletion only on the owner's
+word, D206 style (the branch's tip checked equal to `master` first, the protection rule on `x64` lifted for it by the
+owner); (4) then `DEFAULT_LOCKSTEP = ()` in `sync_check.py` (one line; `--no-lockstep` until then) and this section
+corrected.
+
+**Tests (2026-12-01, workstation, Python 3.11.5, git 2.43.0.windows.1):** `tools/export/tests/test_package.py`
+`TestOnTip` (the fork stand-in now has `master` and `x64`; its checked-out branch is `work`, since git refuses a push to
+a checked-out branch): the export commit on `master`'s tip with the lockstep line and the two-branch push command;
+outside commits, squash merges and imports now on `master`; the before/after check with `master` pushed alone (after
+refuses: "the lockstep branch origin/x64 is <x>, not the public branch's <E>"; passes with `--no-lockstep`), then
+`x64` pushed too (passes); new: `master` ahead of `x64` (parent is `master`'s tip; `x64` 2 commits behind, a
+fast-forward), a commit only on `x64` (refused, no branch, no ledger line; `--no-lockstep` packages), the old branch
+by name (`--public-tip origin/x64 --lockstep origin/master`), and the usage errors (a lockstep branch not in the
+clone refuses; `--lockstep` with `--no-lockstep`; `--no-lockstep` with `--from-base`). Results, each through
+`quietlock.py run`: `TestOnTip` 19 OK (804 s); the other classes of `test_package.py` 30 OK (290 s);
+`test_publish_check.py` 42 passed (230 s); `check.py --rev HEAD --since 33c3fcb44` PASS (0 new findings). The
+installer suite's two tests and `test_safety_static.py`: the ticket's log.
+
+## 29. The export package keeps the DLL pin's commits with their authors (ticket 5164, D346, 2026-12-03) [C: tests; rehearsal on 0.1b6h2's data; nothing pushed]
+
+**The fault.** At 0.1b6h2's release (2026-12-03) `package.py` on the public tip made one DLL commit under the handle
+with the pin's tree ("the pin moved: one DLL commit"), so the pin's 11 commits `d351d20b3..691d75577` (9 by JohnsterID,
+1 upstream commit of #13740 whose author line is `Claude <noreply@anthropic.com>`, 1 of ours by the handle) would have
+gone out under our name, against D346. The MC rebuilt the line by hand (`caaca48f0`, 5148's log): each pin commit again
+on the last export `dacbb5167` with its author and the last export's `64bit/`, committer the handle, then the export
+commit with the package's tree. `sync_check.py before` then REFUSED it on the commit ids: the ledger
+`ops/export/public.tsv` named the package's two commits, not the 12 rebuilt ones [C: 5148 log, the fork's history].
+
+**What `package.py` does now on the public tip when the pin moved (no option needed):**
+- **The last export's pin**: `--dll-since REF`, else the newest commit on the pin branch's first-parent line (at most
+  1,000 back, `PIN_SEARCH`) whose tree equals the last export's tree outside `64bit/` (the last export is
+  `--last-export`, else the newest commit of ours in the ledger that is an ancestor of the tip:
+  `sync_check.last_export_in_ledger`, shared with `before`'s check 2) or the tip's. Comparing with the last export, not
+  only the tip, finds the old pin also when an outside commit changed the DLL part on the tip since. A pin commit
+  with a `64bit/` folder of its own (a DLL branch made on a public commit; the test fixture's are) is compared without
+  it: comparing raw tree ids missed it (the first suite run, 2026-12-03 14:13). None found (a
+  rebased pin): exit 2 naming `--dll-since` and `--squash-dll`. A pin with no commit after the old pin while the tip's
+  DLL part differs (an outside DLL change the pin lacks): exit 1, the export would revert it.
+- **Each pin commit after it**, oldest first, made again by `git commit-tree` on the tip: its own tree outside `64bit/`
+  with the tip's `64bit/`, its own author name, e-mail and author date, its own message with any `(cherry picked from
+  commit ...)` line removed (D329), committer the identity (`--author-file C:/c5-64bit-work/keep/fork-author.txt`, the
+  handle; or `--author` / `C5_EXPORT_AUTHOR`), committer date `--date` or now. Then the export commit as before.
+- **Who keeps the author**: everyone. A commit by the identity's e-mail is ours (the handle already). A commit whose
+  author line names a term of the private terms file (one of ours under the owner's name) goes out under the identity,
+  its date and message kept (D329: no new commit carries the owner's name); `summary.txt` marks it "re-authored to the
+  handle". The environment's user name is not used for this test, since it is a common word in outside names.
+- **Message checks**: ours (and the re-authored) get the full public-text check (no tracker or decision ids, no
+  internal names, no private terms, user paths or e-mail addresses); an outside author's message, public already, gets
+  only the private terms file's terms, so its `#13731`-style references, numbers and e-mail addresses stay. A hit
+  refuses (exit 1) before anything is written.
+- **A merge commit** in the pin after the old pin: exit 2, "linearise the pin branch (re-pick its commits onto the old
+  pin) and package again, or --squash-dll". No automatic linearising.
+- **The ledger** line's `dll_commits` lists every pin commit made, so `sync_check.py before` (check 1: only our
+  commits between the tip and the export commit) passes on the line from the ledger alone; nothing changed in the
+  check itself.
+- **`summary.txt`** lists each new commit with its author, the pin commit it came from and its subject, plus
+  "(ours)", "(re-authored ...)" or "(cherry-pick line removed)"; the checks add "author: its own on N".
+- **`--squash-dll`**: the old single commit (the pin's tree, message `commit-1.txt` or `--dll-message`); the summary
+  says the authors are NOT kept. `--dll-message` now goes only with it. `--keep-dll-commits` and `--credit-author` are
+  `--from-base` only (on the tip they are a usage error); `--from-base` is unchanged.
+
+**Rehearsal on 0.1b6h2's data (2026-12-03 13:53, workstation, offline but for one read-only fetch of the fork's
+`master`, `x64` and `x64-vp55-0.1b6h2` into my own clone `C:/c5-64bit-work/5164/fork`, pushes disabled)** [C]:
+`package.py --root <a --shared clone of this repository> --rev bffaf9bd4 --public-tip <ref at dacbb5167> --no-lockstep
+--last-export dacbb5167 --dll-branch x64-vp55-0.1b6h2 --author-file C:/c5-64bit-work/keep/fork-author.txt`: exit 0 in
+100 s (1,777 files); the old pin found as `d351d20b3` on the pin's line; 12 commits on `dacbb5167` (11 pin commits and
+the export commit), each equal to the released line `dacbb5167..caaca48f0` in tree, author name, e-mail and date,
+committer name and e-mail, and message (the export commit too; its author date excepted); the last tree equals
+`caaca48f0`'s. Only the committer dates differ, so the hashes differ. `sync_check.py before` on the result from the
+throwaway clone's ledger: PASS ("12 commit(s) of ours on the tip"; `--last-export` given, as at the real release).
+Scripts and logs: `C:/c5-64bit-work/5164/rehearsal.sh`, `compare.py`, `rehearsal-sync.sh` (local, not committed).
+
+**For beta 7's package [I: from the ledger's rule]:** the ledger names none of the 12 hand-built commits of
+0.1b6h2 (it holds the package's own, never pushed), so the first package after it gives `--last-export caaca48f0`
+(the public tip's export commit); from then on the ledger carries every commit the package made.
+
+**Tests (2026-12-03, workstation, Python 3.11.5, through `quietlock.py run`)** [C]: `tools/export/tests/test_package.py`
+`TestOnTip`, new: `test_pin_moved_keeps_each_commit_and_author` (a fixture pin of three authors: an upstream author
+with a plain address, the handle, an outside GitHub account with a cherry-pick line; each commit's tree outside
+`64bit/`, the tip's `64bit/`, author name, e-mail and date, message without the cherry-pick line, committer the
+identity from `--author-file` with `C5_EXPORT_AUTHOR` unset; the ledger's `dll_commits`; `sync_check.py before` from the
+ledger alone; the same hashes again from a fresh clone with `--date`), `..._names_the_old_pin_or_finds_it`
+(`--dll-since`, a wrong one, a rebased pin), `..._refuses_a_merge`, `..._hands_a_private_name_to_the_handle` (and an
+outside name and message holding the environment's user name pass), `..._checks_the_messages` (our ids refuse, a
+private term in an outside message refuses), `..._usage`, `test_pin_moved_squashed_on_request` (replaces
+`test_pin_moved_one_dll_commit`); `test_pin_moved_kept_one_by_one` removed (`--keep-dll-commits` is `--from-base` only
+now). Failing-first: the 7 new tests on main `c5b6e21d1`'s `package.py`: 7 FAIL (268 s). On the branch:
+`unittest discover -s tools/export/tests -p "test_[pi]*.py"` 90 tests OK (1,014 s); `check.py --rev HEAD --since
+c5b6e21d1 --require-terms --no-env-terms` PASS (0 new findings); `test_safety_static.py` 55 passed.
+
+**Not verified**: a real release with it (beta 7's is the first); a pin whose old pin sits more than 1,000 first-parent
+commits back (then `--dll-since`); an outside author whose name contains a private term would be re-authored to the
+handle (none known; the summary shows it).

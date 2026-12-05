@@ -406,7 +406,7 @@ Minimap, ColorKeyEdit; on: Terrain, LandmarkSystem, City, Unit, LeaderHead, Audi
 = `clear=0x1`. Masks in game: config **0xFF000663**, view **0xFF000662** (Terrain bit cleared; River and Arrows clear,
 no crash). "Off" arm: the instance's own config (all on; OverlayDebug and ColorKeyEdit = 1), no marker, masks
 0xFFEFFFF7 / 0xFFEFFFF7. Same DLL in both arms: `i2-shell-test` b92373aeb (SHA-256 638B5E21...C83B4). Instance
-c5h-b (Goldberg), CP/VP/EUI 5.4.8, windowed 2554 x 1411, cloaked. Same camera in both arms by `UI.LookAt` and
+c5h-b, CP/VP/EUI 5.4.8, windowed 2554 x 1411, cloaked. Same camera in both arms by `UI.LookAt` and
 posted wheel ticks; the view matrices of the two arms differ by at most 0.08 world units, projections identical
 (`shell/evidence/3000/road/camera_same_both_arms.csv`). Games: huge save `C5H-VP8P-HUGE_0350` t350 (Memphis, 6 world
 wonders, railroads, roads, farms, mines, pastures, a landmark); Tiny `C5H-3000-TINY-SETUP` t18 (a copy of an epic-run
@@ -593,7 +593,7 @@ of the DX11 EXE, TimeDateStamp 0x546CD0A8).**
   opt-in by `whitemask=1` in `crashlogs\viewmask.enabled`; log lines start `whitemask`. Not built, not run (2800 priority
   window). Test plan: tracker `3011-white-fow-mask.md`.
 
-**The white mask stand-in, live half (issue 3011, 2026-11-11 09:14-09:30 EST) [L].** Instance c5h-b (Goldberg), DLL
+**The white mask stand-in, live half (issue 3011, 2026-11-11 09:14-09:30 EST) [L].** Instance c5h-b, DLL
 `i2-white-mask` 92393b750 (SHA-256 B3DB8815...9CD51865, `deps/i2-white-mask.lock`), CP/VP/EUI, huge
 `C5H-VP8P-HUGE_0350` t350, marker `clear=0x1` + `whitemask=1` (`darkred.py config --arm d33 --whitemask`), the 3009
 camera plan (`shell/evidence/3000/darkred/plan_huge.json`) by `i2_capture.py --views-only`; one launch per run; all
@@ -683,7 +683,7 @@ functions undefined (here the forest builder and Forest_System::Startup's body),
   before the DLL is loaded) and a call to rebuild the objects (an extra EXE call). Code: fork branch `i2-white-mask`
   `66b0b2bdc`, marker `whitemask=2` (1 keeps the global-only behaviour).
 
-**The white mask stand-in, second half, live part (2026-11-11 12:17-12:55 EST) [L].** Instance c5h-b (Goldberg), DLL
+**The white mask stand-in, second half, live part (2026-11-11 12:17-12:55 EST) [L].** Instance c5h-b, DLL
 `i2-white-mask` 66b0b2bdc (SHA-256 24A64E57...59FBBAC5, `deps/i2-white-mask.lock`), CP/VP/EUI, marker `clear=0x1` +
 `whitemask=2`, the 3009 camera plan (`shell/evidence/3000/darkred/plan_huge.json`) and the ground-truth Tiny plan
 (`D:/c5-64bit-work/i2-ground-truth/tiny/plan.json`) by `i2_capture.py --views-only`; one launch per arm; guard hooks
@@ -870,7 +870,7 @@ same turn and camera except for the camera frame [L, 1 run per arm].** Job `2026
   same camera (`D:/c5-64bit-work/3600/3608/huge/stock/v1_city_default_stock.png`, workstation c5h-b, 32-bit pin
   i0ship-26234371-ia, Vibrant Textures as on the laptop's `tb1`): **99.1 % of the 60,800 pixels equal, 99.74 % within 8,
   99.99 % within 32**; the rest is the camera frame (a slightly different trapezoid: different screen size and aspect) and
-  one unit dot. Terrain, ocean, ice, fog (black unexplored plots), owner colours, city and unit dots equal stock. So
+  one unit dot. Terrain, ocean, ice, fog (unexplored plots show the parchment fog texture; the black areas are city-state territory in the MINOR_ICON colour: corrected 2026-12-01 by 5201, minimap-server.md 2.11 [C]; was "fog (black unexplored plots)"), owner colours, city dots and the selected-unit dot equal stock (the EXE draws no ordinary unit dots, minimap-server.md 2). So
   Minimap does not sample the EXE's tile caches the product does not bake (the design's worry): it draws from the
   terrain build and the events, which D33 keeps. After 30 AI turns the panel still draws and follows the game (borders
   changed); the turn-380 pictures of both arms have the Alcatraz wonder popup over the map (not closed: D114 does not
@@ -992,7 +992,7 @@ launches].** Both parts are the EXE's own systems (Minimap on since 0192, Strate
 neither. The Architect's step B (`research/07-architecture-decisions/architect-2026-11-14-hand-over-designs.md` 5.3: the
 server draws the minimap picture, 20-35 h) is a D80 re-implementation, not needed for this definition of done.
 
-Set-up [L, workstation, c5h-c (C:, Goldberg, Vibrant Textures present, D94), 2026-11-15]. Product path built from main
+Set-up [L, workstation, c5h-c (C:, Vibrant Textures present, D94), 2026-11-15]. Product path built from main
 6ae726e1 (`shell/evidence/0035/build_0035.sh`): server.exe `0c5a9a1f`, proxy `5b522b05`, vp64helper `4db9ff59`,
 composite `17a3fc83` (manifest `1000DB48`), x64 DLL `29F58E17` and CvGameDatabase_x64 `9C37B39E` = the pin layout
 `x64-04b1211b-pfdee656` (deps/dll.lock since 0360); `[Renderer] ServerRenderer = 1`, the shipped composite ini;
@@ -1121,7 +1121,7 @@ note measures it once; it changes no default (the product's A'' list keeps the t
 *The owner decided on 2026-11-15 (D147): the beta turns the three back on. Done by issue 0368: the product's list has them on
 since then; the next section has its measurements on the product's default list.*
 
-**Set-up.** Workstation, instance c5h-f (F:, Goldberg), 2026-11-15. Product path built from 0cc2d703 on the pin's release
+**Set-up.** Workstation, instance c5h-f (F:), 2026-11-15. Product path built from 0cc2d703 on the pin's release
 deps (`shell/evidence/0318/build_0318.sh`): server.exe `8d966c3d`, proxy `e4e127a8`, composite `61feda47`, x64 DLL
 `74588135` (pin x64-04b1211b); `[Renderer] ServerRenderer = 1`, the shipped composite ini. Tiny copy `C5H-0318-TINY_0009V`
 of `C5H-3600-TINY_0009V` (SHA-256 27420A41, turn 9), cp+vp+eui, Vibrant Textures present. Driver
@@ -1265,7 +1265,7 @@ three off again when the server draws combat (0042) and the EXE's unit system is
   without them), test_proxy_session `--only unit` fails 4 of 9 (the header-vs-darkred comparison, the D33_ON checks) and
   test_cfgini 1 of 6 (the routine-vs-darkred comparison), both exit 1; darkred.py restored byte for byte (SHA-256 checked).
 
-**Live run [L, workstation, c5h-c (C:, Goldberg), 2026-11-15 12:25-13:59 EST, one launch per arm].** Product path built
+**Live run [L, workstation, c5h-c (C:), 2026-11-15 12:25-13:59 EST, one launch per arm].** Product path built
 from f5419035 on the x64 pin's source and release deps (`shell/evidence/0368/build_0368.sh`, copies of 9045's on C:):
 server.exe `d908960e`, proxy `18a5b2b8`, vp64helper `01cc7859`, composite `55ba30f5`, x64 DLL `74588135` (pin
 x64-04b1211b); `[Renderer] ServerRenderer = 1`, the shipped composite ini. Huge copy `C5H-0368-HUGE_0350` of
@@ -1351,7 +1351,7 @@ D33 with `ServerRenderer = 0`, the game without terrain of `installer-notes.md` 
 `proxy/helper/proxy_cfgini.cpp` (RendererOn / RendererOff / RendererStatus), contract and tests:
 `research/06-tooling-and-workflows/installer-notes.md` 9.
 
-**The DoD run [L, workstation, Goldberg instance c5h-f (F:), 2026-11-16].** Release layout built from branch
+**The DoD run [L, workstation, test instance c5h-f (F:), 2026-11-16].** Release layout built from branch
 task-0030-shell-configuration c0e6a28d at the DLL pin 04b1211b8 (`shell/evidence/0030/build_0030.sh`: server.exe
 `86911fad`, proxy `4df506b6`, vp64helper `0bebdd24`, composite `02062f90`, x64 DLL `74588135` = 9045's release deps,
 the deps every product-path run since 0368 used; not the `29f58e17` rebuild of layout `x64-04b1211b-pfdee656`, which
@@ -1461,7 +1461,7 @@ are now config **0xFF040663**, view **0xFF040662** (was 0xFF000663 / 0xFF000662;
 `tools/i0b/set_disable.py` is unchanged: its `B4` preset is the 2026-11-09 B4 configuration of this section's tables,
 not D33, and keeps its historical definition.
 
-Live, c5h-c (Goldberg, cloaked, guard self-test ok, start-up watch ok), DLL `i2-shell-test` b92373aeb (SHA-256
+Live, c5h-c (cloaked, guard self-test ok, start-up watch ok), DLL `i2-shell-test` b92373aeb (SHA-256
 638B5E21...C83B4), CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350, the new D33 (`darkred.py -i c5h-c config --arm
 d33`, marker `clear=0x1`), no compositor, 2026-11-13 03:44-03:49 EST. Every route entered and left view mode 2 with
 the Lua channel answering within 0.12 s after each step (`InStrategicView()` read on the channel):
@@ -1499,10 +1499,10 @@ was the "EXE crash at the first pan" of 3408 (3 of 5 huge launches, team-3400's 
   next step already got `OpenProcess(3208) failed: 87`. The "Lua answered, then ~80 s later the crash" of the 3408 log
   is the driver's own timeouts (10 + 10 + 60 s) after the death. *Corrects* the 3408 reading "the render thread hangs
   first, then the process faults" (team-3400 owns that file and was told).
-- **Where [L, gbe crash printer].** `c5h-b/run/gbe/crashes.txt`: 0xC0000005 @ 0x003F4B03 (13:50:16 UTC), 0x009B4B03
+- **Where [L, the test instance's crash line, `crashes-huge-load.md` 4].** c5h-b: 0xC0000005 @ 0x003F4B03 (13:50:16 UTC), 0x009B4B03
   (15:45:59), 0x00794B03 (16:03:44); the composite logged the EXE bases 0x00280000 / 0x00840000 / 0x00620000 for those
   pids: **EXE VA 0x574B03 all three times**. On the proxy route the DLL's crash handler is not in the process (the
-  proxy is the game DLL), so the gbe crash printer is the only record (section 9 of `run-and-drive-the-game.md`).
+  proxy is the game DLL), so the test instance's crash line is the only record (section 9 of `run-and-drive-the-game.md`).
 - **The code [C, disassembly of the DX11 EXE, llvm-objdump; dump below].**
   - 0x574A00 (thiscall, one argument) is a handler on `g_EventSystemLocalMachine` 0x1A0E400 (subscribed by the stubs
     0x861B10 / 0x862EF0 from the static initialiser 0x9C6730): the `SerialEventHexHighlight` record = hex x/y/z at

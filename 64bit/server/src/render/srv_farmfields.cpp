@@ -75,6 +75,61 @@ uint32_t StaticPlotSeed(const std::vector<SrvFeed::PlotRecord>& rec)
 	return h ? h : 1u;
 }
 
+// ---- ticket 5175: [Extras] FixFieldsOverRoads ----
+
+std::shared_ptr<const c5r::decal::DecalSet> CapFieldPriorities(const std::shared_ptr<const c5r::decal::DecalSet>& set,
+                                                               FieldCapStats* stats)
+{
+	FieldCapStats st;
+	if(stats)
+		*stats = st;
+	if(!set)
+		return set;
+	// the decals to move: pass 0 and at or above the routes first (cheap), then the field test (an @farm_types.xml albedo)
+	std::vector<uint32_t> idx;
+	for(size_t i = 0; i < set->decals.size(); ++i)
+	{
+		const c5r::decal::Decal& d = set->decals[i];
+		if(d.pass == cff::kFarmPass && d.priority >= kRoutePriority && cff::tapClass(*set, i) == cff::TapClass::kField)
+			idx.push_back((uint32_t)i);
+	}
+	st.fields = (uint32_t)idx.size();
+	if(idx.empty())
+	{
+		if(stats)
+			*stats = st;
+		return set;
+	}
+	std::shared_ptr<c5r::decal::DecalSet> out = std::make_shared<c5r::decal::DecalSet>(*set);
+	for(uint32_t i : idx)
+		out->decals[i].priority = kFieldUnderRoutePriority;
+	// the grid's cells list their decals in draw order (ascending priority, 4111): built again for the new priorities.
+	// The walk's lists are by rank and stay (decalsForTile sorts a walk's selection by priority per call, 0366)
+	c5r::decal::buildIndex(*out);
+	st.capped = st.fields;
+	if(stats)
+		*stats = st;
+	return out;
+}
+
+std::shared_ptr<const c5r::decal::DecalSet> FieldPriorityCap::apply(const std::shared_ptr<const c5r::decal::DecalSet>& set)
+{
+	if(!m_on || !set)
+		return set;
+	if(set == m_in && m_out)
+		return m_out;
+	FieldCapStats st;
+	std::shared_ptr<const c5r::decal::DecalSet> out = CapFieldPriorities(set, &st);
+	m_in = set;
+	m_out = out;
+	m_last = st;
+	++m_sets;
+	if(st.capped)
+		++m_setsCapped;
+	m_fieldsCapped += st.capped;
+	return out;
+}
+
 FarmFieldsProducer::FarmFieldsProducer(std::unique_ptr<FowPlotTable> table) : m_table(std::move(table)) {}
 
 void FarmFieldsProducer::setOptions(const FarmFieldsOptions& o)

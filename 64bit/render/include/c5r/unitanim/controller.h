@@ -131,6 +131,27 @@ struct ControllerOptions {
     // (tests; a caller with its own model cache): false with a reason refuses the member (TrackMaskNotBound).
     const c5m::StringDatabase* strings = nullptr;
     std::function<bool(const units::MemberArt&, c5m::FileInfo&, std::string&)> model_reader;
+    // 5102 (W224; machine.h MachineOptions::repair_dead_entry; unit-combat-server.md "5102"): default on, a fault fix
+    // (D255, no player key, no host key): a figure's transition into a state that no exit can leave with its path
+    // options (the omni fidget socket's 3 -> 8 with a stale path 3) takes the first exit group's equality values.
+    // Each repair is counted (ApplyCounts::dead_entry_repairs) and the first per (machine, state, path, value) of the
+    // controller's life gives one line (takeDeadEntryLines). Off: the rule before 5102, byte for byte.
+    bool repair_dead_entry = true;
+    // 5160 (W236; unit-combat-server.md "5160"): default on, a fault fix (D255, no player key, no host key). A path-4
+    // request V that would strand a living figure is held instead of written: the figure sits in its state on its request
+    // (it entered the state by a socket that tests path 4 equal to the request it held then, or it has been updated in
+    // the state without leaving), the state can leave on the request it holds now (P: some exit group whose path tests
+    // all pass with the current options; a time, an ECComplete or a roll is taken as able to hold) and on V by no group.
+    // A state entered otherwise (a clip end, with a request still pending) takes V as before: there the newest request
+    // wins, as in the EXE's path 4 (the charge runner's pf-bw case). The omni mounted shuffle state (23) leaves only
+    // while path 4 holds 1450; 5077's end-of-fight flush wrote the held stand (1000) there and the rider looped its shuffle for good. The
+    // figure keeps P and leaves by its own exit; the held V is written before the first machine update in which the
+    // figure's state reads V by an equality test (accepts()), or once the figure has held it for held_request_cap_s of
+    // its own clock (then as before, later). A newer request replaces a held one (the same test). Never held: a death
+    // (Request::dies), a request of 0, a request the machine never reads (0439), a dead figure. Counted
+    // (ApplyCounts::held_requests, held_written; heldStats()). Off: the rule before 5160, byte for byte.
+    bool hold_stranding_request = true;
+    double held_request_cap_s = 1.0;
 };
 
 // ---------------------------------------------------------------------------------------------- what apply() gives
@@ -214,8 +235,25 @@ public:
         // 0439: path-4 requests a figure's machine never reads (no CheckPathOption on path 4 with that value, equal or
         // not equal) taken as no-ops, per figure; figures given back when a unit's damage falls (remove_fallen mode)
         size_t unread_requests = 0, revived = 0;
+        // 5102 (additive): transitions into a state dead on entry that ControllerOptions::repair_dead_entry repaired
+        size_t dead_entry_repairs = 0;
+        // 5160 (additive): requests held by ControllerOptions::hold_stranding_request, held ones written (by a state that
+        // reads them or at the cap)
+        size_t held_requests = 0, held_written = 0;
     };
     const ApplyCounts& lastApply() const { return counts_; }
+    // 5102 (additive): one line per (machine file, state, path, value) the first time the dead-entry repair writes it
+    // in this controller's life (since open()), with the unit and the state it came from; taken lines are removed.
+    // The caller logs them (the server's wiring is a follow-up: 5102's READY).
+    std::vector<std::string> takeDeadEntryLines();
+    size_t deadEntryRepairs() const { return dead_entry_total_; }   // since open()
+    // 5160 (additive): since open(): requests held, held ones written by a state that reads them, written at the cap,
+    // replaced by a newer request, and the longest hold (s, the figures' clock) of those written
+    struct HeldStats {
+        size_t held = 0, written = 0, capped = 0, replaced = 0;
+        double max_s = 0;
+    };
+    const HeldStats& heldStats() const { return held_; }
     // 0796 (additive; quick_combat.h): a unit's clip clock runs at `rate` x the frame's dt (a fight played faster); 1, a
     // rate not above 0 or no entry: real time, the rule before 0796. clearRates() drops every entry.
     void setRate(const UnitKey& k, double rate) { if (rate > 0 && rate != 1.0) rates_[k] = rate; else rates_.erase(k); }
@@ -307,6 +345,14 @@ private:
     std::vector<int> take_;   // 0441: step()'s per-figure step counts, reused
     uint64_t instances_ = 0;  // 4782: the last clip-instance id given
     std::map<UnitKey, double> rates_;   // 0796: setRate
+    // 5102: the dead-entry repairs (repair_dead_entry): the first line per (machine, state id, path, value), the total
+    std::set<std::string> dead_entry_seen_;
+    std::vector<std::string> dead_entry_lines_;
+    size_t dead_entry_total_ = 0;
+    HeldStats held_;   // 5160
+    // 5160: writes a figure's held request when its state reads it or the cap has run (hold_stranding_request)
+    void releaseHeld(Unit& u, size_t fig);
+    void deadEntryRepaired(const Unit& u, const BoundMachine& m, size_t from, size_t target, const DeadEntryRepair& r);
 };
 
 // 4782 (additive): a CombatRun's feedback from a controller (Controller::accepts).

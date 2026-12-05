@@ -245,7 +245,7 @@ has VP's own queue.
 - `tracker/issues/0786-extra-deferred-ai-diplomacy.md`: part 1, the DLL (the define, the runtime switch and its
   export, the queue and drain, O3, O4, headless identity). Parent 0006, p6, beta 6 or later, ready.
 - `tracker/issues/0787-extra-deferred-ai-diplomacy-wiring.md`: part 2, the options key through the server, the
-  installer row and help text, docs, the live acceptance on a Goldberg instance, O2. Blocked on 0786 and O1.
+  installer row and help text, docs, the live acceptance on a test instance, O2. Blocked on 0786 and O1.
 - `tracker/issues/9086-interview-deferred-ai-deals.md`: this interview.
 - `tracker/issues/0835-pin-step-defer-ai-diplomacy-export.md`: the pin step that puts the export into the product DLL
   (the `MARKER_DEFINES` row), after the beta 5 take and 0787's merge; 0787's live acceptance waits for it.
@@ -580,7 +580,7 @@ x64 and MSVC ASan x64, the test EXE exports a fake `VP64DeferAIDiplomacyControl`
 
 ### 8.5 Not done here
 
-- The live acceptance (ticket acceptance 3: a Goldberg instance, key 0 and 1, the save test on 0771's saves, hot seat,
+- The live acceptance (ticket acceptance 3: a test instance, key 0 and 1, the save test on 0771's saves, hot seat,
   leader scenes, turn-start popups, AI-turn wall time per `docs/briefs/PERFORMANCE.md`): it needs a product DLL with the
   export, ticket 0835 (the `MARKER_DEFINES` row in `tools/x64-dll/build.py`, after the beta 5 take).
 - The proxy's start log (`proxy/src/proxy_options.cpp` `LogExtras`) and the server's `srv_options.cpp` `LogExtras` list

@@ -11,6 +11,8 @@
 //                  a city's own strike on a unit defender; pass --ranged --no-retaliate as the DLL's city strike)
 //       --defender PLAYER:ID:UNIT_TYPE:X:Y:DAMAGE_BEFORE:FINAL_DAMAGE:MAX_HP   (or PLAYER:city:CITY_ID:X:Y:-:FINAL:MAX)
 //       [--ranged] [--no-retaliate] [--seed N] [--tail FRAMES] [--hitch FRAME:SECONDS] [--strict-movement] [--loops-by-instance]
+//       [--limit SECONDS] (5136: CombatParams::limit, the fight's limit without an air figure; not given: 12 s, as the
+//       product)
 //       [--death-weapon own|opponent] [--terrain TAG] [--no-tier-gate] [--no-charge-any] (4737) [--charge-any] (4743: on;
 //       the default is CombatParams::charge_any, off from 4743 W46, on again since 4743 W81)
 //       [--no-turn-first] [--attacker-turn K] [--defender-turn K] (4735: the turn before a fight whose figures stand
@@ -79,10 +81,36 @@
 //       longest time a rider stood at home with a run as its last request (the held gallop) and the run-stop triggers
 //       sent after the end; the environment variable C5_TRIGGER_SCENE_NO_5077=1 starts it and --no-run-stop-tail off, for
 //       a runner's byte identity with a main build)
+//       [--no-hitless-city-strike] (5159, CombatParams::hitless_city_strike_lands, on by default: [Extras]
+//       FixHitlessCityStrike = 0: a hitless 1160, the Mobile SAM's city attack, holds to the limit as stock's; the other
+//       hitless codes (the Scout's 1140) still land by 5121's rule)
 //       [--no-city-reform-strike] (0985, CombatParams::city_reform_strike, on by default: a figure that made a reform
 //       run on a city stands from city_reform_stand_s after its arrival and strikes at the common stance's end; off: the
 //       rule before 0985; the environment variable C5_TRIGGER_SCENE_NO_0985=1 starts it off, for a runner's byte identity
 //       with a main build)
+//       [--no-rush-phase3-to-lines] [--no-rider-run-stand] [--no-rider-strike-in-reach] (0989 F1 / F2 / F3,
+//       CombatParams::rush_phase3_to_lines, rider_run_stand and rider_strike_in_reach, on by default: a rider fight's
+//       phase 3 ends when its last rider stands at its line, a rider stands before its charge move and its walk-home
+//       move, and after phase 3 a rider strikes from where it stands within the two AttackRadius values; off: the rules
+//       before 0989; the environment variable C5_TRIGGER_SCENE_NO_0989=1 starts all three off, for a runner's byte
+//       identity with a main build)
+//       [--no-strike-waits-turn] (0988, CombatParams::strike_waits_defender_turn, on by default: a ranged attacker's
+//       no-Walk hold, a turned crew's 1600 and every attacker strike wait for the defenders' last turn_first turn end +
+//       strike_turn_lag_s; off: the rule before 0988; the environment variable C5_TRIGGER_SCENE_NO_0988=1 starts it off,
+//       for a runner's byte identity with a main build)
+//       [--no-ship-stock-melee] (0987, CombatParams::ship_stock_melee, on by default: a melee ship turns broadside, stops,
+//       strikes from its own plot and, after a kill, waits for the dying ship and runs into its plot (the end home: the
+//       defender's plot centre on a melee kill of a unit, the stand-in for the DLL's advance the server takes from the
+//       per-unit hold); off: the rule before 0987; the environment variable C5_TRIGGER_SCENE_NO_0987=1 starts it off, for
+//       a runner's byte identity with a main build)
+//       [--no-projectile-child-scale] (5095, RouteParams::projectileChildScale, on by default: a projectile's ProjectileEnd
+//       children start at the EXE's 0.14 when the weapon's ProjectileChildEffectScale is NULL; off: the rule before 5095,
+//       1.0; the environment variable C5_TRIGGER_SCENE_NO_5095=1 starts it off, for a runner's byte identity with a main
+//       build)
+//       [--no-projectile-end-one] (5106, RouteParams::projectileEndOne, on by default: a landing starts ONE entry of its
+//       projectile's ProjectileEnd event, picked when it has several, at the identity rotation, as the EXE; off: the
+//       rule before 5106, every entry at the flight's last frame; the environment variable C5_TRIGGER_SCENE_NO_5106=1
+//       starts it off, for a runner's byte identity with a main build)
 //       [--no-run-stop-tail] (5077, EmitterParams::runStopTail, on by default, its own switch: a unit's run-stop clip
 //       begun by its fight's Natural end + 0.15 s has its one-shots sent after the end, stock's teardown; off: dropped as
 //       noFight, the rule before 5077)
@@ -98,7 +126,8 @@
 //       [--no-victory-word] (5059, CombatParams::victory_needs_word, on by default: victory only for a member whose
 //       EnableActions carry the word Victory, as stock (none in VP); off: the machine's 1800 alone, the rule before 5059.
 //       The `victory:` line counts the figures that took victory and the SoundStart records of their 1800 clips)
-//       [--type2-phase2 | --no-type2-phase2] (5067 S1, CombatParams::type2_phase2, off by default until the MC's word: in
+//       [--type2-phase2 | --no-type2-phase2] (5067 S1, CombatParams::type2_phase2, off by default (the library's; the
+//       product runs it on since MC #12907: --product gives it, 5185): in
 //       fight type 2 nobody looks before stock's 0.665 s phase 2 ends, the defender in the 1450 stance meanwhile; a line
 //       `type2: type2Phase2= attFirstMove= defStances= attFirstLanding= end=`)
 //       [--defender-step | --no-defender-step] (5061, CombatParams::defender_step, on by default: in fight type 2 the
@@ -187,6 +216,17 @@
 //       break stock's rule (exe-audio.md 13.3: a waiting figure requests 1600 only after a movement and only when its
 //       member enables Walk), per side, and the one-shot SoundStarts by their clip's code (run_ready_scenes.py)
 //
+//   [--product] (5185, research unit-combat-server.md 18.91): every fight switch the server sets
+//       (srv_units_anim.cpp's `params.X = r_.m_Y` lines, 27 on 2026-12-04) as the product runs it, read from a default-built
+//       srvunits::UnitsOptions (srv_units_scene.h), the defaults the host, test_scene_units and unitfeed share; without it
+//       every switch keeps the library's default (CombatParams, combat.h), so the runners' default arms stay as they
+//       were (W129). It applies before the other arguments: an explicit switch wins wherever it is written
+//       (--product --no-type2-phase2), and it replaces the C5_TRIGGER_SCENE_NO_* start values of the switches it sets.
+//       A parity calibration against stock passes --product (5184: type2_phase2 is the one switch whose default differs).
+//       server/tests/effects/test_product_switches.py fails when a server default and --product's set part.
+//   [--print-switches] (5185): print a line "switch NAME 0|1" per CombatParams switch the fight would take, after
+//       every argument, and exit 0 without reading the install (test_product_switches.py's runtime part)
+//
 // Writes DIR/triggers.log (names from the install: never into git) and prints one line "trigger_scene: ..." with the
 // counts. Exit 0 when the run and every check pass; 1 a check failed; 2 usage; 4 inputs; 5 an output.
 #include <algorithm>
@@ -230,6 +270,7 @@
 #include "effects/srv_trigger_logsink.h"
 #include "trigger_checks.h"
 #include "units/srv_units_fights.h"
+#include "units/srv_units_scene.h"   // 5185: --product reads srvunits::UnitsOptions' defaults (header only)
 
 using namespace c5r;
 using namespace c5r::unitanim;
@@ -650,11 +691,29 @@ int main(int argc, char** argv)
 			riderStandByShuffle = false;
 			runStopTailOn = false;
 		}
+	bool hitlessCityStrike = CombatParams().hitless_city_strike_lands;     // 5159: --no-hitless-city-strike
 	bool cityReformStrike = CombatParams().city_reform_strike;             // 0985: --no-city-reform-strike
 	// 0985 (W210): C5_TRIGGER_SCENE_NO_0985=1 starts it off (5077's pattern); the flag still wins
 	if(const char* no0985 = std::getenv("C5_TRIGGER_SCENE_NO_0985"))
 		if(no0985[0] == '1')
 			cityReformStrike = false;
+	bool rushPhase3ToLines = CombatParams().rush_phase3_to_lines;           // 0989 F1: --no-rush-phase3-to-lines
+	bool riderRunStand = CombatParams().rider_run_stand;                    // 0989 F2: --no-rider-run-stand
+	bool riderStrikeInReach = CombatParams().rider_strike_in_reach;         // 0989 F3: --no-rider-strike-in-reach
+	// 0989 (W212): C5_TRIGGER_SCENE_NO_0989=1 starts the three 0989 switches off (0985's pattern); the flags still win
+	if(const char* no0989 = std::getenv("C5_TRIGGER_SCENE_NO_0989"))
+		if(no0989[0] == '1')
+			rushPhase3ToLines = riderRunStand = riderStrikeInReach = false;
+	bool strikeWaitsTurn = CombatParams().strike_waits_defender_turn;      // 0988: --no-strike-waits-turn
+	// 0988 (W213): C5_TRIGGER_SCENE_NO_0988=1 starts it off (0985's pattern); the flag still wins
+	if(const char* no0988 = std::getenv("C5_TRIGGER_SCENE_NO_0988"))
+		if(no0988[0] == '1')
+			strikeWaitsTurn = false;
+	bool shipStockMelee = CombatParams().ship_stock_melee;   // 0987: --no-ship-stock-melee
+	// 0987 (W214): C5_TRIGGER_SCENE_NO_0987=1 starts it off (0985's pattern); the flag still wins
+	if(const char* no0987 = std::getenv("C5_TRIGGER_SCENE_NO_0987"))
+		if(no0987[0] == '1')
+			shipStockMelee = false;
 	// 5073 step 2b (W198): the calibration's knobs, swept without a rebuild (the core's defaults when not given)
 	float mwStop = CombatParams().rush_defender_makes_way_stop;       // --makeway-stop U
 	float mwMin = CombatParams().rush_defender_makes_way_min;         // --makeway-min U
@@ -687,6 +746,7 @@ int main(int argc, char** argv)
 		if(no0883[0] == '1')
 			attackerStepHold = false;
 	bool answererHolds = CombatParams().answerer_holds;                      // 0886: --[no-]answerer-holds
+	bool meleeReach = CombatParams().melee_reach;                          // 0743: --product only (5185; unset before 5185)
 	// 0886 (W202): C5_TRIGGER_SCENE_NO_0886=1 starts the knob off (5053's pattern, for a runner's byte identity with a
 	// main build); the flag still wins
 	if(const char* no0886 = std::getenv("C5_TRIGGER_SCENE_NO_0886"))
@@ -710,13 +770,62 @@ int main(int argc, char** argv)
 	bool effects = false;   // 4793: the effect routes in front of the emitter
 	bool geometry = false;  // 4728: the server's FightGeometry (positions, bones, planner) instead of the stand-ins
 	bool projectilePose = true;   // 5064: --no-projectile-pose (the product's RouteParams::projectilePose: on)
+	bool projectileChildScale = true;   // 5095: --no-projectile-child-scale (the product's RouteParams::projectileChildScale: on)
+	// 5095 (W221): C5_TRIGGER_SCENE_NO_5095=1 starts it off (0985's pattern); the flag still wins
+	if(const char* no5095 = std::getenv("C5_TRIGGER_SCENE_NO_5095"))
+		if(no5095[0] == '1')
+			projectileChildScale = false;
+	bool projectileEndOne = true;   // 5106: --no-projectile-end-one (the product's RouteParams::projectileEndOne: on)
+	// 5106: C5_TRIGGER_SCENE_NO_5106=1 starts it off (0985's pattern); the flag still wins
+	if(const char* no5106 = std::getenv("C5_TRIGGER_SCENE_NO_5106"))
+		if(no5106[0] == '1')
+			projectileEndOne = false;
 	bool cityVolley = true;   // 0742: --no-city-volley (the product's RouteParams::cityVolley: on)
 	uint64_t seed = 1;
 	int tail = 120, hitchFrame = -1;
 	double hitchDt = 0;
-	QuickCombat quick;            // 0796: --quick-v2, --quick-rate, --quick-pre-rate, --quick-react (off: rate 0)
+	double limitArg = 0;          // 5136: --limit SECONDS (CombatParams::limit; 0: not given, the default)
+	QuickCombat quick;           // 0796: --quick-v2, --quick-rate, --quick-pre-rate, --quick-react (off: rate 0)
 	bool quickReport = false;     // 0796: --quick-report (the quick: line with the mode off too)
 	bool quickSounds = true;      // 0798: --quick-sounds-off (EmitterParams::quickSounds)
+	// 5185: --product, before the arguments so an explicit switch wins wherever it is written. One source: the server's
+	// own UnitsOptions defaults, each mapped to its CombatParams field as srv_units_scene.cpp and srv_units_anim.cpp map
+	// it (test_product_switches.py checks the chain, the host's defaults included, and fails when a link differs)
+	bool product = false, printSwitches = false;
+	for(int i = 1; i < argc; ++i)
+		if(std::strcmp(argv[i], "--product") == 0)
+			product = true;
+	if(product)
+	{
+		const srvunits::UnitsOptions prod;
+		chargeAny = prod.chargeAny;
+		turnFirst = prod.turnFirst;
+		fightDrawn = prod.fightDrawnFigures;
+		reformFirst = prod.reformFirst;
+		walkHome = prod.walkHome;
+		cityInPlace = prod.cityInPlace;
+		readyAfterMove = prod.readyAfterMove;
+		defendFromStance = prod.defendFromStance;
+		reformEndsAtArrival = prod.reformEndsAtArrival;
+		attackFromStance = prod.attackFromStance;
+		rushRideThrough = prod.rushRideThrough;
+		defenderWaits = prod.defenderWaitsFirstLanding;
+		deathByVariant = prod.deathByVariant;
+		endAfterDying = prod.endAfterDying;
+		meleeReach = prod.meleeReach;
+		defenderStep = prod.defenderStep;
+		victoryWord = prod.victoryNeedsWord;
+		type2Phase2 = prod.type2Phase2;
+		walkHomeNearest = prod.walkHomeNearest;
+		type2FootEndAfterDying = prod.type2FootEndAfterDying;
+		rushDefenderMakesWay = prod.rushDefenderMakesWay;
+		riderStandByShuffle = prod.riderStandByShuffle;
+		hitlessCityStrike = prod.hitlessCityStrike;
+		cityAnswerOn = prod.triggerCityAnswer;
+		attackerStep = prod.attackerStep;
+		attackerStepHold = prod.attackerStepHold;
+		answererHolds = prod.answererHolds;
+	}
 	for(int i = 1; i < argc; ++i)
 	{
 		const std::string a = argv[i];
@@ -891,9 +1000,39 @@ int main(int argc, char** argv)
 			riderStandByShuffle = false;
 			continue;
 		}
+		if(a == "--no-hitless-city-strike")   // 5159: a hitless 1160 holds to the limit (stock's; the key at 0)
+		{
+			hitlessCityStrike = false;
+			continue;
+		}
 		if(a == "--no-city-reform-strike")   // 0985: a reformed attacker on a city: the rule before 0985
 		{
 			cityReformStrike = false;
+			continue;
+		}
+		if(a == "--no-rush-phase3-to-lines")   // 0989 F1: a ride landing ends phase 3 (the rule before 0989)
+		{
+			rushPhase3ToLines = false;
+			continue;
+		}
+		if(a == "--no-rider-run-stand")   // 0989 F2: a rider runs at once (the rule before 0989)
+		{
+			riderRunStand = false;
+			continue;
+		}
+		if(a == "--no-rider-strike-in-reach")   // 0989 F3: a rider re-charges after the gate (F1 / F2 alone)
+		{
+			riderStrikeInReach = false;
+			continue;
+		}
+		if(a == "--no-strike-waits-turn")   // 0988: the attacker's hold ends at its stance whatever the defender does
+		{
+			strikeWaitsTurn = false;
+			continue;
+		}
+		if(a == "--no-ship-stock-melee")   // 0987: a melee ship approaches (ships_approach), the rule before 0987
+		{
+			shipStockMelee = false;
 			continue;
 		}
 		if(a == "--no-run-stop-tail")   // 5077: EmitterParams::runStopTail 0 (no run-stop sound after a fight's end)
@@ -1032,6 +1171,13 @@ int main(int argc, char** argv)
 			hitchDt = std::atof(f[1].c_str());
 			continue;
 		}
+		if(a == "--limit" && next(v))
+		{
+			limitArg = std::atof(v.c_str());   // 5136
+			if(!(limitArg > 0))
+				return fail(2, "bad --limit " + v);
+			continue;
+		}
 		if(a == "--death-weapon" && next(deathWeapon))
 			continue;
 		if(a == "--effects")
@@ -1052,6 +1198,16 @@ int main(int argc, char** argv)
 		if(a == "--no-projectile-pose")
 		{
 			projectilePose = false;   // 5064: the rule before 5064 (held starts at scale 1, identity; yaw 0 launches)
+			continue;
+		}
+		if(a == "--no-projectile-child-scale")
+		{
+			projectileChildScale = false;   // 5095: the rule before 5095 (a NULL ProjectileChildEffectScale -> 1.0)
+			continue;
+		}
+		if(a == "--no-projectile-end-one")
+		{
+			projectileEndOne = false;   // 5106: the rule before 5106 (every entry at the flight's last frame)
 			continue;
 		}
 		if(a == "--terrain" && next(terrainTag))
@@ -1103,12 +1259,112 @@ int main(int argc, char** argv)
 			plotArgs.push_back(v);
 			continue;
 		}
+		if(a == "--product")   // 5185: applied before the loop
+			continue;
+		if(a == "--print-switches")   // 5185
+		{
+			printSwitches = true;
+			continue;
+		}
 		if(a == "--quick-sounds-off")   // 0798: EmitterParams::quickSounds off (the rates ignored by the emitter)
 		{
 			quickSounds = false;
 			continue;
 		}
 		return fail(2, "unknown or incomplete argument " + a);
+	}
+	// 5185: the fight switches into a CombatParams: the fight's below and --print-switches' here (one list, so the printed
+	// values are the ones the fight takes)
+	auto fillSwitches = [&](CombatParams& sw) {
+		sw.charge_any = chargeAny;   // 4737
+		sw.turn_first = turnFirst;   // 4735
+		sw.fight_drawn_figures = fightDrawn;   // 4744
+		sw.reform_first = reformFirst;         // 4745 + 4747
+		sw.ready_after_move = readyAfterMove;  // 4746
+		sw.walk_home = walkHome;               // 4742
+		sw.city_in_place = cityInPlace;        // 4748
+		sw.defend_from_stance = defendFromStance;   // 4750
+		sw.reform_ends_at_arrival = reformEndsAtArrival;   // 5050 (a)
+		sw.attack_from_stance = attackFromStance;          // 5050 (b)
+		sw.attack_hold_without_walk = attackHoldWithoutWalk;   // 5050 (b)
+		sw.attack_entry_after_turn = attackEntryAfterTurn;     // 5074
+		sw.rush_ride_through = rushRideThrough;                // 5057 (A)
+		sw.defender_waits_first_landing = defenderWaits;       // 5057 (B)
+		sw.ride_strikes_while_held = rideStrikesWhileHeld;     // 5071
+		sw.type2_end_after_dying = type2EndAfterDying;         // 5072
+		sw.type2_foot_end_after_dying = type2FootEndAfterDying; // 0849
+		sw.rush_defender_makes_way = rushDefenderMakesWay;      // 5073
+		sw.rider_stand_by_shuffle = riderStandByShuffle;        // 5077
+		sw.hitless_city_strike_lands = hitlessCityStrike;       // 5159
+		sw.city_reform_strike = cityReformStrike;               // 0985
+		sw.rush_phase3_to_lines = rushPhase3ToLines;            // 0989 F1
+		sw.rider_run_stand = riderRunStand;                     // 0989 F2
+		sw.rider_strike_in_reach = riderStrikeInReach;          // 0989 F3
+		sw.strike_waits_defender_turn = strikeWaitsTurn;        // 0988
+		sw.ship_stock_melee = shipStockMelee;                   // 0987
+		sw.rush_defender_makes_way_stop = mwStop;              // 5073 step 2b
+		sw.rush_defender_makes_way_min = mwMin;
+		sw.rush_defender_makes_way_ahead = mwAhead;
+		sw.rush_defender_makes_way_match = mwMatch;
+		sw.rush_defender_makes_way_same_side = mwSameSide;
+		sw.rush_defender_makes_way_max = mwMax;
+		sw.death_by_variant = deathByVariant;                  // 5053 R2
+		sw.end_after_dying = endAfterDying;                    // 5053 R1 + R3
+		sw.victory_needs_word = victoryWord;                   // 5059
+		sw.type2_phase2 = type2Phase2;                         // 5067 S1
+		sw.defender_step = defenderStep;                       // 5061
+		sw.walk_home_nearest = walkHomeNearest;                // 5069
+		sw.attacker_step = attackerStep;                       // 5068
+		sw.attacker_step_hold = attackerStepHold;              // 0883
+		sw.answerer_holds = answererHolds;                     // 0886
+		sw.melee_reach = meleeReach;                                    // 0743 (5185: the library's value unless --product)
+		sw.city_answer = cityAnswerOn;                                  // 5063 (it stood after city_effect before 5185)
+	};
+	if(printSwitches)
+	{
+		CombatParams sw;
+		fillSwitches(sw);
+#define C5_TS_SWITCH(f) std::printf("switch %s %d\n", #f, sw.f ? 1 : 0)
+		C5_TS_SWITCH(charge_any);
+		C5_TS_SWITCH(turn_first);
+		C5_TS_SWITCH(fight_drawn_figures);
+		C5_TS_SWITCH(reform_first);
+		C5_TS_SWITCH(ready_after_move);
+		C5_TS_SWITCH(walk_home);
+		C5_TS_SWITCH(city_in_place);
+		C5_TS_SWITCH(defend_from_stance);
+		C5_TS_SWITCH(reform_ends_at_arrival);
+		C5_TS_SWITCH(attack_from_stance);
+		C5_TS_SWITCH(attack_hold_without_walk);
+		C5_TS_SWITCH(attack_entry_after_turn);
+		C5_TS_SWITCH(rush_ride_through);
+		C5_TS_SWITCH(defender_waits_first_landing);
+		C5_TS_SWITCH(ride_strikes_while_held);
+		C5_TS_SWITCH(type2_end_after_dying);
+		C5_TS_SWITCH(type2_foot_end_after_dying);
+		C5_TS_SWITCH(rush_defender_makes_way);
+		C5_TS_SWITCH(rider_stand_by_shuffle);
+		C5_TS_SWITCH(hitless_city_strike_lands);
+		C5_TS_SWITCH(city_reform_strike);
+		C5_TS_SWITCH(rush_phase3_to_lines);
+		C5_TS_SWITCH(rider_run_stand);
+		C5_TS_SWITCH(rider_strike_in_reach);
+		C5_TS_SWITCH(strike_waits_defender_turn);
+		C5_TS_SWITCH(ship_stock_melee);
+		C5_TS_SWITCH(death_by_variant);
+		C5_TS_SWITCH(end_after_dying);
+		C5_TS_SWITCH(victory_needs_word);
+		C5_TS_SWITCH(type2_phase2);
+		C5_TS_SWITCH(defender_step);
+		C5_TS_SWITCH(walk_home_nearest);
+		C5_TS_SWITCH(attacker_step);
+		C5_TS_SWITCH(attacker_step_hold);
+		C5_TS_SWITCH(answerer_holds);
+		C5_TS_SWITCH(melee_reach);
+		C5_TS_SWITCH(city_answer);
+#undef C5_TS_SWITCH
+		std::fflush(stdout);
+		return 0;
 	}
 	// 5062: the attacker may be a city (its own ranged strike, a unit defender); a city never attacks a city (the core's rule)
 	if(game.empty() || db.empty() || out.empty() || !haveA || !haveD || (A.city >= 0 && D.city >= 0) || tail < 0 ||
@@ -1306,46 +1562,22 @@ int main(int argc, char** argv)
 	player.in.defender.city = D.city;
 	player.in.defender.final_damage = D.final_damage;
 	player.in.defender.max_hp = D.max_hp;
+	// 0987: the DLL's advance after a melee kill of a unit (the server takes its destination from the per-unit hold): the
+	// attacker's end home is the defender's plot centre; the core reads it only for a stock naval melee
+	if(shipStockMelee && !ranged && A.city < 0 && D.city < 0 && D.final_damage >= D.max_hp)
+	{
+		player.in.has_attacker_end_home = true;
+		player.in.attacker_end_x = dx;
+		player.in.attacker_end_y = dy;
+	}
 	auto clipTimes = c.combatClips([&](const std::string& clip) {
 		auto it = durs.find(c5m::basename_lower(clip));
 		return it == durs.end() ? 0.f : it->second.first;
 	});
 	player.params.seed = seed;
-	player.params.charge_any = chargeAny;   // 4737
-	player.params.turn_first = turnFirst;   // 4735
-	player.params.fight_drawn_figures = fightDrawn;   // 4744
-	player.params.reform_first = reformFirst;         // 4745 + 4747
-	player.params.ready_after_move = readyAfterMove;  // 4746
-	player.params.walk_home = walkHome;               // 4742
-	player.params.city_in_place = cityInPlace;        // 4748
-	player.params.defend_from_stance = defendFromStance;   // 4750
-	player.params.reform_ends_at_arrival = reformEndsAtArrival;   // 5050 (a)
-	player.params.attack_from_stance = attackFromStance;          // 5050 (b)
-	player.params.attack_hold_without_walk = attackHoldWithoutWalk;   // 5050 (b)
-	player.params.attack_entry_after_turn = attackEntryAfterTurn;     // 5074
-	player.params.rush_ride_through = rushRideThrough;                // 5057 (A)
-	player.params.defender_waits_first_landing = defenderWaits;       // 5057 (B)
-	player.params.ride_strikes_while_held = rideStrikesWhileHeld;     // 5071
-	player.params.type2_end_after_dying = type2EndAfterDying;         // 5072
-	player.params.type2_foot_end_after_dying = type2FootEndAfterDying; // 0849
-	player.params.rush_defender_makes_way = rushDefenderMakesWay;      // 5073
-	player.params.rider_stand_by_shuffle = riderStandByShuffle;        // 5077
-	player.params.city_reform_strike = cityReformStrike;               // 0985
-	player.params.rush_defender_makes_way_stop = mwStop;              // 5073 step 2b
-	player.params.rush_defender_makes_way_min = mwMin;
-	player.params.rush_defender_makes_way_ahead = mwAhead;
-	player.params.rush_defender_makes_way_match = mwMatch;
-	player.params.rush_defender_makes_way_same_side = mwSameSide;
-	player.params.rush_defender_makes_way_max = mwMax;
-	player.params.death_by_variant = deathByVariant;                  // 5053 R2
-	player.params.end_after_dying = endAfterDying;                    // 5053 R1 + R3
-	player.params.victory_needs_word = victoryWord;                   // 5059
-	player.params.type2_phase2 = type2Phase2;                         // 5067 S1
-	player.params.defender_step = defenderStep;                       // 5061
-	player.params.walk_home_nearest = walkHomeNearest;                // 5069
-	player.params.attacker_step = attackerStep;                       // 5068
-	player.params.attacker_step_hold = attackerStepHold;              // 0883
-	player.params.answerer_holds = answererHolds;                     // 0886
+	fillSwitches(player.params);   // 5185: the block that stood here, in fillSwitches above
+	if(limitArg > 0)
+		player.params.limit = limitArg;                               // 5136: --limit
 	// 5062 (the product's AnimRunner rule, unit-combat-server.md 18.37): a city's own strike names its projectile, the
 	// Eras.CityBombardEffectTag of its owner's era (--city-era ERA; not given: not known, no name); --no-city-shot: none
 	std::string cityShot;
@@ -1371,7 +1603,6 @@ int main(int argc, char** argv)
 					cityAnswer = r[1].text;
 		player.params.city_effect = cityAnswer;
 	}
-	player.params.city_answer = cityAnswerOn;   // 5063
 	player.quick = quick;   // 0796
 	player.ctl = &c;
 	CombatUnitFigures fa, fd;
@@ -1552,6 +1783,7 @@ int main(int argc, char** argv)
 		{
 			RouteParams rp;
 			rp.projectilePose = projectilePose;   // 5064
+			rp.projectileEndOne = projectileEndOne;   // 5106
 			rp.cityVolley = cityVolley;   // 0742
 			routes.reset(new EffectRoutes(em, *fxnames, rp));
 		}
@@ -1616,7 +1848,7 @@ int main(int argc, char** argv)
 			fxnames->children(effect, tv, outSpec.children);
 			if(w)
 			{
-				outSpec.child_scale = w->child_scale;
+				outSpec.child_scale = childScaleOf(*w, projectileChildScale);   // 5095: NULL -> the EXE's 0.14
 				std::string hn;
 				const NameResult r = w->hit_effect.empty() ? NameResult::NotDefined : fxnames->resolve(w->hit_effect, tv, hn);
 				if(r == NameResult::Exact || r == NameResult::Fallback)
@@ -1641,6 +1873,7 @@ int main(int argc, char** argv)
 			geo->setGrid(&grid);
 			geo->setWidth(grid.mapW);
 			geo->setProjectilePose(projectilePose);   // 5064
+			geo->setProjectileChildScale(projectileChildScale);   // 5095
 			geo->setUnitRoot([&pos](int32_t p, int32_t u, float o[3]) { return pos.unit(p, u, o); });
 			geo->setSubstitutions(&subs);
 			geo->setTriggerFiles([&c](const std::string& file) -> const c5m::TriggerSystem* {

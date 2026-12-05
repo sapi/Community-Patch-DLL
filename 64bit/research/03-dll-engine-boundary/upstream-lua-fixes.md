@@ -27,6 +27,28 @@ merged, the patch still ships no VP file and the known-issue lines stay.
 change of the patch's own making for 5.5, EUI's unit panel sort (section 9), behind one switch, pending the owner's
 decision to ship it.
 
+**Added 2026-12-01 (ticket 5113, D358):** a fourth upstream change by the same route, a speed fix from an OPEN pull
+request: #13750 (Alpakinator), AssignStartingPlots.lua's `IsModActive` answers kept per map, taken at its pinned head
+commit `cda254e9` for both VP 5.5 and VP 5.4.8 (section 11).
+
+**Added 2026-12-02 (ticket 5116, D358, MC #26832):** a fifth, a map-generation fix from an OPEN pull request: #13748
+(Alpakinator), `MapmakerUtilities.lua`'s `IsTropical` reads the rainfall map option by name instead of option 2 (the
+temperature on most scripts). Taken at its author's commit `7aa88b73`, not at the pull request's head `d589ef9c6`, whose
+two later upstream commits drop the nil guards and break map generation on the four VP map scripts without custom
+options (Amazon and Europe [L]; Great Plains and China by the same code [I]); the head is pinned so the build refuses when the pull request moves.
+New games only: saves are not affected (section 12).
+
+**Added 2026-12-02 (ticket 5131, D358, MC #27564):** another (after 5120's #13755 and #13756, section 13, and 5124's
+#13723 and #13706, section 14), vaderkos's #13759 (six speed changes in the two
+map-generation files, same maps), combined with #13750 and #13748 in one version per file: #13750 is now taken at its
+upstream merge commit `96d5e4743` (merged 2026-12-02; was the open head `cda254e9`), and #13759's two commits of
+`MapmakerUtilities.lua` are made on top of #13748's fix, now at that pull request's moved head `21cb1c0`, by a new
+opt-in 3-way merge rule (section 15). Same maps plot by plot [L].
+
+**Added 2026-12-02 (ticket 5149, D358):** vaderkos's #13760, the Communitas map script's (`Communitu_79a.lua`) path
+search with a binary heap instead of a scan of every plot per step, one commit at its pinned head `7c07a9a27`, the plain
+rule (the file is 5.4.8's and 5.5's own); same results over 32 seeded cases, offline (section 16).
+
 ## 2. Method [C]
 
 - Pull requests read on 2026-11-17 with `gh pr view` and `gh pr diff` (LoneGazebo/Community-Patch-DLL).
@@ -368,7 +390,7 @@ Built from a copy of the 0626 rehearsal take's work folders (state.json, pack, p
 SHA-256 `e0fcaa9d34921fe8cbd8a27a526773b6c6a85eb18d179cfaa7f45a4e533e43b8`, 17,684,720 B; `payload/vpfix` 16 files plus
 `vpfix.tsv`. ISCC only, no link.
 
-### 8.4 Live checks on Goldberg instances [L, 2026-11-21]
+### 8.4 Live checks on test instances [L, 2026-11-21]
 
 | Form | Instance (EXE build), time | Result |
 |---|---|---|
@@ -519,3 +541,809 @@ section 9. `[C]` facts of the route:
 - The DLL side is in the pins since 0981: x64 `x64-vp55-defer-render-events` 126d6de1a, i0 `i0-vp55` 77812123a (0918's
   commit c41c088bd / 02447ba3a plus the two CvTeam reset fixes, save-determinism.md 2a)
   (`../06-tooling-and-workflows/release-builds.md` section 14).
+
+
+## 11. A speed fix from an open pull request: #13750, `IsModActive` looked up once per map (ticket 5113, D358, 2026-12-01)
+
+Upstream pull request #13750 (Alpakinator, opened 2026-12-02 01:29 UTC, open when taken): `AssignStartingPlots.lua`'s
+`AdjustTiles` asks `ASP:IsModActive` for every plot, and each call walked `Modding.GetActivatedMods()` (and, in the
+modpack form, stepped a `DB.CreateQuery` query). The answers are now kept in a file-level table `tModActive`, filled on
+first use by the old body (now `local function FindMod`), and cleared in `ASP.Create()`. The PR's own figures (theirs,
+not measured here): 17.7 s -> 4.1 s map generation (Continental Drift 140x88, mods form) and 49.8 s -> 4.4 s (180x90,
+modpack), identical maps. D358 (the owner, 2026-12-01): a performance PR from a trusted collaborator is taken at once.
+
+**Corrected 2026-12-02 (ticket 5131):** upstream merged #13750 as `96d5e4743` (= the later head `45fa9620`: the cache
+is no longer cleared in `ASP.Create()`); the row now takes that commit, followed by #13759's commits, and `OPEN_PRS` no
+longer pins #13750 (section 15.3). The text below describes the take of 2026-12-01 (`cda254e9`, fixed file `4d70567d...`).
+
+### 11.1 The change as taken [C: `git show` of the PR head]
+
+- Fetched read only into the project's clone: `git -C <clone> fetch upstream +refs/pull/13750/head:refs/remotes/upstream/pr/13750`
+  -> `cda254e919b6353fb95823692ecbc6773fcd9697` (author Alpakinator, 2026-12-02 02:29 +0100, parent `a1a4522ef`), one
+  file, `(2) Vox Populi/Core Files/Overrides/AssignStartingPlots.lua`, +20/-6.
+- Read line by line: the old `IsModActive` body moves unchanged into `FindMod` (the mods-list walk, then the modpack
+  fallback that steps the query to its end, #13467's change); the new `IsModActive` keeps the unsupported-name warning
+  and returns the kept answer. Nothing else changes. Behaviour: the answer of a map generation's first call is reused
+  for the rest of it; the activated mods and the database do not change during one map generation, so every answer
+  is the one the old code gave [I, from what the function reads]; the maps are compared plot by plot in 11.3.
+- The release files: Release-5.5's blob `7597c8eea` IS the PR parent's blob (no change to the file between the tag and
+  `a1a4522ef`) [C]; Release-5.4.8's is `b2f640895`, and the only upstream change of the file between the two tags is
+  #13467 (`14d16fa3d`) [C: `git log Release-5.4.8..Release-5.5 -- <file>`].
+
+### 11.2 The route: one more FIXES row, pinned by hash [C: code; L: hermetic tests]
+
+- `tools/installer/vp_lua_fixes.py`: `FIXES` gains `(cda254e9..., 13750, ...)`; `OPEN_PRS = {13750:
+  ('refs/remotes/upstream/pr/13750', 'cda254e9...')}` (MC #26713: the head pinned by hash; the generator exits 2 and
+  `build_installer.py` refuses (exit 4) while the clone lacks that ref or it points elsewhere: the pull request moved,
+  and the table follows upstream with a new row); `CRASH_PRS`, `PR_WORDS` and `PR_AUTHORS` give the words.
+- The generator's own rule ("upstream's bytes or nothing") gives, with no special case: **Release-5.5** one new `file`
+  row (VP's `97a17756...` -> `4d70567de7a3ea7747f8008079a3e3c8d987bcee122b20f58211d65ae16ff5d4`, 421,801 B installed,
+  commits `cda254e9`, PR 13750); **Release-5.4.8** the existing #13467 row of the same file becomes the chain
+  `14d16fa3d,cda254e9` (PRs 13467,13750) ending at the same fixed file `4d70567d...`. The table has 18 `file` rows
+  (was 17).
+- The installer's words (`build_installer.vpfix_texts`, `vp_lua_fixes.fix_words`): 0638's words stay exactly as they
+  were while only #13463/#13467/#13539 are in; with #13750: 5.4.8 "Vox Populi's own fixes for three crashes and slow map
+  generation (pull requests #13463, #13467, #13539 and #13750)"; 5.5 "The patch's own change to Vox Populi's interface
+  and Vox Populi's own fix for slow map generation (pull request #13750) can be put in place: up to 2 Lua files of Vox
+  Populi 5.5 (...)", the box "Put in the patch's own change to Vox Populi's interface and Vox Populi's own fix for slow
+  map generation (recommended)". `--no-own-vp-fixes` on 5.5 now keeps the #13750 row (box and payload with that file).
+- The notice (`notices.vp_fixes_text`): "(pull request #13750 by Alpakinator)" on the file's line (D346), and "Pull
+  request #13750 was not yet merged into Vox Populi when this patch was built; the file is taken at the commit named, as
+  its author wrote it." No internal ids.
+- A release take's clone needs the ref: run the fetch above before `build_installer.py` (runbook 1.x, "VP Lua fixes").
+  When upstream merges the PR, the merge commit differs from `cda254e9` (a squash or a merge); the row stays valid
+  (its bytes are pinned by hash) until a release table is regenerated against a new VP release, which then carries the
+  change itself (no row).
+
+Tests (2026-12-01, workstation, plain python / through `quietlock.py run`): `test_vpfix_build.py`: the committed table's
+rows for both releases (the chain on 5.4.8, the one row on 5.5, both fixed hashes equal) and a new hermetic class
+`OpenPullRequestTest` (6): the ref at the pinned head gives the rows; a missing ref and a moved ref each refused with no
+table written; `build_installer.stage_vpfix` refuses a moved ref before anything is staged; the words; the notice names
+the author and the open PR, and 0638's sentence is unchanged without #13750. `test_vp55.py`: the 5.5 build stages both
+rows from the real clone, the checks page's words, the switch off keeps the upstream row, the update path from beta 4
+places #13750 over VP 5.5's file and the removal gives back the 5.5 tree. Results: 11.4.
+
+### 11.3 Live: the installer lays it and the maps are identical [L, 2026-12-01]
+
+Instance `c5h-55-d` (VP 5.5 mods form with EUI and Squads, EXE build 26577625, workstation), MC-B's GO #26718, 21:16-21:42
+EST. Driver `server/evidence/5113/drv_5113.sh`, series `series_5113.sh`, dump and compare `mapdump.py` (runbook 3.5e).
+- **Installer:** a TEST installer of this branch on 0.1b6h1's std take (`F:/c5-64bit-work/5087/std/hot2`, read only;
+  `VP64-Patch-5113-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `a512b699...`). Its checks page: "The patch's own change
+  to Vox Populi's interface and Vox Populi's own fix for slow map generation (pull request #13750) can be put in place: up
+  to 2 Lua files of Vox Populi 5.5 ..."; install log "placed ...\MODS\(2) Vox Populi\Core Files\Overrides\
+  AssignStartingPlots.lua (4d70567d...)"; `vpproxy.ini` "# Vox Populi's own Lua fixes (pull requests 13750) and the
+  patch's own Lua changes: 2 of 2 files replaced". Removal: "restored Vox Populi's own ...AssignStartingPlots.lua from
+  its backup" (97a17756...) and UnitPanel.lua (fbf8cab0...); provision verify ok afterwards.
+- **Same map with and without the change:** `config.ini` `MapRandSeed = SyncRandSeed = 13750` (restored by hash at the
+  end); six new games, Huge, Continents, quick speed, Prince, mods cp+vp+eui, the front end's default players (8 majors,
+  the size's city-states), arms interleaved B A B A B A (A = Release-5.5's file, B = the PR's, swapped by SHA-256
+  between games). Each map read at turn 0 through the Lua channel, every plot (plot type, terrain, feature, resource and
+  quantity, three river edges, area, continent art type, improvement, owner) and every player's start plot: **all six
+  dumps identical, 10,240 of 10,240 plots and all start plots equal** (dump SHA-256 `4448f200240ed45c...` in every arm);
+  0 Lua runtime errors and no "Unsupported mod" warning in any run's Lua.log. The fixed seeds are effective: two games
+  of the same arm are equal too, which they would not be with random seeds.
+- **Where the time goes, without a figure (D106: no timing from the workstation; MC-B #26718):** in arm A's Lua.log the
+  map script's line "Map Generation - Fix Tile Graphics" (where `AdjustTiles` runs) is followed by a stretch of several
+  seconds before the next line; in arm B that stretch is not among the gaps over 0.8 s. That is the cost the PR removes.
+  The other long stretches ("Adding Features", "Placing Natural Wonders", "Choosing sites for City States") are the same
+  in both arms. The speed itself rests on the PR's own figures (above); an own grade-A series would need a
+  `tb.py --quiet` series on oldpc with a VP 5.5 game client (not run).
+
+### 11.4 Hermetic test results [L, 2026-12-01 21:09-21:35, workstation, through `quietlock.py run`]
+
+`test_vpfix_build.py` 14/14 (with `OpenPullRequestTest` 6), `test_vp55.py` 11/11 (with the real clone), `test_vpfix.py`
+25/25, `test_install_removal.py` 65/65, `test_vp_own_fixes.py` 7/7 and `test_vp_own_fixes_actions.py` 7/7 (plain
+`python`, not `-I`: lupa is in the user site), `tools/harness/tests/test_installer.py` + `test_safety_static.py` 122
+passed, `negative_control.py` 12 of 12 mutations caught; no skips. Export check (`tools/export/check.py --rev HEAD
+--since 33c3fcb44`): PASS, 0 new findings. `vp_lua_fixes.py --check` against the clone: up to date (18 files).
+
+### 11.5 Not verified
+
+- The modpack form with this file (the PR measured it; the file is not one of the Modpack Maker's `UI\` copies, so one
+  copy as in the mods form) [I]; the 5.4.8 installer's chain row live (hermetic only; 5.4.8's DLL path is D355's
+  installer, ticket 5097).
+- Our own speed numbers (see 11.3).
+- If upstream changes the PR, `OPEN_PRS` refuses the build until the row is updated; if upstream merges it, nothing
+  changes for VP 5.5 / 5.4.8 builds; a later VP release carries it itself.
+
+## 12. A map-generation fix from an open pull request: #13748, `IsTropical` reads the rainfall option by name (ticket 5116, D358, 2026-12-02)
+
+Upstream pull request #13748 (Alpakinator, opened 2026-12-01 16:23 UTC, open when taken): `IsTropical(y)` in `(1)
+Community Patch/Core Files/Overrides/Includes/MapmakerUtilities.lua` chooses the tropical band (latitude <= 0.10 Arid,
+0.15 Normal, 0.25 Wet) from `Map.GetCustomOption(2)`, read as the rainfall. On most scripts that build their options with
+`GetCoreMapOptions()` (world age, temperature, rainfall, ...) option 2 is the temperature, so a Hot temperature gave the
+Wet band and a Cool one the Arid band; on scripts with other options (Communitu: option 2 is "ocean shapes") it read an
+unrelated value. The band decides which plots go into the resource lists that are tropical only (rice on grass and
+tropical marsh, coconut, maize on wet desert, the start bonus choices, `AttemptToPlaceTreesAtResourcePlot`) or not
+tropical (wheat on plains). D358 (the owner): a fix from a trusted collaborator is taken at once. **Saves are not
+affected: the file runs only while a new game's map is made** [C: the callers are `AssignStartingPlots.lua`'s
+map-generation functions; `IsTropical` has no other caller in VP].
+
+**Corrected 2026-12-02 (ticket 5131, MC #27564):** the pull request's head moved to `21cb1c0` (azum4roll puts a nil
+check back), which behaves as 7aa88b73 does [L, 15.4-15.5]; the rows now take the head (its five commits, pinned at
+`21cb1c0`), with #13759 on top. The text below describes the take of 2026-12-01 (`7aa88b73`, pin `d589ef9c6`).
+
+### 12.1 The pull request as taken, and why not its head [C: `git show`; L: 12.3]
+
+- Fetched read only: `git -C <clone> fetch upstream +refs/pull/13748/head:refs/remotes/upstream/pr/13748` ->
+  head `d589ef9c6f206f01999201b69b73a14b08fa2c6c`, three commits on parent `a1a4522ef`, one file, +19/-1:
+  `7aa88b73964b5eba5c62b53d356c512830fd548a` (Alpakinator, 2026-12-01 17:23 +0100, "Read the rainfall option, not
+  option 2, in IsTropical"), then `a6208aa35` ("Remove unnecessary nil checks") and `d589ef9c6` ("fix error"), both by
+  an upstream collaborator on 2026-12-02.
+- Read line by line. `7aa88b73` adds a file-local `GetRainfallOption()`: on its first call it walks
+  `GetMapScriptInfo().CustomOptions` for the entry named `TXT_KEY_MAP_OPTION_RAINFALL` and keeps its index (`false` when
+  none), guarded (`GetMapScriptInfo and GetMapScriptInfo() or {}`, `tInfo.CustomOptions or {}`); it returns
+  `Map.GetCustomOption(index)` or `false`, and `IsTropical` uses it instead of `Map.GetCustomOption(2)`. A script
+  without a rainfall option gets the Normal band (the `else` branch). The index is kept for the Lua state, which the
+  game makes new for each map generation [I]. The two later commits remove both guards (`ipairs(tMapInfo.CustomOptions)`)
+  and use `-1` for "none". Their message says a map cannot work without a `CustomOptions` table; **four VP 5.5 map
+  scripts return none** (`(2) Vox Populi/Mapscripts/Amazon_XP.lua`, `Europe.lua`, `Great_Plains_XP.lua`,
+  `Script_Random_China.lua`: `GetMapScriptInfo` returns Name, Description and icon fields only) [C], and each calls
+  `PlaceResourcesAndCityStates`, so `ipairs(nil)` raises at the first `IsTropical` call [L for Amazon and Europe, 12.3].
+- MC #26832 (relayed by MC-B, 2026-12-01): ship `7aa88b73`, the contributor's own commit with the guards, credited to
+  that commit and the pull request; the pull request's head stays pinned, so a moved pull request stops the build. No
+  upstream comment from the project (upstream threads are the owner's).
+- The release files: Release-5.4.8's, Release-5.5's and the parent's blob are all `31a9526d8` (no change between the
+  tags) [C], so both releases get the same row. `upstream/master` (`cb315690e`, fetched 2026-12-02) still has
+  `31a9526d8`: not merged when taken.
+
+### 12.2 The route: one FIXES row at the author's commit, the head pinned [C: code; L: hermetic tests]
+
+- `tools/installer/vp_lua_fixes.py`: `FIXES` gains `('7aa88b73...', 13748, ...)`; `OPEN_PRS[13748] =
+  ('refs/remotes/upstream/pr/13748', 'd589ef9c6...')` (the generator and `build_installer.py` refuse while the clone's
+  ref is missing or not at that head, as for #13750; the row's commit and the pinned head may differ: the check reads
+  only the ref); `PR_WORDS[13748] = 'misplaced tropical resources'`, `PR_AUTHORS[13748] = 'Alpakinator'`.
+- The generated table (20 `file` rows, was 18): a row for each release, `(1) Community Patch` / `Core Files/Overrides/
+  Includes/MapmakerUtilities.lua`, as installed `6848ec089e908f2a489301206ae3fe17db2d71f7b9e62845c7929e185df304b7` ->
+  fixed `98399f4d34b4ac6eb3f399654f0986192568fb32b009760bd814784c785e7e7e` (35,431 B), commit `7aa88b73`, PR 13748.
+  Not a Modpack Maker UI copy (one copy in either form) [C: `MODPACK_UI`].
+- The words: 5.5 "The patch's own change to Vox Populi's interface and Vox Populi's own fixes for misplaced tropical
+  resources and slow map generation (pull requests #13748 and #13750) can be put in place: up to 3 Lua files of Vox
+  Populi 5.5"; 5.4.8 "Vox Populi's own fixes for three crashes, misplaced tropical resources and slow map generation".
+  The notice: "(1) Community Patch\...\MapmakerUtilities.lua: upstream commit 7aa88b73... (pull request #13748 by
+  Alpakinator)" and, with two open pull requests, "Pull requests #13748 and #13750 were not yet merged into Vox Populi
+  when this patch was built; each file is taken at the commit named, as its author wrote it" (`notices.py`: the list
+  joined with "and", "each file"; one open pull request keeps 5113's sentence).
+- When upstream merges #13748: if it merges the head as it is, upstream's file lacks the guards and the four scripts
+  break in VP's own next release (the owner decides whether to tell upstream); our row stays `7aa88b73` for 5.5 and
+  5.4.8 until a table is made for a later release.
+
+Tests (2026-12-01 22:5x-23:05, workstation, through `quietlock.py run`): `test_vpfix_build.py` 14/14 (the committed
+table's two new rows and the pinned head; the words with #13748; the notice with two open pull requests);
+`test_vp55.py` 11/11 with the real clone (the 5.5 build stages three rows, the checks page's words, the switch off
+keeps both upstream rows, the update path from beta 4 places two upstream files over 5.5's). Results in 12.4.
+
+### 12.3 Live: the head breaks map generation on option-less scripts; 7aa88b73 keeps Normal maps identical and moves the band on Hot and Cool [L, 2026-12-01/02]
+
+Instance `c5h-55-a` (VP 5.5 mods form with EUI, EXE build 26577625, workstation, MC-B's GO #26836), 23:08-00:44 EST (claimed 23:08, released 00:44; installer removed, files, `config.ini` and the auto saves back
+by hash, provision verify ok).
+A TEST installer of this branch on 0.1b6h1's std take (`F:/c5-64bit-work/5087/std/hot2`, read only;
+`VP64-Patch-5116-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `57ebd041...`, built before the notice's "each
+file" wording) laid it: install log "placed ...\MODS\(1) Community Patch\Core Files\Overrides\Includes\
+MapmakerUtilities.lua (98399f4d...)" after backing up `6848ec08...`. Between games the file was swapped by SHA-256
+(`server/evidence/5116/drv_5116.sh mmu`): A = Release-5.5's, H = the pull request's head (`e0305bb1...` installed), G
+= `7aa88b73`'s. `config.ini` `MapRandSeed = SyncRandSeed = 5116`; new Standard games, quick speed, Prince, mods
+cp+vp+eui, the front end's default players; map options set by name through the front end (`mkassets.py`, `mapopt.lua`)
+and read back in game with `Map.GetCustomOption`; every plot dumped at turn 0 (5113's `mapdump.py`, 4,160 plots).
+`results.tsv` in `server/evidence/5116/`.
+
+| Arm | Map, options (temp, rain) | File | Map script lines in Lua.log | Map |
+|---|---|---|---|---|
+| 1H | Amazon_XP (no options) | H | 390: ends after "City State 16 has been started", no "Placing Luxuries" | resources on **1** plot of 4,160 |
+| 2A | Amazon_XP | A | 537: luxuries, strategics, ..., "Adding Goodies" | 659 resource plots, `69e9348e...` |
+| 3G | Amazon_XP | G | 537 | **= 2A plot by plot** (`69e9348e...`) |
+| 4H | Europe (no options) | H | 217: ends at "Food-Poor start ... needs 1 bonus resources" (the start bonus, the first `IsTropical` call) | no dump: the game ended at the first map frame (below) |
+| 12G | Europe | G | 618: to the script's last step, "Determining continents for art purposes" | 804 resource plots, 0 Lua errors |
+| 7A / 8G | ContinentsPlus, Temperate (2), Normal (2) | A / G | 1125 / 1125 | **identical plot by plot** (`2e164489...`, 0 differing) |
+| 5A / 6G | ContinentsPlus, Hot (3), Normal (2) | A / G | 1137 / 1135 | 975 plots differ (resource 614, quantity 582, improvement 68, feature 10, plot type 5) |
+| 9A / 10G | ContinentsPlus, Cool (1), Normal (2) | A / G | 1143 / 1141 | 1,333 plots differ |
+
+- **The head's error is silent in Lua.log:** no "Runtime Error" line in any arm (0 matches for runtime error, bad
+  argument or attempt to); the map script simply stops, and the game starts on the unfinished map (Amazon: 1 resource
+  in the whole map, no goodies). The stop sits exactly where `ipairs(nil)` is first reached.
+- **Hot, rows of latitude 0.15-0.25 (rows 19-21 and 30-32 of 52):** with A (the Wet band) these rows count as tropical:
+  no wheat there, rice on grass (36,30) and (33,32); with G (the Normal band) they do not: wheat on plains at (60,19),
+  (21,30), (62,31) and (31,32), and the rice is gone. Per resource in those rows: wheat 0 -> 4, rice 2 -> 0. Everything
+  after the first changed choice also differs (the random numbers drawn shift), which is why most of the map's
+  resources move; that is the expected effect of any change to resource placement on a fixed seed, not a second change.
+- **Cool, rows of latitude 0.10-0.15 (rows 22 and 29 of 52):** with A (the Arid band) they are not tropical, with G they
+  are; one row each side, so the named effect is small (in those rows rice 1 -> 2, maize 2 -> 0, banana 3 -> 1 with
+  the shifted draws as above).
+- Lua runtime errors: 0 in every A and G arm.
+- **Europe with the head: the server ends the game on the unfinished map.** The map script stopped before the start
+  plots were final; the game reached the load screen, and after the first drawn frames the 64-bit server ended on
+  purpose: `server-fatal.txt` "code: render-fog", "fog of war: no revealed plot in the table (no fog bits: the
+  active team below 0?)" after the fog's 10,000 ms wait (ticket 0641's guard), with the player's popup report
+  `VP64/reports/20261201-233559/popup-summary.txt` "The 64-bit server could no longer draw the fog of war, so it ended
+  the game." (run `Logs/VP64/run/20261201-233408-46940-1` of `c5h-55-a`). Amazon with the head loaded and played.
+  The broken map comes from the head's Lua error, which the patch does not ship; how the stock renderer behaves on the
+  same map was not tried [I: it has no such guard]. A note for the owner of 0641's guard: a map script that dies before
+  the start plots leaves the active team nothing revealed.
+
+### 12.4 Hermetic test results [L, 2026-12-01 22:50 to 2026-12-02 01:05, workstation, through `quietlock.py run`]
+
+`test_vpfix_build.py` 14/14 (again 00:45), `test_vp55.py` 11/11 (real clone with both pull request refs), `test_vpfix.py`
+25/25, `test_install_removal.py` 65/65, `test_vp_own_fixes.py` 7/7 and `test_vp_own_fixes_actions.py` 7/7 (plain
+`python`: lupa is in the user site), `tools/harness/tests/test_installer.py` + `test_safety_static.py` 122 passed,
+`negative_control.py` 12 of 12 mutations caught; no skips (2026-12-02 00:45-01:05). `vp_lua_fixes.py --check` against
+the clone: up to date (20 files). Export check: 12.6.
+
+### 12.5 Not verified
+
+- Great_Plains_XP and Script_Random_China with the head [I, same code as Amazon and Europe]; Europe with A (not run:
+  the G arm completes, and Amazon shows A = G plot by plot on an option-less script); the modpack form [I]; the 5.4.8
+  row live (hermetic only, as 5113's).
+- Map scripts that name their rainfall option otherwise (`Ring.lua`, `Skirmish.lua` have "dominant terrain" options)
+  now get the Normal band where they got whatever option 2 held [C: a rough scan of the option names]; intended by the
+  pull request.
+
+### 12.6 Export check [L, 2026-12-02 01:1x]
+
+origin/main's `tools/export/check.py --root <worktree> --rev HEAD --since 33c3fcb44` on the branch head: PASS, 0 new
+findings (product 1564 files, notes 259, repository 23457).
+
+## 13. Two one-line fixes by JohnsterID: #13755 (Lakes.lua's Resources option) and #13756 (the new home list's trade route quest) (ticket 5120, D358, 2026-12-02)
+
+Upstream pull requests #13755 and #13756 (JohnsterID, a trusted collaborator under D358; both opened 2026-12-02 02:10
+UTC, open when taken). The same author's DLL pull requests #13757 and #13754 went to fork branches:
+[upstream-dll-takes.md](upstream-dll-takes.md). Nothing was sent upstream.
+
+### 13.1 The pull requests as taken [C: `git show` of each head]
+
+- Fetched read only into the project's clone: `git -C <clone> fetch upstream
+  +refs/pull/13755/head:refs/remotes/upstream/pr/13755 +refs/pull/13756/head:refs/remotes/upstream/pr/13756` ->
+  #13755 `e80ec8a76a8d928e74d131433b586dc18f5dd2a1`, #13756 `535048bf124e1183d160023d5ba1e3675ff041b6`, one commit
+  each on upstream master `a1a4522ef`, author JohnsterID (2026-11-30 +1100), one line each.
+- **#13755**, `(2) Vox Populi/Mapscripts/Lakes.lua`, `StartPlotSystem`: `local res = Map.GetCustomOption(5)` ->
+  `Map.GetCustomOption(4)`. The script's `CustomOptions` are world age, temperature, rainfall, resources (the four of
+  `GetCoreMapOptions` it keeps) and its own "bodies of water" (`DefaultValue` 4, Random) [C: the file]; option 5 is
+  read correctly a second time for the lakes themselves (line 94). So the Resources choice was ignored and the bodies of
+  water value (1 to 4) became the resource setting: with the default Random (4) that was Legendary Start. Only maps
+  made after the file is in change; saves are not affected [C: the script runs only while a new game's map is made].
+- **#13756**, `(2) Vox Populi/Core Files/Overrides/ChooseTradeUnitNewHome.lua`, `RefreshList`, the tooltip of each
+  new home city: `pDestPlayer:IsMinorCivActiveQuestForPlayer(iPlayer, ...)` -> `(Game.GetActivePlayer(), ...)`.
+  `iPlayer` is defined nowhere in the file (it has `g_iPlayer = -1` and locals `pPlayer`), so the call got `nil`; the
+  binding reads its argument with `lua_tointeger`, which gives 0 for nil (`CvLuaPlayer::lIsMinorCivActiveQuestForPlayer`,
+  `Lua/CvLuaPlayer.cpp` 9343 at the i0 pin) [C]. The mark therefore showed player 0's trade route quests to every
+  player: no change where the active player is 0 (single player), a wrong mark in hot seat or multiplayer for anyone
+  else [C from the code; not run with another active player].
+- Both files are byte-identical in Release-5.4.8, Release-5.5, the pull requests' parent and `upstream/master`
+  `cb315690e` (2026-12-02): Lakes.lua blob `3ac099e38`, ChooseTradeUnitNewHome.lua `db8fe3447` [C]. Only one copy of
+  each in the release tree (no EUI or Modpack Maker `UI\` copy).
+
+### 13.2 The route: two FIXES rows, each at its pinned head [C: code; L: hermetic tests]
+
+- `tools/installer/vp_lua_fixes.py`: `FIXES` gains `(e80ec8a7..., 13755, ...)` and `(535048bf..., 13756, ...)`;
+  `OPEN_PRS[13755]`/`[13756]` pin the heads (the generator exits 2 and `build_installer.py` refuses while the clone's
+  ref is missing or elsewhere, as for #13750); `PR_WORDS` "the Lakes map's ignored Resources setting" and "the trade
+  route quest mark in the new home list"; `PR_AUTHORS` JohnsterID for both.
+- The generated table has **24 `file` rows** (was 20): for each of Release-5.4.8 and Release-5.5,
+  `(2) Vox Populi` `Mapscripts/Lakes.lua` `fef24164...` -> `49f4da6e56d62950ec527b0f1a457159046b5c759fb55abfb7b9598bab3c81c6`
+  (7,777 B) and `Core Files/Overrides/ChooseTradeUnitNewHome.lua` `e8e0dc3e...` ->
+  `8ce8fd7c4db469e47df492ba78784f27536f73ec795628256e4a67aee25d0597` (11,664 B), commit the head, one pull request.
+- The words: 5.5 "The patch's own change to Vox Populi's interface and Vox Populi's own fixes for misplaced tropical
+  resources, slow map generation, the Lakes map's ignored Resources setting and the trade route quest mark in the new
+  home list (pull requests #13748, #13750, #13755 and #13756) can be put in place: up to 5 Lua files of Vox Populi 5.5";
+  5.4.8 "Vox Populi's own fixes for three crashes, misplaced tropical resources, slow map generation, the Lakes map's
+  ignored Resources setting and the trade route quest mark in the new home list". The notice names each file's commit
+  "(pull request #13755 by JohnsterID)" / "(... #13756 by JohnsterID)" and "Pull requests #13748, #13750, #13755 and
+  #13756 were not yet merged into Vox Populi when this patch was built; each file is taken at the commit named, as its
+  author wrote it" (no `notices.py` change: the list form of 5116 covers four).
+- A release take's clone needs the two refs (runbook 1.x "VP Lua fixes"). Tests: `test_vpfix_build.py` (the committed
+  rows of both releases, the pinned heads, the authors, the words with four pull requests, the notice with four open
+  pull requests) and `test_vp55.py` (the 5.5 build stages five rows, the checks page's words, the switch off keeps the
+  four upstream rows, the update path from beta 4 places four upstream files over 5.5's). Results 13.4.
+
+### 13.3 Live: the modpack form [L, 2026-12-02]
+
+Instance `c5h-55-mpk2` (VP 5.5 modpack form with EUI, EXE build 26577625 (stamp 0x6AF3837D), F:, workstation), MC-B's
+GO #27138, claimed 03:11, released 04:28 EST. Driver `server/evidence/5120/drv_5120.sh` (runbook 3.5e, the 5120
+lines). Saves snapped first (`ModdedSaves/single/auto` and `Saves/single/auto`, 8 files), all back by hash at the end
+and the two autosaves of these runs removed; `config.ini` back by hash; installer removed; provision verify `--quick`
+ok. The server drew in every game run (`render.log` terrain `state=OK`).
+
+- **Installer:** a TEST installer of this branch on 0.1b6h1's std take (`F:/c5-64bit-work/5087/std/hot2`, read only;
+  `VP64-Patch-5120-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `7a14a531...`). Checks page as in 13.2; install log
+  "placed ...\Assets\DLC\VP_MODPACK\Mods\(2) Vox Populi\Mapscripts\Lakes.lua (49f4da6e...)" and "...\Core Files\
+  Overrides\ChooseTradeUnitNewHome.lua (8ce8fd7c...)" (each over VP's own hash, backed up first); `vpproxy.ini` "# Vox
+  Populi's own Lua fixes (pull requests 13750,13748,13755,13756) and the patch's own Lua changes: 5 of 5 files
+  replaced". Removal: "restored Vox Populi's own ...Lakes.lua from its backup (fef24164...)" and the same for
+  ChooseTradeUnitNewHome.lua (e8e0dc3e...). **First live run of the VP Lua fixes in the modpack form** for an upstream
+  row (5113 and 5116 ran the mods form).
+- **Which Lakes.lua runs in the modpack form:** `GameInfo.MapScripts` has one Lakes row, `Assets\Maps\Lakes.lua`, with
+  VP's name `TXT_KEY_MAP_LAKES_VP`, and `PreGame.GetMapScript()` is that path; swapping only the pack's
+  `Mods\(2) Vox Populi\Mapscripts\Lakes.lua` changed the map (below), so the game's file system serves the pack's file
+  for the base game's path [L]. The base game's own `Assets\Maps\Lakes.lua` (`f3db2ae6...`) is not used while the pack
+  is on.
+- **The Resources option, Lakes Tiny (56 x 36), quick, Prince, the front end's default players, `MapRandSeed =
+  SyncRandSeed = 5120`, bodies of water 1 (small lakes); each map read plot by plot at turn 0 (5113's `mapdump.py`):**
+
+| Arm | Lakes.lua | Resources option (4) | Map options read in game | Resource plots (quantity sum) | Map dump |
+|---|---|---|---|---|---|
+| 1PA | the pull request's | 3 Abundant | (4=3 5=1, set by the front end) | 614 (1,700) | `fea051c9...` |
+| 2PS | the pull request's | 1 Sparse | 1=2 2=2 3=2 4=1 5=1 | 336 (454) | `79234718...` |
+| 3OA | Release-5.5's | 3 Abundant | 1=2 2=2 3=2 4=3 5=1 | 336 (454) | `79234718...`, **= 2PS plot by plot** |
+
+  Release-5.5's file made the same map for Abundant as the pull request's for Sparse, plot by plot (0 of 2,016 plots
+  differ): it read the bodies of water value (1) as the resource setting, so the Resources choice was ignored. The
+  pull request's file with Abundant gives 614 resource plots against 336 (1,743 plots differ, the shifted random draws
+  included). 0 Lua runtime errors from the map script in every arm.
+- **The new home list (`ChooseTradeUnitNewHome.lua`):** in arms 1PA (the pull request's file) and 3OA (Release-5.5's),
+  at turn 1 through the Lua channel (`server/evidence/5120/trade.lua`): the active player (0) founded its capital and a
+  second city 6 plots away, got the trade techs and a Caravan; city state 26 (8 plots away) was met and given a trade
+  route quest for player 0 (`SetMinorCivActiveQuestForPlayer`); `GetPotentialTradeUnitNewHomeCity` gave 1 new home;
+  the popup was raised with `BUTTONPOPUP_CHOOSE_TRADE_UNIT_NEW_HOME` for the Caravan. Then inside the popup's own Lua
+  state (`tradeui.lua`): both files: `iPlayer` is `nil` there; `IsMinorCivActiveQuestForPlayer(nil / 0 / active)` for
+  city state 26 is `true / true / true`; the popup's `RefreshList` ran without error. So in single player (active
+  player 0) both files mark the same city states, as the pull request says; the fix matters only where the active
+  player is not 0 [C, 13.1]. The popup's call itself could not be wrapped (Player objects there are userdata with a
+  protected metatable).
+- One `Runtime Error: Invalid instance!` (no stack) in Lua.log at the first turn end of a new game, in both 1PA and 3OA,
+  in 3OA before any set-up of this ticket: not from the two files [L]; not chased further.
+
+### 13.4 Hermetic test results [L, 2026-12-02, workstation, through `quietlock.py run`]
+
+`test_vpfix_build.py` 14/14 (03:0x and again 04:4x), `test_vp55.py` 11/11 with the real clone (334 s, 03:0x),
+`test_vpfix.py` 25/25, `test_install_removal.py` 65/65, `test_vp_own_fixes.py` 7/7 and `test_vp_own_fixes_actions.py`
+7/7 (plain `python`: lupa in the user site), `tools/harness/tests/test_installer.py` + `test_safety_static.py` 122
+passed, `negative_control.py` 12 of 12 mutations caught; no skips (04:45-05:11, `server/evidence/5120/suites.sh`).
+`vp_lua_fixes.py --check` against the clone: up to date (24 files).
+
+### 13.5 Not verified
+
+- The mods form live (the modpack form was the copy granted; the table's rows and the installer's step are the same
+  for both forms, and 5113/5116 ran the mods form); the 5.4.8 rows live (hermetic only).
+- The list's tooltip on screen (no picture: the popup stayed queued behind the tech and city popups the set-up raised;
+  the check was made in its Lua state instead).
+- #13756 with an active player other than 0 (hot seat or multiplayer): the difference is [C] from the code and the
+  binding, not run.
+
+## 14. Two merged fixes by JohnsterID: #13723 (the production list's advisor icons) and #13706 (the Force Resync button) (ticket 5124, D358, 2026-12-02)
+
+Upstream merged eleven pull requests on 2026-12-02 03:22-03:56 EST; the same author's six DLL fixes of that batch went to
+fork branches ([upstream-dll-takes.md](upstream-dll-takes.md) section 7). These two are VP mod Lua and go through the
+installer's fix table. Unlike 13.x they are **merged**: squash commits on upstream master, so no `OPEN_PRS` pin and no
+extra fetch beyond upstream master (`git -C <clone> fetch upstream +refs/heads/master:refs/remotes/upstream/master`,
+done 2026-12-02 05:2x on the project's clone: `cb315690e..8cbddf877`). Nothing was sent upstream.
+
+### 14.1 The two commits, read line by line [C: `git show` in `C:/c5-64bit-work/5124/fork`]
+
+- **#13723** `37332f26208fd4b5c4c5d9734574a7b799261abe` (author JohnsterID 2026-12-02 19:37 +1100, parent `b765f9d20`),
+  `(1) Community Patch/LUA/ProductionPopup.lua` +7 -6: `tAdvisorImages` held `Controls.MilitaryRecommendation` and the
+  three others, but those images exist only inside each `ProductionButtonInstance` of `ProductionPopup.xml` (lines
+  15-30 at Release-5.5), so every `Controls.*Recommendation` is nil, the table is empty and the loop in
+  `AddProductionButton` never ran: no row showed an advisor icon, and no Lua error was raised. Now the table holds the
+  control IDs and the loop sets `instance[strImageID]:SetHide(not IsRecommendedFunc(...))` per row. UI only, no game
+  state. Title says "(non-EUI)": with EUI on, EUI's own `UI_bc1/CityView/ProductionPopup.lua` in the game folder is the
+  production list [I: the VFS order of 7.3], so this file matters for players without EUI.
+- **#13706** `8cbddf877f5c9d289cf8d1559005a06d7c197732` (2026-12-02 19:56 +1100, parent `efee820d3`, the revert of
+  #13705), `DiploCorner.lua` in `(1) Community Patch/LUA` and `(3a) VP - EUI Compatibility Files/LUA`, one line moved
+  in each: `UpdateForceResyncButton` is no longer registered on `GameEvents.PlayerDoTurn` (which runs on the game-core
+  thread, where 5.5's `Exe.CanScheduleResync()` answers false, `not_ui_thread`), and is called from
+  `OnActivePlayerTurnStart` instead; that function is also called once when the file loads (line 671 at the commit, an
+  older line), which is the "and when the panel loads" of the message. `Events.MultiplayerGamePlayerUpdated` stays.
+  Fixes upstream issue #13701 (the host never saw the button).
+
+### 14.2 The route and the new INTRODUCED_BY rule [C: code; L: hermetic tests]
+
+- `tools/installer/vp_lua_fixes.py`: `FIXES` gains both commits; `PR_WORDS` "the production list's missing advisor
+  icons" and "the multiplayer host's missing Force Resync button"; `PR_AUTHORS` JohnsterID.
+- **#13706 is 5.5 only.** The code it changes came with #13379 (`6c80fa02382e233566f1b2d00db050bc296310cc`, "Make EXE
+  interop easier", in Release-5.5, not in Release-5.4.8) [C: `server/evidence/5124/lua_parents.sh`]. 5.4.8's
+  `DiploCorner.lua` still has the older `Game.IsExeWantForceResyncAvailable()` / `Game.SetExeWantForceResyncValue(1)`
+  pair (lines 514-526). Run through the generator unchanged, 5.4.8 would get the chain `475bd4997` (#13463, 0638's row)
+  + `8cbddf877`, whose parent is not #13463's file (#13379, #13387 and `d1022016b` lie between), so **both 5.4.8
+  DiploCorner rows would have become `left` and 0638's crash fix for them would no longer ship**. New rule
+  `INTRODUCED_BY = {13706: ('6c80fa023...', 13379)}`: a fix applies to a release only when that commit is an ancestor of
+  the release tag; otherwise it gives no row and no `left` row there (a clone without the commit: exit 2). Hermetic
+  test `IntroducedByTest` (5 tests, synthetic clone): no row for the fix on a release without the commit, the other
+  fix's row unchanged; rows on a release with it; without the rule the rows would appear (so it is the rule that keeps
+  them out); an unknown commit refused; the words.
+- **The table** (`vp_lua_fixes.tsv`, 28 `file` rows, was 24; `--check` up to date against the clone, 05:3x):
+
+| Release | File | Installed | Fixed | Size | Commit, PR |
+|---|---|---|---|---|---|
+| 5.4.8 and 5.5 | `(1) Community Patch/LUA/ProductionPopup.lua` | `2886aaa2...` | `6a0ad21f0fd8a5af5a4ca39b747d87a90a587eae2fe93d1696e1cd051c47a5d7` | 37,290 | `37332f262`, #13723 |
+| 5.5 | `(1) Community Patch/LUA/DiploCorner.lua` | `3b4e75af...` | `cbdad104f2771f0d9136df5ee8a071fa764df9fdd6e49cbf8ed7c55f8d37072b` | 26,225 | `8cbddf877`, #13706 |
+| 5.5 | `(3a) VP - EUI Compatibility Files/LUA/DiploCorner.lua` | `dc5441ec...` | `143c1da53c7d3ef8cb43a37ea2d23286af9618ae7bcfc9ab1806c21f5fbb6d3c` | 26,051 | `8cbddf877`, #13706 |
+
+  ProductionPopup.lua is the same blob (`54679c801`) in Release-5.4.8, Release-5.5 and the fix's parent; both
+  DiploCorner files of Release-5.5 are the fix's parent's (`f63ae6deb`, `9526e924c`) [C]. 0638's two 5.4.8 DiploCorner
+  rows are unchanged.
+- The words: 5.5 "The patch's own change to Vox Populi's interface and Vox Populi's own fixes for the multiplayer
+  host's missing Force Resync button, the production list's missing advisor icons, misplaced tropical resources, slow
+  map generation, the Lakes map's ignored Resources setting and the trade route quest mark in the new home list (pull
+  requests #13706, #13723, #13748, #13750, #13755 and #13756) can be put in place: up to 8 Lua files of Vox Populi 5.5";
+  5.4.8 "... fixes for three crashes, the production list's missing advisor icons, misplaced tropical resources, ...".
+  The notice lists each file with "(pull request #13723 by JohnsterID)" / "(... #13706 by JohnsterID)"; neither is
+  in the "not yet merged" sentence (that names only `OPEN_PRS`). No `notices.py` change.
+- TEST installer of this branch on 0.1b6h1's std take (`F:/c5-64bit-work/5087/std/hot2`, read only), 2026-12-02 05:4x:
+  `C:/c5-64bit-work/5124/inst/out/VP64-Patch-5124-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `e116ad5c...`,
+  `vp_fixes.prs` [13706, 13723, 13748, 13750, 13755, 13756], 8 files.
+
+### 14.3 With the patch ON, #13706 does not show the button: the proxy's `Exe` answers `not_implemented` [C]
+
+On the product route the proxy replaces VP 5.5's `Exe` Lua table (`proxy/src/proxy_lua.cpp`, `ExeCanScheduleResync` ->
+`ExeNotImplemented()`: `not_ui_thread` off the EXE's main thread, else `not_implemented`;
+[multiplayer-missing-dlc.md](multiplayer-missing-dlc.md) 4). #13706 moves the call onto the UI thread, so with the patch
+the answer changes from `not_ui_thread` to `not_implemented` and the button **stays hidden**. #13706 shows the button
+only where VP's own `Exe` table answers: the 32-bit game (the patch off, or VP without the patch). Fork issue #10's
+Force Resync part (decision log D320's example) therefore needs a proxy port of `Can/TryScheduleResync` (an EXE flag
+write, D136 class) as its own ticket; reported to the MC on thread 5124 (#27325), 2026-12-02 05:4x. The MC (#27347):
+#13706 stays in 5124 for the 32-bit path; the patch-on resync is ticket **5125** (p5, the proxy answers
+Can/TryScheduleResync by the EXE data write, D228).
+
+### 14.4 Hermetic test results [L, 2026-12-02, workstation, through `quietlock.py run`]
+
+`test_vpfix_build.py` 19/19 (with `IntroducedByTest` 5; 05:3x), `test_vpfix.py` 25/25, `test_install_removal.py` 65/65,
+`test_vp_own_fixes.py` 7/7 and `test_vp_own_fixes_actions.py` 7/7 (plain `python`), `tools/harness/tests/test_installer.py`
++ `test_safety_static.py` 122 passed, `negative_control.py` every mutation caught, `test_vp55.py` 11/11 with the real
+clone (after one fix of the test: with the own fixes switched off, `payload/vpfix/(3a) ...` now exists because of
+#13706's DiploCorner.lua; the test now checks that it holds only that file); no skips (`server/evidence/5124/suites.sh`,
+05:35-05:57). `vp_lua_fixes.py --check` against the clone: up to date (28 files). Export check
+(`tools/export/check.py --rev HEAD --since 33c3fcb44`): PASS, 0 new findings.
+
+### 14.5 Live [L, 2026-12-02 14:03-14:44, c5h-55-c, VP 5.5 mods form, impl-5124b]
+
+One look with the TEST installer of 14.2 laid (its Lua rows in place, install exit 0) and the eight-commit x64 DLL
+swapped in; the full record, the setup and the clean-up are in [upstream-dll-takes.md](upstream-dll-takes.md) 7.6.
+- **#13706:** in DiploCorner's Lua state of a single-player game, `UpdateForceResyncButton` is a function, the Force
+  Resync button is hidden and `Exe.CanScheduleResync()` answered `false, not_ui_thread` through the harness's Lua
+  channel (not the EXE's UI thread, so not the `not_implemented` answer that 14.3 reads from the code for the UI
+  thread). `Lua.log` 0 error lines with the fixed DiploCorner.lua loaded. The button's appearance in a multiplayer game
+  was not looked at (patch on: hidden by design, 14.3; patch off: a 32-bit multiplayer game, not run).
+- **#13723:** not looked at live. The instance has EUI's `UI_bc1`, and a `cp,vp` start (no EUI) raises the
+  WorkerPlanner box at the load (terrain-bake-slow-first-use.md 7.8; it was pressed under MC-B's override and that game
+  stopped), so the look ran with `cp,vp,eui`, where EUI's own production list replaces this file. The fix stands on
+  14.1's reading and the hermetic tests of 14.4.
+
+### 14.6 Not verified
+
+- #13723's advisor icons in the no-EUI production list, live (14.5): needs a VP 5.5 instance without `UI_bc1`, or the
+  WorkerPlanner box pressed under an override at the start.
+- #13706's button in a multiplayer game: on the 32-bit path (patch off) not run; with the patch on it stays hidden until
+  ticket **5125** (the proxy answers `Can/TryScheduleResync` by the EXE data write, D228).
+- The DLL side ([upstream-dll-takes.md](upstream-dll-takes.md) 7): #13722/#13733's counsel screen as a picture (the
+  diagnostic capture of 7.6 showed no interface) and a game in which a city-state dispute exists (both saves had rival
+  0); #13725 live on the pin for comparison (the headless server has no `PreGame.SetNumMinorCivs`); #13747 in any run
+  (VP has no tech goody and no listener; it needs a test mod with a `GoodyHutCanResearch` listener that refuses every
+  tech, in Community Patch alone); the city-state `City:CanBuyPlot` stop of 7.3 is not followed.
+
+## 15. Faster shared map generation: #13759 (vaderkos), combined with #13750 and #13748 in the same two files (ticket 5131, D358, 2026-12-02)
+
+Upstream pull request #13759 (vaderkos, open when taken): six speed changes in the code every VP map script shares,
+`(2) Vox Populi/Core Files/Overrides/AssignStartingPlots.lua` (ASP) and `(1) Community Patch/Core Files/Overrides/
+Includes/MapmakerUtilities.lua` (MMU), each stated "results unchanged"; the author's estimates (theirs, not measured
+here) add up to about 0.3-0.6 s less per 99x66 map. Both files already carried a shipped row: ASP (#13750, section 11)
+and MMU (#13748, section 12). D358: a performance pull request from a trusted collaborator is taken at once.
+
+### 15.1 What upstream did on 2026-12-02 [C: `git fetch` of the pull request refs into the owner's clone, 13:2x EST]
+
+- `refs/pull/13759/head` -> `abba5fd55c56caf6789f9c7b461f0326c9d00432`, fetched read only as
+  `refs/remotes/upstream/pr/13759`; six commits by vaderkos (2026-12-02 16:00-18:31 +0100) on upstream master
+  `8cbddf877`, +128/-58 over the two files.
+- **#13750 is merged** upstream as `96d5e4743086f05741654b766489900b02e198e6` (squash, 2026-12-02 09:22 +0100) = the pull
+  request's later head `45fa9620` (`cda254e9` plus "IsModActive's cache needs no reset: the file is loaded afresh for each
+  map generation": the `tModActive = {}` line in `ASP.Create()` dropped, a comment changed; nothing else). Its ASP blob
+  `338a24a09` is the file #13759 starts from (the only ASP change between `Release-5.5` and `8cbddf877`).
+- **#13748's head moved** `d589ef9c6` -> `21cb1c0097552fcde89cfc7795128898d7add5e1` (two commits by azum4roll: `ddb8495f3`
+  "Readd nil check and make the return value clearer", `21cb1c009` "cleanest version", which also changes `LuaCATS/
+  Map.d.lua`, an editor annotation file outside the mods). Section 15.4 reads it; the rows now take it. The owner's
+  clone's `refs/remotes/upstream/pr/13748` was left at `d589ef9c6` for builds from the main of before this merge (new
+  heads fetched there under `refs/pr-now/*` only, removed at the end); this ticket worked on its own `--shared` clone
+  `C:/c5-64bit-work/5131/cpd` (`server/evidence/5131/clone_5131.sh`) with the refs at the pinned heads. After the merge
+  a build's clone needs `refs/remotes/upstream/pr/13748` fetched anew (21cb1c0) and `pr/13759` (runbook 1.13), else
+  `OPEN_PRS` refuses (exit 4).
+- #13759's MMU commits were made on the release's MMU (`31a9526d8`), without #13748, so no upstream commit has both.
+
+### 15.2 The six commits, read line by line [C: `git show`; I for "same results" where marked]
+
+| Commit | File | Change | Why the result is the same |
+|---|---|---|---|
+| `2711df817` | MMU, ASP | `Plot_GetFertilityInRange(plot, range, yieldID, tPlotFertility)`: an optional cache by plot index; `GenerateCandidatePlotListsForSpecificNW` sets `self.tNaturalWonderPlotFertility = {}` around its scan, `ExaminePlotForNaturalWondersEligibility` passes it | the scan only reads the map; the cached value is the one `Plot_GetFertility(nearPlot, nil)` returns, summed in the same order; outside the scan the field is nil, no cache [C] |
+| `8e4946390` | ASP | `break` after the first land plot in the natural wonder land check | the loop only sets `bHasLand = true` [C] |
+| `1f3fbb0bf` | MMU | `Plot_GetPlotsOrCoordinatesInCircle`: a plain closure iterator instead of `coroutine.wrap`; grid size and wrap flags read once | the same walk: the release's `ApplyHexAdjustment` is the same `% iMapW` / `% iMapH` on wrap, the parity of the current y before each step is used the same, ring 0 still empty, off-map plots skipped [C]. Differs only when an exhausted iterator is called again (nil instead of a dead-coroutine error); no caller does [I] |
+| `3fff10935` | ASP | `CanPlaceCityStateAt`: the city state impact lookup moved first | every check before it is a pure test with `return false` and no output (the only prints come after) [C] |
+| `995293a09` | ASP | `PlaceSpecificNumberOfResources`: each placement goes on from the list index after the last one instead of index 1; stops when a pass places nothing | a plot is skipped for impact != 0, a resource already there, or the marble/ivory layer != 0; within one call resources are only added and `PlaceResourceImpact` writes only 99, 1, `max(old, r)+2` or `r >= 1`, never 0, so a skipped plot stays skipped; the random radius is drawn only on a placement, as before [C] |
+| `abba5fd55` | ASP | `CanBeThisNaturalWonderType`: the six-neighbour existence test moved last (and first in the custom-method branch) | every other check in it is pure and reads neighbours through `Plot_GetPlotsInCircle`, which skips missing plots; its only `return true` before the end is the custom branch, which keeps the test first [C] |
+
+### 15.3 The route: one combined version per file [C: code; L: hermetic tests]
+
+- **ASP:** the #13750 row now takes the merge commit `96d5e4743` (was `cda254e9`), then #13759's five ASP commits: each
+  commit's parent file is the file before it, so 0638's exact rule holds and the fixed file is upstream's blob at
+  `abba5fd55` (`4502f83ec`) unchanged. 5.5: `96d5e4743,2711df817,8e4946390,3fff10935,995293a09,abba5fd55` (PRs
+  13750,13759); 5.4.8: `14d16fa3d` (#13467) first. Installed `a1c5421557486bf7fc19f29b17cb3adb9b5ae7d6005f9617c1b218f202b9a408`,
+  423,131 B, on both releases.
+- **MMU:** no upstream commit has #13748 and #13759 together, so `vp_lua_fixes.py` gains an opt-in rule: for a pull
+  request in `APPLY_ON_TOP` (only 13759), a commit whose parent file is not the file so far is made with
+  `git merge-file -p` (3-way: ours the file so far, base the commit's parent file, theirs the commit's file), only when
+  its parent file is a state upstream had on the way (the release's file or upstream's file at an earlier commit of the
+  chain), and only without a conflict; otherwise the table is refused (exit 4). Written `apply:<commit>` in the table's
+  commits column; `apply_chain` is shared with `build_installer.stage_vpfix`, which makes the file again the same way
+  and checks it against the table's SHA-256. Every other fix keeps 0638's rule (an exact chain or a `left` row).
+  First result (arm C of 15.5): `7aa88b73,apply:2711df817,apply:1f3fbb0bf` (PRs 13748,13759), both merges clean; the
+  file equals #13759's head file plus exactly #13748's lines (`diff`: the 18 lines of `GetRainfallOption` and the one
+  call in `IsTropical`), installed `d80347dd...`, 36,458 B. **As shipped** (after 15.4, MC #27564): #13748's five commits
+  `7aa88b73,a6208aa35,d589ef9c6,ddb8495f3,21cb1c009` (an exact chain), then `apply:2711df817,apply:1f3fbb0bf`, both
+  merges clean; installed `ed6de39a7c2b47f7492a26b8aac084224a674c0c710b662a75b3dc84c06ba7dd`, 36,593 B, on both releases
+  (arm C2 of 15.5). `LuaCATS/Map.d.lua`, which 21cb1c0 also changes, is a `left` row of each release (`LEFT_OUT`: an
+  editor annotation file, nothing to install).
+- `OPEN_PRS`: #13750 removed (merged; the commit comes with #13759's ref), #13759 pinned at `abba5fd55`, #13748 moved
+  to `21cb1c0` (was `d589ef9c6`).
+  `PR_WORDS[13759]` = "slow map generation", the same as #13750's, said once (`fix_words` drops repeated phrases), so
+  the installer's words do not change; the pull request list on the checks page gains #13759. `PR_AUTHORS[13759]` =
+  vaderkos. A pull request of several commits is named once in the table's PR column.
+- The notice: ASP "upstream commit abba5fd55... (pull requests #13750 by Alpakinator, #13759 by vaderkos)"; MMU
+  "upstream commit 21cb1c009... with the changes of upstream commits 2711df81... and 1f3fbb0b... made on top of it in that
+  order (pull requests #13748 by Alpakinator, #13759 by vaderkos)", and the sentence "A file with changes made on top of
+  a commit is that commit's file with each named commit's own change merged in, in the order named, and nothing else."
+- Tests: `test_vpfix_build.py` `ApplyOnTopTest` (7, synthetic clone): the applied row and its bytes; the same chain
+  without `APPLY_ON_TOP` is a `left` row (0638's rule unchanged); an exact chain is not marked; a conflict and a commit
+  made on a file upstream did not have on the way each refuse the table (exit 4, no table written); the build stages
+  the applied file by hash and refuses a row whose `apply:` marks were dropped; the notice. `FixTableRealTest` and
+  `test_vp55.py` updated for the rows, the PR list, the `left` row and the checks page's words.
+
+### 15.4 #13748's moved head 21cb1c0 [C: `git show`; L: the probe and 15.5]
+
+- `ddb8495f3` puts back a nil check (`if not tMapInfo.CustomOptions then return nil end`) and returns
+  `iRainfallOption ~= -1 and Map.GetCustomOption(iRainfallOption) or nil`. `21cb1c009` ("cleanest version") rewrites it:
+  `if iRainfallOption then return Map.GetCustomOption(iRainfallOption) end`, then `iRainfallOption = -1`, then the
+  search, returning on the first match. So on a script without a rainfall option (Amazon_XP, Europe, Great_Plains_XP,
+  Script_Random_China have no `CustomOptions` at all; Ring and Skirmish have options but none named rainfall) the first
+  call returns nil and every later call reads `Map.GetCustomOption(-1)` (-1 is true in Lua); and `GetMapScriptInfo` is
+  called without the guard 7aa88b73 had (every VP map script defines it [I]).
+- `Map.GetCustomOption` is the EXE's binding. Probe through the Lua channel, InGame state, c5h-new-a, 2026-12-02 14:0x
+  (`probe_5131.sh`, `probe5131.txt`): Continents `-1=nil 0=nil 1=2 2=2 3=2 99=nil`, Amazon_XP all nil, each call without
+  an error [L]. That the map-generation Lua state gets the same binding is [I]; 15.5 shows the same maps. So
+  21cb1c0 gives the Normal band where 7aa88b73 gave it: the same behaviour, as MC #27564 asked to check, and the rows
+  take upstream's newest head.
+- When upstream merges #13748 the row follows as for #13750; if the pull request moves again, `OPEN_PRS` refuses the
+  build until the table is regenerated.
+
+### 15.5 Live: the same maps plot by plot with today's rows, the combined rows and the shipped rows [L, 2026-12-02]
+
+Instance `c5h-new-a` (VP 5.4.8 mods form with EUI, EXE build 26577625, the patch NOT installed: the 5.5 TEST installer
+refuses 5.4.8), MC-B's GO #27558 (A), 13:56-14:52 EST; claimed, `ModdedSaves/single/auto` with `prev` and `config.ini`
+snapshotted by SHA-256 and put back, provision verify ok (quick and full), front end restored, released. The shipped
+bytes are the same for 5.4.8 and 5.5 (both rows end at the same fixed hashes; today's rows too), so the copy tests the
+files themselves; the installer's laying of them is covered by `test_vp55.py` (15.6) and the 5.5 pair (15.7).
+Driver `server/evidence/5131/drv_5131.sh`, `series_5131.sh` (runbook 3.5e); both files swapped by SHA-256 before each game:
+T = today's rows (ASP `4d70567d...` = cda254e9, MMU `98399f4d...` = 7aa88b73), C = the first combined rows (ASP
+`a1c54215...`, MMU `d80347dd...`), C2 = the shipped rows (ASP `a1c54215...`, MMU `ed6de39a...`). `config.ini`
+`MapRandSeed = SyncRandSeed = 5131`; new Standard games, quick, Prince, cp+vp+eui, default players; every plot dumped at
+turn 0 (5113's `mapdump.py`). `results5131.tsv`:
+
+| Map | Arms | Map dump SHA-256 | Map script seconds (Lua.log, indication only, D106) |
+|---|---|---|---|
+| Continents | T C T C T C, then T C C2 (games 1-4, 11-13) | `d3cd99c92b20ffc0...` in all 7 | T 1.578, 1.641, 1.516; C 1.484, 1.250, 1.375; C2 1.485 |
+| Amazon_XP (no options) | T C C2 | `2f51a4300f616c7e...` in all 3 | T 1.282; C 0.906; C2 0.875 |
+| Europe (no options) | T C C2 | `1b2c56d15de45586...` in all 3 | T 1.141; C 1.063; C2 1.141 |
+
+- **Every arm of a map gives the same map** (every plot: type, terrain, feature, resource and quantity, rivers, area,
+  continent art, improvement, owner; and every start plot). The fixed seeds take: two T games of Continents are equal.
+- Each map script ran to its last line (Continents 762 lines, Amazon 539, Europe 601 in every arm); no map-script error.
+  Each run's Lua.log has three "Runtime Error: Error loading VPUI_loader.lua" lines from UI contexts (the front end,
+  ToolTips at the load screen), the same in every arm on this 5.4.8 copy, not from the map script.
+- No timing claim (D106: the workstation; Standard maps make about 1-1.6 s of map script here). The speed rests on the
+  pull request's own estimates (15 intro). A grade-A series would be a `tb.py --quiet` series on oldpc with Huge maps.
+
+### 15.6 Hermetic test results [L, 2026-12-02, workstation, through `quietlock.py run`]
+
+`server/evidence/5131/suites_5131.sh` (14:57-15:31, against this ticket's own clone `C5_VP_CLONE=C:/c5-64bit-work/5131/cpd`):
+`test_vpfix_build.py` 21/21 (with `ApplyOnTopTest` 7), `test_vp55.py` 11/11 (real clone), `test_vpfix.py` 25/25,
+`test_install_removal.py` 65/65, `test_vp_own_fixes.py` 7/7 and `test_vp_own_fixes_actions.py` 7/7 (plain `python`:
+lupa in the user site), `tools/harness/tests/test_installer.py` + `test_safety_static.py` 122 passed,
+`negative_control.py` every mutation caught; no skips. `vp_lua_fixes.py --check` against the clone: up to date (24
+files). TEST installer of the branch on 0.1b6h1's std take (`F:/c5-64bit-work/5087/std/hot2`, read only):
+`VP64-Patch-5131b-on-0.1b6h1-UNTESTED-for-VP5.5-TEST.exe`, SHA-256 `c44bf0ba...`; its notice lines are those of 15.3.
+
+### 15.7 VP 5.5 with the installer laid, the modpack form [L, 2026-12-02 15:05-15:47]
+
+Instance `c5h-55-mpk` (VP 5.5 modpack form, EXE build 26577625), MC-B #27668. The TEST installer (15.6) laid both rows
+in the pack: "placed ...\Assets\DLC\VP_MODPACK\Mods\(2) Vox Populi\Core Files\Overrides\AssignStartingPlots.lua
+(a1c54215...)" and "...(1) Community Patch\Core Files\Overrides\Includes\MapmakerUtilities.lua (ed6de39a...)"; its
+removal "restored Vox Populi's own ..." `97a17756...` and `6848ec08...`. Seeds 5131, Tiny Continents (VP's
+`Assets\Maps\Continents.lua`), the patch on: T (today's rows, swapped in by hash) and the shipped rows give the same map
+plot by plot (`de400faaec2d292f...`, `results5131-mpk55.tsv`), map scripts to their last line, 0 Lua errors. Map script
+seconds 4.000 (T) and 2.078 (shipped): one pair, an indication only (D106).
+Restore: files, both save trees and the front end back by hash; `config.ini` rebuilt to its pre-install bytes
+(`3f8363be...`, the provision manifest's): the driver's seed backup had been taken after the install (5120's order), so
+its `seed back` gave the installed file; the helper's six `[DisableSystems]` keys (Decal, Forest, FOW, FluidFOW,
+DistanceFog, YieldIcons) set back to 0 give the exact pre-install hash. Provision verify ok. Trap for the next driver:
+set the seeds BEFORE the install, or keep the install's own before-listing's copy (runbook 3.5e).
+
+### 15.8 Not verified
+
+- The mods form on VP 5.5 with the installer (the 5.4.8 mods copy ran the files with the patch off, 15.5; 5.5 ran the
+  modpack form, 15.7; the installer's step is the same for both forms, as 5113/5116/5120 showed).
+- Maps bigger than Standard, and the speed itself (15.5).
+- Whether the map-generation Lua state's `Map.GetCustomOption` answers -1 as the InGame state's does [I]; the maps of
+  15.5 being equal on the two option-less scripts shows no difference.
+
+### 15.9 After 5124's merge: both rules in one table [C: code; L: hermetic tests, 2026-12-02 16:21-16:40]
+
+5124 (section 14) merged first and took section 14 and INSTALL.md 2g; this section was 14 until 2026-12-02 16:2x
+(impl-5131b), INSTALL.md's 2g became 2h. The two changes touch different rules and different files: `FIXES` holds
+5124's #13723 and #13706 rows before #13759's six (#13759 sits on upstream master `8cbddf877`, #13706's squash commit),
+`INTRODUCED_BY` (5124) and `APPLY_ON_TOP`/`apply_chain` (5131) both run in `table()`, and `PR_WORDS`/`PR_AUTHORS` hold
+both. Regenerated from the ticket's own clone (`gen_5131.sh`, upstream master fetched into it, still `8cbddf877`): 28
+files; AssignStartingPlots.lua `a1c54215...` and MapmakerUtilities.lua `ed6de39a...` UNCHANGED on both releases, so the
+live results of 15.5 and 15.7 hold for the merged table. The 5.5 installer's checks page now names pull requests
+#13706, #13723, #13748, #13750, #13755, #13756 and #13759, up to 8 Lua files (#13759 adds no file: its two files are
+#13750's and #13748's). Suites (`suites_5131.sh`, workstation, through `quietlock.py run`): `test_vpfix_build.py` 26/26
+(with 5124's `IntroducedByTest`), `test_vp55.py` 11/11, `test_vpfix.py` 25/25, `test_install_removal.py` 65/65,
+`test_vp_own_fixes.py` 7/7 and `_actions` 7/7, harness `test_installer.py` + `test_safety_static.py` 122 passed,
+`negative_control.py` every mutation caught, `--check` up to date (28 files); no skips. Export check
+(`tools/export/check.py --rev HEAD --since 33c3fcb44`): PASS, 0 new findings. Nothing ran live after the merge (the
+fixed files did not change).
+
+## 16. The Communitas path search in a binary heap: #13760 (vaderkos) (ticket 5149, D358, 2026-12-02)
+
+Upstream pull request #13760 (vaderkos, open when taken, created 2026-12-02 14:05 EST): one commit `7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987`
+"Use a binary heap for the path search in Communitu_79a" on upstream master `8cbddf877`, one file,
+`(2) Vox Populi/Mapscripts/Communitu_79a.lua` +74/-16. The pull request text (the author's, not measured here): the
+search went from 2.7-44 s to 0.4-2.1 s on mock maps, about 3-4 s less per Communitas map. D358: a performance pull
+request from a trusted collaborator is taken at once. Head unchanged at the take (own clone fetched 2026-12-02 21:3x).
+
+### 16.1 The change, read line by line [C: `git show 7c07a9a27`; equivalence C by reading, L by 16.3]
+
+`GetPathBetweenAreas(areaMap, areaA, areaB, findLowest, plotMatchFunc)` is a Dijkstra search over every plot (its
+`plots` table, keys 0 .. n-1), called by `ConnectSeasToOceans` and `ConnectPolarSeasToOceans` (every map) and
+`ConnectTerraContinents` (only with "players start in" = Terra, option 5 = 1). Before: each step took the next plot by
+`GetBestFromTable(plots, cmp)` (MapmakerUtilities.lua: a `pairs()` scan that replaces its best only on a strictly better
+entry, so on a full tie the entry `pairs()` visits FIRST wins), cmp = lower `sumElevation`, then lower `elevation`.
+After:
+
+| Change | Why the result is the same |
+|---|---|
+| `HeapEntryLess`, `HeapPush`, `HeapPop` (file-local): a binary min-heap of `{sumElevation, elevation, order, plotID}` ordered by the three numbers | the same two keys as cmp, then `order` = the plot's place in one `pairs()` walk of `plots` taken before the loop. The loop only sets keys of `plots` to nil and writes fields of the inner tables; Lua 5.1 does not rehash a table on a nil assignment, so later `pairs()` walks visit the remaining keys in the same relative order, and the lowest `order` among tied entries is the one the old scan found first [I from Lua 5.1's table code: a rehash happens only when a NEW key finds no free slot; L: 16.3, with the negative control] |
+| all plots pushed at the start; on a relaxation (`altSumElevation < sumElevation`) the plot is pushed again with its new sum | a plot's `elevation` never changes, its `sumElevation` only decreases strictly, so an entry is current exactly when its sum equals the plot's sum; older entries of the same plot hold a larger sum [C] |
+| the pop skips entries whose plot is gone (`plots[id]` nil) or whose sum is not the plot's current one | skipped entries are exactly the removed and the out-of-date ones; what is left is the old scan's candidate set [C] |
+| `while attempts < mapW * mapH` -> `while true`; `mapW` dropped from `Map.GetGridSize()` | `attempts` was never incremented: the old loop also ended only by its `break` [C] |
+| the loop ends when the heap is empty (`lowest` nil), on a `math.huge` sum, or on reaching `areaB` | the old one on an empty `plots` (`GetBestFromTable` answers nil), the same two tests [C] |
+
+Uses only Lua 5.1 (`math.floor`, `#`, tables); no engine call added. Saves: not affected (map generation only).
+
+### 16.2 The route: one FIXES row, the plain rule [C: code; L: hermetic tests]
+
+The commit's parent file (`8cbddf877`, blob `a455da7f8`) is the file of `Release-5.4.8` and of `Release-5.5` (the same blob
+in all three), so 0638's exact rule holds: the fixed file is upstream's blob at `7c07a9a27`
+(`4d7a73405`), no `APPLY_ON_TOP`. `tools/installer/vp_lua_fixes.py`: a `FIXES` row (13760), `PR_WORDS[13760]` = 'slow map
+generation' (said once with #13750's and #13759's), `PR_AUTHORS[13760]` = 'vaderkos' (the notice names him by
+`notices.py`'s existing code, no change there), `OPEN_PRS[13760]` = (`refs/remotes/upstream/pr/13760`, `7c07a9a27`).
+Regenerated (`server/evidence/5149/gen_5149.sh`, the ticket's own `--shared` clone `C:/c5-64bit-work/5149/cpd`,
+`clone_5149.sh`; the owner's clone read only): 30 files (was 28); one new row per release, `(2) Vox Populi`
+`Mapscripts/Communitu_79a.lua`, installed `99b2b406...` -> fixed `79f7f4e4...` (267820 B), commits `7c07a9a27`, pull
+request 13760, no modpack UI copy. Every other row unchanged. The 5.5 checks page now names #13706, #13723, #13748,
+#13750, #13755, #13756, #13759 and #13760, up to 9 Lua files. A build clone needs `refs/remotes/upstream/pr/13760` at
+`7c07a9a27` (runbook 1.13), else exit 4.
+
+### 16.3 Same results, offline: the real script on the release's include tree, 32 seeded cases [L, 2026-12-02 21:47-21:58, workstation]
+
+No game and no place: `server/evidence/5149/mapgen_5149.py` (runbook 3.5e) loads Communitu_79a.lua into a plain Lua 5.1
+(`lupa.lua51`, the game's Lua generation) with `include()` answered from the clone's `Release-5.5` tree by file name
+(MapGenerator.lua, AssignStartingPlots.lua, CPK and the rest of VP's own files; MapmakerUtilities.lua = the table's
+shipped fixed file `ed6de39a`, built by `vp_lua_fixes.apply_chain` and checked by hash; VPUI_core.lua left empty: the
+interface's database caches, nothing of this phase) on a stand-in map API (`mock_5149.lua`: the plots, hex
+neighbours and distance with the x wrap, landmasses, a fixed `Map.Rand` per seed; the base game's IslandMaker.lua and
+TerrainGenerator.lua are not in the tree, so no island groups). Per case it runs `GeneratePlotTypes()` (elevation map,
+`ConnectSeasToOceans`, `ConnectTerraContinents` on Terra, rain, rivers, plot types, coasts), marks ice on the polar ocean
+rows and runs `ConnectPolarSeasToOceans()`. Arm T = Release-5.5's file (installed `99b2b406`), arm C = #13760's
+(`79f7f4e4`, the shipped bytes). Compared: every `GetPathBetweenAreas` call (areas, path plot IDs in order, length, air
+distance), the elevation map to 17 digits, every plot's type/terrain/feature, and the script's own print lines.
+
+| Case (Communitu_79a's own sizes) | Seeds | Equal | Path calls (Terra continent calls) | Path plots | Seconds in the path search, median T / C (an indication only, D106) |
+|---|---|---|---|---|---|
+| Standard 79x53, continents everywhere (option 5 = 2, the default) | 5149, 1-7 | 8 of 8 | 523 (0) | 959 | 1.23 / 0.74 |
+| Huge 97x66, default | 5149, 1-7 | 8 of 8 | 694 (0) | 1626 | 4.38 / 1.42 |
+| Standard 90x60, Terra (option 5 = 1) | 5149, 1-7 | 8 of 8 | 652 (25) | 1995 | 4.43 / 1.31 |
+| Huge 109x74, Terra | 5149, 1-7 | 8 of 8 | 862 (27) | 2706 | 8.79 / 2.24 |
+
+**32 of 32 equal** (`server/evidence/5149/mapgen5149.tsv`; full logs `C:/c5-64bit-work/5149/mapgen/`, not in git), no Lua
+error in any arm. **Negative control** (`--mutate`: arm C with the heap's last tie key reversed, `a[3] > b[3]`): 6 of 6
+cases DIFFERENT (Standard default and Terra, seeds 5149, 1, 2): full ties occur on every map, so the `order` key is
+load-bearing and the harness sees a wrong tie order. The seconds are this stand-in's, not the game's: no timing claim
+(the author's estimate in the pull request text stands as his).
+
+### 16.4 Hermetic test results [L, 2026-12-02, workstation, through `quietlock.py run`]
+
+`server/evidence/5149/suites_5149.sh` (C5_VP_CLONE = the ticket's own clone with `pr/13760`), 21:50-22:15:
+`test_vpfix_build.py` 26/26 (the committed table's new rows, pin, author and words), `test_vp55.py` 11/11 (first run
+1 failure, the expected one: the 5.5 build now places 8 rows over VP 5.5's files, not 7; the count and the PR list
+updated, rerun 11/11), `test_vpfix.py` 25/25, `test_install_removal.py` 65/65, `test_vp_own_fixes.py` 7/7 and
+`_actions` 7/7, harness `test_installer.py` + `test_safety_static.py` 122 passed, `negative_control.py` every mutation
+caught, `vp_lua_fixes.py --check` up to date (30 files); no skips. Export check (`tools/export/check.py --rev HEAD
+--since 33c3fcb44`): PASS, 0 new findings.
+
+### 16.5 Not verified
+
+- **No real-engine run** (MC-B #28298: offline only for this take). The proof of 16.3 runs the shipped script and VP's
+  own include files in Lua 5.1, but on a stand-in map API: it shows `GetPathBetweenAreas` returns the same on the
+  inputs this phase gives it, not that the game's maps are equal; island groups (the base game's IslandMaker.lua) and
+  the game's own ice placement are not in it. A headless or live Communitas game, pin against fix, plot by plot, was
+  **not run**; beta 7's tier generates maps anyway, and the MC may ask for one there.
+- That the game's Lua is a stock 5.1 with the same table code [I]; the equivalence of 16.1 rests on that (a `pairs()`
+  order unchanged by nil assignments). The live runs of 5113/5131 on other scripts do not touch this function.
+- The speed: no timing claim (D106). The stand-in's seconds of 16.3 (path search median 1.2-8.8 s before, 0.7-2.2 s
+  after) are an indication of the order of magnitude only, on the stand-in's maps.
+- The modpack form and the 5.4.8 installer laid on a test copy (no installer was built for a live check; the installer
+  suites of 16.4 build and lay the 5.4.8 and 5.5 rows hermetically).
+
+## 17. EUI's set-up screen leaves a query open: a crash at the next mod change, fixed by an own fix in the game folder (ticket 5158, D185, 2026-12-03)
+
+**The crash** (known-crash-causes.md K53) [C, two full dumps read with cdb, `F:/c5-64bit-work/5158/cdb-A3/` (installed
+0.1b6h2) and `cdb-C1/` (stock: patch removed, VP 5.5's own DLL fd2fc01f), c5h-55-d, mods form with EUI, EXE build
+26577625]: 0.14 s and 0.19 s after the LOAD GAME screen's Load Game click, the EXE's main thread reads freed memory in
+the game's own database DLL `CvGameDatabaseWin32Final Release.dll` (SQLite inside; the offset is kept local, D202, and is
+the same instruction in build 4390913's DLL [C, `cdb -z` on both files]). The code walks an SQLite B-tree cursor
+(state CURSOR_VALID) whose page lies in a heap block that is free and decommitted (`!heap -x`). The call chain is the EXE ->
+the DLL's exported `Database::BinaryIO::Load` (the stopwatch label "LoadCoreDatabase - Load Database" on the stack) ->
+[I, from the code shape: SQLite's backup finish -> a rollback of the destination B-tree -> saving every cursor open on
+it] -> the stale cursor. No patch code runs then: the base game's DLL is still loaded, the proxy loads 9 s later in
+`Reload GameCore DLL` (cdb's timed module events).
+
+**Whose cursor** [C, both dumps, walked cursor -> VdbeCursor -> the statement's cursor array -> the statement]: an
+active statement on the game database connection whose SQL is `SELECT Description, ShortDescription FROM Traits inner
+join Leader_Traits ON Traits.Type = Leader_Traits.TraitType WHERE Leader_Traits.LeaderType = ? LIMIT 1`, that is
+`g_traitsQuery` of EUI's own copy `Assets/DLC/UI_bc1/GameSetup/PopulateUniques.lua` (in the game folder; Vox Populi's
+installer puts EUI there in both forms, and the front end runs it before any mod is active). Its line 162
+`trait = g_traitsQuery( civ.LeaderType )();` reads the first row and never steps the statement to its end (the same
+pattern as section 5's CPK lines, #13467). Upstream #13467 changed VP's EUI compatibility copy (`(3a) VP - EUI
+Compatibility Files/LUA/PopulateUniques.lua`, line 192: `for row in g_traitsQuery( civ.LeaderType ) do trait = row;
+end`, "Step to the end so the statement closes; an open one blocks database rebuilds") but not the UI_bc1 copy: the file
+is byte-identical in Release-5.4.8, Release-5.5 and upstream `master` (`gh api`, 2026-12-03) [C].
+
+**The route** [L, 2026-12-03, `server/evidence/5158/` drivers]: SINGLE PLAYER, SET UP GAME, Back, LOAD GAME, a modded
+save, Load Game (impl-5148's try 1 of 2026-12-03 00:21, whose dwell times were 90-290 s a screen). With those dwells: 2
+of 2 tries faulted (A3 installed 0.1b6h2, C1 stock); with 4-20 s dwells: 0 of 2 (A1, A2). [I] the stale cursor is left
+on every such route; the walk faults only when the heap has decommitted the freed page-cache block. MODS > NEXT after
+SET UP GAME runs the same reload (A2's stopwatch: `ActivateEnabledMods` -> `LoadCoreDatabase`), so it is reachable by any
+player who looks at the vanilla set-up screen before activating mods in the same session.
+
+**0153 run 2's open crash** (2026-11-13, c5h-c, the proxy route's Exit to Main Menu, build 4390913, VP 5.4.8;
+`proxy-design.md` 20.1, `../06-tooling-and-workflows/crash-ledger-audit.md` 8.1.1) at 0x7C3DA2EA: the same instruction
+offset of that build's DB DLL (at a 64 KB-aligned module base; offset local only, D202) in the same step [I, strong]. Its open statement
+was not identified; on 5.4.8 section 5's CPK statements were open across that exit's deactivation (0184), the likely one
+[I].
+
+**The fix** (own fix `eui-traits-query`, `tools/installer/vp_own_fixes.py`, branch `task-5158-mod-change-av`): line 162
+becomes #13467's loop (`-- Step to the end ...`, `for row in g_traitsQuery( civ.LeaderType ) do`, `trait = row;`, `end`).
+Rows for Release-5.5 and Release-5.4.8 (the same file, installed SHA-256 2fd31481..., fixed 21096d55..., 7,819 bytes).
+The file is in the GAME folder, outside section 7's mod-folder rule: **the MC's narrow exception to #9044 (2), #28561
+(2026-12-03)**: the installer may replace exactly this one game-folder file, only when its SHA-256 is VP's shipped one
+(else it is left with one log line), backed up and put back by hash at the removal through the record's absolute path
+(AB\), in the same vpfix step; no other game-folder file falls under it. As built: `vp_own_fixes.GAME_FILES` holds the
+one path; `vp_lua_fixes.own_split` accepts it (row mod folder `UI_bc1`); `install.iss` places that one row under
+`<game folder>\Assets\DLC` (the main script passes `P64VpFixGameDir := GameDir`), leaves any other `UI_bc1` row ("a file
+of the game folder that the installer does not change") and counts the row "not installed" when the game folder is
+unknown; `patch64.iss`'s VPUI text names the one file.
+
+**Tests** [L, 2026-12-03, workstation, through `quietlock.py run`]: `test_vp_own_fixes_eui.py` 6 OK (a stand-in
+`DB.CreateQuery` shows the release line leaves the statement open after its row and the fix finishes it with the same
+row, for a leader with and without a trait; a `break` mutation is caught; the fixed file is the table's hash for both
+releases and compiles under Lua 5.1; the (3a) copy already has the loop); `test_vpfix.py` 37 OK (12 new, both forms:
+laid in the game folder and put back by hash, nothing without the game folder, a foreign hash left, another UI_bc1 file
+never changed, an absent file, a fault at every step rolled back); `test_vpui.py` 13 OK; `test_vpfix_build.py` 26 OK;
+`test_vp55.py` 11 OK (its beta-4 update path lays and reads the UI_bc1 row in the fixture's game folder; the checks
+page says "The patch's own changes to Vox Populi's interface ... up to 10 Lua files"); `vp_lua_fixes.py --check` up to
+date (32 files). TRAP met: the h2 re-take's installer suite failed on `test_vp55.py`'s fixed expectations (impl-5148r
+#28597): a new fix row changes `test_vp55.py`, `test_vpfix_build.py` and `install_stub.iss` too, run all four installer
+suites before handing a row over.
+
+**The fix live** [L, 2026-12-03 02:57-03:28, c5h-55-d, stock layout (VP 5.5's DLL fd2fc01f) with the fixed file laid by
+hash, `server/evidence/5158/layfix_5158.py`, the same long dwells and cdb form as A3 and C1]: tries F1 and F2 had no
+access violation at the Load Game click (no first-chance AV at all); the mod change ran through to Vox Populi's DLL, then
+the save's load ended in K52's known stock C++ exception (the CP-only activation of a VP save; `CvGameCore_Expansion2.dll
++0x23eb1e`, the signature of 5148's boxes of 2026-12-02), which the faults of A3 and C1 had come before. 2 of 2 without
+the fix faulted, 0 of 2 with it.
+
+### 17.1 Not verified
+
+- The fix laid by a built installer: the hermetic suites build and lay it; no release installer with the row was run on
+  a test copy here (the h2 re-take's live checks do).
+- Which SQLite call inside `Database::BinaryIO::Load` walks the cursor (the backup-finish chain is read from the code
+  shape, not from symbols) [I]; the fault and the cursor's owner are [C].
+- Other EUI or VP Lua that leaves a statement open in the plain front end: a grep of the instance's Lua for
+  `Query( ... )()` found only this line [C, 2026-12-03]; `GameInfo.X{...}()` single-row reads go through the
+  ResultsCache and were not studied.
+- An upstream pull request for the UI_bc1 line: not sent (D95, D346: nothing upstream unless asked).

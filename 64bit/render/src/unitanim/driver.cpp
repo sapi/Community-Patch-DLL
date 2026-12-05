@@ -326,6 +326,8 @@ DriverExit playTimeline(const Timeline& tl, const units::UnitScene& start, const
     }
     sum.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     sum.failed_units = failed.size();
+    sum.dead_entry_repairs = c.deadEntryRepairs();   // 5102
+    sum.dead_entry_lines = c.takeDeadEntryLines();
     if (!progs.close() || !trigs.close() || !stats.close()) {
         msg = "cannot write the CSV files in " + narrow(out_dir);
         return DriverExit::OutputFailed;
@@ -348,6 +350,7 @@ const char* const kUsage =
     "                     [--action-skip none|order|next]   (ActionSkip, 4406 r2; default none)\n"
     "                     [--damage-death]   (ActionBridge::remove_fallen off: 1200 on damage, comparison only;\n"
     "                                         default: the fallen are removed, MC #2147)\n"
+    "                     [--no-dead-entry-repair]   (ControllerOptions::repair_dead_entry off, 5102; default on)\n"
     "exit: 0 Ok, 1 UnitsFailed, 2 Usage, 3 TimelineRefused, 4 InputsUnavailable, 5 OutputFailed, 6 FrameRefused\n";
 
 int fail(DriverExit e, const std::string& why) {
@@ -425,6 +428,7 @@ int driverMain(int argc, char** argv) {
     bool runFrom = false;                          // 4406 r2: GraphOptions::hold_from_continue off (comparison)
     ActionSkip actionSkip = ActionSkip::None;      // 4406 r2: --action-skip
     bool damageRemove = true;                      // 4406 r3; the default since MC #2147 (premise change 5)
+    bool deadEntryRepair = true;                   // 5102: ControllerOptions::repair_dead_entry (default on)
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&](std::string& v) {
@@ -441,6 +445,7 @@ int driverMain(int argc, char** argv) {
         else if (a == "--work-table") okArg = next(workTable);
         else if (a == "--no-c5units") c5units = false;
         else if (a == "--run-from") runFrom = true;
+        else if (a == "--no-dead-entry-repair") deadEntryRepair = false;   // 5102: the rule before 5102 (an off arm)
         else if (a == "--damage-remove") damageRemove = true;   // 4406 r3: ActionBridge::remove_fallen (the default)
         else if (a == "--damage-death") damageRemove = false;   // MC #2147: 4404's 1200 reading, comparison only
         else if (a == "--action-skip") {   // 4406 r2: ActionSkip as data (clock.h)
@@ -529,14 +534,16 @@ int driverMain(int argc, char** argv) {
     po.controller.action_skip = actionSkip;
     po.controller.clock.mode = clockMode;
     po.controller.strings = &strings;   // 4410: the pre-check reads the aim members' track mask bones
+    po.controller.repair_dead_entry = deadEntryRepair;   // 5102
     po.c5units = c5units;
     PlaySummary sum;
     std::string msg;
     const DriverExit r = playTimeline(tl, start, widen(out), provider, art, graphs, po, sum, msg);
+    for (const std::string& l : sum.dead_entry_lines) std::fprintf(stderr, "%s\n", l.c_str());   // 5102
     std::printf("unitanim %s frames %zu units_max %zu program_rows %zu trigger_rows %zu status_rows %zu c5units_frames "
-                "%zu failed_units %zu clips_read %zu seconds %.3f\n",
+                "%zu failed_units %zu clips_read %zu seconds %.3f dead_entry_repairs %zu\n",
                 driverExitName(r), sum.frames, sum.units_max, sum.program_rows, sum.trigger_rows, sum.status_rows,
-                sum.c5units_frames, sum.failed_units, graphs.clipsRead(), sum.seconds);
+                sum.c5units_frames, sum.failed_units, graphs.clipsRead(), sum.seconds, sum.dead_entry_repairs);
     if (r != DriverExit::Ok) return fail(r, msg);
     return 0;
 }

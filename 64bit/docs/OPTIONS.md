@@ -144,18 +144,22 @@ Default line, as the patch writes it: `WhiteFogMask = 1`.
 ### [Renderer] ServerUnits
 
 Whether the patch's 64-bit server draws the units (soldiers, ships, aircraft, workers and the other figures on the map)
-instead of the game. Experimental: leave it at `0` unless you are testing the renderer.
+instead of the game. On by default (the patch's installer has written `1` into the file since beta 5). If units look,
+move or fight wrong, set it to `0` and say so in your bug report.
 
 | Value | Meaning |
 |---|---|
-| `0` | Off (the default). The game draws the units itself, as without this option. |
-| `1` | On, together with `ServerRenderer = 1`. The server draws every unit where the game puts it, and the game draws none of them. While a fight is shown (Quick Combat off) and `ServerCombat = 1` (the default), the server also plays the fight: the fighters attack, are hit and fall, with their sounds and the fight's effects, and the game waits for the fight to end. With `ServerCombat = 0` the game times each fight and plays its sounds and effects itself (see `ServerCombat`). |
+| `0` | Off. The game draws the units itself, as without this option. |
+| `1` | On (the default), together with `ServerRenderer = 1`. The server draws every unit where the game puts it, and the game draws none of them. While a fight is shown (Quick Combat off) and `ServerCombat = 1` (the default), the server also plays the fight: the fighters attack, are hit and fall, with their sounds and the fight's effects, and the game waits for the fight to end. With `ServerCombat = 0` the game times each fight and plays its sounds and effects itself (see `ServerCombat`). |
 
 It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or when the patch cannot use its
 compositor (see `ServerRenderer`), this option does nothing: the game draws the units, and the patch's log
 (`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerUnits = 1`.
 
-Default line, as the patch writes it: `ServerUnits = 0`.
+A file without a `ServerUnits` line (for example one kept from an older version, or with the line commented out) takes
+the default `1`.
+
+Default line, as the patch writes it: `ServerUnits = 1`.
 
 ### [Renderer] ServerCombat
 
@@ -220,6 +224,23 @@ compositor (see `ServerRenderer`), this option does nothing: the game lays out t
 (`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerFarmFields = 1`.
 
 Default line, as the patch writes it: `ServerFarmFields = 0`.
+
+### [Renderer] ServerMinimap
+
+Whether the patch's 64-bit server draws the minimap (the small map in the lower right corner) instead of the game.
+Experimental: leave it at `0` unless you are testing the renderer (option id 51, ticket 5203).
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default). The game draws the minimap itself, as without this option. |
+| `1` | On, together with `ServerRenderer = 1`. The server draws the minimap picture and the patch copies it onto the game's minimap. The game's own minimap drawing is switched off, except for one frame each time the explored area changes, so that a click on the minimap still moves the camera exactly as in the game. Notification pings and the selected unit's dot are not drawn by the server yet. If the server's picture stops coming, the game draws its own minimap again. |
+
+It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or when the patch cannot use its
+compositor (see `ServerRenderer`), this option does nothing: the game draws the minimap, and the patch's log
+(`vpproxy.log`) says why in one line that starts with `shell: [Renderer] ServerMinimap = 1`.
+
+Default line, as the patch writes it: `ServerMinimap = 0`.
+
 ### [Renderer] ServerCities
 
 Whether the patch's 64-bit server draws the cities (their buildings, walls, world wonders, the buildings shown in a
@@ -868,6 +889,44 @@ changes no road: the patch draws the game's own roads, which already show a pill
 
 Default line, as the patch writes it: `FixPillageAtOnce = 1`.
 
+### [Extras] FixHitlessCityStrike
+
+A fix for city attacks that never end. A unit's attack animation says when its blow or shot lands. The Mobile SAM's
+animation for attacking a city has no such moment, so the game never lands the strike: the fight's animation holds for
+its full 12 seconds before the game moves on (a Tank's attack on the same city ends in under 5 seconds). With this fix the
+strike lands where the unit's normal attack lands, and the fight ends about 2 seconds after it starts. The battle's
+result is the game's in both cases; only the animation changes. It is read only while the patch draws the fights
+(`ServerCombat = 1`). The patch lands the hitless charge attacks of other units (the Scout's, for example) whatever this
+option says, because the game ends those fights by itself.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off: as the game; such a city attack holds for 12 seconds. |
+| `1` | On (the default), when `EnableBugfixes = 1` as well (its default): the city attack ends after its strike. |
+
+(Ticket 5159, 2026-12-03; the game's hold and the fix: research notes, unit combat 18.79 and 18.83.)
+
+Default line, as the patch writes it: `FixHitlessCityStrike = 1`.
+
+### [Extras] FixFieldsOverRoads
+
+A fix for roads that disappear under rice farms. The game draws the ground's markings in layers, each with its own
+height in the pile: farm fields low, roads and railroads above them. Vox Populi gives the fields of rice farms (the rice
+paddies) a higher place than the roads, so a road or railroad that crosses a rice farm vanishes under its fields and shows
+again beyond them, while it stays visible across every other farm. Unpatched Vox Populi looks the same. With this fix the
+rice fields are drawn just under the roads (still over the farm's own tracks). Only the picture changes; the road is there
+either way. It is read only while the patch's server draws the world (`ServerRenderer = 1`), with the game's farm fields
+(`ServerFarmFields = 0`) and with the server's own (`ServerFarmFields = 1`) alike.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off: as the game; the rice fields cover the roads that cross them. |
+| `1` | On (the default), when `EnableBugfixes = 1` as well (its default): roads and railroads are drawn over the rice fields. |
+
+(Ticket 5175, 2026-12-03, from a player's report; the cause: research notes, farm fields layout 19 and extras X3.20.)
+
+Default line, as the patch writes it: `FixFieldsOverRoads = 1`.
+
 ### [Extras] AirInterceptPatrol
 
 A visual addition: your and your team's aircraft on intercept duty are drawn flying a slow holding ring round their base
@@ -970,6 +1029,37 @@ from 0 to 1; the default 0 is used`) and the default `0` is used.
 
 Default line, as the patch writes it: `QuickCombatAnimations = 0`.
 
+### [Extras] AirAnimationMaxSeconds
+
+A visual addition, "Air fights at most (seconds)": the fights of aircraft and missiles (an air strike, an interception
+of one, a nuclear attack) end at most this many seconds after they start. The server ends such a fight the way the game
+ends a fight that runs to its own 20-second limit: whatever has not been shown by then is skipped, the aircraft are back
+at their base and the next fight starts. The fight's result, the damage and the deaths are the same and come in the same
+order, only sooner: the game waits for the end of each fight as before, so the AI players' turns with many air strikes
+wait less. A fight that ends by itself before the cap is not changed. Ground and sea fights are never shortened by it.
+Display only: the game's rules, saves and what is sent to other players are not touched.
+
+A short cap can end an air strike before its bombs land (a strike from a far base takes 3 to 7 seconds; a stock strike
+on a submarine, or the Atomic Bomb's, waits for the full 20 seconds); then the strike's explosion and its sound are not
+shown. `QuickCombatAnimations` shows each fight faster instead; the two can be used together, and this cap counts real
+seconds.
+
+It needs the patch's server to play the fights: `ServerRenderer = 1`, `ServerUnits = 1` and `ServerCombat = 1` (the
+default). While one of them is `0` this line does nothing, and the server's log says so in one line that starts with
+`render host: air fight cap off: AirAnimationMaxSeconds: off:`. When it is in effect the line reads
+`render host: air fight cap N s: AirAnimationMaxSeconds: in effect (...)`. The game's own Quick Combat shows no fight
+at all, so with it on there is nothing to shorten.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): every air fight at its full length. |
+| `1` to `20` | When `EnableVisualAdditions = 1` as well: each air fight ends at most this many seconds after it starts. `20` changes nothing (the game's own limit). |
+
+Any other value is refused: the patch's logs name the line (`line N: AirAnimationMaxSeconds = 21: not a whole number
+from 0 to 20; the default 0 is used`) and the default `0` is used.
+
+Default line, as the patch writes it: `AirAnimationMaxSeconds = 0`.
+
 ### [Extras] RoadLayout
 
 A visual addition: used only when `EnableVisualAdditions = 1` as well; while that is `0`, the roads are drawn as with
@@ -1034,6 +1124,31 @@ The default is provisional: the maintainer picks the amount from the preview she
 
 Default line, as the patch writes it: `RoadJitter = 0`.
 
+### [Extras] RoadClearance
+
+A visual addition for the patch's road layout: the roads and railroads keep off the improvements and resources that
+stand on their tiles (farm buildings, mines, plantations, trading posts, animals). Where a road would run under such a
+model, the patch moves the point where the road crosses that tile, so the road bends around the model inside the tile;
+the roads still meet the neighbouring tiles at the same points, so nothing else moves. Cities and wonders are left as
+they are, and so is the Great Wall (roads pass under it, as in the game). Where a model stands right on the edge between
+two road tiles, the road is moved as far off it as it can go and may still touch it.
+
+It does nothing unless `RoadLayout` is `1` or `2` in effect (which needs `EnableVisualAdditions = 1`). It also needs
+`ServerLandmarks = 1`: the patch learns where the models stand, and how large they are, from what the game draws, so a
+tile's road bends only once its models have been on screen in this session. With `ServerLandmarks = 0` this line does
+nothing (the server's log says so once).
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the roads run as `RoadLayout` lays them out. |
+| `1` | On: each road tile keeps its road off the improvement and resource models on it. |
+
+Planned under the name `FixRoadClearance` (option number 20); it is a visual addition, so its name does not start with
+`Fix` (as `RoadLayout`). It was never in a release under the old name, so that name is not read. (Ticket 4936,
+2026-12-01.)
+
+Default line, as the patch writes it: `RoadClearance = 0`.
+
 ### [Extras] RoadConnectionLook
 
 A visual addition: how a road is drawn where it is part of a city connection, the road the game counts as joining a city
@@ -1041,8 +1156,11 @@ to your capital (the one that pays its connection bonus). The game already draws
 about 1.4 times as wide as a plain road; this option makes it wider still, or draws it as two lanes. It works with the
 patch's road layout only: it does nothing unless `RoadLayout` is `1` or `2` in effect (which needs
 `EnableVisualAdditions = 1`). Which roads count is the game's own rule, so the look follows the connection as it is
-built, cut or pillaged. A road on a tile that nobody owns never counts (the game's rule), and a tile under the fog shows
-the state it had when you last saw it.
+built, cut or pillaged. The game asks a tile's owner whether it lies on a connection, so a tile that nobody owns, or that
+another civilization or a city-state owns, is drawn as a plain road even where your connection runs across it; the game
+itself draws those tiles plain too, with or without the patch (Vox Populi's rule; the unmodded game drew them as a
+connection). `RoadConnectionAnyOwner = 1` draws them in this look too. A tile under the fog shows the state it had when
+you last saw it.
 
 | Value | Meaning |
 |---|---|
@@ -1081,6 +1199,28 @@ The default is provisional: the maintainer picks the look from the pictures, and
 then.
 
 Default line, as the patch writes it: `RailConnectionLook = 0`.
+
+### [Extras] RoadConnectionAnyOwner
+
+A visual addition: a city connection's road or railroad drawn in the connection look (`RoadConnectionLook`,
+`RailConnectionLook`; at their `0`, the game's own connection look) over its whole length. The game asks a tile's owner
+whether the tile lies on a connection, so where your connection crosses land that nobody owns, or the land of another
+civilization or a city-state, it draws a plain road there although the connection runs on and still counts (Vox
+Populi's rule; the unmodded game drew those tiles as a connection). With this option the patch asks every player's
+connections instead: a plain road or railroad tile that lies on any player's connection is drawn in the connection look,
+as the tiles inside its owner's borders are. A pillaged tile keeps its pillaged look. Like `RoadConnectionLook`, it works
+with the patch's road layout only: it does nothing unless `RoadLayout` is `1` or `2` in effect (which needs
+`EnableVisualAdditions = 1`). A tile under the fog shows the state it had when you last saw it. It costs a few lookups
+whenever the game redraws a road tile.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): as the game draws it, plain on tiles of other owners and of nobody. |
+| `1` | On: the connection look wherever a connection runs. |
+
+(Ticket 5146, 2026-12-02; why the game draws them plain: research notes, extras X3.16.)
+
+Default line, as the patch writes it: `RoadConnectionAnyOwner = 0`.
 
 ### [Extras] DeferAIDiplomacy
 

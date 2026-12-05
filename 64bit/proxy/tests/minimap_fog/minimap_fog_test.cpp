@@ -766,6 +766,94 @@ void CaseBinding()
 	VirtualFree(base, 0, MEM_RELEASE);
 }
 #endif
+
+// Ticket 5203: the box reader. Armed with the fix off; reads the box the fake handler grows; follows the active slot; no
+// block for the slot; a refused walk turns only the reader off (one LOUD line); an arm refusal; nothing written.
+void CaseBoxReader()
+{
+	Fresh(30, 20, false, false);   // the fix NOT armed
+	MF::ActiveBox ab;
+	CHECK(MF::ReaderState() == MF::kOff && MF::ReadActiveBox(&ab) == MF::kBoxOff);
+	MF::Target bad = TargetHere();
+	bad.build = kVpExeBuildUnknown;
+	CHECK(!MF::ArmReader(bad) && MF::ReaderState() == MF::kRefused && LogHas("minimap box reader: OFF"));
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxRefused);
+	Fresh(30, 20, false, false);
+	CHECK(MF::ArmReader(TargetHere()) && MF::ReaderState() == MF::kActive && MF::CurrentState() == MF::kOff);
+	BYTE* b = BlockOf(0);
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxOk && ab.none == 1 && ab.w == 30 && ab.h == 20 && ab.slot == 0 && ab.wrap == 0);
+	Reveal(b, 5, 6);
+	Reveal(b, 9, 8);
+	std::vector<BYTE> before(b, b + MF::kBlkSize);
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxOk && ab.none == 0 && ab.firstCol == 5 && ab.firstRow == 6 && ab.lowCol == 5 &&
+	      ab.lowRow == 6 && ab.highCol == 9 && ab.highRow == 8);
+	CHECK(memcmp(&before[0], b, MF::kBlkSize) == 0);   // read only
+	// the active slot switched to one without a block, then a block made for it
+	D(g_data, kDataSlot) = 2;
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxNoBlock && ab.slot == 2);
+	BYTE* b2 = AddBlock(2, 30, 20, false);
+	Reveal(b2, 20, 3);
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxOk && ab.slot == 2 && ab.lowCol == 20 && ab.highRow == 3);
+	// a broken block: the reader goes off with one LOUD line; the fix's state is untouched
+	const int loud = g_loud;
+	I(b2, MF::kBlkOffWidth) = 999;
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxRefused && MF::ReaderState() == MF::kRefused && g_loud == loud + 1 &&
+	      LogHas("minimap box reader: OFF, check minimap-block failed") && MF::CurrentState() == MF::kOff);
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxRefused && g_loud == loud + 1);   // no second line
+	// the reader beside an armed fix: both on
+	Fresh(30, 20, false);
+	CHECK(MF::ArmReader(TargetHere()) && MF::CurrentState() == MF::kActive);
+	CHECK(MF::ReadActiveBox(&ab) == MF::kBoxOk);
+}
+
+// Ticket 5206 (a): the loaded map's size against the active slot's block. 5204's live blocks (minimap-server.md 4.12):
+// slot 0 (the human's at the load) 87 x 59 on the 87 x 59 map; slot 21 (the observer) and 17 (the player the toggle handed
+// control to) 256 x 256 with a 0..86 x 0..58 or a 0..255 box. A block of another size than the loaded map's is not the
+// map's box: not OK (the route not live, the EXE draws its own); the block's own fields still reported; no LOUD line, the
+// reader stays on (the next slot or load is read again); the map's size not known (0) = no check, as before.
+void CaseBoxNotMap()
+{
+	MF::ActiveBox ab;
+	const int sizes[2][2] = {{87, 59}, {66, 42}};
+	for (int k = 0; k < 2; ++k)
+	{
+		const int w = sizes[k][0], h = sizes[k][1];
+		Fresh(w, h, true, false);
+		CHECK(MF::ArmReader(TargetHere()));
+		BYTE* b0 = BlockOf(0);
+		Reveal(b0, 10, 10);
+		Reveal(b0, 12, 11);
+		CHECK(MF::ReadActiveBox(&ab, w, h) == MF::kBoxOk && ab.w == w && ab.h == h && ab.slot == 0 && ab.lowCol == 10 &&
+		      ab.highCol == 12 && ab.lowRow == 10 && ab.highRow == 11);   // the normal block stays OK
+		CHECK(MF::ReadActiveBox(&ab) == MF::kBoxOk);                       // size not known: no check
+		// the observer's block (256 x 256, a box of the map's plots), then the next player's (256 x 256, 0..255)
+		BYTE* b21 = AddBlock(21, 256, 256, true);
+		Box(b21)[0] = 0; Box(b21)[1] = 0; Box(b21)[2] = 0; Box(b21)[3] = 0; Box(b21)[4] = w - 1; Box(b21)[5] = h - 1;
+		b21[MF::kBlkOffNone] = 0;
+		BYTE* b17 = AddBlock(17, 256, 256, true);
+		Box(b17)[0] = 0; Box(b17)[1] = 0; Box(b17)[2] = 0; Box(b17)[3] = 0; Box(b17)[4] = 255; Box(b17)[5] = 255;
+		b17[MF::kBlkOffNone] = 0;
+		const int loud = g_loud;
+		D(g_data, kDataSlot) = 21;
+		CHECK(MF::ReadActiveBox(&ab, w, h) == MF::kBoxNotMap && ab.slot == 21 && ab.w == 256 && ab.h == 256 &&
+		      ab.highCol == w - 1 && ab.highRow == h - 1);
+		D(g_data, kDataSlot) = 17;
+		CHECK(MF::ReadActiveBox(&ab, w, h) == MF::kBoxNotMap && ab.slot == 17 && ab.w == 256 && ab.highCol == 255 &&
+		      ab.highRow == 255);
+		CHECK(MF::ReadActiveBox(&ab, w, 256) == MF::kBoxNotMap);   // the width alone differs
+		CHECK(MF::ReadActiveBox(&ab, 256, h) == MF::kBoxNotMap);   // the height alone differs
+		CHECK(MF::ReaderState() == MF::kActive && g_loud == loud &&   // not a refusal: no LOUD line, the reader stays on
+		      MF::Test::ReaderNotMap() == 4);
+		// back to slot 0 (an in-game reload): OK again
+		D(g_data, kDataSlot) = 0;
+		CHECK(MF::ReadActiveBox(&ab, w, h) == MF::kBoxOk && ab.w == w && ab.slot == 0);
+		// a slot of the same size as the map (a block made at the load) is the map's
+		BYTE* b5 = AddBlock(5, w, h, true);
+		Reveal(b5, 3, 4);
+		D(g_data, kDataSlot) = 5;
+		CHECK(MF::ReadActiveBox(&ab, w, h) == MF::kBoxOk && ab.slot == 5 && ab.lowCol == 3);
+	}
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -793,6 +881,8 @@ int main(int argc, char** argv)
 	CaseBlockChecks();
 	CaseDisarm();
 	CaseChain();
+	CaseBoxReader();   // ticket 5203
+	CaseBoxNotMap();   // ticket 5206 (a)
 	CaseRace();
 #ifdef VP_MINIMAP_FOG_BINDING
 	CaseBinding();

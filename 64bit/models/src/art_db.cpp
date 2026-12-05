@@ -1,9 +1,12 @@
-// art_db.cpp - the game database for art resolution: winsqlite3.dll (the SQLite that ships with Windows, loaded
-// from System32 only) and a TSV fallback. Epic 3100, issue 3104. Own code, GPL-3.0-or-later.
+// art_db.cpp - the game database for art resolution: SQLite (since ticket 5172 the amalgamation bundled from
+// deps/sqlite/ through server/src/common/sqlite_api.h; before it System32's winsqlite3.dll, which Proton 10.0 lacks,
+// K56) and a TSV fallback. Epic 3100, issue 3104. Own code, GPL-3.0-or-later.
 // The database is opened read-only and immutable; nothing here can write it.
 #include "c5models/art.h"
 
 #include <windows.h>
+
+#include "../../server/src/common/sqlite_api.h"
 
 #include <cstring>
 
@@ -11,64 +14,14 @@ namespace c5m {
 
 namespace {
 
-// The subset of the SQLite C API used (signatures from sqlite3.h; x64 has one calling convention).
-struct sqlite3;
-struct sqlite3_stmt;
-using fn_open_v2 = int (*)(const char*, sqlite3**, int, const char*);
-using fn_close = int (*)(sqlite3*);
-using fn_errmsg = const char* (*)(sqlite3*);
-using fn_prepare_v2 = int (*)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
-using fn_step = int (*)(sqlite3_stmt*);
-using fn_finalize = int (*)(sqlite3_stmt*);
-using fn_column_count = int (*)(sqlite3_stmt*);
-using fn_column_type = int (*)(sqlite3_stmt*, int);
-using fn_column_text = const unsigned char* (*)(sqlite3_stmt*, int);
-using fn_column_bytes = int (*)(sqlite3_stmt*, int);
+// The SQLite C API through the one binder of ticket 5172 (server/src/common/sqlite_api.h): the bundled amalgamation
+// by default, System32's winsqlite3.dll only under the TEST key C5_SQLITE_SOURCE=winsqlite3.
+using Api = c5sqlite::Api;
+const int kSqliteOk = c5sqlite::kOk, kSqliteRow = c5sqlite::kRow, kSqliteDone = c5sqlite::kDone,
+          kSqliteNull = c5sqlite::kNull;
+const int kOpenReadOnly = c5sqlite::kOpenReadOnly, kOpenUri = c5sqlite::kOpenUri;
 
-const int kSqliteOk = 0, kSqliteRow = 100, kSqliteDone = 101, kSqliteNull = 5;
-const int kOpenReadOnly = 0x00000001, kOpenUri = 0x00000040;
-
-struct Api {
-    HMODULE dll = nullptr;
-    fn_open_v2 open_v2 = nullptr;
-    fn_close close = nullptr;
-    fn_errmsg errmsg = nullptr;
-    fn_prepare_v2 prepare_v2 = nullptr;
-    fn_step step = nullptr;
-    fn_finalize finalize = nullptr;
-    fn_column_count column_count = nullptr;
-    fn_column_type column_type = nullptr;
-    fn_column_text column_text = nullptr;
-    fn_column_bytes column_bytes = nullptr;
-    bool ok = false;
-};
-
-template <class F>
-void bind(HMODULE m, const char* name, F& f) {
-    f = reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(m, name)));
-}
-
-const Api& api() {
-    static Api a = [] {
-        Api r;
-        r.dll = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!r.dll) return r;
-        bind(r.dll, "sqlite3_open_v2", r.open_v2);
-        bind(r.dll, "sqlite3_close", r.close);
-        bind(r.dll, "sqlite3_errmsg", r.errmsg);
-        bind(r.dll, "sqlite3_prepare_v2", r.prepare_v2);
-        bind(r.dll, "sqlite3_step", r.step);
-        bind(r.dll, "sqlite3_finalize", r.finalize);
-        bind(r.dll, "sqlite3_column_count", r.column_count);
-        bind(r.dll, "sqlite3_column_type", r.column_type);
-        bind(r.dll, "sqlite3_column_text", r.column_text);
-        bind(r.dll, "sqlite3_column_bytes", r.column_bytes);
-        r.ok = r.open_v2 && r.close && r.errmsg && r.prepare_v2 && r.step && r.finalize && r.column_count &&
-               r.column_type && r.column_text && r.column_bytes;
-        return r;
-    }();
-    return a;
-}
+const Api& api() { return c5sqlite::Get(); }
 
 // file: URI for a local path: forward slashes, a leading '/' before a drive letter, percent-encoding of everything
 // but unreserved characters and '/' ':'.
@@ -112,8 +65,8 @@ bool SqliteTables::available() { return api().ok; }
 bool SqliteTables::open(const std::string& path, Error* err) {
     const Api& a = api();
     if (!a.ok) {
-        if (err) *err = {Err::NotFound, "winsqlite3.dll not found in System32 (or lacks the functions needed); "
-                                        "use TsvTables with tools/artresolve/dump_tables.py"};
+        if (err) *err = {Err::NotFound, "SQLite is not available (" + a.why +
+                                        "); use TsvTables with tools/artresolve/dump_tables.py"};
         return false;
     }
     std::wstring wpath;

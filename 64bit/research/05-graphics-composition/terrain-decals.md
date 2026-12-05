@@ -195,7 +195,7 @@ handles are per session (the same texture has handle 1975 in one process and 176
 variant category, or for a direct key "direct-n", the n-th direct key in handle order (the class sizes show the order
 is the same in both sessions).
 
-Instance c5h-i (Goldberg, F:, VT installed as on every pool instance, D94), DLL i2-shell-test-26234371 (deps/
+Instance c5h-i (F:, VT installed as on every pool instance, D94), DLL i2-shell-test-26234371 (deps/
 i2-shell-test.lock, SHA-256 EB8D26C0...BE932) in both arms, so the arms differ only by config: **stock** = the
 instance's own `[DisableSystems]` (OverlayDebug, ColorKeyEdit off) and no marker; **D33** = `darkred.py config --arm
 d33` (OverlayDebug, Decal, Forest, River, Combat, Particle, Projectile, FOW, FluidFOW, YieldIcons, DistanceFog,
@@ -240,6 +240,10 @@ improvement art: academy, camp, citadel, customs house, fishing boats, fort, lum
 (several keys), and so on; city ground is 6,247 decals; route curves 1,376 decals (75,880 triangles) for 1,017 route
 plots; farm tracks 2,463; farm fields 4,650 over 18 texture pairs. Keys at priorities other than 0, 0.1, 0.4, 0.5,
 0.6, 0.7 and 1 (0.8: 183 decals; 0.51, 0.59, 0.21 ...) are model-ground decals whose material carries a priority [I].
+*Corrected 2026-12-03 by 5174 [C, the files]: Vox Populi's `farm_types.xml` gives `Crops_Asia` (its one child,
+`crops_rice_d.dds`) priority 0.8 and `Crops_Damage` 0.51, so the 0.8 decals are most likely the farm fields of
+Asian-art farms and the 0.51 ones the pillage overlays of the huge save's 25 pillaged farms [I: by their priorities;
+their textures were not matched]. The 0.8 fields draw over the route curves (0.7): `farm-fields-layout.md` 19.*
 
 **Bridges (P9) [L]**: the huge save has 188 route-to-route plot edges across a river (`bridges.py`). The decals
 covering those edges' midpoints are only riverbank pieces, the route-curve key (priority 0.7, the same key as every
@@ -328,7 +332,7 @@ read only; behaviour in words, D83), `[I]` inferred.
 
 ### 4.0 Set-up and captures [L]
 
-- Goldberg instance c5h-g (F:, pool claim `0166-4109`), CP/VP/EUI, 32-bit DLL pin `i0ship-26234371-ia` (3C2F47DA...),
+- Test instance c5h-g (F:, pool claim `0166-4109`), CP/VP/EUI, 32-bit DLL pin `i0ship-26234371-ia` (3C2F47DA...),
   stock `config.ini` (terrain pass on, no D33 key, no viewmask marker), RenderDoc 1.47 preloaded by the harness, frame
   cap 30, 2554 x 1411, RTX 4080 (the workstation's driver as of 2026-11-15). Save `C5H-0166-TINY_SETUP` (copy of
   `C5H-3000-TINY-SETUP`, SHA-256 8ce90063..., Tiny 56 x 36, turn 18; 4 farms, 10 roads, 3 railroads, 21 other
@@ -948,7 +952,7 @@ CPU line; the suite is now 22 tests. Results 2026-11-15 04:38-05:01 (`shell/evid
 
 ### 9.3 Live: the image against the census, a road (2026-11-15) [L]
 
-Instance c5h-i (Goldberg, F:, VT installed, D94), **in-process route**: the pinned shell test DLL
+Instance c5h-i (F:, VT installed, D94), **in-process route**: the pinned shell test DLL
 `i2-shell-test-26234371` (deps/i2-shell-test.lock, SHA-256 EB8D26C0...) loads the composite through
 `crashlogs\shell.helper`; D33 by `darkred.py config --arm d33` (config.ini + viewmask marker `clear=0x1`); the composite
 of `shell/build.cmd` (this branch) in `mode=passthrough` with `tap`, `bake_tap`, `water_tap`, `overlay_tap` 0 and
@@ -1074,7 +1078,7 @@ Task 4110, 2026-11-15 04:16-05:10 EST, branch `task-4110-tap-split-research`. Co
   third change exactly; the next build finds the same set ("no change of the content set"), no generation 2.
   Before the read split, the largest Present was a batch read of 1.4-2.7 ms (the vertex hash of ~0.33 MB per batch);
   after it, the largest steps are 0.1-0.35 ms on the host.
-- **Live** [L, indications, COMMON 23]: c5h-i (Goldberg, F:, VT installed, D94), route as 9.3 (the pinned shell test DLL
+- **Live** [L, indications, COMMON 23]: c5h-i (F:, VT installed, D94), route as 9.3 (the pinned shell test DLL
   `i2-shell-test-26234371` EB8D26C0..., D33 by darkred.py, the composite in passthrough with the other taps off,
   `decal_budget_ms=2`, no server: the driver makes the main section and acknowledges as the server would), save
   `C5H-0166-HUGE_0350`; arm **before** = 4102's tap (`epic-0166-decals` e2cc0123, composite B162935D...), arm **after**
@@ -1527,7 +1531,7 @@ Task 4105, 2026-11-15 04:16-05:20 EST, branch `task-4105-decal-wiring` (from `ep
 
 ### 12.6 Live: a joined load of Tiny on the product path, and a road (2026-11-15 04:55-04:59) [L]
 
-Instance c5h-g (Goldberg, F:, VT installed, D94), save `C5H-0166-4105-TINY` (copy of `C5H-0166-TINY_SETUP`, 8ce90063...,
+Instance c5h-g (F:, VT installed, D94), save `C5H-0166-4105-TINY` (copy of `C5H-0166-TINY_SETUP`, 8ce90063...,
 turn 18, 56 x 40 plots), driver `shell/evidence/0166/4105/live_4105.py` (run_3308's prep and restore; product path:
 `ServerRenderer = 1`, the composite beside the proxy with its manifest, D33 minus Overlay, ring + fence, lockstep, depth;
 the shipped composite ini, `decal_tap=1`; server.cfg written by the proxy, `render_decals` at its default). Builds: the
@@ -1570,7 +1574,7 @@ Task 4106, 2026-11-15 04:16-05:05 EST (worker 4106, branch `task-4106-decal-comp
 
 ### 13.1 Recording [L]
 
-- One **stock** session per save on c5h-i (Goldberg, F:; install with VT, folder hash `45b3b43359279105` by 9047's
+- One **stock** session per save on c5h-i (F:; install with VT, folder hash `45b3b43359279105` by 9047's
   `vthash.py`, TerrainDef.csv `ce16f7e0...`, the same as 9047's), the owner's workstation, RTX 4080, driver 32.0.16.1088.
   Pinned shell test DLL `i2-shell-test-26234371` (SHA-256 `eb8d26c0...`; loads the composite through
   `crashlogs/shell.helper`), game config stock (no darkred, no viewmask marker: the EXE bakes and draws its own decals,
@@ -1760,7 +1764,7 @@ and asserted by its tests, or read in the EXE's code (behaviour only, D83).
   `srvrender::DecalAreaAt` (the bit, else 4105's rule "the tile has decals"), `DecalChange::areaTiles` (tiles whose
   state changed between the previous set and this one: the bits, or the rule where one side has no block), counters
   `areaSets`, `areaTilesChanged`, `areaSet`. The .dtap file form carries the block unchanged (the image bytes).
-- **Live, stock** [L, 2026-11-15 05:43-05:55, c5h-f (Goldberg, F:, VT present), pinned shell test DLL
+- **Live, stock** [L, 2026-11-15 05:43-05:55, c5h-f (F:, VT present), pinned shell test DLL
   `i2-shell-test-26234371` (eb8d26c0...), stock game config, the composite of this branch (4bd5cd65...) in passthrough
   with `bake_tap`, `decal_tap` on; driver `shell/evidence/0166/4111/live_4111.py` = 4106's driver with this task's
   folders; saves `C5H-0166-4111-TINY_0008` (b2ceb663..., = 4106's) and `C5H-0166-4111-HUGE_0350` (c499d3c6..., =
@@ -1971,7 +1975,7 @@ instruction with the operand 0x300 listed and the tile-object ones kept):
 **Live [L]** (`run_0367.py`, `load_watch.py`: ReadProcessMemory only, no debugger: every 0.05 s on Tiny / 0.25 s on
 huge the pointer, the renderer's frame counter `[0x3010570]+0x33F74` (the value 0x4387D0 stamps into +0x1CC), the decal
 counter signal of 5.2 and, while the pointer is set, every tile's +0x300 and +0x1CC; a decal census whenever the signal
-moved, at most every 0.2 s / 1 s; at the end `layer_probe` and `decal_probe`'s census). Instance c5h-f (Goldberg, F:,
+moved, at most every 0.2 s / 1 s; at the end `layer_probe` and `decal_probe`'s census). Instance c5h-f (F:,
 VT present), the pinned shell test DLL `i2-shell-test-26234371` (eb8d26c0..., the DLL that applies D33's viewmask
 marker; 4111's D33 run used it), CP/VP/EUI, no composite; copies `C5H-0367-TINY_0008` (b2ceb663..., = 4106's and 4111's)
 and `C5H-0367-HUGE_0350` (c499d3c6...); stock = the instance's own config, D33 = `darkred.py config --arm d33`; files
@@ -2071,7 +2075,7 @@ at the hand-back). Marks as above.
 
 ### 15.0 Method (written before the results)
 
-- **D, the parity pair** (0178's method, `proxy-design.md` 24.5): `live_4112.py parity` on a Goldberg instance on the
+- **D, the parity pair** (0178's method, `proxy-design.md` 24.5): `live_4112.py parity` on a test instance on the
   product path of 12.6 (run_3308's prep: `ServerRenderer = 1`, the composite beside the proxy with its manifest, D33 by
   `darkred.py` minus Overlay, ring + fence, lockstep, depth; the composite's shipped ini; WhiteFogMask at its default 1,
   D136), save `C5H-0166-4112-TINY` (a copy of `C5H-0166-TINY_SETUP`, 8ce90063..., turn 18), the same build in every arm.
@@ -2162,7 +2166,7 @@ The four failures are timing assertions on the loaded machine, in tests outside 
 
 ### 15.3 D: the parity pair [L, 2026-11-15]
 
-Instance c5h-g (Goldberg, F:, VT installed, D94), the product path of 15.0; save `C5H-0166-4112-TINY` (8ce90063...,
+Instance c5h-g (F:, VT installed, D94), the product path of 15.0; save `C5H-0166-4112-TINY` (8ce90063...,
 turn 18); 30 AI turns, 18 -> 48; machine with 8-9 heavy jobs of other teams (quietlock not quiet; no timing is claimed).
 Driver `live_4112.py parity --orders --grant-wheel`, chain `parity_chain.sh`, comparison `eq_pair.sh`; results
 `F:/c5-64bit-work/0166/4112/tiny/<arm>/` (`arm.json`, `stats-load.txt`, `stats-end.txt`, logs) and
@@ -2201,7 +2205,7 @@ Arms 07:16-07:39 (fin), 06:50-07:15 (pre); every arm rc 0, the harness's stop rc
 
 ### 15.4 E: 30 AI turns on the huge save, decals on against off [L, 2026-11-15]
 
-Instance c5h-e (Goldberg, F:, VT installed), the product path of 15.0, save `C5H-0166-HUGE_0350` (c499d3c6...), turns
+Instance c5h-e (F:, VT installed), the product path of 15.0, save `C5H-0166-HUGE_0350` (c499d3c6...), turns
 350 -> 380 (30 AI turns), driver `live_4112.py turns` (run_3308's run: memory after the load and per turn, the
 composite's lockstep per turn; `esum` and `e_table.py` for the figures, `gen_timeline.py` for the per-generation
 latency); results `F:/c5-64bit-work/0166/4112/huge/<arm>/` (`out/run.json`, `esum.json`, the logs) and
@@ -2596,7 +2600,7 @@ committed); suite builds on `C:/c5-64bit-work/0166/4113/<pass>` (removed at the 
 
 ### 17.3 The obelisk ground (16.4): the stock record, and when stock re-bakes its tiles [L, 2026-11-15]
 
-Set-up: Goldberg instance c5h-g (F:, VT installed, D94), the pin `i0ship-26234371-ia` (3C2F47DA...), CP/VP/EUI, stock
+Set-up: test instance c5h-g (F:, VT installed, D94), the pin `i0ship-26234371-ia` (3C2F47DA...), CP/VP/EUI, stock
 `config.ini` (terrain pass on, `darkred.py config --arm stock`, no viewmask marker), RenderDoc 1.47 preloaded through
 the harness's wrapper (0302's, built in this worktree), frame cap 30, 2554 x 1411; save `C5H-0166-4113-TINY` (a copy of
 `C5H-0166-TINY_SETUP`, 8ce90063..., turn 18, 56 x 36). Instance set-up and restore: `setup_inst.sh` / `restore_inst.sh`
@@ -2812,7 +2816,7 @@ a large decal is its node index with bit 31 set.
 
 ### 18.5 Live: fresh stock recordings, the walk block against the EXE's index [L, 2026-11-15 13:59-14:14]
 
-4106's method (13.1): c5h-f (Goldberg, F:, VT present, D94), claimed by 0366; the pinned shell test DLL
+4106's method (13.1): c5h-f (F:, VT present, D94), claimed by 0366; the pinned shell test DLL
 `i2-shell-test-26234371` (eb8d26c0...), stock game config (no darkred, no viewmask marker), CP/VP/EUI; the composite of
 this branch (`shell/build.cmd`, the tap of d0190ece, unchanged since; shell_composite.dll `0c690232...`) in passthrough with `tap=1
 tap_byte_layer=1 bake_tap=1 decal_tap=1`, the other taps off, `lockstep=0`, main section `Local\VPShellSection_0366` made
@@ -3223,7 +3227,7 @@ How many had a bake on the live load: 20.4.
   (OK in 160 s), the layout = the pinned `x64-04b1211b-pfdee656/bin` (DLL 29F58E17...) with this server.exe, the
   composite `shell\build.cmd`, c5render, the checker (`recorder_test`) and the player (`sceneshot`, smoke OK). SHA-256:
   server.exe e3efadcd..., proxy 1ee4b4bb..., composite 8fd17453..., recorder_test 87b7de60..., sceneshot 6aca999b....
-- **Recording** (c5h-g, Goldberg on F:, VT present, claimed by 0393): 3904's `recorder_live.py` on the product path
+- **Recording** (c5h-g on F:, VT present, claimed by 0393): 3904's `recorder_live.py` on the product path
   (ServerRenderer = 1, D33 with Overlay on, `render_decals` / `render_shadow` / `render_ice` / `render_fow` 1), save copy
   C5H-0301-HUGE_0350 of c5h-g's C5H-VP8P-HUGE_0350 (c499d3c6...), `--after 900 --frames 8 --dump all`. In game 04:28:24;
   bundle `C5H-0301-HUGE_0350_20261116-042357_workstation`: format version 3, frames 1659-1788, 8 dumped at 2554 x 1411,
@@ -3408,7 +3412,7 @@ wrapped map where a route runs to the last column), seen on two maps, rare per s
 
 ### 21.5 Live: the save loads on build 26577625 with the fix [L, 2026-11-21 16:06-16:15 EST]
 
-Instance c5h-new-b (C:, Goldberg, mods form, Steam build 26577625, Vibrant Textures), player's state = the 5.4.8 tag's
+Instance c5h-new-b (C:, mods form, Steam build 26577625, Vibrant Textures), player's state = the 5.4.8 tag's
 43-civ DLL `01451bd7...` (`set-dll`), the rehearsal's 43-civ TEST installer (`VP64-Patch-0.1b-rehearsal-for-VP5.4.8-TEST.exe`,
 `42497629...`; "install 0.1b-rehearsal (m43, i3, mods form)", exit 0), then the installed `shell_composite.dll`
 (`db4bcd44...`) replaced by this branch's build (`9714fb42...`) and the `composite` line of `shell_composite.sha256`
@@ -3540,3 +3544,74 @@ fix, should a cause be found: `render/src/bakeresidency/nearcache.cpp` (the held
 `render/src/bakeresidency/residency.cpp` (`nearFrame`), `server/src/render/srv_residency_source.cpp` (`decalChanges`).
 
 
+
+## 23. A new game on a smaller map in the same EXE session: the tap's diff base outlived the load (ticket 5163, fork #39)
+
+**The report** (fork #39, 2026-12-03; 0.1b6h1 as shipped, VP 5.5 mods form with EUI, InGame Editor+ v47 and Promotion
+Tree v29, the Planet Simulator map script, EXE 26577625, RTX 4060): the D118 popup "could no longer draw the marks on the
+terrain", then the game ended; the player read it as a crash to desktop. The patch's report (stage server-death, code
+`render-decals`, server exit 5) and the two run folders of the same EXE process in the player's `Logs/VP64/run` give the
+whole sequence `[C, from the player's logs]`:
+
+1. Run `...-050358-<pid>-1` (proxy boot 1): a 100 x 64 map (decal area 100 x 68 tiles), played a few turns, back to the
+   main menu; that server ended `result: passed`. The tap's last generation acknowledged was 25 (load 3, 1177 decals).
+2. Run `...-051208-<pid>-1` (proxy boot 2 in the SAME process: "boot 2 of this EXE process"; the composite DLL stays
+   loaded, so the tap keeps its state): a new game, Planet Simulator, 84 x 52 plots (decal area 84 x 56 tiles).
+3. At the new server's start the control block still said READY generation 25 (load 3); its section was already closed
+   (opened with error 2: a refusal counted, LOUD, harmless).
+4. The new load's first set: `decal_tap: READY generation 26 ... (+1147 -1177 since generation 25)` - the tap diffed the
+   new map's decals against load 3's set, so every one of the old map's 1177 decals came as a removed decal's changed
+   rectangle. One of them, `5445.2, 1734.2 .. 5461.76, 1753.32` (height-field samples, 64 per plot: plot x 85), lies past
+   the new world's x range (84 x 64 = 5376 samples).
+5. The server's image check refuses a whole image when any changed rectangle is outside the world rectangle (+- 1
+   sample; `srv_decal_tap.cpp` CheckImpl, `DREF_CHANGED`, ackResult 5). Generations 26 to 31 (the EXE kept changing
+   decals during the load) were all refused for the same rectangle; no set was ever in force; the install bound (20 s
+   without load progress, ticket 0958) ended the game with the D118 popup, 49 s after the field.
+
+**The cause [C]:** `shell/composite/decal_tap.cpp` kept the diff base (`g_base`, `g_baseGen`: the last acknowledged
+generation's set) across loads and across proxy boots. The server never diffs across a load (`TryDelta`: "a new load"
+takes the image whole), but it still validates every changed rectangle against the new world, so a larger previous map
+made the first set of the new load unreadable. Equal or larger new maps passed (the old rectangles fit inside), which is
+why K33's 8 re-activations in one EXE and every one-save test never met it. The map script and the two mods only made the
+second map smaller. Not changed by 0.1b6h2: neither `decal_tap.cpp` nor `srv_decal_tap.cpp` changed after 0.1b6h1's cut
+(37be55edc), and 5148's take lists neither.
+
+**Two forms, one cause `[L]`, 2026-12-03, c5h-55-c, 0.1b6h1 as installed (composite 23d27d8f, server e1183816, both
+the reporter's hashes), VP 5.5 mods form cp+vp+eui, EXE 26577625, a Large 87 x 59 save copy then a Tiny 56 x 36 one:**
+- **Form B, a fresh server (the reporter's):** Exit to Main Menu, then MODS, NEXT, BACK (the modded single-player menu's
+  BACK deactivates the mods; the front end activates them again: `shell: boot 2 of this EXE process`), then SINGLE
+  PLAYER, LOAD GAME, the Tiny save. Every set refused (`ackResult 5`, `changed rectangle 1: 3401.07, 3656.84 ..`), then
+  `server-fatal.txt` code `render-decals`, exit 5, the D118 popup: the report's exact failure. Exit to Main Menu alone
+  keeps the mods and the server (no second boot); the reporter's boot 2 came from a mod (re)activation in between.
+- **Form A, the same server (the game menu's Load Game of a smaller save, or a menu load without a mod change):** every
+  set refused alike, but a set is in force, so no install bound runs: the server keeps drawing the OLD map's decal set
+  (generation 4 of load 3: 6627 decals of the Large map) on the new map for the rest of the session. No popup; wrong
+  roads, rivers and farm marks where the two maps overlap (a second symptom of the same cause).
+Driver: `server/evidence/5163/drv_5163.sh` (phases `load2` for form A, `menu` and `menuload` for form B, `verdict`).
+
+**The fix (ticket 5163), two halves, each enough alone:**
+1. **The tap** (`shell/composite/decal_tap.cpp`): it records the load of each published generation (`g_pubLoad`) and of
+   the acknowledged base (`g_baseLoad`); at the diff step a base of another load is dropped (one log line `decal_tap: a new
+   load (N after M): the diff base ... is dropped`), so the first set of a load lists only its own decals with
+   `changedSince 0`, as the first set of a session always did. Test: `shell/tests/test_decal_tap.py::test_new_load_lists_only_its_own_decals`
+   (load 1 acknowledged, gridSeq 2, a change: generation 2 must be `changedSince 0, +6 -0`; then the diff within load 2
+   works again: generation 3 `changedSince 2, +1 -0`); it fails on main (`changedSince 1, +1 -1`) `[L]`.
+2. **The server** (`server/src/render/srv_decal_tap.cpp` CheckImpl): a finite, ordered changed rectangle outside the world
+   rectangle (+- 1 sample) is dropped from the change list, counted (`DecalTapCounters::changedOutsideSets/Rects`) and
+   logged once per image (`decals: generation N (load L): K changed rectangles outside the world dropped, the first ...`),
+   instead of refusing the image; a NaN or inverted one still refuses (`DREF_CHANGED`). Safe because no decal of the
+   image (each is checked inside the world, `DREF_RECT`) and none of a set in force of the same world can lie there; with
+   an old map's set in force, the reader's own content diff still lists that set's removed decals, whose rectangles raise
+   no tile (`tilesForRects` clamps to the new world). Test: `server/tests/render/decal/decal_tap_test.cpp` case
+   `changed_outside` (the reporter's rectangle, both forms: an old set in force and a fresh reader; the file form too); it
+   fails on main with the reporter's own line `tap image refused (changed, ackResult 5): generation 26: changed rectangle
+   4: 5445.2, 1734.2 ..` `[L]`.
+
+**Live after the fix `[L]`, 2026-12-03 09:40-09:51, the same layout with the composite built from 0.1b6h1's tree plus the
+tap half (aae5ec0b; server e1183816 unchanged):** form B and form A both PASS: `decal_tap: a new load (6 after 3): the
+diff base (generation 4 | 3, 6627 decals) is dropped`, then the Tiny load's generations 5 and 6 applied (106 and 472
+decals, area 56 x 40), no refusal, no popup. The server half was not run live (no server.exe at the release pin was
+built for it); its offline case covers the reporter's exact image.
+
+**Workaround for players until the fix ships:** restart the game (quit to desktop) before starting or loading a game on a
+smaller map than the one played last in the same session.

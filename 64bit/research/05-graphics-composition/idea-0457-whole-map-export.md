@@ -286,7 +286,7 @@ library).
   Checks; nothing in `server.exe`'s default behaviour changes (merge check rule A: no new default drawing).
 - size 12-20 h.
 
-**E2. The missing layers on a late map, by data** (ready; machines: workstation; a Goldberg instance and a late test
+**E2. The missing layers on a late map, by data** (ready; machines: workstation; a test instance and a late test
 save, never the owner's saves).
 - title: "Idea 0457, step 2: how much of a late map the model store and the overlay history hold, and what closes the rest"
 - touches: `research/05-graphics-composition/idea-0457-whole-map-export.md`, the ticket, an evidence folder of its own.
@@ -308,7 +308,7 @@ save, never the owner's saves).
   text with its path; the EXE's frame time under D242 measured with the performance team's tools against the key off
   (PERFORMANCE.md series on the testbed or a scheduled window), each slice within the budget E3 states; units frozen or
   the trigger refused while a unit moves (E3 decides by measurement); no fog leak (the active player's fog only; no
-  reveal in a player build); a live smoke on a Goldberg instance (merge check live smoke for product-path hooks).
+  reveal in a player build); a live smoke on a test instance (merge check live smoke for product-path hooks).
 - size 20-30 h.
 
 **E4. Options, installer, documentation and the owner's acceptance** (blocked; blocker: "E3 merged").

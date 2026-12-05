@@ -36,7 +36,7 @@ the product".*
 ## 2. The live run (method)
 
 Driver `shell/evidence/0316/run_0316.py` (prep and restore are `shell/evidence/3308/run_3308.py`'s, the workstation's
-product-path form, as 0307 and 0192 use them): Goldberg instance on the workstation, `[Renderer] ServerRenderer = 1`, the
+product-path form, as 0307 and 0192 use them): test instance on the workstation, `[Renderer] ServerRenderer = 1`, the
 composite and its manifest beside the proxy, D33 by `shell/tools/darkred.py` with Overlay kept on (D93), no
 `server_config=`, no viewmask marker, `vpproxy.ini` `mode=on local_answers=1`; the run checks that config.ini disables
 Combat, Projectile and Particle and keeps Unit, City, LandmarkSystem and MovementPath on. Save: a copy

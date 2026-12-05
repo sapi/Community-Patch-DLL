@@ -11,6 +11,11 @@ closed as dropped. The work folder `C:/c5-64bit-work/9087` was removed on 2026-1
 (353 MB, a plain source copy at e11d5b9ef that lead-0042 asked to use for a 5.4.8 live server; it goes on the MC's word).
 The fork's pushed branches `i0-548-backport` (22135340) and `x64-548-backport` (e11d5b9ef) stay as they are.
 
+**Current (2026-12-01, D355: every major beta ships a 5.4.8 installer again):** beta 7's 5.4.8 DLL branches are
+`i0-548-beta7` / `x64-548-beta7` (ticket 5097, section 11): 9087's seven picks re-made under D329 (handle committer, no
+cherry-pick lines; the same trees) plus the project's DLL fixes that went into the 5.5 pins since beta 4. Sections 1-10 stay
+the record of 9087's survey of upstream 5.4.8..5.5, which section 11 reuses.
+
 Fork clone of this work (removed 2026-11-28): `C:/c5-64bit-work/9087/fork` (`git clone --shared` of the local fork clone; `origin` = our GitHub
 fork, `upstream` = LoneGazebo/Community-Patch-DLL). Scripts: `C:/c5-64bit-work/9087/scripts/` (`trymerge.sh`, the
 in-memory pick test; `pick.sh`; `build_i0.sh`; `build_x64.sh`). Survey outputs: `C:/c5-64bit-work/9087/survey/`.
@@ -304,3 +309,77 @@ the 5.5 layer); then commit 2's tree (39b878f0) committed by hand onto e11d5b9ef
 and identity (`git commit-tree <tree> -p e11d5b9ef`), so the branch's history is the backport branch's and its DLL
 commit is e11d5b9ef. TRAP: package.py always squashes the DLL branch into a new commit 1 on `--base`; a source commit
 on an existing DLL commit is made by hand from its commit 2's tree as above.
+
+## 11. Beta 7's 5.4.8 branches: `i0-548-beta7` and `x64-548-beta7` (ticket 5097 step 1, D355, 2026-12-01)
+
+Worker impl-5097 (account B), 2026-12-01 12:17-13:xx EST, workstation. Fork clone of its own:
+`C:/c5-64bit-work/5097/fork` (`git clone --shared --no-checkout` of the local fork clone, `origin` = the fork URL, `upstream`
+= LoneGazebo; the tags come from `upstream`, the fork has none: `fetch origin tag Release-5.4.8` fails). Scripts and survey
+outputs: `C:/c5-64bit-work/5097/scripts/`, `.../survey/`; copies in `tools/release/evidence/5097/`, whose `backports.tsv`
+is the list with every commit id.
+
+### 11.1 What "went into the 5.5 pins since beta 4" is [C, git in the clone]
+
+Beta 4's pins are `x64-0.1b` 1b87dd185 / `i0-0.1b` f33fc46a4. The 5.5 pins since then (beta 5's x64-vp55 a2627c8ac to beta 6's
+x64-vp55-defer-render-events 126d6de1a / i0-vp55 77812123a, and 0.1b6h1's 0996 heads d351d20b3 / fa720bb48) sit on
+`Release-5.5`. `git cherry -v f33fc46a4 fa720bb48 Release-5.5` and the subjects: of the i0 line's 32 commits, 25 are the
+0.1b pin's own commits re-picked onto 5.5 (section 2; 16 match by patch id, 9 by subject with other context), 7 are new:
+0902's two (K37), 0926's (K39), 0918's Game.CanHandleActions (a feature), 0981's two CvTeam resets, 0996's (K41). The x64
+line adds only the x64 layer and the features behind defines (render messages v2, deferred AI diplomacy). The upstream
+fixes of 5.4.8..5.5 are in the 5.5 pins by their base; 9087's survey (section 4) chose seven of them, reused here.
+
+### 11.2 The branches [C, L]
+
+| Branch | Base | Head | describe |
+|---|---|---|---|
+| `i0-548-beta7` | `i0-0.1b` f33fc46a4 | `cfacb916ee2b35e1fa85ab43195c4ebd079aba04` | `VP64-0.1b5-15-gcfacb916ee` (the i0 line carries the tag VP64-0.1b5) |
+| `x64-548-beta7` | `x64-0.1b` 1b87dd185 | `ec31af8aedd208f6195c9d3faaa8ec198c0a4cb0` | `Release-5.4.8-93-gec31af8aed` |
+
+Pushed by URL to the fork 2026-12-01 12:35 EST as new branches (`scripts/push.sh`: refuses an existing branch name, checks
+every new commit's committer is the handle and that no message has a cherry-pick line, then `git push <fork_url>`);
+`git ls-remote` shows both heads above.
+
+13 commits on each, in this order: 9087's seven upstream picks (section 3; authors RecursiveVision and JohnsterID kept),
+then 0902 x2, 0926, 0981 x2, 0996 (author: the handle). Per row the i0 and x64 commits have the same patch id, and the whole
+ranges too (`7bb5d9bb4a6c`, 18 files, +1036 / -68). After the seven upstream picks the trees equal 9087's
+`i0-548-backport` 221353405 and `x64-548-backport` e11d5b9ef exactly (`git diff` empty), so 9087's live proof of those seven
+(release-builds.md 8.5) carries. Committer of all 26: the handle (`C:/c5-64bit-work/keep/fork-author.txt`, D329); no
+`(cherry picked from ...)` line (9087's branches have both a neutral committer and `-x` lines; they stay as they are).
+No save-format change: the added and removed lines touch no `Serialize`, `Read`/`Write`, stream operator or save version.
+
+How (`scripts/pick.sh`, no working tree): per commit `git -c merge.renames=false merge-tree --write-tree
+--merge-base=<c>^ <head> <c>`; a clean result is committed with `git commit-tree` (the original's author, author date and
+message; the handle as committer); a conflict is logged and skipped. Two-second picks, no checkout.
+
+**The one conflict: 0926's sweep (8f588d2ea / 79e4e8100)**, 7 hunks in 5 Lua files, all context: the five files' include
+lists differ between 5.4.8 and 5.5 (5.5 dropped some includes and added `CvLuaArgsHandle.h`), and in `CvLuaCity.cpp`
+`lHasDiplomat` / `lHasSpy` 5.4.8 reads the index with `toValue<PlayerTypes>` where 5.5 has `luaEx_to<PlayerTypes>`.
+Resolved by hand in a scratch worktree (5.4.8's lines kept, the new include and the guards added;
+`scripts/commit_port.sh`, which appends a three-line port note to the message before its trailer): the commit's changed
+(+/-) lines equal the original's exactly (`scripts/cmplines.sh`: 0 differing lines), its new header
+`Lua/CvLuaMajorCivIndex.h` and the build-file lines included. 0996's commit then applies cleanly on top (it needs that
+header's helper); without 0926's commit below it, it conflicts (`CvLuaPlayer.cpp`). All other rows: clean.
+
+Not taken (each with why in `backports.tsv`): 0918's Game.CanHandleActions (a new Lua function; its only user is the
+patch's UnitPanel.lua change, which ships only over VP 5.5's file, D330); the x64 render messages v2 (bbd106aea,
+0d17c53b8) and deferred AI diplomacy (features; the 5.4.8 build lacks them, for step 2's release notes).
+
+### 11.3 Compile checks [L]
+
+From detached worktrees of the heads in the clone (`wt-i0`, `wt-x64`), through `quietlock.py run`:
+- i0 32-bit **debug** (no LTO; 0902's `server/evidence/0902/build_x86.sh <tree> debug`): exit 0, 0 warnings, PCH 14 s,
+  sources 79 s, link 2 s; DLL 26,638,336 B, SHA-256 `5a6f04def90f462109e9519a2bf87ff779056618d4d019f91c63b803ed5a86d7`.
+  The release (LTO) link is the take's (D121).
+- x64 **fast** with the narrowing gate (`C5_VP_RELEASE=5.4.8 tools/x64-dll/build.py --src <wt-x64> --unlocked --config fast
+  --shorten --stubs C:/c5-64bit-work/keep/pins-0.1b/deps-x64-release/stubs`): exit 0, 0 errors, 0 unresolved; marker
+  defines VP64_HIDDEN_EMBARK, VP64_SPEED_DANGER, VP64_SPEED_DANGER_DG7; render messages absent; compile 143 s, link 1.1 s;
+  version string `"Release-5.4.8-93-gec31af8aed Clean"`; DLL 23,547,392 B, SHA-256
+  `1adebbca2c29d2ba0fd28021c8455d37e943522a93e0121579a350dc3d502dae`. **Narrowing gate: 794 unique sites, baseline 808,
+  0 new, 14 gone** (as 9087's e11d5b9ef: the fixes add no narrowing site).
+
+### 11.4 Not done in step 1
+
+No game run, no release or PGO build, no lock change: `deps/vp-5.4.8/*.lock` still name 9087's branches until step 2
+re-pins them at beta 7's cut (then the 5.4.8 purity baseline at the new x64 head, `AUDITED_AT_BY_RELEASE['5.4.8']`, and the
+5.4.8 model check, runbook 1.15). The picks change game results on purpose (9087's section 7), and 0926/0902/0996 change
+only what a Lua call with an out-of-range index returns.

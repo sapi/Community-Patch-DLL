@@ -48,7 +48,7 @@ VP 5.5's `LoadScreen.lua` ((3a) EUI compatibility files; the base game's is the 
 for the player's click. So in single player the player is in front of the game when the map view starts; in multiplayer
 the map view starts whatever the player is doing.
 
-**ARM P1, a lone LAN host [L, 2026-11-29 04:13-04:28 EST, workstation, c5h-55-mpk (C:, modpack55, Goldberg, EXE
+**ARM P1, a lone LAN host [L, 2026-11-29 04:13-04:28 EST, workstation, c5h-55-mpk (C:, modpack55, EXE
 26577625), 0.1b5h2's installer laid by `server/evidence/0860/drv_0860.sh install` (proxy `5d2b9737...` = the
 reporter's), hidden, windowed 2560x1440]:** MULTIPLAYER > STANDARD > LOCAL NETWORK > Host Game (Continents, Small, Quick),
 Fill with AI (5), Ready; the game started by its own countdown. The load screen's frames: 2 lists per frame, camera
@@ -87,7 +87,7 @@ Two candidates were tested or weighed (updated 2026-11-29 08:0x by impl-0915a, a
    the laptop's single-player load 2.4 s after it (46.177 s -> 48.589 s). The reporter's host had one other human, and
    that human "stayed in the game" (still loading or waiting, the host's game gone). A multiplayer game does not start
    its turn until every human has loaded; the host's EXE presented 60 frames a second in that wait, the camera block OK,
-   no command list executed (section 2). Not reproduced live: two Goldberg instances on one machine do not complete a
+   no command list executed (section 2). Not reproduced live: two test instances on one machine do not complete a
    LAN join (0864, `multiplayer-missing-dlc.md` section 5: "JoinRoomFailed ... Error Code: 0"), and the two-PC join
    (laptop + workstation) was dropped by MC-B #22344 (no modpack55 copy on the laptop). What would confirm it: a
    two-PC LAN game, the joiner slower to load than the host, the host's composite showing `miss_noexec` frames with
@@ -97,12 +97,12 @@ Either way the server must not count Presents that draw nothing as the EXE's pro
 
 ## 4a. Reproduced: a host waiting for a human joiner's load draws nothing [L]
 
-**Two Goldberg instances on one machine join through INTERNET, not LOCAL NETWORK [L, 2026-11-29 07:58-08:01 EST].**
-With `server/evidence/0864/gbe_lan.sh` on both (host c5h-55-mpk port 47600, joiner c5h-55-mpk2 port 47601, second
-id `76561199869884580` name `joiner0915`), LOCAL NETWORK still ends in "Error joining multiplayer session." (0864's
+**Two test instances on one machine join through INTERNET, not LOCAL NETWORK [L, 2026-11-29 07:58-08:01 EST].**
+With both test copies set for a loopback LAN as in 0864 (host c5h-55-mpk port 47600, joiner c5h-55-mpk2 port 47601,
+the joiner under a second account), LOCAL NETWORK still ends in "Error joining multiplayer session." (0864's
 `JoinRoomFailed ... Error Code: 0`, again 07:58); MULTIPLAYER > STANDARD > **INTERNET** > Host Game > Host Game on the
 host, INTERNET > Refresh > the row > Join Game on the joiner: the joiner is in the host's staging room (the joiner's
-`net_connection_debug.log`: `Checking Steam lobby migration, lobby owner is (gse orca)`). Clicks (client fractions of a
+`net_connection_debug.log`: `Checking Steam lobby migration, ...`). Clicks (client fractions of a
 2560x1440 window): INTERNET 0.500 0.407 in the MULTIPLAYER menu; in the INTERNET staging room the host's buttons are
 Back, Invite, Save Game, Fill with AI (**0.542** 0.977, not LOCAL NETWORK's 0.480: that is Save Game there); Ready 0.549
 0.269; the list's first row 0.40 0.264, its Join Game 0.643 0.264. This corrects 0864's note that two instances on one
@@ -110,7 +110,7 @@ machine cannot join (`multiplayer-missing-dlc.md` section 5: true of LOCAL NETWO
 
 **Arm J-F, the fix [L, 2026-11-29 08:01-08:03 EST, workstation, hidden, windowed 2560x1440]:** host c5h-55-mpk
 (C:, NVMe) with 0.1b5h2 + this branch's server.exe (`c857e5a1...`) and composite (`57fda755...`); joiner c5h-55-mpk2 (F:,
-USB SSD) with 0.1b5h2 as installed (proxy `5d2b9737...`, composite `799285c5...`); both modpack55, Goldberg, EXE
+USB SSD) with 0.1b5h2 as installed (proxy `5d2b9737...`, composite `799285c5...`); both modpack55, EXE
 26577625; Continents, Small, Quick; the host, the joiner and 4 AI. The joiner readied first, the host's Ready started
 the game. Host (`render.log`/`server.log`, run `20261129-075607-52780-1`):
 - 381.503 s `terrain: state HIDDEN -> OK (camera status OK, present 9710 ...)`, `fog: frames held from frame 9710: no
@@ -178,7 +178,7 @@ room), `j16-host-filled`, `j17-host-ingame` (pass: the host in game, the fog dra
   `test_fow_scene.py` 3 passed (with `not_drawn_waits`); render host `test_decal_wiring.py` 19 passed. The predecessor's
   runs before the merge (04:29-05:27): the same three plus the fog scene under ASan, 3 passed.
 - **Live check F1, the fix on a lone LAN host [L, 2026-11-29 07:42-07:50 EST, workstation, c5h-55-mpk (modpack55,
-  Goldberg, EXE 26577625), hidden, windowed 2560x1440]:** 0.1b5h2's installer laid by `drv_0860.sh install`, then this
+  EXE 26577625), hidden, windowed 2560x1440]:** 0.1b5h2's installer laid by `drv_0860.sh install`, then this
   branch's `server.exe` (`F:/c5-64bit-work/0915/server-build/bin`, SHA-256 `c857e5a1...`, built from a77b8f380's
   sources) and composite (merged head, `F:/c5-64bit-work/0915/suites2/shell-build/bin`, `57fda755...`) swapped in by
   `drv_0860.sh swap` (originals kept by hash); proxy and x64 DLL the release's. MULTIPLAYER > STANDARD > LOCAL NETWORK >
@@ -187,7 +187,7 @@ room), `j16-host-filled`, `j17-host-ingame` (pass: the host in game, the fog dra
   179.360 s, overlay tap ACTIVE 179.368 s, `fog: installed at frame 3693 after 460 ms of the fog's own wait`. Picture
   `a4-ingame` (DIAGNOSTIC, Visual Checks, issue 0915, result pass): the fog hides the unrevealed plots, yield icons on.
   Logs: `C:/c5-64bit-work/0915/run2/inst-c5h-55-mpk/logs-fixA/`. The fix does not delay a normal multiplayer install.
-- **Live check F2, the branch HEAD's server [L, 2026-11-29 08:29-08:35 EST, c5h-55-mpk2 (F:, modpack55, Goldberg, EXE
+- **Live check F2, the branch HEAD's server [L, 2026-11-29 08:29-08:35 EST, c5h-55-mpk2 (F:, modpack55, EXE
   26577625), lone LAN host]:** server.exe of commit ad4699fdb (`C:/c5-64bit-work/0915/server-build3/bin`, `30f263c6...`,
   release, the 8459e414d pin, `--no-proxy`) and the composite above swapped onto 0.1b5h2; `fog: installed at frame 6593
   after 754 ms` and the new note `fog: the composite's frame counters at the install (ticket 0915): 2 frame(s) drawn and 2

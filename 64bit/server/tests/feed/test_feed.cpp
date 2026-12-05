@@ -20,6 +20,8 @@
 #include "../../src/feed/srv_feed_server.h"
 #include "../../src/feed/srv_feed_dbcopy.h"
 #include "../../../render/include/c5r/units/unit_scene.h"
+#include "../../../deps/sqlite/sqlite3.h"   // ticket 5172: the test's own writer uses the bundled SQLite directly
+#include "no_winsqlite3.h"                  // ticket 5172: --no-winsqlite3, a system without System32's winsqlite3.dll
 #include <map>
 #include <string>
 
@@ -1165,28 +1167,20 @@ static void TestUnitDatabaseSlot()
 }
 
 // ---- the database copy (MC #2105 Q5): a copy made while another connection writes is one committed state ----
+// The test's writer: until ticket 5172 System32's winsqlite3.dll, since then the bundled SQLite (deps/sqlite/), so the
+// test runs with winsqlite3 absent too. The copier under test takes its SQLite from server/src/common/sqlite_api.h.
 namespace tdb
 {
-struct sqlite3;
-struct sqlite3_stmt;
-typedef int (*FnOpen)(const char*, sqlite3**, int, const char*);
-typedef int (*FnClose)(sqlite3*);
-typedef int (*FnExec)(sqlite3*, const char*, void*, void*, char**);
-typedef int (*FnBusy)(sqlite3*, int);
-typedef const char* (*FnErrmsg)(sqlite3*);
-FnOpen open_; FnClose close_; FnExec exec_; FnBusy busy_; FnErrmsg errmsg_;
-bool Load()
-{
-	HMODULE m = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-	if (!m) return false;
-	open_ = (FnOpen)(void*)GetProcAddress(m, "sqlite3_open_v2");
-	close_ = (FnClose)(void*)GetProcAddress(m, "sqlite3_close");
-	exec_ = (FnExec)(void*)GetProcAddress(m, "sqlite3_exec");
-	busy_ = (FnBusy)(void*)GetProcAddress(m, "sqlite3_busy_timeout");
-	errmsg_ = (FnErrmsg)(void*)GetProcAddress(m, "sqlite3_errmsg");
-	return open_ && close_ && exec_ && busy_ && errmsg_;
-}
+typedef ::sqlite3 sqlite3;
+inline int open_(const char* p, sqlite3** d, int f, const char* v) { return sqlite3_open_v2(p, d, f, v); }
+inline int close_(sqlite3* d) { return sqlite3_close(d); }
+inline int exec_(sqlite3* d, const char* s, void*, void*, char**) { return sqlite3_exec(d, s, nullptr, nullptr, nullptr); }
+inline int busy_(sqlite3* d, int ms) { return sqlite3_busy_timeout(d, ms); }
+inline const char* errmsg_(sqlite3* d) { return sqlite3_errmsg(d); }
+bool Load() { return true; }
 }  // namespace tdb
+
+static bool g_noWinsqlite3 = false;   // --no-winsqlite3 (ticket 5172)
 
 static std::wstring TempDir()   // beside the test binary (the runner's --out folder), never the current directory
 {
@@ -1209,10 +1203,12 @@ static std::atomic<int> g_writerStop(0), g_writerFails(0), g_writerCommits(0);
 
 static void TestDbCopy()
 {
-	g_test = "db-copy";
+	g_test = g_noWinsqlite3 ? "db-copy (no winsqlite3)" : "db-copy";
 	std::string why;
-	CHECK(DbCopyAvailable(why));
-	if (!tdb::Load()) { CHECK(!"winsqlite3 for the test"); return; }
+	const bool avail = DbCopyAvailable(why);
+	CHECK(avail);
+	if (!avail) printf("info %s: DbCopyAvailable false: %s\n", g_test, why.c_str());
+	if (!tdb::Load()) { CHECK(!"SQLite for the test's writer"); return; }
 	const std::wstring dir = TempDir();
 	CreateDirectoryW(dir.c_str(), nullptr);
 	const std::wstring src = dir + L"\\src.db";
@@ -1336,8 +1332,35 @@ static void TestEmbarkArtBits()
 	      b.events[0].a[2] == 1 && b.events[1].a[2] == 0 && b.events[1].a[3] == 0);
 }
 
-int main()
+// Ticket 5172: with --no-winsqlite3 the program runs as on a system without System32's winsqlite3.dll (Proton 10.0,
+// K56): no_winsqlite3.h refuses every load of it. The database copy must still work, and winsqlite3.dll must never be
+// in the process. Without the flag, the TEST key C5_SQLITE_SOURCE=winsqlite3 (set by the runner) compares the two.
+static void TestNoWinsqlite3End()
 {
+	g_test = "no-winsqlite3";
+	CHECK(!NoWinsqlite3::Loaded());
+	printf("info no-winsqlite3: %ld loads of winsqlite3 refused, winsqlite3.dll in the process: %s\n",
+	       NoWinsqlite3::Blocked(), NoWinsqlite3::Loaded() ? "yes" : "no");
+}
+
+int main(int argc, char** argv)
+{
+	for (int i = 1; i < argc; ++i)
+		if (!strcmp(argv[i], "--no-winsqlite3")) g_noWinsqlite3 = true;
+	if (g_noWinsqlite3)
+	{
+		g_test = "no-winsqlite3 install";
+		const int slots = NoWinsqlite3::Install();
+		CHECK(slots > 0);   // the stand-in must have something to refuse through, or the run proves nothing
+		HMODULE probe = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		CHECK(probe == nullptr && GetLastError() == ERROR_MOD_NOT_FOUND && NoWinsqlite3::Blocked() == 1);
+		printf("info no-winsqlite3: %d import slots replaced; the probe load was refused\n", slots);
+	}
+	{
+		char src[64] = {};
+		GetEnvironmentVariableA("C5_SQLITE_SOURCE", src, (DWORD)sizeof(src));
+		printf("info sqlite: C5_SQLITE_SOURCE=%s\n", src[0] ? src : "(unset: bundled)");
+	}
 	TestLayout();
 	TestDisabled();
 	TestOrder();
@@ -1370,6 +1393,7 @@ int main()
 	TestDbCopy();
 	// issue 0439
 	TestEmbarkArtBits();
+	if (g_noWinsqlite3) TestNoWinsqlite3End();
 #ifdef FEED_TEST_INJECT_FAIL
 	g_test = "injected";
 	CHECK(1 == 2);

@@ -213,7 +213,7 @@ Measured results replace the provisional numbers here when task 1205 has run.
 ### 7.1 Design as drafted (2026-11-10, coordinator) [I]
 
 - One section `Local\VPIpc.<clientPid>.<tag>`, created and owned by the client (the proxy inside the EXE); per-PID
-  names keep parallel Goldberg instances apart. Layout in `ipc/include/vpipc/layout.h`, fixed-width fields only,
+  names keep parallel test instances apart. Layout in `ipc/include/vpipc/layout.h`, fixed-width fields only,
   layout hash 0x244ED16D identical in x86 and x64 [C] (pinned in `ipc/tests/test_layout.cpp`).
 - Channels `ui`, `core` (one EXE thread each) and `aux` (any other client thread, serialised per top-level call: the
   render workers' ~214 calls per 30 s). Each channel: two 64-byte message lines, one data area shared by both

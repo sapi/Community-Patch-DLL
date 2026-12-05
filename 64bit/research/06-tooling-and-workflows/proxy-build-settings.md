@@ -118,7 +118,7 @@ proxy TU since 2026-11-10.
   are the server's `FAILED: database` at boot with the debug x64 DLL's extra `Results::Bind(int, float)` import, not
   the proxy (fixed in the server by ticket 0752, 2026-11-25: `upstream-fix-batch-2.md`, "Fixed by ticket 0752").
   Combat hold tests: none on main.
-- Live smoke `[L]`, c5h-a (Goldberg, EXE 4390913, mods548), proxy b7605113 with lead-0590's debug x64 DLL and the
+- Live smoke `[L]`, c5h-a (EXE 4390913, mods548), proxy b7605113 with lead-0590's debug x64 DLL and the
   0609 server, `proxy/evidence/0609/live_0609.py`: a new duel game, 5 turns by `checklist.py` (status, ui_states,
   ai_turns, save_game on the main thread, status_end all pass), save `c5h-c5h-a-t0005-*.Civ5Save` (192,363 bytes),
   stop, a launch that loaded it (turn 5), one more turn (5 -> 6), stop, `set-proxy --original`, front end restored by

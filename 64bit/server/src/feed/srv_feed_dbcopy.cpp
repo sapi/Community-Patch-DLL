@@ -1,5 +1,7 @@
 // srv_feed_dbcopy.cpp - srv_feed_dbcopy.h (issue 4452, epic 0375). Written 2026-11-15 for this repository
-// (GPL-3.0-or-later). SQLite's C API is bound from the system's winsqlite3.dll at run time (no SQLite source here).
+// (GPL-3.0-or-later). SQLite's C API comes from server/src/common/sqlite_api.h (ticket 5172: the bundled amalgamation
+// by default; System32's winsqlite3.dll only under the TEST key C5_SQLITE_SOURCE=winsqlite3). Before 5172 it was bound
+// from winsqlite3.dll alone, which Proton 10.0 lacks (K56, fork #43).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,84 +11,23 @@
 #include <windows.h>
 #include <string.h>
 #include "srv_feed_dbcopy.h"
+#include "../common/sqlite_api.h"
 
 namespace SrvFeed {
 namespace {
 
-struct sqlite3;
-struct sqlite3_stmt;
-struct sqlite3_backup;
-const int kOk = 0, kBusy = 5, kLocked = 6, kRow = 100, kDone = 101;
-const int kOpenReadOnly = 0x1, kOpenReadWrite = 0x2, kOpenCreate = 0x4, kOpenUri = 0x40;
+using c5sqlite::Api;
+using c5sqlite::kOk;
+using c5sqlite::kBusy;
+using c5sqlite::kLocked;
+using c5sqlite::kRow;
+using c5sqlite::kDone;
+using c5sqlite::kOpenReadOnly;
+using c5sqlite::kOpenReadWrite;
+using c5sqlite::kOpenCreate;
+using c5sqlite::kOpenUri;
 
-typedef int (*FnOpen)(const char*, sqlite3**, int, const char*);
-typedef int (*FnClose)(sqlite3*);
-typedef const char* (*FnErrmsg)(sqlite3*);
-typedef int (*FnBusyTimeout)(sqlite3*, int);
-typedef sqlite3_backup* (*FnBackupInit)(sqlite3*, const char*, sqlite3*, const char*);
-typedef int (*FnBackupStep)(sqlite3_backup*, int);
-typedef int (*FnBackupFinish)(sqlite3_backup*);
-typedef int (*FnBackupPagecount)(sqlite3_backup*);
-typedef int (*FnPrepare)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
-typedef int (*FnStep)(sqlite3_stmt*);
-typedef int (*FnFinalize)(sqlite3_stmt*);
-typedef long long (*FnColInt64)(sqlite3_stmt*, int);
-typedef const unsigned char* (*FnColText)(sqlite3_stmt*, int);
-
-struct Api
-{
-	bool ok = false;
-	std::string why;
-	FnOpen open = nullptr;
-	FnClose close = nullptr;
-	FnErrmsg errmsg = nullptr;
-	FnBusyTimeout busyTimeout = nullptr;
-	FnBackupInit backupInit = nullptr;
-	FnBackupStep backupStep = nullptr;
-	FnBackupFinish backupFinish = nullptr;
-	FnBackupPagecount backupPagecount = nullptr;
-	FnPrepare prepare = nullptr;
-	FnStep step = nullptr;
-	FnFinalize finalize = nullptr;
-	FnColInt64 colInt64 = nullptr;
-	FnColText colText = nullptr;
-};
-
-template <class F> bool Bind(HMODULE m, const char* name, F& f, std::string& why)
-{
-	f = reinterpret_cast<F>(reinterpret_cast<void*>(GetProcAddress(m, name)));
-	if (!f && why.empty()) why = std::string("winsqlite3.dll has no ") + name;
-	return f != nullptr;
-}
-
-const Api& GetApi()
-{
-	static Api a = [] {
-		Api r;
-		HMODULE m = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-		if (!m)
-		{
-			r.why = "winsqlite3.dll not loadable from System32 (error " + std::to_string(GetLastError()) + ")";
-			return r;
-		}
-		bool ok = Bind(m, "sqlite3_open_v2", r.open, r.why);
-		ok &= Bind(m, "sqlite3_close", r.close, r.why);
-		ok &= Bind(m, "sqlite3_errmsg", r.errmsg, r.why);
-		ok &= Bind(m, "sqlite3_busy_timeout", r.busyTimeout, r.why);
-		ok &= Bind(m, "sqlite3_backup_init", r.backupInit, r.why);
-		ok &= Bind(m, "sqlite3_backup_step", r.backupStep, r.why);
-		ok &= Bind(m, "sqlite3_backup_finish", r.backupFinish, r.why);
-		ok &= Bind(m, "sqlite3_backup_pagecount", r.backupPagecount, r.why);
-		ok &= Bind(m, "sqlite3_prepare_v2", r.prepare, r.why);
-		ok &= Bind(m, "sqlite3_step", r.step, r.why);
-		ok &= Bind(m, "sqlite3_finalize", r.finalize, r.why);
-		ok &= Bind(m, "sqlite3_column_int64", r.colInt64, r.why);
-		ok &= Bind(m, "sqlite3_column_text", r.colText, r.why);
-		r.ok = ok;
-		return r;
-	}();
-	return a;
-}
+const Api& GetApi() { return c5sqlite::Get(); }
 
 std::string Utf8(const std::wstring& w)
 {
@@ -120,7 +61,7 @@ std::string ImmutableUri(const std::string& path)
 bool QueryFirst(const Api& a, sqlite3* db, const char* sql, std::string& out, std::string& why)
 {
 	sqlite3_stmt* st = nullptr;
-	if (a.prepare(db, sql, -1, &st, nullptr) != kOk || !st)
+	if (a.prepare_v2(db, sql, -1, &st, nullptr) != kOk || !st)
 	{
 		why = std::string("prepare \"") + sql + "\": " + a.errmsg(db);
 		if (st) a.finalize(st);
@@ -130,7 +71,7 @@ bool QueryFirst(const Api& a, sqlite3* db, const char* sql, std::string& out, st
 	bool ok = rc == kRow;
 	if (ok)
 	{
-		const unsigned char* t = a.colText(st, 0);
+		const unsigned char* t = a.column_text(st, 0);
 		out = t ? (const char*)t : "";
 	}
 	else
@@ -151,7 +92,7 @@ bool DataVersion(const Api& a, sqlite3* db, int64_t& v, std::string& why)
 bool ExecOne(const Api& a, sqlite3* db, const char* sql, std::string& why)
 {
 	sqlite3_stmt* st = nullptr;
-	if (a.prepare(db, sql, -1, &st, nullptr) != kOk || !st)
+	if (a.prepare_v2(db, sql, -1, &st, nullptr) != kOk || !st)
 	{
 		why = std::string("prepare \"") + sql + "\": " + a.errmsg(db);
 		if (st) a.finalize(st);
@@ -216,13 +157,13 @@ bool DbCopier::Copy(const std::wstring& src, const std::wstring& dst, bool force
 			return false;
 		}
 		sqlite3* db = nullptr;
-		if (a.open(Utf8(src).c_str(), &db, kOpenReadOnly, nullptr) != kOk || !db)
+		if (a.open_v2(Utf8(src).c_str(), &db, kOpenReadOnly, nullptr) != kOk || !db)
 		{
 			r.why = "cannot open the source " + Utf8(src) + (db ? std::string(": ") + a.errmsg(db) : std::string());
 			if (db) a.close(db);
 			return false;
 		}
-		a.busyTimeout(db, 2000);
+		a.busy_timeout(db, 2000);
 		m_src = db;
 		m_srcPath = src;
 		m_version = -1;
@@ -243,7 +184,7 @@ bool DbCopier::Copy(const std::wstring& src, const std::wstring& dst, bool force
 	}
 	DeleteFileW(dst.c_str());
 	sqlite3* d = nullptr;
-	if (a.open(Utf8(dst).c_str(), &d, kOpenReadWrite | kOpenCreate, nullptr) != kOk || !d)
+	if (a.open_v2(Utf8(dst).c_str(), &d, kOpenReadWrite | kOpenCreate, nullptr) != kOk || !d)
 	{
 		r.why = "cannot create the copy " + Utf8(dst) + (d ? std::string(": ") + a.errmsg(d) : std::string());
 		if (d) a.close(d);
@@ -263,7 +204,7 @@ bool DbCopier::Copy(const std::wstring& src, const std::wstring& dst, bool force
 		DeleteFileW(dst.c_str());
 		return false;
 	}
-	sqlite3_backup* b = a.backupInit(d, "main", s, "main");
+	sqlite3_backup* b = a.backup_init(d, "main", s, "main");
 	if (!b)
 	{
 		r.why = std::string("sqlite3_backup_init: ") + a.errmsg(d);
@@ -275,7 +216,7 @@ bool DbCopier::Copy(const std::wstring& src, const std::wstring& dst, bool force
 	for (;;)
 	{
 		const double ts = NowMs();
-		rc = a.backupStep(b, 256);
+		rc = a.backup_step(b, 256);
 		const double tsd = NowMs() - ts;
 		if (tsd > r.stepMsMax) r.stepMsMax = tsd;
 		if (rc == kDone) break;
@@ -288,8 +229,8 @@ bool DbCopier::Copy(const std::wstring& src, const std::wstring& dst, bool force
 		}
 		break;
 	}
-	r.pages = a.backupPagecount(b);
-	const int frc = a.backupFinish(b);
+	r.pages = a.backup_pagecount(b);
+	const int frc = a.backup_finish(b);
 	const bool copied = rc == kDone && frc == kOk;
 	if (!copied)
 		r.why = "the backup ended with " + std::to_string(rc) + " / " + std::to_string(frc) + " after " +
@@ -323,7 +264,7 @@ bool DbCheckCopy(const std::wstring& path, const char* query, std::string* first
 	}
 	sqlite3* db = nullptr;
 	const std::string uri = ImmutableUri(Utf8(path));
-	if (a.open(uri.c_str(), &db, kOpenReadOnly | kOpenUri, nullptr) != kOk || !db)
+	if (a.open_v2(uri.c_str(), &db, kOpenReadOnly | kOpenUri, nullptr) != kOk || !db)
 	{
 		why = "cannot open " + uri + (db ? std::string(": ") + a.errmsg(db) : std::string());
 		if (db) a.close(db);

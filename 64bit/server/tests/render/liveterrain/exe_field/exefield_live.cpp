@@ -1,4 +1,4 @@
-// exefield_live.cpp - TEST ONLY: the live check of the EXE field write (ticket 4905, acceptance 3) on a Goldberg test
+// exefield_live.cpp - TEST ONLY: the live check of the EXE field write (ticket 4905, acceptance 3) on a test
 // instance. Written 2026-11-19 by w6-4905 for this repository (GPL-3.0-or-later). Never shipped, never on the Steam
 // install. It runs the product code (srv_liveterrain_exefield.cpp: OpenExeFieldTarget, WriteExeFieldWindow) against the
 // real EXE, and reads the whole field before and after to check the write bit for bit.

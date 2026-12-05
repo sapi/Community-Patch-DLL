@@ -16,6 +16,7 @@
 #endif
 #include "c5r/fow/fow.h"     // ticket 0403: particles.bin's state form (ParticleSettings, Particle; no code linked)
 #include "srv_liveterrain.h"  // epic 0465, ticket 4907: render_live_terrain's checks (CheckLiveTerrainConfig)
+#include "c5r/minimap/minimap.h"   // ticket 5203: minimap.c5mm's one content check (c5r::minimap::decodeInputs)
 
 #include <windows.h>
 #include <errno.h>
@@ -793,6 +794,7 @@ bool PathFitsKind(const std::string& p, MemberKind k, std::string* why)
 	case MemberKind::ModelTap: ok = ModelTapIndex(p, nullptr); break;      // format version 9 (ticket 4875)
 	case MemberKind::ModelGeom: ok = ModelGeomIndex(p, nullptr); break;    // format version 9, optional (ticket 4888)
 	case MemberKind::WaterFrames: ok = p == "water_frames.bin"; break;     // format version 11 (ticket 0622)
+	case MemberKind::MinimapInputs: ok = p == "minimap.c5mm"; break;       // format version 12 (ticket 5203)
 	case MemberKind::DumpColour: ok = ParseFrameIdName(p, ".bmp", &id); break;
 	case MemberKind::DumpDepth: ok = ParseFrameIdName(p, ".depth.f32", &id); break;
 	case MemberKind::NamedCamera: ok = StartsWith(p, "cameras/") && EndsWith(p, ".json") && p.find('/', 8) == std::string::npos; break;
@@ -962,7 +964,8 @@ static const char* const kKindNames[] = {"", "heightfield", "water_tap", "overla
                                          "forest_state", "near_pairs",             // format version 8 (ticket 0495)
                                          "model_tap",                              // format version 9 (ticket 4875)
                                          "model_geom",                             // format version 9, optional (ticket 4888)
-                                         "water_frames"};                          // format version 11 (ticket 0622)
+                                         "water_frames",                           // format version 11 (ticket 0622)
+                                         "minimap_inputs"};                        // format version 12 (ticket 5203)
 
 const char* MemberKindName(MemberKind k)
 {
@@ -1020,6 +1023,9 @@ const char* FormatVersionChange(uint32_t v)
 	case 11:
 		return "the member water_frames.bin: the water copy drawn per frame, so that a span holding a Waves_Reload replays the old "
 		       "waves before it and the new ones after it (ticket 0622; versions 9 and 10 are still read)";
+	case 12:
+		return "the member minimap.c5mm (kind minimap_inputs): the server's minimap inputs of its newest picture in c5r::minimap's "
+		       "C5MM form, with render_config render_minimap (ticket 5203; versions 9 to 11 are still read)";
 	default: return "";
 	}
 }
@@ -3030,6 +3036,17 @@ c5r::Status ParseByKind(const std::string& path, const Member& mem, const std::v
 	case MemberKind::ModelTap: return ParseModelTap(b, nullptr, res);              // format version 9 (ticket 4875)
 	case MemberKind::ModelGeom: return ParseModelGeom(b, nullptr, res);            // format version 9, optional (ticket 4888)
 	case MemberKind::WaterFrames: return ParseWaterFrames(b, waterFrames, res);    // format version 11 (ticket 0622)
+	case MemberKind::MinimapInputs:                                                 // format version 12 (ticket 5203)
+	{
+		if(formatVersion < kMinimapFormatVersion)
+			return Refuse(res, Refusal::BadValue, Fmt("a minimap_inputs member in a format_version %u bundle (the member is format %u's)",
+			                                          formatVersion, kMinimapFormatVersion));
+		c5r::minimap::Inputs in;
+		const c5r::Status s = c5r::minimap::decodeInputs(b.data(), b.size(), in);
+		if(!s.ok())
+			return Refuse(res, Refusal::BadValue, "minimap.c5mm: " + s.str());
+		return c5r::Status::Ok();
+	}
 	case MemberKind::Heightfield: return ParseHeightfield(b, nullptr, res);
 	case MemberKind::WaterTap: return ParseWaterTap(b, nullptr, res);
 	case MemberKind::OverlayTexture:
@@ -3487,8 +3504,10 @@ c5r::Status CheckBundle(const std::wstring& bundleDir, CheckResult* res)
 			const char* note;
 			bool needsBake;
 		};
-		const Pair pairs[2] = {{"render_forest", MemberKind::ForestState, "forest.bin", kForestNote, false},
-		                       {"render_bake_near", MemberKind::NearPairs, "near.bin", kNearNote, true}};
+		// ticket 5203 (format version 12): render_minimap "1" needs minimap.c5mm or a note starting kMinimapNote
+		const Pair pairs[3] = {{"render_forest", MemberKind::ForestState, "forest.bin", kForestNote, false},
+		                       {"render_bake_near", MemberKind::NearPairs, "near.bin", kNearNote, true},
+		                       {"render_minimap", MemberKind::MinimapInputs, "minimap.c5mm", kMinimapNote, false}};
 		auto rt = m.renderConfig.find("render_tiles");
 		const bool bake = rt == m.renderConfig.end() || rt->second == "bake";
 		for(const Pair& pr : pairs)
@@ -3599,6 +3618,20 @@ c5r::Status CheckBundle(const std::wstring& bundleDir, CheckResult* res)
 				if(v.size() != 2 || v[0] < '0' || v[0] > '6' || v[1] < '0' || v[1] > '6')
 					return Refuse(res, Refusal::BadValue, "render_config's render_roadlayout_connection is '" + v +
 					                                          "', not two digits (road look 0..6, railroad look 0..6)");
+			}
+		}
+		// ticket 4936: RoadClearance, render_roadlayout_clearance "0" or "1", only with render_roadlayout "1" or "2" (missing: 0);
+		// the footprints come from the bundle's modeltap/ frames when it is replayed
+		{
+			auto kf = m.renderConfig.find("render_roadlayout_clearance");
+			if(kf != m.renderConfig.end())
+			{
+				if(res)
+					res->member.clear();
+				if(!on)
+					return Refuse(res, Refusal::BadValue, "render_config's render_roadlayout_clearance while render_roadlayout is not 1 or 2");
+				if(kf->second != "0" && kf->second != "1")
+					return Refuse(res, Refusal::BadValue, "render_config's render_roadlayout_clearance is '" + kf->second + "', not 0 or 1");
 			}
 		}
 		auto rs = m.renderConfig.find("render_roadlayout_state");

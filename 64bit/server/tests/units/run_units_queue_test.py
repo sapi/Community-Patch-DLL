@@ -11,6 +11,14 @@ this runner calls with its own sources and names.
 2. Negative: the build with -DQUEUE_TEST_INJECT_FAIL must exit 1 with "FAIL injected" and " 1 failed".
 3. --asan: MSVC cl /fsanitize=address builds a canary (must be caught) and the tests (0 reports, exit 0), under
    shell/tools/memcap.py (2048 MB job cap).
+4. --units UNITS (ticket 5171, 2026-12-03): the UnitsCore cases of test_units_queue.cpp (/DUNITS_QUEUE_CORE: a walking
+   unit's embark held until the EXE's position reaches its plot). UNITS is a build_units_tests.py --out folder of this
+   tree (its obj/ for the plain build, obj-asan/ for --asan; the c5render libraries in UNITS/c5render[-asan] or
+   --c5render). test_units_queue.cpp is compiled with that builder's flags and linked with its shared objects (its MAINS
+   left out) into DIR/core[-asan]/test_units_queue_core.exe and run (exit 0, " 0 failed"); the injected build must fail
+   as in 2. With --asan the same again against obj-asan (MSVC /fsanitize=address, 0 reports, under memcap 4096 MB).
+   --main-api adds /DUNITS_QUEUE_MAIN_API (the cases without 5171's API, for the failing-first run against main's
+   objects; that run is expected to FAIL).
 Exit 0 when every part passes, 1 when one fails, 2 when a build fails. Python standard library.
 """
 import argparse
@@ -69,10 +77,86 @@ def asan(f, out):
     return 0 if ok else 1
 
 
+def load_units_builder():
+    spec = importlib.util.spec_from_file_location('build_units_tests', HERE / 'build_units_tests.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def core_part(f, x64build, units, c5render, out, asan, main_api):
+    """Ticket 5171: builds and runs test_units_queue_core.exe (and its injected twin) against build_units_tests.py's
+    objects in `units`. Returns 0 pass, 1 fail, 2 build failure."""
+    u = load_units_builder()
+    odir = units / ('obj-asan' if asan else 'obj')
+    rdir = c5render if c5render else units / ('c5render-asan' if asan else 'c5render')
+    libs = [rdir / 'c5render.lib', rdir / 'src' / 'units' / 'c5r_models.lib']
+    shared = sorted(o for o in odir.glob('*.obj') if o.stem not in u.MAINS and not o.stem.startswith('test_units_queue'))
+    missing = [str(p) for p in libs if not p.exists()]
+    if not shared or missing:
+        print(f'run_units_queue_test: core: no objects in {odir} or missing {missing} (run build_units_tests.py --out '
+              f'{units}{" --asan" if asan else ""} first)')
+        return 2
+    cdir = out / ('core-asan' if asan else 'core')
+    cdir.mkdir(parents=True, exist_ok=True)
+    env = x64build.load_vcvars_env(lambda m, echo=True: None, out / 'vcvars-env.json')
+    env = dict(env, VSCMD_SKIP_SENDTELEMETRY='1')
+    inc = [f'/I{p}' for p in u.INCLUDES]
+    if asan:
+        cl = shutil.which('cl.exe', path=env.get('PATH') or env.get('Path'))
+        if not cl:
+            print('run_units_queue_test: core: cl.exe not on the vcvarsall PATH')
+            return 2
+        cc = [cl, '/nologo', '/MD', '/EHsc', '/std:c++14', '/W3', '/WX', '/Zi', '/Oy-', '/O2', '/fsanitize=address',
+              '/D_CRT_SECURE_NO_WARNINGS']
+        link = [cl, '/nologo', '/MD', '/fsanitize=address', '/Zi']
+        for name in u.ASAN_RUNTIME:
+            src = Path(cl).parent / name
+            if src.exists():
+                shutil.copy2(src, cdir / name)
+    else:
+        cc = [str(x64build.CLANG_CL), '-m64', '/nologo', '/MD', '/EHsc', '/std:c++14', '/W3', '/WX', '/O2', '/Zi',
+              '/D_CRT_SECURE_NO_WARNINGS']
+        link = [str(x64build.CLANG_CL), '-m64', '/nologo', '/MD', '/Zi', '-fuse-ld=lld']
+    defs = ['/DUNITS_QUEUE_CORE'] + (['/DUNITS_QUEUE_MAIN_API'] if main_api else [])
+    fails = 0
+    for exe, extra in (('test_units_queue_core', []), ('test_units_queue_core_inject', ['/DQUEUE_TEST_INJECT_FAIL'])):
+        obj = cdir / (exe + '.obj')
+        cp = f.run([str(c) for c in cc + inc + defs + extra + ['/c', f'/Fo{obj}', f'/Fd{cdir / (exe + ".pdb")}',
+                                                                 str(HERE / 'test_units_queue.cpp')]], cwd=str(cdir), env=env)
+        if cp.returncode:
+            print(f'compile {exe}: rc={cp.returncode}\n' + (cp.stdout + cp.stderr)[-6000:])
+            return 2
+        cp = f.run([str(c) for c in link + [f'/Fe{cdir / (exe + ".exe")}'] + shared + [obj, '/link', '/DEBUG'] + libs +
+                    u.LIBS], cwd=str(cdir), env=env)
+        print(f'link {exe}.exe: rc={cp.returncode}')
+        if cp.returncode or not (cdir / (exe + '.exe')).exists():
+            print((cp.stdout + cp.stderr)[-6000:])
+            return 2
+        run = [str(cdir / (exe + '.exe'))]
+        if asan:
+            run = [sys.executable, '-I', str(REPO / 'shell' / 'tools' / 'memcap.py'), '--mb', '4096', '--'] + run
+        cp = f.run(run, cwd=str(cdir), env=env if asan else None)
+        text = cp.stdout + cp.stderr
+        if extra:
+            ok = cp.returncode == 1 and 'FAIL injected' in text and ' 1 failed' in text
+            print(f'{exe}.exe (negative): exit {cp.returncode} -> {"PASS" if ok else "FAIL"}')
+        else:
+            print(text.rstrip()[-3000:])
+            ok = cp.returncode == 0 and ' 0 failed' in text and 'FAIL' not in text and 'AddressSanitizer' not in text
+            print(f'{exe}.exe{" (ASan)" if asan else ""}: exit {cp.returncode} -> {"PASS" if ok else "FAIL"}')
+        fails += not ok
+    return 1 if fails else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--asan', action='store_true')
+    ap.add_argument('--units', type=Path, help='a build_units_tests.py --out folder of this tree (ticket 5171)')
+    ap.add_argument('--c5render', type=Path, help='the c5render build the units objects were linked with (default '
+                    'UNITS/c5render, UNITS/c5render-asan with --asan)')
+    ap.add_argument('--main-api', action='store_true', help='leave out the 5171 API checks (failing-first against main)')
     a = ap.parse_args()
     sys.path.insert(0, str(REPO / 'perf' / 'quietlock'))
     try:
@@ -106,6 +190,13 @@ def main():
         if r == 2:
             return 2
         fails += r != 0
+    if a.units:
+        for asan_arm in ([False, True] if a.asan else [False]):
+            r = core_part(f, x64build, a.units.resolve(), a.c5render.resolve() if a.c5render else None, out, asan_arm,
+                          a.main_api)
+            if r == 2:
+                return 2
+            fails += r != 0
     print(f'run_units_queue_test: {"OK" if not fails else "FAILED"} ({fails} failing)')
     return 1 if fails else 0
 

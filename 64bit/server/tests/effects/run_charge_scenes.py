@@ -53,7 +53,11 @@ has a need open, and the ride leaves the defender's last planned death to such a
 defDeaths) and a fight at most HELD_LONGER_S longer; a case of HELD_1140_CASES (a rider with a 1140 clip) also needs at
 least HELD_STRIKES_MIN hits of 1140 by the attacker (att1140; 5057 alone gives 0, and a build before 5071 prints no
 `held:` line, so the bar fails on the old code). --no-ride-strikes drops that bar (and runs the core's off arm);
---only-rides runs the 12 ride cases alone.
+--only-rides runs the 12 ride cases alone. Ticket 0989 (unit-combat-server.md 18.64): with F3 on (CombatParams::
+rider_strike_in_reach, trigger_scene's default) stock's riders strike phase 4 from where they stand with 1100 and send
+no 1140 [L]: the bar then counts the attacker's strike hits of any code (attStrikeHits), and the ride bar's "no 1600
+before the first hit" is dropped (stock's riders send 1600 at their line, before their first strike when the ride paid
+them no death [L]); --no-rider-strike-in-reach (passed on to trigger_scene) or C5_TRIGGER_SCENE_NO_0989=1 restores both.
 
 Ticket 5072 (unit-combat-server.md 18.48): stock ends no rider of a type 2 fight while a figure of the fight is dying,
 so the riders walk home after the last death and their run stop at home (1440) comes after the end
@@ -65,6 +69,7 @@ bar fails on the old code. --no-type2-end-after-dying drops that bar (and runs t
 """
 import argparse
 import csv
+import os
 import pathlib
 import re
 import subprocess
@@ -146,6 +151,8 @@ def main():
     ap.add_argument('--no-ride-strikes', action='store_true',
                     help='5071 off: the riders stand after the ride once no need is open (5057 rule); drops the held bar')
     ap.add_argument('--only-rides', action='store_true', help='5071: run the ride cases only')
+    ap.add_argument('--no-rider-strike-in-reach', action='store_true',
+                    help='0989 F3 off: the riders re-charge after the gate (1140); the held bar counts 1140 hits again')
     ap.add_argument('--no-type2-end-after-dying', action='store_true',
                     help='5072 off: the riders walk home in the step of the last landing (the rule before 5072); '
                          'drops the tail bar')
@@ -187,6 +194,8 @@ def main():
             cmd.append('--no-victory-word')
         if a.no_ride_strikes:   # 5071
             cmd.append('--no-ride-strikes')
+        if a.no_rider_strike_in_reach:   # 0989 F3
+            cmd.append('--no-rider-strike-in-reach')
         if a.no_type2_end_after_dying:   # 5072
             cmd.append('--no-type2-end-after-dying')
         if a.no_attacker_step:   # 5068
@@ -208,9 +217,14 @@ def main():
         # 5071: the riders' strikes after the ride (the `held:` line; a build before 5071 prints none: -1)
         strikes, s1140, deaths = held(text)
         off_deaths, off_elapsed = None, -1.0
+        # 0989 F3 (rider_strike_in_reach, on in trigger_scene unless --no-rider-strike-in-reach or
+        # C5_TRIGGER_SCENE_NO_0989=1): stock's riders strike phase 4 from where they stand, 1100, no 1140, and a rider
+        # stopping at its line sends 1600 there, before its first strike when the ride paid it no death [L 18.64:the
+        # request words of both stock samplers, 2026-11-30]
+        f3 = not a.no_rider_strike_in_reach and os.environ.get('C5_TRIGGER_SCENE_NO_0989', '') != '1'
         if name.startswith(ride_names) and not a.no_rush_ride_through:
             bar = 'ride'
-            passed = p.returncode == 0 and 0 <= elapsed <= RIDE_END and before == 0
+            passed = p.returncode == 0 and 0 <= elapsed <= RIDE_END and (before == 0 or f3)
             if not a.no_ride_strikes:
                 # the same case with the rule off: equal deaths, and a fight at most HELD_LONGER_S longer
                 bar = 'held'
@@ -223,7 +237,8 @@ def main():
                 off_elapsed = float(qm.group(1)) if qm else -1.0
                 off_deaths = held(qtext)[2]
                 need = HELD_STRIKES_MIN if name.startswith(HELD_1140_CASES) else 0
-                passed = (passed and q.returncode == 0 and s1140 >= need and deaths is not None and
+                hits = strikes if f3 else s1140   # 0989 F3: the riders' strike hits of any code
+                passed = (passed and q.returncode == 0 and hits >= need and deaths is not None and
                           deaths == off_deaths and 0 <= off_elapsed and elapsed <= off_elapsed + HELD_LONGER_S)
         # 5072: the riders' tail (the `tail:` line; a build before 5072 prints none)
         tl = tail(text)

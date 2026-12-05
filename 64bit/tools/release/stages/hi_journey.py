@@ -3,7 +3,7 @@ candidate and on stock, and their report in the release folder.
 
 The journeys are committed traces of tools/hi (tools/hi/journeys/<name>.jsonl, contract tools/hi/CONTRACT.md 8.1),
 listed with their start saves in tools/hi/journeys/journeys.json. Each is replayed by `tools/hi/hi.py replay` on one
-claimed Goldberg instance, first on the product route (the release laid onto the instance as the `instance` stage lays
+claimed test instance, first on the product route (the release laid onto the instance as the `instance` stage lays
 it: the build's instance-aware 32-bit DLL, the proxy and the x64 files, a test pack with pack=1; vpproxy.ini mode=on),
 then on the stock route (the same instance with vpproxy.ini mode=off: the proxy loads the 32-bit DLL, no server). The
 two replays of a journey are compared with tools/hi/stockctl.py (contract 8.3).

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Ticket 0727: the live pair of the minimap fix on one claimed Goldberg instance, product layout of this branch (a copy of
+# Ticket 0727: the live pair of the minimap fix on one claimed test instance, product layout of this branch (a copy of
 # server/evidence/0552/drv_0552.sh's steps, with lay.py for the layout and mm_check.py for the cells). Run from the
 # worktree root with the instance claimed (owner $OWN) and the MC's GO.
 # Usage: drv_0727.sh INSTANCE PHASE [ARGS]

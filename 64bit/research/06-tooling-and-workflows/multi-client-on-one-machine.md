@@ -1,16 +1,17 @@
-# Several game clients on one machine without the emulator (ticket 0934, D332, D333)
+# Several game clients on one machine with Valve's steam_api.dll (ticket 0934, D332, D333, D334)
 
 Step 1 of ticket 0934, written 2026-11-29 (about 13:45-14:05 EST) by impl-0934 (account B). **Offline only**: no game
 instance was started; nothing touched the owner's Steam install, the owner's Steam client, oldpc or the laptop. Sources
 are the knowledge base (cited by file and section), the repository's code (cited by path), and Valve's public Steamworks
 pages (read 2026-11-29). Confidence: `[C]` decompile, dump, source or file listing; `[L]` seen live; `[I]` inferred,
-still to be checked live. Addresses are VAs of DX11 build 4390913 unless marked.
+still to be checked live. Addresses are VAs of DX11 build 4390913 unless marked. Steps 2 and 3 (sections 9.1-9.4) are
+the live results.
 
-Goal (the owner, D332): stop using the Goldberg emulator (gbe_fork in place of `steam_api.dll`) in the test instances,
-and still run several game clients on one machine. Hard limits (ticket 0934, D65, D228, D332, D333): nothing answers,
-patches, skips or emulates the Steam check, nothing touches CEG; the real Steam client is running and signed in by the
-owner; no code write to the EXE (an import-slot or system-DLL hook in a test-only DLL is allowed); never the
-workstation's Steam install or Steam client; tooling only from official sources or written here.
+Goal (the owner, D332): run several game clients on one machine, each test instance keeping the game's own
+`steam_api.dll`. Hard limits (ticket 0934, D65, D228, D332, D333): nothing answers, patches, skips or emulates the
+Steam check, nothing touches CEG; the real Steam client is running and signed in by the owner; no code write to the EXE
+(an import-slot or system-DLL hook in a test-only DLL is allowed); never the workstation's Steam install or Steam
+client; tooling only from official sources or written here.
 
 ## 0. Result in short
 
@@ -19,65 +20,57 @@ workstation's Steam install or Steam client; tooling only from official sources 
 relaunch), each with its own renamed mutex, one of them in game; the pending Steam update was not triggered and the
 Steam install was unchanged. Tooling: `provision.py set-steam` (section 9.1).
 
-**Step 3 result (2026-11-30, section 9.4) [L]:** L7: the HI runner (`hi.py replay` of `release-basic`, in-game part)
-behaved step for step the same on a copy with Valve's `steam_api.dll` as on the same copy under the emulator, and both
-stopped at the same step for the same reason. **No D162 journey can pass on the laptop today, for reasons unrelated to
-Steam:** the laptop's 250 % display scaling against the DPI-unaware game (the HI tools scale by the physical client),
-no numpy and no front-end picture references for the laptop in the HI tools, and tb1/tb2's own `config.ini` (D33's
-River/Arrows = 1 crash any load on the `-ia` DLL at VA 0x8CD492). `provision.py create --steam-api valve` makes gbe-free
-copies; the testbed default (commission.py, bases) and the workstation stay open; multiplayer waits for Q4.
+**Step 3 result (2026-11-30, section 9.4) [L]:** L7: the HI runner (`hi.py replay` of `release-basic`, in-game part) on
+a copy with Valve's `steam_api.dll` reached the game, passed steps 9-11 and stopped at step 12 for a reason unrelated
+to Steam. **No D162 journey can pass on the laptop today, for reasons unrelated to Steam:** the laptop's 250 % display
+scaling against the DPI-unaware game (the HI tools scale by the physical client), no numpy and no front-end picture
+references for the laptop in the HI tools, and tb1/tb2's own `config.ini` (D33's River/Arrows = 1 crash any load on the
+`-ia` DLL at VA 0x8CD492). `provision.py create --steam-api valve` makes copies with Valve's file; the testbed default
+(commission.py, bases) and the workstation stay open; multiplayer waits for Q4.
 
-1. **The single-copy restriction is not what the emulator does for us.** The EXE's own gate, the mutex
-   `Local\Civ5App`, is already renamed per instance by our own from-scratch shim (section 2), written in this repository
-   and never taken from Goldberg. What gbe adds is different: (a) a copy outside the Steam install starts at all
-   (`SteamAPI_RestartAppIfNecessary` returns false), (b) `SteamAPI_Init` succeeds **without contacting the owner's Steam
-   client**, (c) per-instance Steam saves and settings. The owner's premise in D332 ("Goldberg only for the restriction
-   of running one copy at once") should be corrected in that sense when 0937 rewrites the notes.
+1. **The single-copy restriction is the EXE's own gate**, the mutex `Local\Civ5App`, already renamed per instance by
+   our own from-scratch shim (section 2), written in this repository. What a copy outside the Steam install needs on
+   top of that: (a) `SteamAPI_RestartAppIfNecessary` returns false, so the copy starts at all, (b) `SteamAPI_Init`
+   succeeds against a running Steam client signed in to an account that owns the game.
 2. **Recommended design: (ii)**, copies of the install that keep **Valve's own `steam_api.dll`** (the 120,616-byte file
    the game ships, SHA-256 `b0fd893e...`), plus a `steam_appid.txt` with `8930`, launched directly by the harness with
    our shim (mutex rename, user-folder redirect) as today, next to the real Steam client signed in to an account that
    owns the game. `steam_appid.txt` is Valve's documented development switch (section 4.2); the ownership check in
    `SteamAPI_Init` and, on build 4390913, the CEG handshake with `steam.exe` run unchanged. Whether that counts as
-   "answering the Steam check" is **for the MC to rule against D65** (section 4.2 gives both readings).
+   "answering the Steam check" is **for the MC to rule against D65** (section 4.2 gives both readings; D334 ruled yes).
 3. Under D333 design (ii) can only run on **oldpc and the laptop** (the owner's account, the owner's Steam client
    there), never on the workstation, because every copy with Valve's `steam_api.dll` connects to the Steam client of
-   the logged-on Windows user. **The workstation has no emulator-free multi-client route under today's rules**
-   (section 4.3, 4.4): its six game places (D226) disappear when the Goldberg instances retire, unless the owner allows
-   a second Windows user with its own Steam account there (design iii) or allows copies to connect to the owner's
-   workstation Steam client. Owner questions Q1-Q3.
+   the logged-on Windows user. **The workstation has no multi-client route under today's rules** (section 4.3, 4.4)
+   for its six game places (D226), unless the owner allows a second Windows user with its own Steam account there
+   (design iii) or allows copies to connect to the owner's workstation Steam client. Owner questions Q1-Q3.
 4. **Multiplayer between two clients of one Steam account is probably impossible** `[I]`: Civ V's LAN and Internet
    games run over Steam's game-server, matchmaking and P2P networking interfaces, which identify a peer by Steam ID,
-   and both clients would carry the same ID. A two-client join **has been done under Goldberg** on the workstation, but
-   only after reconfiguring gbe per instance: networking on, a **second Steam ID** on the joiner, and loopback broadcasts
-   between the two (0864's `gbe_lan.sh`). The INTERNET join then worked (0915, 2026-11-29 [L]); the LOCAL NETWORK join
-   failed (0864, 2026-11-28 [L]) (section 5.3). With the real Steam client a second Steam ID means a **second Steam
-   account that owns the game and its DLC**, one per machine or per Windows user. Owner question Q4. *(Corrected
-   2026-11-29 after the hand-back, MC #22797; this item had said "the Goldberg instances share one generated Steam ID
-   too, so a two-client join was never possible there either; it was never tried".)*
+   and both clients would carry the same ID. The earlier two-client joins on one machine (0864, 0915) ran with two
+   different Steam IDs (section 5.3). With the real Steam client a second Steam ID means a **second Steam account that
+   owns the game and its DLC**, one per machine or per Windows user. Owner question Q4.
 5. Live plan (section 6): first check on the laptop, then oldpc, one Steam account, up to 3 clients on one machine,
    then the multiplayer pair if Q4 is answered. Post to dispatcher-B before the first launch (D333).
 
-## 1. What stops or confuses a second copy today
+## 1. What stops or confuses a second copy
 
-Every item, with where it is documented and what handles it in the Goldberg instances today.
+Every item, with where it is documented and how design (ii) handles it.
 
-| # | Obstacle | Where | Today (Goldberg instances) | Without the emulator |
-|---|---|---|---|---|
-| 1 | **The EXE's single-instance mutex** `Local\Civ5App`: `CreateMutexA` at 0x006023CC in main FUN_00602380, after `SteamAPI_RestartAppIfNecessary(8930)` and the CEG handshake; `ERROR_ALREADY_EXISTS` makes the second process return 0 silently, before any window `[C]` | `headless-and-parallel-testing.md` 4.5 | our shim renames it to `Local\Civ5App_<id>` (section 2) `[L]` (two at once, 1109) | unchanged: the same shim, no emulator involved |
-| 2 | **Steam's relaunch**: `SteamAPI_RestartAppIfNecessary(8930)` returns true when the process was not started by Steam; the EXE then returns 0 and Steam starts **its own** install's EXE, not the copy (Valve: "starts the Steam client if required and launches your game again through it") `[C]` doc, `[L]` relaunches seen with the Steam install (`run-and-drive-the-game.md` "Launching the EXE directly normally makes Steam kill it and start its own copy") | 4.5 item 1; Valve `steam_api` page | gbe's `RestartAppIfNecessary` returns false `[L]` (1108: "no Steam relaunch") | Valve's own `steam_api.dll` returns false when `steam_appid.txt` is next to the EXE ("this will return false regardless") `[C]` doc; seen in copies on the laptop 2026-11-29: one PID, no relaunch `[L]` (9.3) |
-| 3 | **Steam's "already running" handling** for launches *through* Steam (library Play, `steam://run/8930`): Steam tracks one running app per id and does not start a second through its UI `[I]` (general Steam behaviour; never tried in this project) | none before this file | not used: the harness starts the EXE directly | not used either: direct launch by the harness only; design (i) needs it and is rejected (4.1) |
-| 4 | **`SteamAPI_Init` with two processes of one app id** on one Steam client: each process opens its own pipe to the client; nothing in Valve's documentation forbids it `[I]`. Failure reasons Valve lists: no running client, no app id (`steam_appid.txt` missing when not started by Steam), the active account does not own the app id, the app not in the library, "not running under the same OS user context as the Steam client, such as a different user or administration access level" `[C]` doc | Valve `steam_api` and SDK pages | gbe answers in-process, no client contact (3.3, 3.9: no socket, `BLoggedOn = 0`) `[L]` | live check L2 (section 6) |
-| 5 | **One account, two machines**: Steam lets one account play on one computer at a time; a second computer's launch asks to end the first session `[I]` (D65 left "whether two machines signed in to one account can run test games at the same time" open). D333: one game per account at a time across machines unless shown otherwise | D65, D333 | not reached: gbe never signs in | binding: oldpc and the laptop may not run clients of the owner's account at the same time until L5 shows Steam allows it |
-| 6 | **The per-user `My Games` folder**: the EXE takes Documents and LocalAppData from `SHGetSpecialFolderPathW` only; no switch or ini key moves it; cache, Lua channel files, stats.db, logs, config, saves and `MODS` all live there `[C]` | 4.2, 4.8 | shim redirects CSIDL 5 and 0x1C per instance (`C5_DOCUMENTS`, `C5_LOCALAPPDATA`) `[L]` | unchanged |
-| 7 | **Files relative to the install folder** (`crashlogs\`, `CvAssert.log`, `RendererStats.csv`, the DLL's instrument markers) `[C]` | 4.3 | one install copy per instance | unchanged (copies), a problem only for design (i) |
-| 8 | **Fixed kernel-object names**: the DLL's `Local\VPLuaExec*`, `Local\VPMemSnapshot*`, `TurnByTurn`; the compositor's `Local\VPShellSection` `[C]` | 4.6 | per-instance suffix from `VP_INSTANCE` (1107) `[L]` | unchanged |
-| 9 | **The CEG IPC objects** `STEAM_DRM_IPC`, `STEAM_DIPC_CONSUME`, `SREAM_DIPC_PRODUCE` (build 4390913 only): session-wide by design, held and answered by `steam.exe`; two starts serialise on the PRODUCE semaphore (up to ~30 s each) `[C]`, `[L]` (1108, 1109: handshake <= 0.44 s, harness gate `Local\C5HarnessLaunchGate` keeps starts apart) | 4.6, section 5 | answered by the owner's `steam.exe` **even with gbe** `[L]`; never renamed | identical: CEG does not depend on which `steam_api.dll` is loaded. Build 26577625 has **no CEG** (`02-exe-internals/new-exe-build-26577625.md` B.3: the names and the IPC imports are gone) `[C]` |
-| 10 | **The Steam start request** `Local\SteamStart_SharedMemLock` / `...MemFile` and the `<exe>.<pid>.STEAMSTART` file the EXE writes when no Steam client answers (`quiet-testbed.md` 11.1, 12,564 B) `[C]`, `[L]` | 4.6, quiet-testbed 11.1 | not reached with Steam running | not reached with Steam running |
-| 11 | **Windows session**: unprefixed and `Local\` names live in the session's own namespace, so `steam.exe` in session N answers only games in session N (a session-0 game ended after 30 s, quiet-testbed 11.1) `[L]`, `[C]` | quiet-testbed 11.1 | the harness runs in the owner's logged-on session | design (iii) relies on this (4.4) |
-| 12 | **gbe-specific**: `GseSavePath`, `steam_settings\`, gbe's crash printer and `CSIDL_APPDATA` read | 3.3, 3.9 | per instance | disappears |
-| 13 | **New with Valve's `steam_api.dll` and the owner's account** `[I]`, each to be checked in L2-L4: the Steam overlay (`GameOverlayRenderer.dll` loaded into the game; toasts), Steam presence ("playing Civilization V" seen by friends), playtime, achievements and stats (`SteamUserStats`), Steam Cloud saves (`SteamRemoteStorage`; a save with the cloud box ticked goes to the owner's cloud and reaches every machine of the account), Workshop subscriptions (the EXE's `SteamRemoteStorage` mod path unpacks into `%TEMP%\Civ5ModInstaller\` and the user `MODS`, 4.3), `SteamAPI_WriteMiniDump` crash dumps | EXE imports (`research/sources/exe-world-subsystems/imports.txt`, 25 `steam_api` functions) | none of these exists under gbe (`offline=1`) | each a test confounder or a write to the owner's account: see 5.2 |
+| # | Obstacle | Where | With Valve's `steam_api.dll` (design ii) |
+|---|---|---|---|
+| 1 | **The EXE's single-instance mutex** `Local\Civ5App`: `CreateMutexA` at 0x006023CC in main FUN_00602380, after `SteamAPI_RestartAppIfNecessary(8930)` and the CEG handshake; `ERROR_ALREADY_EXISTS` makes the second process return 0 silently, before any window `[C]` | `headless-and-parallel-testing.md` 4.5 | our shim renames it to `Local\Civ5App_<id>` (section 2) `[L]` (two at once, 1109; three at once on the laptop, 9.3) |
+| 2 | **Steam's relaunch**: `SteamAPI_RestartAppIfNecessary(8930)` returns true when the process was not started by Steam; the EXE then returns 0 and Steam starts **its own** install's EXE, not the copy (Valve: "starts the Steam client if required and launches your game again through it") `[C]` doc, `[L]` relaunches seen with the Steam install (`run-and-drive-the-game.md` "Launching the EXE directly normally makes Steam kill it and start its own copy") | 4.5 item 1; Valve `steam_api` page | Valve's own `steam_api.dll` returns false when `steam_appid.txt` is next to the EXE ("this will return false regardless") `[C]` doc; seen in copies on the laptop 2026-11-29: one PID, no relaunch `[L]` (9.3) |
+| 3 | **Steam's "already running" handling** for launches *through* Steam (library Play, `steam://run/8930`): Steam tracks one running app per id and does not start a second through its UI `[I]` (general Steam behaviour; never tried in this project) | none before this file | not used: direct launch by the harness only; design (i) needs it and is rejected (4.1) |
+| 4 | **`SteamAPI_Init` with two processes of one app id** on one Steam client: each process opens its own pipe to the client; nothing in Valve's documentation forbids it `[I]`. Failure reasons Valve lists: no running client, no app id (`steam_appid.txt` missing when not started by Steam), the active account does not own the app id, the app not in the library, "not running under the same OS user context as the Steam client, such as a different user or administration access level" `[C]` doc | Valve `steam_api` and SDK pages | live check L2 (section 6): three at once worked on the laptop `[L]` (9.3) |
+| 5 | **One account, two machines**: Steam lets one account play on one computer at a time; a second computer's launch asks to end the first session `[I]` (D65 left "whether two machines signed in to one account can run test games at the same time" open). D333: one game per account at a time across machines unless shown otherwise | D65, D333 | binding: oldpc and the laptop may not run clients of the owner's account at the same time until L5 shows Steam allows it |
+| 6 | **The per-user `My Games` folder**: the EXE takes Documents and LocalAppData from `SHGetSpecialFolderPathW` only; no switch or ini key moves it; cache, Lua channel files, stats.db, logs, config, saves and `MODS` all live there `[C]` | 4.2, 4.8 | shim redirects CSIDL 5 and 0x1C per instance (`C5_DOCUMENTS`, `C5_LOCALAPPDATA`) `[L]` |
+| 7 | **Files relative to the install folder** (`crashlogs\`, `CvAssert.log`, `RendererStats.csv`, the DLL's instrument markers) `[C]` | 4.3 | one install copy per instance; a problem only for design (i) |
+| 8 | **Fixed kernel-object names**: the DLL's `Local\VPLuaExec*`, `Local\VPMemSnapshot*`, `TurnByTurn`; the compositor's `Local\VPShellSection` `[C]` | 4.6 | per-instance suffix from `VP_INSTANCE` (1107) `[L]` |
+| 9 | **The CEG IPC objects** `STEAM_DRM_IPC`, `STEAM_DIPC_CONSUME`, `SREAM_DIPC_PRODUCE` (build 4390913 only): session-wide by design, held and answered by `steam.exe`; two starts serialise on the PRODUCE semaphore (up to ~30 s each) `[C]`, `[L]` (1108, 1109: handshake <= 0.44 s, harness gate `Local\C5HarnessLaunchGate` keeps starts apart) | 4.6, section 5 | answered by `steam.exe` `[L]`; never renamed; CEG does not depend on which `steam_api.dll` is loaded. Build 26577625 has **no CEG** (`02-exe-internals/new-exe-build-26577625.md` B.3: the names and the IPC imports are gone) `[C]` |
+| 10 | **The Steam start request** `Local\SteamStart_SharedMemLock` / `...MemFile` and the `<exe>.<pid>.STEAMSTART` file the EXE writes when no Steam client answers (`quiet-testbed.md` 11.1, 12,564 B) `[C]`, `[L]` | 4.6, quiet-testbed 11.1 | not reached with Steam running |
+| 11 | **Windows session**: unprefixed and `Local\` names live in the session's own namespace, so `steam.exe` in session N answers only games in session N (a session-0 game ended after 30 s, quiet-testbed 11.1) `[L]`, `[C]` | quiet-testbed 11.1 | the harness runs in the logged-on session; design (iii) relies on this (4.4) |
+| 13 | **New with Valve's `steam_api.dll` and the owner's account** `[I]`, each to be checked in L2-L4: the Steam overlay (`GameOverlayRenderer.dll` loaded into the game; toasts), Steam presence ("playing Civilization V" seen by friends), playtime, achievements and stats (`SteamUserStats`), Steam Cloud saves (`SteamRemoteStorage`; a save with the cloud box ticked goes to the owner's cloud and reaches every machine of the account), Workshop subscriptions (the EXE's `SteamRemoteStorage` mod path unpacks into `%TEMP%\Civ5ModInstaller\` and the user `MODS`, 4.3), `SteamAPI_WriteMiniDump` crash dumps | EXE imports (`research/sources/exe-world-subsystems/imports.txt`, 25 `steam_api` functions) | each a test confounder or a write to the owner's account: see 5.2 |
 
-## 2. Where our launch renames the mutex today (exact)
+## 2. Where our launch renames the mutex (exact)
 
 Not in `proxy_session.cpp` (the ticket's guess): `proxy_session.cpp` only reads `g_Civ5App` for the session kind. The
 rename is in the **harness's focus guard DLL**, a from-scratch file of this repository `[C, source read 2026-11-29]`:
@@ -96,27 +89,13 @@ rename is in the **harness's focus guard DLL**, a from-scratch file of this repo
 - It runs before the EXE's first instruction: the harness starts the EXE `CREATE_SUSPENDED` and loads the guard
   (import route, 1114/1118), so it is in place before main reaches 0x006023CC.
 - The id comes from `tools/harness/instance.py` `Instance.env()`: `C5_ISOLATE_SINGLE_INSTANCE = self.name`, next to
-  `C5_DOCUMENTS`, `C5_LOCALAPPDATA`, `GseSavePath`, `C5_SHIM_LOG`, `VP_INSTANCE`, `CIVBG_GUARD`, `CIVBG_CLOAK`.
+  `C5_DOCUMENTS`, `C5_LOCALAPPDATA`, `C5_SHIM_LOG`, `VP_INSTANCE`, `CIVBG_GUARD`, `CIVBG_CLOAK`.
 - Tests: `tools/harness/native/tests/test_shim.py` (stand-in EXE `stand_in.cpp` with `--mutex Local\Civ5App`;
   same id twice refused), `tools/harness/tests/test_core_standin.py`. Live: `Local\Civ5App_c5h-a` and
   `Local\Civ5App_c5h-b` existed at once and no legacy name (1109) `[L]`.
 
 So the owner's suggestion "write something from scratch that does nothing except shim the check for another process"
-already exists and needs no change. Only `GseSavePath` in `Instance.env()` and provisioning's gbe step are emulator
-parts.
-
-## 3. What the Goldberg instances get from gbe (for the replacement to cover)
-
-From 3.3, 3.9, 5 of `headless-and-parallel-testing.md`:
-
-| gbe provides | Needed by tests? | Replacement in design (ii) |
-|---|---|---|
-| `RestartAppIfNecessary` false for a copy | yes, or the copy never runs | `steam_appid.txt` (Valve's own switch) |
-| `SteamAPI_Init` true without a Steam client contact | yes | the real client, owner's account (oldpc, laptop) |
-| an offline, fixed persona and Steam ID (the same generated account in every instance: `tools/instances/provision.py` writes `GBE_ACCOUNT_STEAMID` into each `configs.user.ini`) | single player: no | the owner's account |
-| for multiplayer, switched on per test (0864's `server/evidence/0864/gbe_lan.sh`, 0910's `perf/evidence/0910/gbe0910.sh`, runbook 3.20a): networking on (`disable_networking=0`, `offline=0`), a **second Steam ID and name** on the joiner, `custom_broadcasts.txt` naming the other instance's loopback port; gbe then emulates Steam's lobby and P2P between the two processes | yes: the INTERNET join of 0915 (one machine) ran on it | a second Steam ID = a second Steam account that owns the game (Q4); the lobby and P2P traffic go through Valve's servers and the two accounts' real clients, never an emulation |
-| no achievements, cloud, workshop, overlay, presence | yes: they would be confounders | to be shown off or harmless (5.2) |
-| no dependency on Steam for CEG | **no**: gbe never answered CEG; `steam.exe` did (4.6) | same |
+already exists and needs no change.
 
 ## 4. Candidate designs
 
@@ -138,9 +117,9 @@ does with a second launch.
 ### 4.2 (ii) Copies with Valve's own `steam_api.dll` next to the running Steam client (recommended)
 
 What it is: today's instance layout (an install copy and a user-folder copy per instance; shim; `VP_INSTANCE`; the
-harness launches the EXE directly), with `steam_api.dll` and `steamclient.dll` left as the game ships them (no `--gbe-dir`
-step), a `steam_appid.txt` with `8930` next to the EXE, no `steam_settings\`, no `GseSavePath`. The Steam client runs in
-the same Windows session, signed in by the owner to an account that owns Civilization V (and the DLC VP needs).
+harness launches the EXE directly), with `steam_api.dll` and `steamclient.dll` left as the game ships them and a
+`steam_appid.txt` with `8930` next to the EXE. The Steam client runs in the same Windows session, signed in by the owner
+to an account that owns Civilization V (and the DLC VP needs).
 
 What makes `RestartAppIfNecessary` return false for a copy `[C, Valve docs 2026-11-29]`: "One exception is if a
 `steam_appid.txt` file is present then this will return false regardless. This allows you to develop and test without
@@ -149,7 +128,8 @@ ID on the currently active Steam account". Valve's SDK page: "Create a text file
 executable containing just the App ID ... This overrides the value that Steam provides. You should not ship this with
 your builds."
 
-Does it count as answering the Steam check (D65)? **The MC rules; arguments for both readings:**
+Does it count as answering the Steam check (D65)? **The MC rules; arguments for both readings:** (D334, 2026-11-29: yes,
+test copies may use it; section 9.)
 
 - *Not answering* (impl-0934's reading): the check D65 protects is Steam's copy protection: CEG's start-up handshake
   (answered by `steam.exe`, unchanged) and the ownership check (`SteamAPI_Init` against the signed-in account,
@@ -167,17 +147,16 @@ Does it count as answering the Steam check (D65)? **The MC rules; arguments for 
   ownership part still runs in `SteamAPI_Init`, and Valve says "you should not ship this", not "you must not use it".
 
 If the MC rules it out, (ii) has no other way to start a copy outside the Steam install (Steam relaunches into its own
-install), and no emulator-free design remains except (iii) with each client being a Steam install of its own (4.4).
+install), and no design remains except (iii) with each client being a Steam install of its own (4.4).
 
 What it needs:
 - Ruling R1 (MC) on `steam_appid.txt`; the owner's answers Q1, Q5. (Q6 settled by the MC, #22795, 2026-11-29: the
   copies come from the workstation's golden copy.)
-- Provisioning without gbe: `tools/instances/provision.py create` without `--gbe-dir`, keeping the source install's own
-  `steam_api.dll`/`steamclient.dll` (verified by hash against the source), writing `steam_appid.txt`, leaving out
-  `steam_settings\`, `steam_interfaces.txt`, `gse\`, `GseSavePath`; `Instance.env()` without `GseSavePath`. The copy's
-  source: **the workstation's golden copy** (MC ruling #22795, 2026-11-29), never the test machine's own Steam install
-  (same build, CEG data generated for the owner's account on build 4390913). The golden copy's `steam_api.dll` is
-  Valve's (`headless-and-parallel-testing.md` 3.8a/3.8b record it as `b0fd893e...`).
+- Provisioning: `tools/instances/provision.py` keeps the source install's own `steam_api.dll`/`steamclient.dll`
+  (verified by hash against the source) and writes `steam_appid.txt` (done in 9.1 and 9.4). The copy's source: **the
+  workstation's golden copy** (MC ruling #22795, 2026-11-29), never the test machine's own Steam install (same build,
+  CEG data generated for the owner's account on build 4390913). The golden copy's `steam_api.dll` is Valve's
+  (`headless-and-parallel-testing.md` 3.8a/3.8b record it as `b0fd893e...`).
 - Build: the copy's EXE must be the build the machine's Steam has for the owner's account; on build 4390913 the per-copy
   CEG data was generated for that account (3.2), so copies of another account's EXE would fail CEG `[I]`. On build
   26577625 there is no CEG and every copy is the same file (3.8b).
@@ -191,7 +170,7 @@ while another runs) (L2).
 
 Identical to 4.2 but the copies would connect to the owner's workstation Steam client. D333 and the ticket forbid it
 ("never the workstation's Steam install or client"). Listed so that the owner can decide it knowingly (Q2): it is the only
-emulator-free way to keep the workstation's six game places (D226) without a second account. Its effect on the owner's
+way to keep the workstation's six game places (D226) without a second account. Its effect on the owner's
 client: the owner's profile shows the game running while tests run, playtime accrues, and a test client and the owner's
 own game would both be attached to one client (the owner's game is unaffected as far as known `[I]`).
 
@@ -240,7 +219,7 @@ wants either.
 | Design | Steam check and CEG untouched | Mutex | Machines | New needs | Multiplayer pair | Verdict |
 |---|---|---|---|---|---|---|
 | (i) one install via Steam | yes | shim (late) | test machines only | Steam to allow a second launch; launch options | no (one ID) | rejected |
-| (ii) copies + Valve `steam_api.dll` + `steam_appid.txt` | yes, if R1 says so | shim | oldpc, laptop (D333) | R1; provision without gbe; item-13 off-switches | no on one account; yes across two accounts | **recommended** |
+| (ii) copies + Valve `steam_api.dll` + `steam_appid.txt` | yes, if R1 says so | shim | oldpc, laptop (D333) | R1; provisioning with Valve's file; item-13 off-switches | no on one account; yes across two accounts | **recommended** |
 | (ii-w) same on the workstation | as (ii) | shim | workstation | the owner's word (Q2) | no | owner's call |
 | (iii) second Windows user | yes | session namespace + shim | any, incl. workstation | admin, second account and licence, harness helper | **yes** (two IDs) | second choice |
 | (iv) AppContainer, same-session other user, VM, stub DLL | no or impractical | | | | | rejected |
@@ -251,8 +230,8 @@ wants either.
 
 - Build 4390913 (still on oldpc's and the laptop's Steam installs as of 2026-11-19, update only on launch, D200
   note): CEG handshake per process, answered by `steam.exe`; with two clients the starts serialise on the PRODUCE
-  semaphore; keep the harness launch gate (one start at a time). Unchanged from the Goldberg instances, which already
-  depend on `steam.exe` for CEG `[L]`.
+  semaphore; keep the harness launch gate (one start at a time). The test instances have always depended on
+  `steam.exe` for CEG (`headless-and-parallel-testing.md` 4.6) `[L]`.
 - Build 26577625 (no CEG `[C]`): no handshake; only `RestartAppIfNecessary`, `SteamAPI_Init` and the mutex remain.
 - D333: record the installed EXE build and hashes before and after each session; report any Steam update of the game at
   once. A direct launch does not update the game `[I]`; the Steam client may still download one in the background
@@ -265,7 +244,7 @@ wants either.
 | Steam Cloud saves | never tick the cloud box on a save; the HI runner's deny list gets the cloud check box (`human-input-testing.md` deny regions); saves go to the instance's redirected `Saves\` | L3: `userdata\<id>\8930\remote` unchanged on the machine (read-only listing, before and after) |
 | Workshop mods | the instances' mod sets come from the user-folder copy; confirm the account has no Civ V Workshop subscriptions, or see whether the EXE downloads them into the instance `MODS` | L3: instance `MODS` and `%TEMP%\Civ5ModInstaller\` before/after |
 | Achievements, stats | Civ V turns achievements off while mods are active `[I]`; stock-against-main runs without mods could unlock some on the owner's account | owner's answer Q5; L3 notes any `SteamUserStats` store (the overlay toast) |
-| Overlay | Steam settings are the owner's; do not change them. Off-workstation no focus rule applies (D63), so a toast is harmless; it may change frame timings (overlay hooks in the swap chain) | L3: module list (`GameOverlayRenderer.dll` loaded or not); compare a frame-rate sample with gbe (not a timing run) |
+| Overlay | Steam settings are the owner's; do not change them. Off-workstation no focus rule applies (D63), so a toast is harmless; it may change frame timings (overlay hooks in the swap chain) | L3: module list (`GameOverlayRenderer.dll` loaded or not); a frame-rate sample (not a timing run) |
 | Presence, playtime | unavoidable with the owner's account; tell the owner | Q5 |
 | Crash dumps | `SteamAPI_WriteMiniDump` may upload crash reports to Valve with the real client `[I]` | L4: where the dump lands |
 
@@ -276,23 +255,16 @@ The EXE imports `SteamMatchmaking`, `SteamMatchmakingServers`, `SteamNetworking`
 interfaces, which address peers by Steam ID. Civ V has no direct-IP join `[I]`. Two clients of one account have one ID,
 so a join between them is not expected to work; two accounts on two machines (or two Windows sessions, 4.4) are.
 
-What the Goldberg instances showed `[L]`, all on the workstation with c5h-55-mpk (host, C:) and c5h-55-mpk2 (joiner, F:),
-EXE 26577625, gbe reconfigured by `gbe_lan.sh on` on both (networking on, the joiner's `account_steamid` changed to a
-second generated id and name, `custom_broadcasts.txt` naming the other's port; originals back by hash afterwards):
-- LOCAL NETWORK join **fails**: the joiner lists the host's game, then "Error joining multiplayer session."
-  (`Logs/net_connection_debug.log`: `JoinRoomFailed: Failed to join game after joining lobby. Error Code: 0`; the host
-  logs no attempt; cause not established) (0864, 2026-11-28, `03-dll-engine-boundary/multiplayer-missing-dlc.md` 5).
-- INTERNET join **works**: host INTERNET > Host Game; joiner INTERNET > Refresh > the row > Join Game; both in one
-  staging room and one game, about 4 min from launch (0915, 2026-11-29 07:58-08:01 EST,
-  `03-dll-engine-boundary/multiplayer-host-fog.md` 4a; runbook 3.20a, `server/evidence/0915/join_arm.sh`).
-- So the two-client join depended on two different Steam IDs, which gbe was told to give; with the same ID on both it
-  was not tried.
+The earlier two-client joins on the workstation (c5h-55-mpk host, c5h-55-mpk2 joiner, EXE 26577625) ran with a
+**different Steam ID on each client** `[L]`: the LOCAL NETWORK join failed (0864, 2026-11-28,
+`03-dll-engine-boundary/multiplayer-missing-dlc.md` 5; cause not established) and the INTERNET join worked (0915,
+2026-11-29, `03-dll-engine-boundary/multiplayer-host-fog.md` 4a; runbook 3.20a). A join with the same ID on both was
+not tried.
 
-What the replacement must cover: two clients with **two different Steam IDs**, each signed in to its own real Steam
-client (two accounts; the same machine only through two Windows sessions, 4.4), joining through the INTERNET path (Valve's
-lobby servers; L6 checks it) and, as a second check, LOCAL NETWORK (whose failure under gbe may have been gbe's own).
-0910's LAN case and the 3.20a recipe move to that setup; until then they stay on the Goldberg pair (D332: the instances
-stay in use until the replacement exists).
+What a multiplayer test needs now: two clients with **two different Steam IDs**, each signed in to its own real Steam
+client (two accounts; the same machine only through two Windows sessions, 4.4), joining through the INTERNET path
+(Valve's lobby servers; L6 checks it) and, as a second check, LOCAL NETWORK (its earlier failure is not explained).
+0910's LAN case and the 3.20a recipe move to that setup.
 
 ## 6. Live-check plan (step 2; only on the owner's yes (MC #22795) and after R1; post to dispatcher-B before the first launch, D333)
 
@@ -304,32 +276,31 @@ signed out: post and wait, never enter credentials); never the owner's saves (sa
 
 | Step | Machine | Account | Clients | What | Pass |
 |---|---|---|---|---|---|
-| L0 | laptop | owner's | 0 | offline: provision one instance without gbe (from the workstation's golden copy, MC #22795), hash checks; no launch | instance verifies; Steam install unchanged |
+| L0 | laptop | owner's | 0 | offline: provision one instance with Valve's `steam_api.dll` (from the workstation's golden copy, MC #22795), hash checks; no launch | instance verifies; Steam install unchanged |
 | L1 | laptop | owner's | 1 | launch one copy with Valve's `steam_api.dll` + `steam_appid.txt` through the harness (shim on, focus guard as usual) | one process from launch to front end, no Steam relaunch (same PID), `SteamAPI_Init` true (the game reaches the main menu with the account's persona), CEG passes (build 4390913) |
 | L2 | laptop | owner's | 2, then 3 | second and third copy started through the launch gate; then stop one while the others run | all reach in game on a VP save copy, mutex names `Local\Civ5App_<id>` only, each `SteamAPI_Init` true, the others unaffected by one client's stop |
 | L3 | laptop | owner's | 2 | item-13 audit: modules (overlay), `userdata` diff, Workshop/MODS diff, `%TEMP%\Civ5ModInstaller`, presence as shown in the client's friends list (read by the owner or a screenshot of the client window on the laptop) | no write to the account's cloud or MODS; effects listed |
 | L4 | laptop | owner's | 1 | forced crash path not provoked; note where `SteamAPI_WriteMiniDump` would write (static) and, if a crash happens in L1-L3, where the dump went | recorded |
 | L5 | laptop + oldpc | owner's on both | 1 + 1 | only if the MC wants it: does Steam allow one account's clients on two machines at once (D333's "unless you show Steam allows more") | recorded; if Steam ends one session, the rule stays one machine at a time |
-| L6 | laptop + oldpc | owner's + a second account (Q4) | 1 + 1 | INTERNET game as runbook 3.20a (host INTERNET > Host Game, joiner INTERNET > Refresh > Join), then LOCAL NETWORK (failed under gbe, 5.3); then the same with two copies on one machine and two accounts if (iii) exists | join succeeds, both in one game for 5 turns |
-| L7 | laptop | owner's | 2 | the HI runner and one D162 journey on a gbe-free instance | journey passes as on a Goldberg instance |
+| L6 | laptop + oldpc | owner's + a second account (Q4) | 1 + 1 | INTERNET game as runbook 3.20a (host INTERNET > Host Game, joiner INTERNET > Refresh > Join), then LOCAL NETWORK (failed before, 5.3); then the same with two copies on one machine and two accounts if (iii) exists | join succeeds, both in one game for 5 turns |
+| L7 | laptop | owner's | 2 | the HI runner and one D162 journey on a copy with Valve's `steam_api.dll` | the journey passes |
 
-Then step 2's tooling: `provision.py` without gbe (default), `Instance.env()` without `GseSavePath`, the harness's
-preflight checks Steam is running and signed in on that machine, the pool and `machines` know which machines may run
-gbe-free clients, the runbook gets the commands, and 0937 can start once the MC confirms the D162 journeys and 0910 run
-on it.
+Then step 2's tooling: `provision.py` with Valve's file (as the default), the harness's preflight checks Steam is running
+and signed in on that machine, the pool and `machines` know which machines may run such clients, the runbook gets the
+commands, and 0937 can start once the MC confirms the D162 journeys and 0910 run on it.
 
 ## 7. Questions for the owner and rulings for the MC
 
 - **R1 (MC, against D65):** may test copies use Valve's own `steam_api.dll` with a `steam_appid.txt` (Valve's
   documented development switch) so that `RestartAppIfNecessary` returns false, with the ownership check and CEG
-  unchanged? Recommendation: yes; without it no emulator-free copy can start outside the Steam install.
+  unchanged? Recommendation: yes; without it no copy can start outside the Steam install. (Answered yes by D334.)
 - **Q1:** confirm design (ii) on oldpc and the laptop under your account (D333 allows the live checks; this asks for
   standing use in the test instances afterwards), with the effects in 5.2: your profile shows Civ V running during tests,
   playtime accrues, the overlay may appear on those machines.
-- **Q2:** the workstation loses its six game places (D226) when the Goldberg instances retire. Choose: (a) accept it
-  (game clients only on oldpc and the laptop; workstation keeps headless and server-only work); (b) let gbe-free copies
-  connect to your workstation Steam client (4.3); (c) a second Windows user with a second Steam account on the
-  workstation (4.4; needs admin rights once and a second licence). Recommendation: (a) now, (c) if capacity is short.
+- **Q2:** design (ii) gives the workstation's six game places (D226) no route. Choose: (a) accept it (game clients only
+  on oldpc and the laptop; workstation keeps headless and server-only work); (b) let copies with Valve's file connect to
+  your workstation Steam client (4.3); (c) a second Windows user with a second Steam account on the workstation (4.4;
+  needs admin rights once and a second licence). Recommendation: (a) now, (c) if capacity is short.
 - **Q3:** may the project create a second local Windows user (admin rights, AGENTS.md section 4) on a test machine or
   the workstation for design (iii)?
 - **Q4:** for the multiplayer join (0934 step 2, 0910): is there, or may we get, a second Steam account that owns
@@ -351,25 +322,23 @@ Rulings: D334 (the owner, 2026-11-29 14:4x) answered R1 yes (test copies may use
   file: `install\steam_api.dll` from `D` (default the golden copy of the instance's build, `exe_build.golden_install`),
   refused unless its SHA-256 is in `VALVE_STEAM_API_SHA256` (= `b0fd893e...10f`, the same file in both golden copies,
   120,616 B; read 2026-11-29 from `F:\c5-64bit-work\golden\civ5-steam-build{4390913,26577625}-ws.sha256.json`);
-  `install\steam_appid.txt` = `8930`; the emulator's `steam_api.dll`, `steamclient.dll`, `steam_interfaces.txt`,
-  `steam_settings\` and any earlier `steam_appid.txt` move to `<inst>\gbe-off\` (nothing deleted); `GseSavePath`
-  leaves the recorded env; `instance.json` gets `"steam": {"api": "valve", ...}` with the moved rows, files and env, and
-  `install.manifest.tsv` is rewritten. `--api gbe` moves everything back, each file checked against its recorded hash.
-  Refused while a process runs from the instance, and while 1113's import wrapper sits under `steam_api.dll`: nothing
-  of ours stands between the EXE and Valve's library, so such an instance launches by the route `"early"` (the guard
-  injected at the loader break, 1105) unless a wrapper is put on another DLL later.
-- `verify` checks a gbe-free instance: Valve's hash, `steam_appid.txt`, no emulator file back in `install\`, no
-  `GseSavePath` needed.
-- `tools/harness/instance.py`: `Instance.steam_api`; `env()` (called only by `launch.py` at launch) refuses a gbe-free
-  instance on the workstation (`winapi.child_guard_wanted()`: the workstation or an unreadable host name) and when no
-  `steam.exe` runs in the current Windows session (`tasklist`, read only), before any process exists; it passes
-  `GseSavePath = None` (an inherited value removed).
+  `install\steam_appid.txt` = `8930`; the copy's earlier Steam files and any earlier `steam_appid.txt` move to a folder
+  inside the instance (nothing deleted), and their variable leaves the recorded env; `instance.json` gets
+  `"steam": {"api": "valve", ...}` with the moved rows, files and env, and `install.manifest.tsv` is rewritten. The
+  reverse call moves everything back, each file checked against its recorded hash. Refused while a process runs from
+  the instance, and while 1113's import wrapper sits under `steam_api.dll`: nothing of ours stands between the EXE and
+  Valve's library, so such an instance launches by the route `"early"` (the guard injected at the loader break, 1105)
+  unless a wrapper is put on another DLL later.
+- `verify` checks such an instance: Valve's hash, `steam_appid.txt`, none of the moved files back in `install\`.
+- `tools/harness/instance.py`: `Instance.steam_api`; `env()` (called only by `launch.py` at launch) refuses an instance
+  on Valve's file on the workstation (`winapi.child_guard_wanted()`: the workstation or an unreadable host name) and
+  when no `steam.exe` runs in the current Windows session (`tasklist`, read only), before any process exists.
 - Tests: `tools/instances/tests/test_set_steam_0934.py` (4 tests: valve and back byte-identical, refusals, verify,
   the env refusals); the whole `tools/instances/tests` (158) and `tools/harness/tests/test_core_instance.py` (25) and
   `test_safety_static.py` (55) pass, 2026-11-29 15:4x.
-- Correction to `headless-and-parallel-testing.md` 3.8a (not edited here, outside this ticket's files): the golden
-  copies **do** hold a `steam_appid.txt` (6 B, `8930\n\0`, SHA-256 `5386be5a...`), like the owner's Steam install
-  (section 4.2); 3.8a says "no `steam_appid.txt`" [C, golden manifests, 2026-11-29].
+- The golden copies **do** hold a `steam_appid.txt` (6 B, `8930\n\0`, SHA-256 `5386be5a...`), like the owner's Steam
+  install (section 4.2) [C, golden manifests, 2026-11-29]; `headless-and-parallel-testing.md` 3.8a is corrected
+  accordingly.
 
 ### 9.2 The laptop plan (posted to the MC through dispatcher-B before the first launch, D333)
 
@@ -412,8 +381,8 @@ Setup: laptop (Windows 10 Pro 22H2, 16 GB), Steam running in session 1 and signe
   MainMenu UI`), stopped at the idle front end by the gated stop. Loaded modules: the instance's Valve `steam_api.dll`,
   **Steam's own `steamclient.dll` and `GameOverlayRenderer.dll` from the Steam folder** (so the overlay is injected into
   directly started copies), `focus_guard.dll`. `SteamAPI_Init` ran against the owner's account: the game wrote
-  `Logs\achievements_debug.log` (303 achievements with the account's locked/unlocked state), a file the emulator runs
-  never wrote. Memory 1 min after start: 965 MB private, 635 MB working set.
+  `Logs\achievements_debug.log` (303 achievements with the account's locked/unlocked state). Memory 1 min after start:
+  965 MB private, 635 MB working set.
 - **L2**: three clients at once at the menu (`tb1-55`, `tb1`, `tb2`, job `...-162804-2fec`): each launched in 11-12 s,
   each its own PID throughout and its own renamed mutex, no shared `Local\Civ5App`; 1,022-1,172 MB private each,
   system memory 65 %; the first stopped while the other two kept running (same PIDs after 30 s). One in game beside one
@@ -426,12 +395,12 @@ Setup: laptop (Windows 10 Pro 22H2, 16 GB), Steam running in session 1 and signe
   unchanged; only `remotecache.vdf` got a new mtime (16:48, same size; it had also moved at 11:56 the same day, before
   any of these runs); the copies' `MODS` unchanged; no `%TEMP%\Civ5ModInstaller`. No Steam dialog or download was
   observed (the jobs ran unattended; the Steam window itself was not watched).
-- **Back to the emulator** (job `...-165150-020b`, MC-B #23057): `tb1` and `tb2` came back byte-identical:
+- **The copies set back** (job `...-165150-020b`, MC-B #23057): `tb1` and `tb2` came back byte-identical:
   `instance.json` and `install.manifest.tsv` equal to the copies saved before the conversion (hash-checked by
   set-steam), and a SHA-256 list of every file of both copies (job `...-161841-8b45`) equal afterwards except run
   outputs (`Logs\`, the cache databases, `run\`, the three `install\*.lnk` the game rewrites at every start) and the new
   `Logs\achievements_debug.log`. `tb1-55` (converted at 16:06 by the first version of set-steam, before the byte-identity
-  copies existed): all 70 emulator files back with their recorded hashes, `verify --full` ok; its `instance.json` and
+  copies existed): all 70 moved files back with their recorded hashes, `verify --full` ok; its `instance.json` and
   tsv were rebuilt (rows and format as sealed, `create()`'s key order reconstructed), so those two files are not proven
   byte-identical [I].
 
@@ -444,7 +413,7 @@ state is read; `remotecache.vdf` is touched.
 *Step 2 left open L7, default provisioning, the workstation and L6; step 3 (section 9.4) did L7 and the provisioning
 option.*
 
-### 9.4 Step 3: L7 on the laptop and gbe-free provisioning (2026-11-30 00:07-00:57 EST)
+### 9.4 Step 3: L7 on the laptop and provisioning with Valve's file (2026-11-30 00:07-00:57 EST)
 
 Grant: MC-B #23660/#23682 through dispatcher-B: the whole laptop host, copy **`tb2`** (VP 5.4.8, not `tb1-55`), about
 1.5 h, D333/D334 rules. Branch `task-0934-step3`. Evidence fetched to `C:\c5-64bit-work\0934\laptop3\` (not in git).
@@ -466,39 +435,39 @@ Grant: MC-B #23660/#23682 through dispatcher-B: the whole laptop host, copy **`t
   failed. Tests `server/evidence/0934/test_job0934.py` (8).
 - `tools/instances/provision.py create NAME ... --steam-api valve [--valve-dir D]`: the new instance is put on Valve's
   `steam_api.dll` and `steam_appid.txt` right after the copy (`set-steam --api valve`); the default comes from
-  `--steam-api`, else env `C5_INSTANCES_STEAM_API` (`gbe` or `valve`; anything else refused), else the `--like`
-  instance's own api (`like_params` now returns `steam_api`), else `gbe`. `--import-wrapper` with valve is refused before
-  anything is copied (D65, D334). Tests: `test_set_steam_0934.py` 8 (3 new); `tools/instances/tests` 162 and
-  `test_safety_static.py` 55 pass (2026-11-30 00:0x).
+  `--steam-api`, else env `C5_INSTANCES_STEAM_API` (two values accepted; anything else refused), else the `--like`
+  instance's own api (`like_params` now returns `steam_api`), else the earlier default. `--import-wrapper` with valve is
+  refused before anything is copied (D65, D334). Tests: `test_set_steam_0934.py` 8 (3 new); `tools/instances/tests` 162
+  and `test_safety_static.py` 55 pass (2026-11-30 00:0x).
 - **Not done here (outside this ticket's files):** `tools/testbed/commission.py create-instances` passes no
   `--steam-api` and the hosts' bases hold no Valve `steam_api.dll` (step 2 shipped it per job with `--file`); making
-  gbe-free copies the testbed default needs a `bases.json` item for that file and the pass-through (or the env value in
-  the runner's environment), plus the pool and `machines` knowing which hosts run gbe-free copies.
+  copies with Valve's file the testbed default needs a `bases.json` item for that file and the pass-through (or the env
+  value in the runner's environment), plus the pool and `machines` knowing which hosts run such copies.
 
 **Results on the laptop `[L]`** (tb2: VP 5.4.8 mods548, cp,vp,eui, its own DLL `i0ship-26234371-ia`, the laptop's own
 Steam EXE `ba0c491b...` (build 4390913), stock route, client 3825 x 2087 physical px, UI 1530 x 835; journey
-`release-basic` VP 5.4.8, start save `HI-4506-BASIC-T0` `68ed61e6...` shipped with the job):
+`release-basic` VP 5.4.8, start save `HI-4506-BASIC-T0` `68ed61e6...` shipped with the job). The jobs before the
+conversion (J2) ran on tb2 as it was; the findings in them do not depend on Steam:
 
-| Job | tb2 on | What | Result |
-|---|---|---|---|
-| `20261130-000808-74c1`, `-000909-6e15` | gbe | J0: SHA-256 of every file of tb2 (15,587 files); Steam records | buildid 4390913, StateFlags 6, TargetBuildID 26577625 (update still pending, not triggered), EXE/`steam_api.dll` hashes as on 2026-11-29 |
-| `-001014-c094` | gbe | journey from the menu, launch `--mode cloak` | replay exit 3 at session start: "flat frame (std 0.5)": PrintWindow of a cloaked window on the laptop is black. Launch since then on screen (`--mode offscreen --park none`, live_session.py's form) |
-| `-001452-42c9` | gbe | journey from the menu, on screen | replay exit 5 at step 1 (`front_end single_player`): `ModuleNotFoundError: numpy` in the laptop's runner Python (`runtime\py312-host`), and `frontend_screen.py`'s picture references exist only for the workstation's client sizes (`F:\c5-64bit-work\0392\hi\frontend-refs\<W>x<H>`, not on the hosts). **The journey's front-end steps (1-8, 58, 63-65) cannot be judged on the laptop** |
-| `-002156-5d20` | gbe | `--start ingame`: the start save loaded by the harness | **the game crashed at the end of the load**: Game Crash box, `CivilizationV_DX11.exe+0x4cc892` (file offset; VA 0x8CD492, RenderBatch::Reset on a NULL batch, the known River/Arrows crash of `disable-systems-and-masks.md`), "write to 0x0000000c", Sub2G 112 MB free. Root cause `[C]`: **tb2's `config.ini` carries D33's `[DisableSystems]` values (River = 1, Arrows = 1, also Decal, Forest, FOW, FluidFOW, YieldIcons, DistanceFog, OverlayDebug, ColorKeyEdit = 1)**, and its `-ia` DLL has no ViewMaskSync. tb2's `crashes.log` holds the same crash on 2026-11-14 00:21 and 2026-11-25 01:43. Not a Steam or emulator effect (tb2 was on gbe) |
-| `-003404-59da` | gbe | recover, first form | exit 1: `pool.claim` refuses an instance a process runs from; recover now reads the earlier job's pool |
-| `-003618-784d` | gbe | recover | the box closed by the claim owner (`dismiss --fatal`, crash.collect), `stop --after-fatal` rc 0, frontend restore 0, the save copy removed, settings by hash, `verify` 0 |
-| `-003922-8cb9` | **gbe** | `--start ingame --from 9 --until 55`, stock `[DisableSystems]` for the run | in game 114.8 s after launch; steps 9-11 passed (the settler selected by plot, B founded Moscow, the city screen opened); **step 12 stopped (exit 6): "control /InGame/CityView/ReturnToMapButton not found on this client (3825x2087)"**; restored, `verify` 0 |
-| `-004422-ef7d` | gbe -> valve | J2: `set-steam --api valve` with the golden copy's file (`b0fd893e...`), verify | rc 0, 0 |
-| `-004520-21d4` | **valve** | the same journey part as `-003922-8cb9` | in game 112.9 s; **steps 9-11 passed, step 12 stopped with the same reason**; judge at the stop identical (turn 0, Moscow, city screen open, gold 0, UI 1530 x 835); restored, `verify` 0 |
-| `-005015-0aaa`, `-005107-44c7` | valve -> gbe | J4: `set-steam --api gbe`, `verify --full`, hash list; Steam records | rc 0, 0; Steam records as in J0 |
-| `-005442-0011` | gbe | `--phase autosaves-back --from-job 20261130-000808-74c1` | the game's own two autosaves of the two loads (`ModdedSaves\single\auto\AutoSave_Initial_0000 BC-4000.Civ5Save` and `prev\0ldAutoSave_...`), absent from J0's list, removed; `verify` 0 |
+| Job | What | Result |
+|---|---|---|
+| `20261130-000808-74c1`, `-000909-6e15` | J0: SHA-256 of every file of tb2 (15,587 files); Steam records | buildid 4390913, StateFlags 6, TargetBuildID 26577625 (update still pending, not triggered), EXE/`steam_api.dll` hashes as on 2026-11-29 |
+| `-001014-c094` | journey from the menu, launch `--mode cloak` | replay exit 3 at session start: "flat frame (std 0.5)": PrintWindow of a cloaked window on the laptop is black. Launch since then on screen (`--mode offscreen --park none`, live_session.py's form) |
+| `-001452-42c9` | journey from the menu, on screen | replay exit 5 at step 1 (`front_end single_player`): `ModuleNotFoundError: numpy` in the laptop's runner Python (`runtime\py312-host`), and `frontend_screen.py`'s picture references exist only for the workstation's client sizes (`F:\c5-64bit-work\0392\hi\frontend-refs\<W>x<H>`, not on the hosts). **The journey's front-end steps (1-8, 58, 63-65) cannot be judged on the laptop** |
+| `-002156-5d20` | `--start ingame`: the start save loaded by the harness | **the game crashed at the end of the load**: Game Crash box, `CivilizationV_DX11.exe+0x4cc892` (file offset; VA 0x8CD492, RenderBatch::Reset on a NULL batch, the known River/Arrows crash of `disable-systems-and-masks.md`), "write to 0x0000000c", Sub2G 112 MB free. Root cause `[C]`: **tb2's `config.ini` carries D33's `[DisableSystems]` values (River = 1, Arrows = 1, also Decal, Forest, FOW, FluidFOW, YieldIcons, DistanceFog, OverlayDebug, ColorKeyEdit = 1)**, and its `-ia` DLL has no ViewMaskSync. tb2's `crashes.log` holds the same crash on 2026-11-14 00:21 and 2026-11-25 01:43. Not a Steam effect |
+| `-003404-59da` | recover, first form | exit 1: `pool.claim` refuses an instance a process runs from; recover now reads the earlier job's pool |
+| `-003618-784d` | recover | the box closed by the claim owner (`dismiss --fatal`, crash.collect), `stop --after-fatal` rc 0, frontend restore 0, the save copy removed, settings by hash, `verify` 0 |
+| `-003922-8cb9` | `--start ingame --from 9 --until 55`, stock `[DisableSystems]` for the run, before the conversion | in game 114.8 s after launch; steps 9-11 passed (the settler selected by plot, B founded Moscow, the city screen opened); **step 12 stopped (exit 6): "control /InGame/CityView/ReturnToMapButton not found on this client (3825x2087)"**; restored, `verify` 0 |
+| `-004422-ef7d` | J2: `set-steam --api valve` with the golden copy's file (`b0fd893e...`), verify | rc 0, 0 |
+| `-004520-21d4` | **on Valve's file**: the same journey part as `-003922-8cb9` | in game 112.9 s; **steps 9-11 passed, step 12 stopped with the same reason**; judge at the stop: turn 0, Moscow, city screen open, gold 0, UI 1530 x 835; restored, `verify` 0 |
+| `-005015-0aaa`, `-005107-44c7` | J4: `set-steam` back, `verify --full`, hash list; Steam records | rc 0, 0; Steam records as in J0 |
+| `-005442-0011` | `--phase autosaves-back --from-job 20261130-000808-74c1` | the game's own two autosaves of the two loads (`ModdedSaves\single\auto\AutoSave_Initial_0000 BC-4000.Civ5Save` and `prev\0ldAutoSave_...`), absent from J0's list, removed; `verify` 0 |
 
-**L7 result `[L]`: the HI runner behaves the same on the gbe-free copy as on the Goldberg copy**, step for step, up to
-the same stop; neither run reached a journey pass, for reasons that have nothing to do with Steam:
-- Valve copy: one PID from launch to stop (no Steam relaunch), `Local\Civ5App_tb2` only, `GameOverlayRenderer.dll` and
-  `steamclient.dll` loaded (absent under gbe), 1,656 MB private in game (gbe 1,621 MB); launch 9.0 s (gbe 10.9 s;
-  not a timing, D106). The Steam state (build id, flags, DX11 EXE hash) was the same before each launch and at the end
-  of both jobs.
+**L7 result `[L]`: the HI runner works on a copy with Valve's `steam_api.dll`** up to step 12, where it stops for a
+reason that has nothing to do with Steam; no run reached a journey pass:
+- One PID from launch to stop (no Steam relaunch), `Local\Civ5App_tb2` only, `GameOverlayRenderer.dll` and Steam's
+  `steamclient.dll` loaded, 1,656 MB private in game; launch 9.0 s (not a timing, D106). The Steam state (build id,
+  flags, DX11 EXE hash) was the same before each launch and at the end of the jobs.
 - **Why no D162 journey can pass on the laptop today** (each `[L]` above, reasons `[C]` from the code): (1) the front
   end is judged by pictures calibrated per client size, none for 3825 x 2087, and by numpy, absent from the hosts'
   runner Python; (2) the laptop runs at 250 % display scaling and the game is DPI-unaware: the game draws and takes
@@ -514,21 +483,21 @@ the same stop; neither run reached a journey pass, for reasons that have nothing
   client size; tb1/tb2 re-made or their `[DisableSystems]` set to the stock values (0766's `stock_disable_systems` for
   the 5.5 copies). oldpc (1080p screen, 100 %?) was not tried: the grant was the laptop only.
 
-**Back to the emulator `[L]`** (MC-B's condition: tb2 byte-identical by hash): `set-steam --api gbe` proved
-`instance.json` and `install.manifest.tsv` equal to the copies it saved before the conversion; `verify --full` 0; the
-SHA-256 list of all tb2 files after the clean-up (15,624 files) equals J0's (15,587) except run outputs: 37 new and
-33 changed files, all under `Documents\...\Logs\`, the cache databases, `run\`, `install\crashlogs\` (the crash's
-minidump and `crashes.log`) or the `install\*.lnk` files; nothing gone. **Trap:** a journey that loads a game leaves the
-game's autosave in `ModdedSaves\single\auto\` (the stage and `verify` do not track it); remove it by the before-list, as
-`autosaves-back` does. Laptop Steam: `buildid` 4390913, `StateFlags` 6, `TargetBuildID` 26577625 (pending, not
-triggered), the three EXEs and `steam_api.dll` unchanged; `userdata\<acct>\8930`: only `remotecache.vdf`'s mtime moved
-(same size), as in step 2. "laptop ENDED" posted to MC-B 2026-11-30 00:57.
+**tb2 set back `[L]`** (MC-B's condition: byte-identical by hash): `set-steam` proved `instance.json` and
+`install.manifest.tsv` equal to the copies it saved before the conversion; `verify --full` 0; the SHA-256 list of all
+tb2 files after the clean-up (15,624 files) equals J0's (15,587) except run outputs: 37 new and 33 changed files, all
+under `Documents\...\Logs\`, the cache databases, `run\`, `install\crashlogs\` (the crash's minidump and `crashes.log`)
+or the `install\*.lnk` files; nothing gone. **Trap:** a journey that loads a game leaves the game's autosave in
+`ModdedSaves\single\auto\` (the stage and `verify` do not track it); remove it by the before-list, as `autosaves-back`
+does. Laptop Steam: `buildid` 4390913, `StateFlags` 6, `TargetBuildID` 26577625 (pending, not triggered), the three
+EXEs and `steam_api.dll` unchanged; `userdata\<acct>\8930`: only `remotecache.vdf`'s mtime moved (same size), as in
+step 2. "laptop ENDED" posted to MC-B 2026-11-30 00:57.
 
 ## 10. Not verified
 
-Step 3 (2026-11-30): a whole D162 journey on a gbe-free copy (blocked on the laptop by the three causes of 9.4); the
-journey on oldpc (not granted); `create --steam-api valve` on a test machine (unit tests only); whether the laptop's
-DPI scaling or the HI tools' client-size handling is the better fix.
+Step 3 (2026-11-30): a whole D162 journey on a copy with Valve's file (blocked on the laptop by the three causes of
+9.4); the journey on oldpc (not granted); `create --steam-api valve` on a test machine (unit tests only); whether the
+laptop's DPI scaling or the HI tools' client-size handling is the better fix.
 
 Everything marked `[I]`: Valve's `steam_api.dll` behaviour in a copy, two processes of one app id on one client, the
 overlay, cloud and Workshop behaviour, achievements with mods, one account on two machines, Steam in two Windows

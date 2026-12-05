@@ -13,6 +13,7 @@
 #include "feed/srv_feed.h"
 #include "c5r/bake/grid.h"
 #include "render/srv_cut_tap.h"   // the cut overlay (MC #7664)
+#include "render/srv_decal_tap.h" // ticket 4934 W1: the reader's change queue under the scene's hold
 
 // srv_cut_tap.cpp's log and clock (srv_render_common.cpp is not linked here)
 namespace srvrender {
@@ -148,6 +149,22 @@ std::shared_ptr<c5r::decal::DecalSet> Tap(uint32_t gen, bool withRoute = true)
 	return s;
 }
 
+// ticket 4934 W1: the scene's protocol for a tap set: composeReady (threaded: false while the compose of this pair runs on
+// the worker), the worker waited for and its result taken (settle -> refresh), then composeDecals gives the pair's set
+std::shared_ptr<const c5r::decal::DecalSet> ComposeNow(RoadLayoutProducer& p, const std::shared_ptr<const c5r::decal::DecalSet>& tap,
+                                                       int* polls = nullptr)
+{
+	int n = 0;
+	while(!p.composeReady(tap) && n < 100)
+	{
+		p.settle(10000);
+		n++;
+	}
+	if(polls)
+		*polls = n;
+	return p.composeDecals(tap);
+}
+
 uint32_t RouteCurves(const c5r::decal::DecalSet& s)
 {
 	uint32_t n = 0;
@@ -242,13 +259,24 @@ void TestProducer(bool threaded)
 	CHECK(p.haveDecals() && p.productions == 1 && p.lastRoutePlots == 10);
 	CHECK(log.count("roadlayout: 10 route plots") == 1);
 	// compose: the tap's route curve dropped, ours added, the other decal kept
-	std::shared_ptr<const c5r::decal::DecalSet> out = p.composeDecals(tap);
+	int polls = -1;
+	std::shared_ptr<const c5r::decal::DecalSet> out = ComposeNow(p, tap, &polls);
 	CHECK(out && out != tap && out->decals.size() == 1 + p.decals().decals.size() && RouteCurves(*out) == p.decals().decals.size());
 	CHECK(out->decals[0].priority == 0.5f && RouteCurves(*tap) == 1);
+	// ticket 4934 W1: threaded, the compose ran on the worker (one wait), not threaded at once (no wait)
+	CHECK(threaded ? polls == 1 && p.composeJobs == 1 && p.composeTaken == 1 : polls == 0 && p.composeJobs == 0);
+	CHECK(log.count("road decals added") == 1);
 	// cached: the same set again gives the same pointer (negative: a new tap set gives another)
-	CHECK(p.composeDecals(tap) == out && p.composeCached == 1);
+	const int64_t cached0 = p.composeCached;
+	CHECK(p.composeDecals(tap) == out && p.composeCached == cached0 + 1);
 	std::shared_ptr<c5r::decal::DecalSet> tap2 = Tap(6);
-	CHECK(p.composeDecals(tap2) != out);
+	if(threaded)
+	{   // the newest finished set until the worker's compose of tap2 is in, and not ready meanwhile
+		CHECK(p.composeDecals(tap2) == out && !p.composeReady(tap2));
+		CHECK(ComposeNow(p, tap2) != out && p.composeTaken == 2 && p.composeHolds >= 1);
+	}
+	else
+		CHECK(p.composeDecals(tap2) != out && p.composeReady(tap2));
 	// the first production is a change: our decals and the tap's route curves they replace (the newest tap set's)
 	std::vector<RoadsChange> ch;
 	CHECK(p.takeDecalChanges(ch) && ch.size() == 1 && ch[0].generation == kRoadDecalGenBase + 1 &&
@@ -308,6 +336,325 @@ void TestProducer(bool threaded)
 	char line[1024];
 	p.totalsLine(line, sizeof(line));
 	CHECK(strstr(line, "roadlayout totals:") == line && strstr(line, "productions=3") != nullptr);
+}
+
+// ---- ticket 4934 W1 (extras.md X3.9a): the compose on the producer's worker ----
+
+// every field of a set, field by field (FNV-1a)
+uint64_t SetHash(const c5r::decal::DecalSet& s)
+{
+	uint64_t h = 1469598103934665603ull;
+	auto bytes = [&h](const void* p, size_t n) {
+		const uint8_t* c = (const uint8_t*)p;
+		for(size_t i = 0; i < n; ++i)
+		{
+			h ^= c[i];
+			h *= 1099511628211ull;
+		}
+	};
+	auto u32v = [&](const std::vector<uint32_t>& v) {
+		const uint64_t n = v.size();
+		bytes(&n, 8);
+		if(n)
+			bytes(v.data(), v.size() * 4);
+	};
+	bytes(&s.generation, 4);
+	bytes(&s.loadSeq, 4);
+	bytes(s.worldRect, 16);
+	for(const std::string& t : s.textures)
+		bytes(t.c_str(), t.size() + 1);
+	for(const c5r::decal::Decal& d : s.decals)
+	{
+		bytes(d.rect, 16);
+		bytes(&d.priority, 4);
+		bytes(&d.pass, 4);
+		bytes(d.texture, 12);
+		bytes(&d.firstVertex, 4);
+		bytes(&d.vertexCount, 4);
+		bytes(&d.listOrder, 4);
+		bytes(&d.hash, 8);
+	}
+	if(!s.vertices.empty())
+		bytes(s.vertices.data(), s.vertices.size() * sizeof(c5r::decal::DecalVertex));
+	u32v(s.grid.start);
+	u32v(s.grid.items);
+	bytes(&s.areaTilesX, 4);
+	bytes(&s.areaTilesY, 4);
+	if(!s.areaChanged.empty())
+		bytes(s.areaChanged.data(), s.areaChanged.size());
+	u32v(s.walk.cell);
+	u32v(s.walk.rank);
+	u32v(s.walk.cellStart);
+	u32v(s.walk.cellItems);
+	u32v(s.walk.large);
+	return h;
+}
+
+// a producer with the test table's roads in force (production taken)
+std::unique_ptr<RoadLayoutProducer> MadeProducer(TableSrc& src, bool threaded, Log* log, double holdMs = 500.0)
+{
+	std::unique_ptr<RoadLayoutProducer> p(new RoadLayoutProducer());
+	if(log)
+		p->setLog(&Log::Fn, log);
+	SceneRoadsOptions o;
+	o.threaded = threaded;
+	o.composeHoldMs = holdMs;
+	p->setOptions(o);
+	p->setTable(src.fn());
+	p->setWorld(kWorld, 1, false, 0.0f, 0.0f);
+	CHECK(p->settle(10000) && p->haveDecals());
+	return p;
+}
+
+void TestComposeOnWorker()
+{
+	// 1. threaded and not give byte-identical sets for the same inputs (three tap sets: with a route curve, another
+	// generation, none); negative: another tap set gives another hash
+	{
+		TableSrc a, b;
+		a.rec = Table();
+		b.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> pu = MadeProducer(a, false, nullptr), pt = MadeProducer(b, true, nullptr);
+		const std::shared_ptr<const c5r::decal::DecalSet> taps[3] = {Tap(21), Tap(22), Tap(23, false)};
+		uint64_t hu[3] = {0, 0, 0}, ht[3] = {1, 1, 1};
+		for(int k = 0; k < 3; ++k)
+		{
+			const std::shared_ptr<const c5r::decal::DecalSet> su = ComposeNow(*pu, taps[k]), st = ComposeNow(*pt, taps[k]);
+			CHECK(su && st && su != taps[k] && st != taps[k] && su != st);
+			hu[k] = su ? SetHash(*su) : 0;
+			ht[k] = st ? SetHash(*st) : 1;
+			CHECK(hu[k] == ht[k]);
+		}
+		CHECK(hu[0] != hu[1] && hu[0] != hu[2] && hu[1] != hu[2]);
+		CHECK(pt->composeTaken == 3 && pt->composeErrors == 0 && pu->composeJobs == 0 && pu->composeTaken == 0);
+		// 2. the cache kept: the same pair again queues nothing and gives the same pointer
+		const int64_t jobs = pt->composeJobs;
+		const std::shared_ptr<const c5r::decal::DecalSet> again = pt->composeDecals(taps[2]);
+		CHECK(pt->composeReady(taps[2]) && pt->composeDecals(taps[2]) == again && pt->composeJobs == jobs);
+		CHECK(!pt->composeReady(taps[0]) && pt->composeJobs == jobs + 1);   // negative: an older tap set is not cached
+	}
+	// 3. stale results dropped: tap A asked, then tap B before A's result is taken; only B's set goes in force
+	{
+		TableSrc a;
+		a.rec = Table();
+		Log log;
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, &log);
+		const std::shared_ptr<const c5r::decal::DecalSet> tA = Tap(31), tB = Tap(32);
+		CHECK(!p->composeReady(tA));
+		CHECK(!p->composeReady(tB));
+		CHECK(p->settle(10000));
+		CHECK(p->composeReady(tB) && p->composeDecals(tB)->generation == 32);
+		CHECK(p->composeTaken == 1 && p->composeStale + p->staleResults >= 1);
+		CHECK(!p->composeReady(tA));   // A was never put in force
+		CHECK(p->settle(10000) && p->composeReady(tA) && p->composeDecals(tA)->generation == 31 && p->composeTaken == 2);
+		// a production while a compose is on the worker: the result of the old road version is dropped, the new one composed
+		const std::shared_ptr<const c5r::decal::DecalSet> tC = Tap(33);
+		CHECK(!p->composeReady(tC));
+		a.rec[4 * W + 9].route = 0;
+		a.rec[4 * W + 9].routeState = 0;
+		SrvFeed::Batch b;
+		b.snapshotGen = a.gen;
+		b.width = W;
+		b.height = H;
+		b.changedPlots.push_back(4 * W + 9);
+		const int64_t stale0 = p->composeStale, taken0 = p->composeTaken;
+		CHECK(p->onBatch(b) && p->settle(10000) && p->productions == 2);
+		CHECK(p->composeStale == stale0 + 1 && p->composeTaken == taken0);   // composed with the old roads: dropped
+		CHECK(!p->composeReady(tC));                                         // the new pair queued
+		int polls = -1;
+		const std::shared_ptr<const c5r::decal::DecalSet> sC = ComposeNow(*p, tC, &polls);
+		CHECK(polls == 1 && sC && sC->decals.size() == 1 + p->decals().decals.size() && p->composeTaken == taken0 + 1);
+		// the hold is counted: holds, polls (refresh() calls) and ms; the arrival line names them
+		CHECK(p->composeHolds >= 3 && p->holdPollsMax >= 1 && log.count("; the changes held ") >= 1);
+	}
+	// 4. the bound: composeHoldMs 0 composes on the calling thread at the first wait (LOUD), the same set; the worker's later
+	// result is dropped (already composed)
+	{
+		TableSrc a, b;
+		a.rec = Table();
+		b.rec = Table();
+		Log log;
+		std::unique_ptr<RoadLayoutProducer> pf = MadeProducer(a, true, &log, 0.0), pu = MadeProducer(b, false, nullptr);
+		const std::shared_ptr<const c5r::decal::DecalSet> t = Tap(41);
+		CHECK(pf->composeReady(t) && pf->composeFallbacks == 1);
+		CHECK(log.count("LOUD: roadlayout: the compose of tap set generation 41") == 1 && log.count("on the render thread after a hold") == 1);
+		const std::shared_ptr<const c5r::decal::DecalSet> sf = pf->composeDecals(t), su = ComposeNow(*pu, t);
+		CHECK(sf && su && sf != t && SetHash(*sf) == SetHash(*su));
+		const int64_t stale0 = pf->composeStale;
+		CHECK(pf->settle(10000) && pf->composeStale == stale0 + 1 && pf->composeDecals(t) == sf && pf->composeTaken == 0);
+		// negative: the default bound (500 ms) does not fall back at once
+		TableSrc c;
+		c.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> pd = MadeProducer(c, true, nullptr);
+		CHECK(!pd->composeReady(t) && pd->composeFallbacks == 0);
+	}
+	// 5. a compose that fails on the worker: LOUD, the tap's set as it is (as on the render thread), and ready, so the scene
+	// goes on; not composed again for the same pair; negative: unthreaded fails the same way
+	{
+		TableSrc a, b;
+		a.rec = Table();
+		b.rec = Table();
+		Log log;
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, &log), pu = MadeProducer(b, false, nullptr);
+		std::shared_ptr<c5r::decal::DecalSet> bad = Tap(51);
+		const float narrowWorld[4] = {0.0f, 0.0f, 150.0f, 350.0f};   // our roads' rectangles lie outside this world
+		memcpy(bad->worldRect, narrowWorld, sizeof(narrowWorld));
+		const std::shared_ptr<const c5r::decal::DecalSet> cbad = bad;
+		CHECK(!p->composeReady(cbad));
+		CHECK(p->settle(10000) && p->composeReady(cbad) && p->composeDecals(cbad) == cbad && p->composeErrors == 1);
+		CHECK(log.count("LOUD: roadlayout: the road decals were not joined to the tap's set (generation 51, on the worker") == 1);
+		const int64_t jobs = p->composeJobs;
+		CHECK(p->composeReady(cbad) && p->composeJobs == jobs);
+		CHECK(ComposeNow(*pu, cbad) == cbad && pu->composeErrors == 1);
+	}
+	// 6. a shutdown with a compose queued or running: the destructor joins the worker; no use after free (ASan run), no hang
+	{
+		TableSrc a;
+		a.rec = Table();
+		for(int k = 0; k < 20; ++k)
+		{
+			std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, nullptr);
+			std::shared_ptr<const c5r::decal::DecalSet> t = Tap(60 + (uint32_t)k);
+			CHECK(!p->composeReady(t));
+			t.reset();     // the job holds the tap set
+			p.reset();     // destroyed with the job queued, running or done
+		}
+		CHECK(true);
+	}
+}
+
+// ---- a minimal decal tap image (C5DT v1, the file form: no hash, no changed block) for the reader's queue ----
+template <class T>
+static void Wr(std::vector<uint8_t>& b, size_t off, T v)
+{
+	memcpy(b.data() + off, &v, sizeof v);
+}
+static std::vector<uint8_t> TapImage(const c5r::decal::DecalSet& s)
+{
+	const size_t nd = s.decals.size(), nn = s.textures.size(), nv = s.vertices.size();
+	auto al = [](size_t v) { return (v + 15) & ~(size_t)15; };
+	const size_t doff = 112, noff = al(doff + 48 * nd), voff = al(noff + 200 * nn), end = al(voff + 8 * nv);
+	std::vector<uint8_t> b(end, 0);
+	Wr<uint32_t>(b, 0, 0x54443543u);
+	Wr<uint32_t>(b, 4, 1);
+	Wr<uint32_t>(b, 8, 112);
+	Wr<uint32_t>(b, 12, 48);
+	Wr<uint32_t>(b, 16, s.generation);
+	Wr<uint32_t>(b, 20, s.loadSeq);
+	Wr<uint32_t>(b, 24, (uint32_t)nd);
+	Wr<uint32_t>(b, 28, (uint32_t)nn);
+	Wr<uint32_t>(b, 32, (uint32_t)nv);
+	Wr<uint32_t>(b, 40, (uint32_t)doff);
+	Wr<uint32_t>(b, 44, (uint32_t)noff);
+	Wr<uint32_t>(b, 48, (uint32_t)voff);
+	Wr<uint32_t>(b, 52, (uint32_t)end);
+	for(int k = 0; k < 4; ++k)
+		Wr<float>(b, 56 + 4 * k, s.worldRect[k]);
+	Wr<uint64_t>(b, 72, (uint64_t)b.size());
+	for(size_t i = 0; i < nd; ++i)
+	{
+		const c5r::decal::Decal& d = s.decals[i];
+		const size_t o = doff + 48 * i;
+		for(int k = 0; k < 4; ++k)
+			Wr<float>(b, o + 4 * k, d.rect[k]);
+		Wr<float>(b, o + 16, d.priority);
+		Wr<uint32_t>(b, o + 20, d.pass & 1u);
+		for(int k = 0; k < 3; ++k)
+			Wr<uint32_t>(b, o + 24 + 4 * k, d.texture[k]);
+		Wr<uint32_t>(b, o + 36, d.firstVertex);
+		Wr<uint32_t>(b, o + 40, d.vertexCount / 3);
+		Wr<uint32_t>(b, o + 44, d.listOrder);
+	}
+	for(size_t i = 0; i < nn; ++i)
+	{
+		Wr<uint32_t>(b, noff + 200 * i, (uint32_t)(0x40000000u + i));
+		memcpy(b.data() + noff + 200 * i + 8, s.textures[i].data(), (std::min)(s.textures[i].size(), (size_t)191));
+	}
+	if(nv)
+		memcpy(b.data() + voff, s.vertices.data(), 8 * nv);
+	return b;
+}
+
+// The scene's guard (RoadsHoldTap, as Scene::decalPoll uses it) over a real DecalTapReader: while the roads' compose of the
+// reader's set is on the worker the changes stay in the reader's queue; once it is in (or failed, or the bound passed) the
+// next poll drains them. The queue's bound under a long hold: past 256 generations one change of every tile.
+void TestHoldWithReader()
+{
+	// (a) the normal case: held, then drained on the poll after the compose is in
+	{
+		TableSrc a;
+		a.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, nullptr);
+		srvrender::DecalTapReader reader(0);
+		const std::vector<uint8_t> img = TapImage(*Tap(70));
+		CHECK(reader.loadImage(img.data(), img.size()).ok());
+		std::vector<srvrender::DecalChange> ch;
+		CHECK(RoadsHoldTap(p.get(), reader.current()));   // held: nothing drained this poll
+		CHECK(p->settle(10000));                          // the worker's compose in (refresh takes it)
+		CHECK(!RoadsHoldTap(p.get(), reader.current()) && reader.drainChanges(ch) && ch.size() == 1 && !ch[0].all);
+		CHECK(p->composeDecals(reader.current())->generation == 70 && p->composeTaken == 1);
+		// negative: no producer, or the unthreaded one, never holds
+		CHECK(!RoadsHoldTap(nullptr, reader.current()));
+		TableSrc b;
+		b.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> pu = MadeProducer(b, false, nullptr);
+		CHECK(!RoadsHoldTap(pu.get(), reader.current()));
+	}
+	// (b) a compose that fails on the worker: the next poll drains (the tap's set as it is goes in, as on the render thread)
+	{
+		TableSrc a;
+		a.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, nullptr);
+		srvrender::DecalTapReader reader(0);
+		std::shared_ptr<c5r::decal::DecalSet> bad = Tap(71);
+		// a set the reader takes but composeRoadSet refuses: no list order left for our roads after the tap's last one
+		bad->decals[0].listOrder = 0xFFFFFFFEu;
+		const std::vector<uint8_t> img = TapImage(*bad);
+		CHECK(reader.loadImage(img.data(), img.size()).ok());
+		CHECK(RoadsHoldTap(p.get(), reader.current()));
+		CHECK(p->settle(10000));
+		std::vector<srvrender::DecalChange> ch;
+		CHECK(!RoadsHoldTap(p.get(), reader.current()) && reader.drainChanges(ch) && ch.size() == 1 && p->composeErrors == 1);
+		CHECK(p->composeDecals(reader.current()) == reader.current());
+	}
+	// (c) a result dropped as stale (a newer set came while it ran): the hold goes on for the newer set, then drains both
+	{
+		TableSrc a;
+		a.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, nullptr);
+		srvrender::DecalTapReader reader(0);
+		std::vector<uint8_t> img = TapImage(*Tap(72));
+		CHECK(reader.loadImage(img.data(), img.size()).ok());
+		CHECK(RoadsHoldTap(p.get(), reader.current()));
+		img = TapImage(*Tap(73));
+		CHECK(reader.loadImage(img.data(), img.size()).ok());
+		CHECK(RoadsHoldTap(p.get(), reader.current()));   // the newer set queued
+		CHECK(p->settle(10000));
+		std::vector<srvrender::DecalChange> ch;
+		CHECK(!RoadsHoldTap(p.get(), reader.current()) && reader.drainChanges(ch) && ch.size() == 2);
+		CHECK(p->composeDecals(reader.current())->generation == 73 && p->composeStale + p->staleResults >= 1);
+	}
+	// (d) the reader's queue reaches its bound while a compose is pending (no poll takes the worker's result: 300 sets):
+	// the queue collapses into changes of every tile, nothing is lost; the next poll after the compose drains them
+	{
+		TableSrc a;
+		a.rec = Table();
+		std::unique_ptr<RoadLayoutProducer> p = MadeProducer(a, true, nullptr, 600000.0);
+		srvrender::DecalTapReader reader(0);
+		bool heldAll = true;
+		for(uint32_t g = 1; g <= 300; ++g)
+		{
+			const std::vector<uint8_t> img = TapImage(*Tap(100 + g));
+			CHECK(reader.loadImage(img.data(), img.size()).ok());
+			heldAll = heldAll && RoadsHoldTap(p.get(), reader.current());
+		}
+		CHECK(heldAll && p->composeFallbacks == 0);
+		CHECK(p->settle(10000));
+		std::vector<srvrender::DecalChange> ch;
+		CHECK(!RoadsHoldTap(p.get(), reader.current()) && reader.drainChanges(ch));
+		CHECK(ch.size() == 300 - 256 && !ch.empty() && ch[0].all && reader.counters().changeOverflow == 1);
+		CHECK(p->composeDecals(reader.current())->generation == 400);
+	}
 }
 
 void TestDeterminism()
@@ -754,6 +1101,215 @@ void TestFactory()
 	CHECK(g_rf != nullptr && MakeSceneRoads() != nullptr);   // srv_extras.cpp's registrar ran at start-up
 }
 
+// ---- ticket 4936: RoadClearance's footprints through the slot ----
+
+// a rigid post: a box of half sizes hw x hh (z 0..10) whose origin stands at iso (x, y) (world = iso with ox = oy = 0)
+ClearancePost BoxPost(float x, float y, float hw, float hh, uint32_t file)
+{
+	std::shared_ptr<ClearancePoints> pts = std::make_shared<ClearancePoints>();
+	for(int k = 0; k < 8; ++k)
+	{
+		pts->xyz.push_back((k & 1) ? hw : -hw);
+		pts->xyz.push_back((k & 2) ? hh : -hh);
+		pts->xyz.push_back((k & 4) ? 10.0f : 0.0f);
+	}
+	ClearancePost p;
+	p.pts = pts;
+	p.rows = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, 0, 1};
+	p.file = file;
+	p.kind = kClearImprovement;
+	return p;
+}
+
+// a skinned post (an animal): one bone, translated to iso (x, y)
+ClearancePost AnimalPost(float x, float y, uint32_t file)
+{
+	std::shared_ptr<ClearancePoints> pts = std::make_shared<ClearancePoints>();
+	for(int k = 0; k < 4; ++k)
+	{
+		pts->xyz.push_back((k & 1) ? 2.0f : -2.0f);
+		pts->xyz.push_back((k & 2) ? 1.5f : -1.5f);
+		pts->xyz.push_back(0.0f);
+		pts->bone.push_back(0);
+	}
+	ClearancePost p;
+	p.pts = pts;
+	p.rows.assign(384, 0.0f);
+	for(int b = 0; b < 32; ++b)
+	{   // every bone the same 3 x 4 transform: identity with the translation in w
+		p.rows[12 * b + 0] = 1;
+		p.rows[12 * b + 3] = x;
+		p.rows[12 * b + 5] = 1;
+		p.rows[12 * b + 7] = y;
+		p.rows[12 * b + 10] = 1;
+	}
+	p.file = file;
+	p.kind = kClearResource;
+	return p;
+}
+
+void IsoCentre(int x, int y, float& ix, float& iy)
+{
+	rx::plotCentre(x, y, ix, iy);
+	iy *= rx::kIsoY;
+}
+
+size_t PostOne(const ClearancePost& p)
+{
+	uint64_t epoch = 0;
+	ClearanceArmed(epoch);
+	std::vector<ClearancePost> v(1, p);
+	return PostClearance(v, epoch);
+}
+
+void TestClearance(bool threaded)
+{
+	uint64_t epoch = 0;
+	CHECK(!ClearanceArmed(epoch));   // no producer with the rule: nothing is wanted
+	{
+		RoadLayoutProducer off;   // RoadLayout without the rule: never armed (negative)
+		CHECK(!ClearanceArmed(epoch) && PostOne(BoxPost(0, 0, 1, 1, 1)) == 0);
+	}
+	const RoadLayoutChoice keep = RoadLayoutChoiceSlot();
+	RoadLayoutChoiceSlot().clearance = 1;
+	{
+		Log log;
+		TableSrc src;
+		src.rec = Table();
+		RoadLayoutProducer p;
+		RoadLayoutChoiceSlot() = keep;   // the producer read the choice when made
+		CHECK(p.clearanceOn() && ClearanceArmed(epoch));
+		p.setLog(&Log::Fn, &log);
+		SceneRoadsOptions o;
+		o.threaded = threaded;
+		p.setOptions(o);
+		p.setTable(src.fn());
+		p.setWorld(kWorld, 1, false, 0.0f, 0.0f);
+		CHECK(log.count("RoadClearance 1 (pass points kept off") == 1);
+		CHECK(p.settle(10000) && p.productions == 1 && p.lastClearance.plots == 0);
+		CHECK(log.count("no model tap frame") == 0);   // not before clearNoTapMs (30 s by default)
+		CHECK(log.count("roadlayout: clearance: 0 route plots") == 0);   // no line while the rule did nothing
+		p.clearNoTapMs = 0;
+		p.refresh();
+		CHECK(log.count("no model tap frame") == 1);   // the one line without the model tap
+		p.refresh();
+		CHECK(log.count("no model tap frame") == 1);   // once
+		std::vector<RoadsChange> ch;
+		p.takeDecalChanges(ch);
+		// a farm building at the centre of road plot (3,4): taken, a footprint, the roads laid out again, the pass point moved
+		float cx, cy;
+		IsoCentre(3, 4, cx, cy);
+		CHECK(PostOne(BoxPost(cx, cy, 5.0f, 4.0f, 7)) == 1);
+		CHECK(p.settle(10000));
+		CHECK(p.clearPosts == 1 && p.clearanceTable() && p.clearanceTable()->hulls() == 1 && p.productions == 2);
+		CHECK(p.lastClearance.plots == 1 && p.lastClearance.hit == 1 && p.lastClearance.moved == 1 && p.lastClearance.unresolved == 0);
+		CHECK(log.count("roadlayout: clearance: 1 model footprints") == 1 && log.count("1 pass points moved") == 1);
+		CHECK(p.decals().movedPlots == std::vector<uint32_t>(1, 4 * W + 3));
+		CHECK(p.takeDecalChanges(ch) && !ch.empty());
+		// the same model again, and a model on a plot without a route and away from one: kept, no production (negative)
+		CHECK(PostOne(BoxPost(cx, cy, 5.0f, 4.0f, 7)) == 1);
+		float fx, fy;
+		IsoCentre(10, 0, fx, fy);
+		CHECK(PostOne(BoxPost(fx, fy, 3.0f, 3.0f, 8)) == 1);
+		CHECK(p.settle(10000) && p.clearanceTable()->hulls() == 2 && p.productions == 2);
+		// bad posts: rows of the wrong size, off the map, no points: counted, nothing kept
+		ClearancePost bad = BoxPost(cx, cy, 1, 1, 9);
+		bad.rows.resize(12);
+		CHECK(PostOne(bad) == 1);
+		CHECK(PostOne(BoxPost(-900.0f, cy, 1, 1, 9)) == 1);
+		bad = BoxPost(cx, cy, 1, 1, 9);
+		bad.pts.reset();
+		CHECK(PostOne(bad) == 1);
+		CHECK(p.settle(10000) && p.clearBadPosts == 3 && p.clearanceTable()->hulls() == 2);
+		// an animal on the railroad plot (5,6) seen in three poses: one footprint (the hull of the poses)
+		float ax, ay;
+		IsoCentre(5, 6, ax, ay);
+		for(int k = 0; k < 3; ++k)
+			CHECK(PostOne(AnimalPost(ax + 2.0f * k, ay, 11)) == 1);
+		CHECK(p.settle(10000) && p.clearanceTable()->hulls() == 3);
+		uint32_t h0 = 0, h1 = 0;
+		CHECK(p.clearanceTable()->hullsOf(6 * W + 5, h0, h1) && h1 - h0 == 1);
+		CHECK(p.productions == 3 && p.decals().movedPlots.size() == 2);   // the railroad keeps off the animal too
+		CHECK(p.lastClearance.memoHits >= 1 && p.lastClearance.memoHits < p.lastClearance.plots);   // (3,4) from the memo, (5,6) searched
+		// the live smoke of 2026-12-01: an animal's later poses (past kSkinnedPoses) change nothing, so no re-lay
+		const int64_t relays = p.clearRelays;
+		CHECK(PostOne(AnimalPost(ax + 6.0f, ay, 11)) == 1);   // the 4th pose: joined
+		CHECK(p.settle(10000) && p.clearRelays == relays + 1);
+		for(int k = 0; k < 3; ++k)
+			CHECK(PostOne(AnimalPost(ax - 6.0f - 3.0f * k, ay + 2.0f, 11)) == 1);   // 5th-7th: ignored
+		CHECK(p.settle(10000) && p.clearRelays == relays + 1);
+		CHECK(log.count("re-lays since the last line") >= 1);
+		// the feed: the improvement on (3,4) goes: its footprint is dropped, the layer posts afresh (a new epoch), the roads
+		// are laid out again with the pass point back in the centre
+		uint64_t before = 0;
+		const int64_t prodDrop = p.productions;
+		ClearanceArmed(before);
+		src.rec[4 * W + 3].improvement = 4;
+		src.gen++;
+		SrvFeed::Batch b;
+		b.snapshotGen = src.gen;
+		b.width = W;
+		b.height = H;
+		p.onBatch(b);
+		CHECK(p.settle(10000));
+		uint64_t after = 0;
+		CHECK(ClearanceArmed(after) && after != before);
+		CHECK(p.clearDropPlots == 1 && !p.clearanceTable()->hullsOf(4 * W + 3, h0, h1) && p.clearanceTable()->hulls() == 2);
+		CHECK(p.productions == prodDrop + 1 && p.decals().movedPlots == std::vector<uint32_t>(1, 6 * W + 5));
+		// a post of the old epoch is not taken
+		std::vector<ClearancePost> old(1, BoxPost(cx, cy, 5.0f, 4.0f, 7));
+		CHECK(PostClearance(old, before) == 0);
+		// city blocks on road plot (7,4): kept as a city footprint, never a reason to move (no production changes anything)
+		float kx, ky;
+		IsoCentre(7, 4, kx, ky);
+		ClearancePost city = BoxPost(kx, ky, 6.0f, 6.0f, 12);
+		city.kind = kClearCity;
+		CHECK(PostOne(city) == 1);
+		const int64_t prodBefore = p.productions;
+		CHECK(p.settle(10000) && p.clearanceTable()->hulls() == 3 && p.clearanceTable()->hullsOf(4 * W + 7, h0, h1) &&
+		      p.clearanceTable()->hullKind[h0] == rx::kHullCity);
+		CHECK(p.productions == prodBefore && p.decals().movedPlots == std::vector<uint32_t>(1, 6 * W + 5));
+		// a new load: a new epoch, the table dropped, the store starts afresh
+		p.setWorld(kWorld, 2, false, 0.0f, 0.0f);
+		CHECK(!p.clearanceTable());
+		CHECK(PostOne(BoxPost(cx, cy, 5.0f, 4.0f, 7)) == 1);
+		CHECK(p.settle(10000) && p.clearanceTable() && p.clearanceTable()->hulls() == 1 && p.decals().movedPlots.size() == 1);
+		char tl[2048];
+		p.totalsLine(tl, sizeof(tl));
+		CHECK(strstr(tl, " clear_posts=") != nullptr && strstr(tl, " clear_moved=1") != nullptr);
+	}
+	CHECK(!ClearanceArmed(epoch));   // the producer went: disarmed
+	CHECK(PostOne(BoxPost(0, 0, 1, 1, 1)) == 0);
+	{   // the totals line without the rule is as before (negative)
+		RoadLayoutProducer q;
+		char tl[2048];
+		q.totalsLine(tl, sizeof(tl));
+		CHECK(strstr(tl, "clear_posts") == nullptr);
+	}
+	// a wrapped map: a model whose origin lies just west of x = 0 belongs to a plot of the map, its hull moved with it
+	{
+		uint32_t plot = 0;
+		float anchor[2];
+		std::vector<float> hull;
+		float x0, y0;
+		IsoCentre(0, 4, x0, y0);
+		const ClearancePost w = BoxPost(-3.0f, y0, 2.0f, 2.0f, 1);
+		CHECK(RoadLayoutProducer::FootprintOfPost(w, W, H, true, 0.0f, 0.0f, plot, anchor, hull));
+		CHECK(plot / W == 4 && (plot % W == 0 || plot % W == W - 1) && anchor[0] > 0.0f && anchor[0] < 64.0f * W);
+		bool inRange = true;
+		for(size_t i = 0; i < hull.size(); i += 2)
+			inRange = inRange && hull[i] > 64.0f * W - 10.0f;
+		CHECK(inRange);
+		// not wrapped: just west of x = 0 is plot (0, 4) itself, far west is off the map
+		CHECK(RoadLayoutProducer::FootprintOfPost(w, W, H, false, 0.0f, 0.0f, plot, anchor, hull) && plot == 4 * W);
+		CHECK(!RoadLayoutProducer::FootprintOfPost(BoxPost(-200.0f, y0, 2.0f, 2.0f, 1), W, H, false, 0.0f, 0.0f, plot, anchor, hull));
+		// the field's frame: iso = world + (ox, oy)
+		IsoCentre(3, 4, x0, y0);
+		CHECK(RoadLayoutProducer::FootprintOfPost(BoxPost(x0 - 100.0f, y0 - 50.0f, 2.0f, 2.0f, 1), W, H, false, 100.0f, 50.0f, plot, anchor,
+		                                          hull) && plot == 4 * W + 3);
+	}
+}
+
 int main()
 {
 	TestStyleAndTable();
@@ -761,6 +1317,8 @@ int main()
 	TestPlotAt();
 	TestProducer(false);
 	TestProducer(true);
+	TestComposeOnWorker();   // ticket 4934 W1
+	TestHoldWithReader();    // ticket 4934 W1
 	TestDeterminism();
 	TestRestore();
 	TestStockClear();
@@ -770,6 +1328,8 @@ int main()
 	TestPillageLatch();
 	TestRubbleSilhouette(false);
 	TestRubbleSilhouette(true);
+	TestClearance(false);   // ticket 4936
+	TestClearance(true);
 	TestFactory();
 #ifdef EXTRAS_TEST_INJECT_FAIL
 	CHECK(false);

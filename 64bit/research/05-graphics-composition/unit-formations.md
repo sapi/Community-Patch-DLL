@@ -782,7 +782,7 @@ path, no call log). New: the EXE's frame order, 12.7.6 (3).)*
 
 #### 12.7.6 Live results (issue 4453, 2026-11-15 23:49 - 2026-11-16 00:52 EST) [L]
 
-**Set-up.** Pool instance c5h-c (Goldberg, `%USERPROFILE%\c5-instances`), the **stock path**: the 32-bit pin
+**Set-up.** Pool instance c5h-c (`%USERPROFILE%\c5-instances`), the **stock path**: the 32-bit pin
 `i0ship-26234371-ia` installed by `tools/scenario/runner.py prepare` (CP + VP + EUI, Vibrant Textures present),
 RenderDoc 1.47 preloaded, frame cap 30 fps; save copy `C5H-0375-CAT0301_0009` (SHA-256 `b2ceb663...dcc29163`, the
 Tiny catalogue save of 0301, turn 9, Polynesia human), loaded once at the launch (a fresh process), then reloaded twice
@@ -893,7 +893,7 @@ recorded feeds gives 899 of 899 and 34 of 34 (`unit-server-scene.md` section 4, 
 
 #### 12.7.7 The product path: the server's allocator against the reader (issue 4458, 2026-11-16 03:15-) [L]
 
-**Set-up.** Pool instance c5h-c (Goldberg, `%USERPROFILE%\c5-instances`, Vibrant Textures present), the **product path**
+**Set-up.** Pool instance c5h-c (`%USERPROFILE%\c5-instances`, Vibrant Textures present), the **product path**
 (`run_3308.py`'s prep through `server/evidence/0375/4460/live_4460.py`: D33 with Overlay on, `ServerRenderer = 1`, the
 composite beside the proxy); layout `C:/c5-64bit-work/0375/4458/layout` = the pin layout `x64-04b1211b-pfdee656`'s bin
 (DLL 29F58E17...) with server.exe 62E70746... built at `c6ad11c7` (the code of the team branch at d0559d8e), proxy
@@ -1080,7 +1080,7 @@ drain passing too: the window is 0.1-0.3 s, about 3-9 drawn frames at 30 fps) [I
 #### 12.7.11 The era change recorded: embarked re-creations freed together, land ones at once; the art test is not the EXE's (issue 4469, 2026-11-16 11:19-11:37 EST) [L]
 
 Run r1 (`server/evidence/0375/4469/run.sh c5h-e plan1 ... r1`, `live_4469.py plan1`): pool instance c5h-e (F:,
-Goldberg, VT present, claimed by W-4469), the product path, the team branch head 8c920dc0 (server.exe 9E7D6829, proxy
+VT present, claimed by W-4469), the product path, the team branch head 8c920dc0 (server.exe 9E7D6829, proxy
 20AB447B, composite 142EBAE7, the pin layout `x64-04b1211b-pfdee656`'s bin), a copy `C5H-0375-4469-CAT_0009-r1` of
 `REL548-TINY_0008` (b2ceb663, 4458's CAT_0009; Polynesia, turn 9, quick combat and quick movement on as saved), 4465
 J2's scripted state (load camera, P1 scene, seam, water units, kill: 34 units, free list [34, 37, 36, 35]), then with
@@ -1131,3 +1131,78 @@ the camera away. A reader check after every step. Restore by SHA-256 ok, `provis
 - **The reader's `--art` scan (negative):** no ASCII `ART_DEF_` name is reachable from a record's element through one
   pointer or a pointer in the pointed-to 0x80 bytes (`art_before-eras.txt`: "-" for all 34 records); the record names
   its art another way (an index or a deeper chain), not followed.
+## 13. A formation name the file lacks: the server follows the EXE's Default (ticket 5107, 2026-12-01)
+
+Fork issue #30 (a player's report, 2026-12-01; untrusted data, read as text with `gh api`, no attachment fetched): under a
+"single unit" art mod on VP 5.5 the Settler (every art style) and the Pioneer are not drawn; the Colonist is. The issue's
+table gives each settler art row two member types of one member each, scales 0.16-0.225, and the formation
+`LooseCivilianRUG`; a modded ship it also names uses `Flotilla`.
+
+- **Neither name is in the install's file [C, 2026-12-01]:** the 24 names of `Assets/Units/UnitFormations.xml` (Steam
+  install, 13,710 B) are section 0's; `LooseCivilianRUG` and `Flotilla` are not among them.
+- **The member count is not the cause [C, VP 5.5 database copy of c5h-55-c, 2026-12-01]:** stock VP 5.5 already gives
+  `ART_DEF_UNIT__SETTLER`, `_AFRI`, `_AMER`, `_ASIA` nine member types of `NumMembers` 1 each and the Pioneer eight
+  (formation `LooseCivilian`), and the server draws those. The Colonist keeps its own formation (`Vehicle`).
+- **The EXE** places a unit whose formation name it does not know with its first record, the built-in "Default"
+  (section 2 [C]).
+- **The server did not [C, code]:** `c5r::units::FormationTable::find` returned nullptr for a non-empty name the file
+  lacks; `placeUnit` then failed with NotFound and the unit was `PlacementFailed`, not drawn at all (and its fights had
+  no start positions: `combatPositions` uses the same call). This was a decision of 4354 (`unit-renderer.md` 6.4, now
+  corrected there): no catalogue art row named an unknown formation. It is the ServerUnits = 1 path only (beta 6's
+  default is 0; beta 7's is 1, D352).
+- **Fix (branch `task-5107-multi-member-art`, 12e985630):** `find` returns the Default record for any name the file
+  lacks (nullptr only while the table is empty); `known(name)` tells the two apart. `placeUnit` places such a unit as it
+  places one with an empty formation name. Failing-first test `place_unit_unknown_formation_is_default`
+  (`render/tests/units/test_placement.cpp`: the reporter's two-member settler, a three-figure `Flotilla` ship, a
+  one-member unit): 11 failed checks before the fix, 42/42 unit render tests after (`render/build.py --test -R
+  "c5r_units|unitanim|units"`, 2026-12-01).
+- **Not done:** no log line names a defaulted formation (the per-frame draw path drops placement warnings; 4354's "loud"
+  wish is not kept). Whether the EXE reads a mod's own `UnitFormations.xml` (a mod with VFS) is not known: the reader runs
+  at start (section 2) and a second loader runs on the "LoadUnitLibraries via Database" path when its flag is set; the
+  server reads the install's loose file only, so a mod that defines `LooseCivilianRUG` in its own file would be drawn by
+  the server with Default's spacing, by the EXE perhaps with the mod's [I; a live run with such a mod would show it].
+
+### 13.1 Live repro (ticket 5107, 2026-12-01, EXE 26577625, VP 5.5, beta 6 = installer `VP64-Patch-0.1b6-for-VP5.5.exe`)
+
+Kit: `server/evidence/5107/` (`mod/5107.sql`: the issue's table as a test mod, written here, no download; it also gives
+the Worker the unknown formation with its own one member type and count, as a discriminator; `place.lua` puts a
+Pioneer, a Colonist and a Worker next to the start Settler of a new Tiny game; `drv_5107.sh`). Pictures are DIAGNOSTIC
+in Visual Checks (issue 5107), not in git.
+
+- **Beta 6 ships ServerUnits = 1 [C, 2026-12-01]:** its installer writes `ServerUnits = 1` into VP64Options.ini (the
+  payload's `VP64/release-options.txt` row `Renderer ServerUnits 1`; install log "options: [Renderer] ServerUnits = 1"),
+  although the option's code default is 0. So a beta 6 player's units are drawn by the server: the path of this fault.
+- **The test mod must reference CP and VP [L]:** without `<References>` the mods form applied its SQL before VP's own
+  art rows, so the Pioneer and Colonist rows stayed VP's (LooseCivilian/8, Vehicle/3) while the Settler and Worker took
+  the change; with the references all four rows are as the issue's table (`drv_5107.sh modput`).
+- **A, patch off [L, c5h-55-mpk, vp55-ia DLL, Japan, 17:50]:** the EXE draws all four: the Settler (an ox and a man,
+  large), the Pioneer (a man and a camel), the Colonist (one car), the Worker (eight figures at Default's spacing)
+  (vc-20261201-175028-workstation-4f83).
+- **B, beta 6 as laid (ServerUnits 1) [L, c5h-55-a mods form, Ottoman, 18:36]:** the Settler (`ART_DEF_UNIT__SETTLER_AFRI`),
+  the Pioneer and the Worker have their flags and no figures; the Colonist, Warrior and Pathfinder are drawn
+  (vc-20261201-183607-workstation-7fc7). server.log: one `LOUD: units: UnitRefused: ... PlacementFailed: <row>: NotFound:
+  formation 'LooseCivilianRUG' is not in UnitFormations.xml: not drawn` per type (Settler, Pioneer, Worker). The Worker
+  (one member type, eight members) is refused the same way: the member count plays no part.
+- **C, beta 6 with ServerUnits = 0 [L, c5h-55-a, Polynesia, 18:42]:** the EXE draws all four through the proxy, as in A
+  (vc-20261201-184251-workstation-a6fb); no UnitRefused line. So the EXE's path (and the proxy) is not involved.
+- **D, beta 6 as laid with the fix [L, c5h-55-a, Siam, 18:49]:** server.exe built from beta 6's tools commit `ce806d321`
+  plus the fix's render hunks at beta 6's pin `126d6de1a` (SHA-256 `9d2f7bf4...`, `C:/c5-64bit-work/5107/b6srv`) swapped
+  in alone, ServerUnits 1: the server draws the Settler (ox and man), the Pioneer (man and camel), the Colonist and the
+  Worker (vc-20261201-184904-workstation-239b); 0 UnitRefused lines; fog installed and `render_units=1` in server.log.
+- **Not done live:** the `Flotilla` ship (the same code path [I]); other art styles than the four settler rows seen
+  (ASIA in A by the EXE; AFRI in B; D's Siam is ASIA [I from the civ's style]); a fight of such a unit (its start
+  positions come from the same `placeUnit` [C]).
+- **Side finding, the modpack form [L, c5h-55-mpk, VP 5.5 modpack, beta 6, 3 of 3 runs 17:52-18:15]:** with any mod from
+  MODS active on top of the modpack (here the test mod, `ReloadUnitSystem` 1 and 0), the proxy drops its canonical
+  handles at `CacheGameDatabaseData` (generation 10) after the engine's `SetDLLIFace`, and every engine-utility call of
+  the server then fails `status 16 ... bad handle` (`EngineResolve({0x80000015, 1}, kind 21 ICvEngineUtility4): unknown,
+  dead or wrong kind`; 20 per run: GetAudioTagIndex, sendPlayerInfo, ShouldValidateGameDatabase, BeginSendBundle,
+  GetEvaluatedMapScriptPath). The map script then does not load (DLL assert "Cannot load mapscript", "Cannot find map
+  script entry point GenerateMap()"), the map is empty, and a new game ends: twice by the fog's 10 s bound (exit 5,
+  `render-fog`, the patch's popup), once by a server crash (0xC0000094, integer divide by zero in the x64 DLL at file
+  offset 0xc882b2). 5093's modpack runs without an extra mod had 0 such failures. Sent to the MC through MC-B (#26447)
+  for a bug id; the cause beyond the generation order [I] is not traced here. Logs:
+  `C:/c5-64bit-work/5107/run/inst-c5h-55-mpk/logs-B1-fogfail`, `logs-B2-mapscript-crash`, `logs-B4-rus0-fogfail`.
+- **Test copies (trap):** a new game rotates `ModdedSaves/single/auto` into `auto/prev` and drops what `prev` held, so a
+  second new game on a copy deletes the autosaves an earlier run left there (c5h-55-a lost 21 of 2026-11-30/12-01 at
+  5107's second new game, 18:35). Load a save copy instead when the copy's autosaves matter.

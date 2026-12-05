@@ -178,9 +178,11 @@ void Old()
 	for (size_t i = 0; i < ProxyRtInt::g_lines.size(); ++i)
 		if (Has(ProxyRtInt::g_lines[i], "did not exist") || Has(ProxyRtInt::g_lines[i], "): read"))
 			printf("old: log| %s\n", ProxyRtInt::g_lines[i].c_str());
+	// ticket 4781 (D352): ServerUnits' table default is 1 since 2026-12-02 (was 0), so the re-created file gives 1 there;
+	// with ServerRenderer 0 it still draws nothing
 	Check("old (reproduction): the deleted file is re-created at the table's defaults: ServerRenderer 0 and every server "
-	      "feature 0, with no LOUD line and no word of the release's set",
-	      Exists(c.opt) && t == DefaultText() && Get(Vp64Opt::kServerRenderer) == 0 && Get(Vp64Opt::kServerUnits) == 0 &&
+	      "feature 0 but ServerUnits (default 1), with no LOUD line and no word of the release's set",
+	      Exists(c.opt) && t == DefaultText() && Get(Vp64Opt::kServerRenderer) == 0 && Get(Vp64Opt::kServerUnits) == 1 &&
 	          Get(Vp64Opt::kHiddenEmbarks) == 0 && Get(Vp64Opt::kAiSkipVisualDrain) == 0 && CountWith("LOUD") == 0 &&
 	          CountWith("release") == 0);
 	// An existing file of an older release (only ServerRenderer = 1, as vp64helper on writes it into a fresh file)
@@ -192,8 +194,8 @@ void Old()
 	       Get(Vp64Opt::kServerRenderer), Get(Vp64Opt::kServerUnits), Get(Vp64Opt::kHiddenEmbarks),
 	       Get(Vp64Opt::kAiSkipVisualDrain), CountWith("does not set"));
 	Check("old (reproduction): an existing file that lacks the set's keys gives the table's defaults without a word",
-	      Get(Vp64Opt::kServerRenderer) == 1 && Get(Vp64Opt::kServerUnits) == 0 && Get(Vp64Opt::kHiddenEmbarks) == 0 &&
-	          CountWith("does not set") == 0);
+	      Get(Vp64Opt::kServerRenderer) == 1 && Get(Vp64Opt::kServerUnits) == 1 && Get(Vp64Opt::kHiddenEmbarks) == 0 &&
+	          CountWith("does not set") == 0);   // ServerUnits: the table default 1 (ticket 4781), as the set's value
 }
 #else
 // ---------------------------------------------------------------------------------------------- ParseSet
@@ -389,6 +391,10 @@ void TestBoot()
 	ProxyRtInt::OptionsBoot(c.x64, true, kD33Why);
 	Check("created-with-set: the next start reads it: no LOUD line, no note, ServerRenderer 1",
 	      CountWith("LOUD") == 0 && CountWith("note:") == 0 && Get(Vp64Opt::kServerRenderer) == 1, LinesWith("options:"));
+	// ticket 4931: LogValues writes one line per keyed row and none for a reserved id (empty key: "[Extras]  = 0")
+	Check("created-with-set: a value line per keyed row (ServerRenderer's present) and none for a reserved id",
+	      CountWith("options: [Renderer] ServerRenderer = 1 (from the file)") == 1 && CountWith("]  = ") == 0,
+	      LinesWith("]  = "));
 
 	// 2. created without the set: refusal
 	c = Prepare("created-without-set", false);

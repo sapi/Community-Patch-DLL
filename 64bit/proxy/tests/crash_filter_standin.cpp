@@ -485,7 +485,7 @@ static __declspec(noinline) void Escape(ULONG_PTR* p)
 	g_sink = p;  // the array's address escapes: clang keeps it one array (a volatile local array was split into scalars)
 }
 
-// ticket 5142: "wait": the main thread sleeps three calls deep until server/evidence/5142/provoke_fault.py sets its eip
+// ticket 5142: "wait": the main thread sleeps three calls deep until proxy/tests/provoke_fault.py sets its eip
 // to 0x10 from outside (the live smoke's tool, tried here first); the record then lists this EXE's code on that stack.
 static __declspec(noinline) int WaitDeep(int depth)
 {

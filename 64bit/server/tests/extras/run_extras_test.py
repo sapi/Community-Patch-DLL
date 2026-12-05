@@ -39,6 +39,7 @@ MODULE_SRC = sorted((REPO / 'server' / 'src' / 'extras').glob('*.cpp')) + [
 SRC = MODULE_SRC + [HERE / 'test_extras.cpp']
 # ticket 4934 (MC #7609): the road producer's own test, beside the farm producer's in server/tests/render/
 ROADS_TEST_SRC = MODULE_SRC + [REPO / 'server' / 'src' / 'render' / 'srv_cut_tap.cpp',   # the cut overlay (MC #7664)
+                                REPO / 'server' / 'src' / 'render' / 'srv_decal_tap.cpp',   # 4934 W1: the reader's queue under the hold
                                 REPO / 'server' / 'tests' / 'render' / 'test_roads_producer.cpp']
 INCLUDES = [REPO / 'server' / 'src', REPO / 'render' / 'include', REPO / 'options' / 'include',
             REPO / 'shell' / 'common']   # ticket 4934: srv_cut_tap.cpp's srv_render_common.h includes shell_shared.h

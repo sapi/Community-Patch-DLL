@@ -558,7 +558,7 @@ ASan, its runner 6/6, seed allocator, feed, remote feed (stand-in DLL) plain + A
 plain + 47 ASan, water scene 19 + 19 ASan, render units + unitanim 24/24 plain + ASan; 0 ASan reports.
 *Corrected 2026-11-16 (ticket 0443):* `c5r_units_test_model` skipped on the pool installs because VP's knight_turkey.gr2 is in the instance's MODS, not in the install, and the test read the install only. Since 0443 (`render/tests/units/units_mods.h`, `unit-renderer.md` 10.1's file table) it reads a pool instance's MODS folders (every folder, from `<install>/../instance.json`'s `user_dir`) and runs: 11 run, 0 skipped on all nine pool installs c5h-a..i [L, 2026-11-16]; the units + unitanim suites 29/29 plain on c5h-d and on the default copy and 29/29 under MSVC ASan on c5h-d, 0 skipped, 0 ASan reports (with VP's files found, `test_art_cache` took 191 s and `test_pose_catalogue` 321 s under ASan on the busy workstation). (Was: "skips on the pool installs (knight_turkey.gr2 absent; untouched test)".)
 
-**Live on the product path [L]** (2026-11-16 02:16-02:29 EST, pool instance c5h-d (Goldberg, F:, Vibrant Textures
+**Live on the product path [L]** (2026-11-16 02:16-02:29 EST, pool instance c5h-d (F:, Vibrant Textures
 present), claimed by 0375; layout: the pin layout `x64-04b1211b-pfdee656`'s bin (DLL 29F58E17...) with server.exe of
 this branch (run 3: FF368B69... at e64d6897, run 4: 17BDF4D1... at 1b4798b3, `dirty=0`), proxy 7A193D95... / 373DBBD2...,
 composite 5F38A59D...; ServerRenderer = 1, D33 with Overlay on, `vpproxy.ini server_cfg_extra=` (TEST ONLY, issue 0307:
@@ -613,7 +613,7 @@ all three: `server/evidence/0375/4461/build_4461.sh` (03:08-03:15 EST): server.e
 `repo_dirty=0`, release, the fork at the pin 04b1211b8 by `git archive`, 9045's build_all deps), proxy 88860726..., vp64helper
 7D251B12..., composite 302D135C..., in the pin layout `x64-04b1211b-pfdee656`'s bin (x64 DLL 29F58E17...). Run data on
 `F:/c5-64bit-work/0375/4461/`; drivers in `server/evidence/0375/4461/`.
-- **Method, F (1)** (`parity_4461.sh`, 0178's method as 0168/3957's `parity.sh`): pool instance c5h-e (F:, Goldberg, VT
+- **Method, F (1)** (`parity_4461.sh`, 0178's method as 0168/3957's `parity.sh`): pool instance c5h-e (F:, VT
   present), product path by 4460's prep (`live_4461.py prep --kind tiny`), Tiny copy `C5H-0375-4461-TINY_0018` of
   `C5H-3000-TINY-T0018` (E337244C), two arms of `proxy/tools/live/arm.py` (30 AI turns each with the harness checklist, the
   shipped composite ini), **u1** = vpproxy.ini `server_cfg_extra=` naming only `render_units=1`, **u0** = only
@@ -829,7 +829,7 @@ all three: `server/evidence/0375/4461/build_4461.sh` (03:08-03:15 EST): server.e
   `logcount.py` (LOUD lines by kind, FeedOutOfOrder, every KnownCreation line, the `units 1s` fields `fog=` and
   `fog_hidden=`). Expected: every unit equal at every check (4458's 6 carried differences of turns 29 and 35 gone by
   rule (d)), 0 FeedOutOfOrder, 0 KnownCreation, `fog=on` with `fog_hidden` > 0 while other players' units stand in the fog.
-  **Result [L] (2026-11-16 07:39-08:09 EST, pool instance c5h-f (F:, Goldberg, VT present), claimed by W-4465):**
+  **Result [L] (2026-11-16 07:39-08:09 EST, pool instance c5h-f (F:, VT present), claimed by W-4465):**
   - **30 AI turns (18 -> 48), a check after each: 30 checks, 1,949 unit comparisons, 1,949 equal, 0 differences**, no
     key on one side only, the Lua unit list equal to the reader's and to the server's table at every check (load 35/35;
     `server/evidence/0375/4465/checks_total_c30.txt`). The AI turns are deterministic (12.7.10): 4458's episodes came
@@ -901,7 +901,7 @@ all three: `server/evidence/0375/4461/build_4461.sh` (03:08-03:15 EST): server.e
   its runner 7 plain and ASan (ASan line: see the F (3) item's correctness row). **Indication** (workstation, COMMON 23,
   not a result): the catalogue scene's pose requests 27 ms per frame against 63-67 ms by the per-mesh path (229 units,
   1,635 requests per frame); the old tree's own module 69-81 ms in the same file.
-- **F (2) rerun (4466) [L] (2026-11-16 07:14-07:45 EST, pool c5h-g (F:, Goldberg, VT present), `huge_4466.sh` = 4461's F2
+- **F (2) rerun (4466) [L] (2026-11-16 07:14-07:45 EST, pool c5h-g (F:, VT present), `huge_4466.sh` = 4461's F2
   step through `live_4466.py run-plain`).** Build `build_4466.sh` (07:05-07:13): server.exe **06BEC3C5** (repo 66891da69 =
   the team branch after the fix wave 4462-4464, `repo_dirty=0`, release; the art cache, no pose memo: the memo changes no
   row, previous item), proxy 468B4C74, composite ADEB3C11, the pin layout `x64-04b1211b-pfdee656` (x64 DLL 29F58E17).
@@ -1099,7 +1099,7 @@ all three: `server/evidence/0375/4461/build_4461.sh` (03:08-03:15 EST): server.e
     (`ClipGraphFactory::readDurations`, the same read as bind's) and the render thread seeds the factory before the
     scene is ready (`seed`); bind reads only what it lacks (`lazyReads`, in the first-frame line).
   - **Item 3 (b): the huge save with `render_units=1`, three launches on the final build [L]** (server.exe 7D455FE7 =
-    a669d00d, x64 DLL 29F58E17, proxy 58FD046A, composite 33605D7D; pool c5h-d (F:, Goldberg, VT present), 13:52-14:12
+    a669d00d, x64 DLL 29F58E17, proxy 58FD046A, composite 33605D7D; pool c5h-d (F:, VT present), 13:52-14:12
     EST, `huge_4468.sh c5h-d 3 1 2 huge2`: prep with `render_units=1` only, each run a fresh launch of the copy
     `C5H-0375-4468-HUGE_0350` (C499D3C6) through the load, the unit scene ready, camera 1 of DoD E (85, 31), the
     harness's stop; restore by SHA-256 ok, `provision.py verify` 0; `start_check.py` per render.log):
@@ -1227,7 +1227,7 @@ all three: `server/evidence/0375/4461/build_4461.sh` (03:08-03:15 EST): server.e
     names per roll, the graph's input look-ups by name, two walks per ECComplete, program copies, per-mesh mask
     resolves), byte-equal; `unit-controller.md` 19 has what moved and the live series.)*
 - **The era rule and the embarked art live (4469, 2026-11-16, branch `task-4469-era-embarked`) [L; pictures DIAGNOSTIC].**
-  Pool instance c5h-e (F:, Goldberg, VT present), claimed by W-4469 11:07, released 12:12; drivers
+  Pool instance c5h-e (F:, VT present), claimed by W-4469 11:07, released 12:12; drivers
   `server/evidence/0375/4469/` (`build_4469.sh`, `run.sh`, `live_4469.py` plan1 / plan2 / plan2b, `lua/`); save copies
   `C5H-0375-4469-CAT_0009-r1` / `-r2` of `REL548-TINY_0008` (b2ceb663); both restores by SHA-256 ok, `provision.py
   verify` 0, leftovers clean.
@@ -1347,7 +1347,7 @@ checks, 0 failed; `test_remote_feed` 140 checks, 0 failed (each runner's negativ
 `test_scene_units` 42/42 (peak commit 1,195 MB) and its runner 7 passed, `test_feed` and `test_remote_feed` all checks
 passed with the canary caught; 0 skipped anywhere.
 
-**The coverage scene live, product against stock (2026-11-16, c5h-g, F:, Goldberg, VT present; DIAGNOSTIC pictures)
+**The coverage scene live, product against stock (2026-11-16, c5h-g, F:, VT present; DIAGNOSTIC pictures)
 [L].** Drivers `server/evidence/0439/` (`build_0439.sh`, `cover.sh` -> `live_0439.py` over 0375's `live_4465.py`,
 `cover_arm.py`, `lua/*.lua`, `cover_compare.py`). Build: server.exe f2c3f340 (repo 0d0f414c4, release, the x64 pin
 04b1211b8 with 0325's deps-release), proxy 645262a8, composite 9ed3dff5, the pin layout `x64-04b1211b-pfdee656`'s bin;
@@ -2154,7 +2154,7 @@ What was built differs from the table above in these points (the table is the C1
 
 ### 11.2 DoD B live: the server's dump against the replay of its recording (4456, 2026-11-16 03:54-04:51 EST) [L]
 
-**Setup.** Pool instance c5h-b (Goldberg, C:, Vibrant Textures present), claimed by 0375; the product path as 4460's
+**Setup.** Pool instance c5h-b (C:, Vibrant Textures present), claimed by 0375; the product path as 4460's
 (`server/evidence/0375/4456/live_4456.py`, prep/restore of `live_4460.py`: ServerRenderer = 1, D33 with Overlay on,
 vpproxy.ini `server_cfg_extra=` TEST ONLY); pin layout `x64-04b1211b-pfdee656` bin (DLL 29F58E17...) with server.exe of
 `task-4456-controller` (run 1 CC9AC859..., runs 2-3 E6BF45CC...), proxy of the same build, composite 7A59FFCE...;
@@ -2464,7 +2464,7 @@ that dump per plot with 4458's capture of the same state (`drawn_rerun.py`, 4458
 EXE's instances per plot); item 3 compares the pictures (`e_compare.py`: figures, the 40 px band around them where the
 reflection lands, open water; J1 and J0 against S with S's own A2 as the ceiling; the reflection's signal A - B per arm).
 
-Runs (2026-11-16, pool instance c5h-f, F:, Goldberg, VT present): J1 08:11-08:18, J0 08:18-08:26, S 08:26-08:33 EST
+Runs (2026-11-16, pool instance c5h-f, F:, VT present): J1 08:11-08:18, J0 08:18-08:26, S 08:26-08:33 EST
 (`e.sh`); **J2** 08:33-08:44 (`era.sh`: J1's settings again with `render_test_units_dump_max=1000000`, then the era steps
 of 3.4). Every product arm's restore by SHA-256 ok and `provision.py verify` 0; the stock arm's standard files restored
 by hash, verify clean; the save copies removed. In every arm the four water plots and the units' ids came out the same
@@ -2549,7 +2549,7 @@ takes in the figure and the strongest part of its reflection; the band = 2-40 px
 Branch `task-0442-units-doe-diagnostics` (account B), main 27785c80f. Build `server/evidence/0442/build_0442.sh`:
 server.exe ec91e1cd, proxy 414b707c, composite 54602782 over the pin layout `x64-04b1211b-pfdee656`'s bin (repo
 27785c80f, release, the x64 pin 04b1211b8). Stock = the 32-bit pin `i0ship-26234371-ia`. Pool instance c5h-g (F:,
-Goldberg, VT present), `provision.py align548` and `verify` rc 0 first (MC #2549); every arm restored by SHA-256 and
+VT present), `provision.py align548` and `verify` rc 0 first (MC #2549); every arm restored by SHA-256 and
 verified 0. Drivers `server/evidence/0442/` (`live_0442.py` over 4465's `live_4465.py`, `scene_arm.py`, `tiny.sh`,
 `huge_0442.py`, `huge.sh`, `s18_arm.py`, `s18.sh`, `chain.sh`, `lua/`), analysis `render/evidence/0442/`; data
 `F:/c5-64bit-work/0442/`. Every picture is a diagnostic: the product arm runs in **state (ii)** (`[DisableSystems]
@@ -2726,7 +2726,7 @@ inject exits 1), MSVC ASan 141 checks 0 failed, no report.
 **The live check [L], drivers `server/evidence/0449/`** (`build_0449.sh`, `live_0449.py` over 0442's `live_0442.py`,
 `scene_0449.py`, `run_0449.sh`, `head_compare.py`, `record_0449.sh`, `lua/`): build of 2026-11-16 22:50-22:55 EST,
 server.exe 3ec6ef65 (repo 628c3ca38, release, x64 pin 04b1211b8), proxy c04eb6f0, composite dc13c8dd over the pin layout
-`x64-04b1211b-pfdee656`'s bin; stock = the 32-bit pin `i0ship-26234371-ia`. Instance c5h-g (F:, Goldberg, VT): MC
+`x64-04b1211b-pfdee656`'s bin; stock = the 32-bit pin `i0ship-26234371-ia`. Instance c5h-g (F:, VT): MC
 #2549's `align548` rc 0 and `verify` rc 0 before, the product arm restored by SHA-256 (`backup_restore_ok` true,
 `provision_verify_rc` 0), `verify` rc 0 at the end, claim released. Save: a copy of 0442's `REL548-TINY_0008` (B2CEB663,
 turn 9, Polynesia), the save of the ecd9 case; quick movement **on** (the launch reports `quick_movement: true`; the
@@ -3030,7 +3030,7 @@ Results: 17.5.
 **Setup.** Driver `server/evidence/0040/5/live_4755.py`, run by `run_live_4755.sh c5h-c r1 3500`; 4754's product path
 (0375's prep through 4460's `prep_or_restore`: ServerRenderer = 1, the composite and its manifest, D33 with Overlay on,
 vpproxy.ini `server_cfg_extra=` TEST ONLY), the positions-only bridge by the TEST ONLY `VPPROXY_TEST_UI_POSITIONS=1`.
-Pool instance c5h-c (Goldberg, C:, Vibrant Textures present; claim W-4755; import wrapper reinstalled, 0473), save copy
+Pool instance c5h-c (C:, Vibrant Textures present; claim W-4755; import wrapper reinstalled, 0473), save copy
 `C5H-0040-4755-TINY_0018` of `C5H-3000-TINY-T0018` (E337244C), turn 18, player 0. Build (`build_4755.sh`, own inputs:
 the pin 04b1211b8 by git archive, a copy of 4662's deps-release) at 6a60f08ae: server.exe `49b9a4a4...`, proxy
 `4eaf2b3c...`, composite `3114706b...`, in the pin layout `x64-04b1211b-pfdee656`'s bin (x64 DLL 29F58E17...). server.cfg
@@ -3317,6 +3317,190 @@ outside the run outputs), saves restored, `provision.py verify` rc 0, the DLL fd
 - F9's walk-start bound under AiSkipVisualDrain (17.6.4) is ticket 0974's, unchanged here. *(Built by ticket 0974,
   17.8, 2026-11-30.)*
 
+#### 17.7.5 Embark art drawn at the DLL's call during a walk (ticket 5168, fork #42, W237, 2026-12-03) [C; L on c5h-55-d, 0.1b6h2]
+
+With ServerUnits 1 a human land unit's embark (and disembark) during a walk is drawn at the DLL's call, not on the last
+plot. `CvUnit::move` publishes the hops so far (GameplayUnitMoved), then `embark(pOldPlot)` / `disembark`
+(GameplayUnitEmbark, feed kind 21), then `setXY`; all steps of the turn run in the one DLL call at the order (the
+`UnitSetXY` stamps are equal). The EXE plays the hops over 1.5-2.3 s and swaps the model on the last plot (the pause on the
+last land tile). The server takes kind 21 at once: `UnitsCore::queueVisual` passes it (17.7's queue holds only behind a
+teleport hold, `PosState::held`; a walking unit is not held), `visualEffect` applies the embarked art, the controller gets
+it as `kUnitCreated` (4469: remove + create), `AnimFeed::holdBehindWalks` does not take kind 21 (`m_afterWalkKinds` =
+work, fortify, combat) and the `kUnitCreated` closes the walk; 4739's follow of the table would re-create from the
+table anyway. The root follows the EXE's positions (mode exe), so the boat walks the land hops (reverse: land figures sail
+the water hops).
+
+| arm | options | out (land to water) | in (water to land) |
+|---|---|---|---|
+| U1 | 0.1b6h2, ServerUnits 1, HiddenEmbarks 1 | early: galleys on land at +0.32 s; EXE swap +1.80 s | early: land figures on water at +0.31 s; EXE swap +1.50 s |
+| U1h | ServerUnits 1, HiddenEmbarks 0 | early (galleys on desert, 4 land hops, EXE swap +2.33 s) | not run ([C]: no change for a human's visible unit) |
+| U0 | ServerUnits 0 | correct (EXE swap +2.16 s) | correct (+1.53 s) |
+| S | stock VP 5.5 | correct (+1.79 s) | correct (+1.50 s) |
+
+Fresh Tiny games, Quick Movement off; "EXE swap" = the unit's SerialEventUnitDestroyed + Created. HiddenEmbarks has no
+part (it holds only non-human units on plots no human sees). Fix: ticket 5171 (hold a walking unit's kind 21 in UnitsCore
+until the EXE's position reaches the embark plot, 17.7's form); draft `server/evidence/0042/5168/fix-draft.txt`.
+*(Fixed by ticket 5171, 2026-12-03: 17.7.6.)*
+
+#### 17.7.6 Ticket 5171: a walking unit's embark waits for the EXE's walk (W238, 2026-12-03) [C: the code and its tests; L: live below]
+
+Branch `task-5171-hold-embark-art` (account B) from main `026f534eb`, main merged at 5165 (`346af383a`). The cause:
+17.7.5. Code: `srv_units_core.{h,cpp}` (`PosState::embHold / embPlot / embTgt / embX / embY / embBest / walkFought /
+paths`, `queueVisual` (now given the batch), `giveFront`, `embarkReach`, `embTarget`, `embDistance`, `noteGeometry`,
+`ewOf`, `walkEmbarksWaiting`, `walkEmbarkUnits`), constants `kEmbarkReachUnits` 4, `kEmbarkNearUnits` 32,
+`kEmbarkPassUnits` 1 (world units). Mode exe only; on by default; `UnitsCore::setHoldWalkEmbarks(false)` gives main's
+rule byte for byte (no player key, no server.cfg key: a fix to stock behaviour, `srv_units_scene.cpp` outside the
+touches). `srv_units_anim.*` is not changed.
+- **What waits.** A kind 21 of a unit whose walk is open (`PosState::walking`), not held by a teleport (0973's queue takes
+  those) and not named by a combat during this walk (`walkFought`: the fights take it), goes into 0973's per-unit queue,
+  marked `embHold`. The unit is frozen as 0973 freezes it (`drawnFlags` from the record before the batch: the embarked bit
+  as before), so the scene's art and AnimFeed's view (`record()`, which 4739's follow of the table reads [C]) stay. Every
+  later event of the unit waits behind it in feed order, the walk's next kind 12 too: `posEvent` still takes that one at
+  once (the walk goes on: `moveSeq`, F7 and F9 unchanged, the root follows every EXE position), and its path is kept with
+  it (`PosState::paths`) and handed to the controller in a one-path batch when given, so the controller sees move,
+  remove + create (4469's swap), move in the EXE's order. Not held: a unit whose newest position is already within reach
+  of the plot (`ewNotHeld`).
+- **The plot** is the 21's own plot [C: `srv_remote_feed.cpp` `OnUnit` -> `UnitEvent` -> `MakeEvent(kind, r.plot)`: the
+  unit's plot at the DLL's `embark(pOldPlot)` call, before `setXY`]; its world point is `cu::plotCentre` on a copy of the
+  last build's grid geometry (`noteGeometry`; the grid is only given to `build`), x taken modulo the cull camera's wrap.
+- **The EXE's swap** [L, the live arms below]: the EXE walks the hops to the plot, pauses there 0.1-0.4 s, then swaps the
+  model, and in that same frame posts its arrival record (`UnitMoveQueueChanged(false)`, the bridge's kind-6 arrival) at
+  the same Lua clock as `SerialEventUnitDestroyed`, before it walks on (a second `SerialEventUnitMoveToHexes`, a second
+  arrival at the end). Seen in all 8 embarks and disembarks of the arms.
+- **Given back** (`giveFront`, `embarkArrival`): by that arrival record, the front 21 and the events behind it up to the
+  walk's next 21 (whose own arrival then gives it); when the walk goes on behind it (a queued kind 12 or a later 21) the
+  walk stays open: no `arrive`, the root kept (the table already holds the move's last plot), so the controller gets
+  remove + create and the next move in the EXE's order and the walk's last arrival ends it. Without an arrival on the
+  plot (a dropped record): once a position came within `kEmbarkNearUnits` of the plot's centre and a later one is more
+  than `kEmbarkPassUnits` farther than the nearest so far (the walk has left the plot: the EXE swapped before it). All at
+  once by the walk's own end (its arrival, F9), a teleport or rebase, a combat naming the unit, a creation, a kOverflow,
+  and 0973's bound (`visTurn + kHoldTeleportTurns`); dropped by a load. `kEmbarkReachUnits` is only the test "already at
+  the plot, not held". One line per release (posLine's limit): `units: positions: the walk embark of unit (p, id) given by
+  the arrival on its plot, the walk goes on | as the walk left its plot | by ...: plot P, ... frame F, ... (ticket 5171)`.
+  *(Corrected 2026-12-03 by the live arms, same ticket: the first build gave the embark at the first position within
+  4 units of the plot, which came 0.40 s (out) and 0.10 s (in) before the EXE's swap, because the EXE pauses on the plot.)*
+- **The hidden-embark flush** (hidden-embarks.md 1) is posted at `setXY` before the move it shows, so it reaches the server
+  before that walk's kind 12: no walk is open, it passes at once, which is the EXE's order too (it swaps, then walks).
+  Behind a still-open earlier walk it waits for that walk's plot like any other 21 (test (4)). No code of its own.
+- **Counters** apart from 0973's (whose line and invariants are unchanged): `PosCounters::ewHeld, ewNotHeld, ewQueued,
+  ewGiven, ewByReach, ewByPass, ewByArrival, ewByQuiet, ewByTurn, ewByFight, ewByTeleport, ewByOther, ewDropped,
+  ewFrames`; `ewQueued = ewGiven + ewDropped + waiting`. A line per new game turn, only when they moved: `units: positions:
+  walk embarks held at turn N: held= queued= given= (arrival= of them walk_on= left_plot= quiet= bound= fight= teleport=
+  other=) | dropped= not_held= | waiting= units= frames= (ticket 5171)`.
+- **Tests** [C] (`server/tests/units/test_units_queue.cpp` under `/DUNITS_QUEUE_CORE`, built by `run_units_queue_test.py
+  --units <a build_units_tests.py --out folder>` against that builder's objects): (1) out: kind 12 (A..C) + 21 + kind 12
+  (D) in one batch, positions at B, half-way, 6 units short of C and on C (the pause): the land art throughout, the root
+  at every position, no F7; the arrival on C: the boat, the controller's remove, create, move, the walk open; D; the last
+  arrival: arrive; (2) the reverse; (3) a 21 with no walk open passes at once, also the flush order (21, then 12); (4) a
+  flush behind a still-open walk waits for that walk's arrival; (5) a load drops the queue; (6) the bound gives it with its
+  line; (7)-(10) the walk's own arrival, F9, a teleport, a combat give it; (11) a unit already at the plot is not held;
+  (12) two embarks in one walk, each by its own arrival; (13) no arrival: the walk leaving the plot gives it; (14) off:
+  main's order (move, remove, create, move at once). The same cases with `/DUNITS_QUEUE_MAIN_API` against main's objects
+  failed first (25 failed, 68b95c874). Results: 17.7.6's evidence `server/evidence/0042/5171/`.
+- **Live** [L, 2026-12-03 21:26-21:52 EST, c5h-55-d, VP 5.5 mods, EXE 26577625, MC-B GO #29313; the released 0.1b6h2
+  with only `VP64/server.exe` swapped; 5168's cases (`drv5171.sh`, `e5171.py`), the Lua clock set against the wall clock by
+  `clk5171.py`; `server/evidence/0042/5171/live.txt`]: the release against the EXE's `SerialEventUnitDestroyed`: U1
+  (HiddenEmbarks 1) out +0.032 s, in +0.032 s (+-0.032); U1h (HiddenEmbarks 0) out +0.014 s, in +0.015 s (+-0.017); each
+  by the arrival on the plot with the walk going on; `refused=0`, no units LOUD line, no F9 end. The first rule's arm
+  (above): -0.402 s and -0.104 s.
+- **Builders, runners, rule A** [L, 2026-12-03/04]: every builder of `srv_units_core` green (test_scene_units 130 of 130
+  plain and MSVC ASan, the six units-extras tests, unitfeed, trigger_scene, routes, emitter, the fights / queue / records /
+  seed runners, farm, unit shadow, sceneshot, server.exe); A (main) / B / OFF on the 9 unitfeed fixtures and the 19
+  trigger scenes: 0 files differ both ways (no fixture walks onto water: inert there); rule A alone: offline-equals-live
+  18 of 18, render-host 319, scenebundle-programs 5, scenebundle-py 42 passed. Evidence `server/evidence/0042/5171/`
+  (results.txt, ab.txt, live.txt, rulea.txt).
+- **Not verified**: AI walks with an embark under the stock drain and under AiSkipVisualDrain (the arms ordered a human's
+  unit; an AI unit's walk embark takes the same path [I]); a dropped arrival record live (the leave-the-plot backup is
+  tested offline only); a walk with two embarks live (land bridge); multiplayer. F9's 30-frame bound after the first
+  position against the EXE's 0.1-0.4 s pause on the plot: no F9 end in the arms at the workstation's frame rate, but at a
+  frame rate above about 75-300 frames per second the pause could pass 30 drawn frames [I]; F9 then ends the walk and gives
+  the embark (main's behaviour for the walk's end, this ticket's for the swap).
+- *(Since ticket 5182, 2026-12-04: the offline library holds four recorded walk embarks, so the A/B runners now see this
+  path: 17.7.7.)*
+
+#### 17.7.7 Ticket 5182: recorded walk embarks offline (impl-5182, 2026-12-04) [L: the capture; C: the fixture and the runner]
+
+Why: 5171's A / B / OFF runs (17.7.6) showed 0 differences only because no unitfeed fixture or trigger scene held a walk
+with an embark. Now four recorded cases are in `server/tests/units/unitfeed_fixture.cpp` (variants `walkembark-out0`,
+`-out1`, `-in0`, `-in1`), and `server/tests/effects/run_embark_scenes.py` replays them with any unitfeed builds.
+- **The capture** [L, 2026-12-04 01:51-02:04 EST, workstation, hidden c5h-55-d (VP 5.5 mods form, EXE 26577625, stamp
+  0x6AF3837D), MC-B GO #29497]: the released 0.1b6h2 laid by hash (51d83a66...); ONLY `VP64/server.exe` swapped for a
+  release build of main 6cd528ba0 at the pin d351d20b3 (1b4c0b25..., `build5182.sh srv`); the installed aa403085... put back
+  by hash. Fresh Tiny games (cp, vp, eui; quick speed), Quick Movement and Quick Combat off, no save. `[Performance]
+  HiddenEmbarks` 0 (game 1) and 1 (game 3; game 2 had no coast within 9 plots of the start), `ServerUnits 1`. 5168's site
+  and order (`case5168.lua`, `order5168.lua`), so a human Warrior: out = land to the first water plot (the embark step ends
+  the move), in = sail out first (5168's preparation), then water to the first land plot. Restored by hash afterwards. The
+  remover ran (MyGames differs only in Logs/ and cache/), the autosave snapshot restored (62 + 0 files), the DLL back to its
+  rest hash fd2fc01f..., provision verify ok. The commands are in `server/evidence/0042/5182/` (`drv5182.sh` = 5171's
+  phases, `e5182.py`, `log5182.lua`).
+- **What was recorded** (`server/evidence/0042/5182/cases/*.json`): what the proxy's bridge reads, taken with a Lua
+  logger in the same InGame state. That is every `LocalMachineUnitPositionChanged` of the unit (x, y, z: the kind-6
+  positions), every `UnitMoveQueueChanged` (false = the bridge's arrival record), the swap (`SerialEventUnitDestroyed` +
+  `Created`), the DLL's `GameEvents.UnitSetXY` (the hops, all in one DLL call), each with the EXE frame number
+  (`LocalMachineAppUpdate`'s count, the bridge's kind-7 frame mark) and `os.clock`. The logger also took
+  `HexToWorld(ToHexFromGrid(...))` of the walk's plots and of the rows above and below them.
+
+| case | walk (live plots) | DLL call -> EXE swap | arrival on the embark plot = swap frame | last arrival | positions |
+|---|---|---|---|---|---|
+| out0 (HE 0) | 10,15 -> 11,15 12,15 13,15 \| embark at 13,15 -> 14,15 | 63 frames, 2.133 s | yes (frame 377 of the session) | +35 frames | 92 |
+| out1 (HE 1) | 41,21 -> 42,21 43,22 43,23 \| embark at 43,23 -> 44,24 | 63 frames, 2.133 s | yes (232) | +35 | 92 |
+| in0 (HE 0) | 15,16 -> 14,15 \| disembark at 14,15 -> 14,14 | 30 frames, 1.032 s | yes (1960) | +45 | 69 |
+| in1 (HE 1) | 46,23 -> 45,23 45,22 \| disembark at 45,22 -> 44,22 | 43 frames, 1.466 s | yes (1082) | +45 | 82 |
+
+  In all four cases the EXE posts the arrival record in the same frame and at the same `os.clock` as its Destroyed
+  (17.7.6's finding, again). Created follows one frame later (33-54 ms), and the second MoveToHexes 5 frames after that.
+  The hidden EXE ran at about 29-30 frames per second (33.9-34.4 ms per frame from the call to the swap).
+- **The live server** (main, 5171's rule): every case's walk embark, and the preparation embarks of the in cases, was
+  given "by the arrival on its plot, the walk goes on ... the newest root 0.00 from it" (render.log; plots 853, 854, 1331,
+  1277 = the embark plots above at map width 56). There was no `units` LOUD line; one models tap LOUD line (ticket 0789's
+  known line) came in game 3. The live queue held 4 events (out) and 4 or 6 (in) behind the hold. The fixture's call
+  holds 3 (kind 12, 21, kind 12: 17.7.5's order [C]), and its replay prints 2. The live batch's other unit kinds are not
+  visible from Lua and are not in the fixture [not verified: which kinds; HiddenEmbarks changed the in case's count from 6
+  to 4].
+- **The fixture** (`gen5182.py` writes the block "5182 RECORDED"; `cases5182.json` holds what the runner checks). The map
+  is a window of the live map with an even origin row, so the hex rows keep their parity. `hexToWorld` is fitted to the
+  EXE's HexToWorld in cu::plotCentre's form (largest residual 0.00013 world units, with sx = sy = 1), so the recorded
+  position floats go into the feed unchanged and the 21's plot centre is the EXE's. The cases are built like this:
+  - bundle frame 100 is the creation, with the PLOTS, PLAYERS and UNITS first copy;
+  - then one loop and one frame per EXE frame, from 3 before the DLL's call to 30 after the last arrival, on the
+    recorded clock;
+  - the DLL's call in its frame: kind 12 with the hops so far, kind 21 on the last of them, kind 12 with the rest, then
+    the UNITS copy at the walk's end;
+  - each kind-6 position and arrival in its frame, in the recorded order;
+  - scene.json `render_units_positions exe`. The variants of earlier tickets are byte-for-byte as before (the map size
+    is a Builder field, 2 x 3 by default).
+- **The runner** (`run_embark_scenes.py --fixture F --arm NAME=unitfeed.exe ... --db --install --work [--expect-fail
+  NAME]`): per case and arm, the swap frame is the first frame whose unit line's flags change bit 0 (embarked). A case
+  passes when that frame is the EXE's swap frame (the arrival record's), the art row changes in that frame, unitfeed
+  exits 0 and the replay prints 5171's release line. The runner also prints the files that differ between the first arm
+  and each other one (runab5171.sh's A/B form).
+- **Results** [L, 2026-12-04 02:0x-02:14, workstation; `server/evidence/0042/5182/acceptance.txt`, `oldvar.txt`]. There
+  are four unitfeed builds (`build5182.sh`), each linked with this branch's fixture:
+  - MAIN = main 6cd528ba0;
+  - B = the branch (no `server/src` change);
+  - OFF = the branch with `m_holdWalkEmbarks = false` in an archive copy;
+  - PRE = 34d24d78c, 5171's merge parent.
+
+  `--expect-fail OFF,PRE`: **RESULT PASS 16/16**.
+  - MAIN and B swap the art in the EXE's swap frame in all four cases (+0 frames) and print the release line.
+  - OFF and PRE swap in the frame of the DLL's call: out0 and out1 63 frames (2.13 s) early, in0 30 (1.03 s) early, in1
+    43 (1.47 s) early. That is 17.7.5's defect, so the runner fails them, as it must. PRE alone without `--expect-fail`:
+    `RESULT FAIL 0/4`, exit 1.
+  - Files that differ: MAIN-B 0 in each case; MAIN-OFF and MAIN-PRE 130, 130, 104 and 118.
+  - Usage negatives: a bad `--arm` or an unknown case exits 2; an unknown fixture variant exits 2.
+
+  The earlier 14 variants are byte for byte as before (main's own fixture against the branch's, `oldvar5182.sh`, 0 files
+  differ in each). The 9 variants of the A/B runners replay the same with main's and the branch's unitfeed (0 differ).
+  `test_unitfeed.py` with the branch's fixture: 25 passed.
+- **Not verified**:
+  - the live batch's other unit events (above);
+  - an AI unit's walk embark, under the stock drain or AiSkipVisualDrain;
+  - a walk with two embarks, and a dropped arrival record (17.7.6's leave-the-plot backup), both live;
+  - the server's own drawn frames against the replay (no `render_test_units_dump` in the capture): the replay's frames are
+    the EXE's, one per frame;
+  - a bundle recorded by the scene recorder (`render_test_record`) holding a walk embark: the library's huge and tiny
+    bundles still have none.
+
 ### 17.8 Ticket 0974: F9's walk-start bound counts game turns (impl-0974, 2026-11-30) [C: the code and its tests; L: 17.8.3]
 
 Branch `task-0974-f9-walk-bound` (account B) from main `d353595e1` (0973 merged). The problem (17.6.4, last bullet): F9's
@@ -3457,7 +3641,7 @@ behaviour is written here (D83). The DLL read at the x64 pin 4f4daac70.
 
 ### 18.2 What stock draws for a caravan, and the server at the same camera [L; DIAGNOSTIC]
 
-Runs 2026-11-17 17:52-18:12 EST on c5h-c (workstation, Goldberg, Vibrant Textures present; claim impl-B-0502), save
+Runs 2026-11-17 17:52-18:12 EST on c5h-c (workstation, Vibrant Textures present; claim impl-B-0502), save
 copy `C5H-0502-HUGE_0350` of `C5H-VP8P-HUGE_0350` (C499D3C6, turn 350, Egypt human), driver
 `server/evidence/0502/cams_0502.py` over 4758's (`chain_0502.sh`); stock = the 32-bit pin `i0ship-39f17f75-ia`; u1 = the
 product path with `[Renderer] ServerUnits = 1` built from this branch at 38373523c (server.exe d00fd9a2, proxy cc2195bd,

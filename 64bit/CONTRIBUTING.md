@@ -283,7 +283,10 @@ How to write them:
 
 ## 7. The pull request
 
-Open it against the branch that holds this folder. One topic per pull request. The description says:
+Open it against `master`, the default branch of the repository this folder is published in (GitHub offers it when
+you open a pull request), and base it on `master` as it is. `master` changes only with a release: each release adds
+the folder's new state to it, and the pull requests it carries. The branch `x64` holds the same commits until it is
+retired; do not open pull requests against it. One topic per pull request. The description says:
 
 1. **What was wrong, or what is new,** as the player sees it.
 2. **The cause** (rule G7) and what the change does about it.
@@ -296,15 +299,16 @@ Open it against the branch that holds this folder. One topic per pull request. T
 Do not attach pictures of the game, saves, logs, dumps or scene recordings: describe them in words, and keep them
 where a maintainer can ask for them.
 
-**How a pull request lands.** A pull request is merged here, on GitHub, as one squashed commit under its author's
-name, together with the release that carries it: when that release is published, the pull request is merged first and
-the release's own commit follows on top of it. Until then it stays open, and a merge waits for the next release.
+**How a pull request lands.** A pull request is merged into `master`, on GitHub, as one squashed commit under its
+author's name, together with the release that carries it: when that release is published, the pull request is merged
+first and the release's own commit follows on top of it. Until then it stays open, and a merge waits for the next
+release. The maintainers take your commit under your name; they do not rewrite it as their own.
 
 - **It is tested on Windows first.** Before it is merged, the maintainers build the change and run it on Windows
   with the game, as section 5 describes, and say in the pull request what they ran.
 - **The maintainers may add commits on top.** A fix they make to your change after review, or an adjustment that a
   release needs, comes as their own commit after yours; your commit keeps your name and your words.
-- **Base it on the branch as it is.** A pull request against an older state of this folder may need a rebase before
+- **Base it on `master` as it is.** A pull request against an older state of this folder may need a rebase before
   it can be merged; the maintainers ask for one when it does.
 - **A change outside this folder** (the game DLL's own source) is taken with it only when the pinned DLL commit
   moves to carry it (section 4.6); the pull request says which files those are.

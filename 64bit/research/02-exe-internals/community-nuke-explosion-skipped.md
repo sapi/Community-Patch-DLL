@@ -4,7 +4,7 @@ Community report, unconfirmed (the owner, 2026-11-18, decision D187 [reworded fo
 after Quick Movement and Quick Combat are switched from on to off in the in-game options during a game, an atomic
 bomb's bomber or a nuclear missile flies to the target but the explosion animation is skipped.
 
-Timebox: about 1 h of reproduction on Goldberg instances, stock route first, then the product route of the current
+Timebox: about 1 h of reproduction on test instances, stock route first, then the product route of the current
 pins (batch 4). Work 2026-11-18 from 14:32 EST, workstation, pool instance `c5h-b` (profile mods548, mods cp, vp, eui).
 
 ## 1. What the code says (before any run)
@@ -35,7 +35,7 @@ pins (batch 4). Work 2026-11-18 from 14:32 EST, workstation, pool instance `c5h-
 
 ## 2. Set-up
 
-- Instance `c5h-b` (C:, short-run place released by 0398), the Steam DX11 EXE of the instance, Goldberg wrapper route,
+- Instance `c5h-b` (C:, short-run place released by 0398), the Steam DX11 EXE of the instance, harness wrapper route,
   frame cap on, dialog watcher on (`hold`). **Stock route:** the 32-bit pin `i0ship-e96457fd-ia` (DLL `3EAA3290...`,
   batch 4, carries 0477's D176 fix) put in with `provision.py set-dll`, no proxy layout. Mods cp v151, vp, eui.
 - Save: a copy `C5H-0553-TINY_0008` of `REL548-TINY_0008` (SHA-256 `b2ceb663...`, Polynesia, Tiny, turn 9 at load).

@@ -10,14 +10,17 @@
 // The trees' cut (MC #7664): our pieces' footprint (RoadFootprint, bit 0x02, the EXE's route bit, trees.md 14.1) and a mask
 // of the EXE's own route cells to clear (StockRouteClear: the tap's route-curve triangles widened to the EXE's band, on
 // plots with no improvement and no city), which the scene publishes through CutOverlaySlot (srv_cut_tap.h).
-// Every call on the render thread but the worker's production. Failures in play are LOUD (the first 20, then every 100th),
-// counted, never fatal: a refused production keeps the roads in force; a refused compose hands on the tap's set.
+// Every call on the render thread but the worker's jobs: the production with its footprint, the clear mask, the rubble read
+// and (ticket 4934 W1, extras.md X3.9a) the compose; unthreaded (the player, tests) every step runs in the calling thread.
+// Failures in play are LOUD (the first 20, then every 100th), counted, never fatal: a refused production keeps the roads in
+// force; a refused compose hands on the tap's set.
 // Display only: it reads the feed's plot table and the tap's set, never the DLL.
 #pragma once
 #include "srv_extras.h"
 #include "feed/srv_feed.h"
 #include "../../../render/src/extras/c5r/extras/roads.h"   // c5r::extras::roads (render/src/extras: no include path)
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -43,7 +46,9 @@ std::string RoadLayoutChoiceText(const RoadLayoutChoice& c);
 
 // The route bands of a plot table (width x height records, index y * width + x): bandFromFeed(route, routeState, flags) on
 // the plots the active team has revealed (fow bit 0), every other plot none; the city mark from flags bit 4 (never set by
-// the feed today, srv_feed.h). A table in which no plot has fow bit 0 (no active team: headless) takes every plot. False:
+// the feed today, srv_feed.h). A table in which no plot has fow bit 0 (no active team: headless) takes every plot. Ticket
+// 5146: a plot with flags bit 5 (kPlotFlagConnectionAnyOwner: [Extras] RoadConnectionAnyOwner was in effect when the
+// feed captured it) and band road / railroad takes the connection band (kBandRoadTrade / kBandRailTrade). False:
 // a table whose size is not width x height, or a size above kMaxPlotsPerAxis.
 bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t width, uint32_t height, bool wrapX,
                       roadsx::MapIn& out);
@@ -136,6 +141,7 @@ public:
 	bool settle(double ms) override;
 	bool busy() const;
 	std::shared_ptr<const c5r::decal::DecalSet> composeDecals(const std::shared_ptr<const c5r::decal::DecalSet>& tap) override;
+	bool composeReady(const std::shared_ptr<const c5r::decal::DecalSet>& tap) override;   // ticket 4934 W1 (srv_extras.h)
 	bool takeDecalChanges(std::vector<RoadsChange>& out) override;
 	std::shared_ptr<const c5r::forest::CutSource> footprint() const override { return m_footprint; }
 	std::shared_ptr<const c5r::forest::CutSource> stockClear() const override { return m_clear; }
@@ -146,7 +152,7 @@ public:
 	void totalsLine(char* out, size_t n) const override;
 
 	const roadsx::MapIn& input() const { return m_in; }
-	const roadsx::RoadDecals& decals() const { return m_decals; }
+	const roadsx::RoadDecals& decals() const { return *m_decals; }
 	bool haveDecals() const { return m_haveDecals; }
 	const StockRouteClear* clearMask() const { return m_clear.get(); }
 	// ticket 0808: the bridge placer this producer published (null: none in the slot from it)
@@ -158,12 +164,40 @@ public:
 	int64_t composes = 0, composeCached = 0, composesBeforeFirst = 0, composeErrors = 0, decalChangesMade = 0, staleResults = 0, clearBuilds = 0;
 	int64_t clearErrors = 0, footprints = 0, footprintErrors = 0;
 	double lastProduceMs = 0, lastComposeMs = 0, lastClearMs = 0, lastFootprintMs = 0;
+	// ticket 4934 W1 (extras.md X3.9a), threaded only: composes queued on the worker, their results taken, dropped as stale
+	// (another tap set, road version or load asked for meanwhile), composed on the calling thread after composeHoldMs
+	// (fallbacks); holds = the times composeReady said false at least once for a pair; per hold its polls (refresh() calls,
+	// one a loop iteration) and ms until the set was in
+	int64_t composeJobs = 0, composeTaken = 0, composeStale = 0, composeFallbacks = 0, composeHolds = 0;
+	int64_t lastHoldPolls = 0, holdPollsMax = 0, holdPollsSum = 0;
+	double lastHoldMs = 0, holdMsMax = 0;
 	uint32_t lastRoutePlots = 0, lastRejected = 0;
 	// ticket 0892: plots whose pillaged state the latch held at the last table read (FixPillageAtOnce 0 only)
 	uint32_t pillageHeld = 0;
 	// ticket 0979: the albedo reads for the rubble silhouettes (loadRubbleFrom), the failed ones, the last one's time
 	int64_t rubbleLoads = 0, rubbleErrors = 0;
 	double lastRubbleMs = 0;
+	// ticket 4936 (RoadClearance): posts taken from the slot, footprint jobs run, footprints kept (the table in force), plots
+	// whose footprints were dropped because the feed's improvement or resource on them changed, posts not kept (a bad post,
+	// off the map, past the store's bound), the tap frames the layer saw while armed; the last production's rule figures
+	int64_t clearPosts = 0, clearJobs = 0, clearDropPlots = 0, clearBadPosts = 0, clearOverflow = 0, clearRelays = 0;
+	// ticket 4936 (the live smoke of 2026-12-01): an animal's footprint is the hull of its first kSkinnedPoses poses on a
+	// plot; later poses change nothing (before, every pose grew the hull and asked for a re-lay, about every 70 ms)
+	static const uint32_t kSkinnedPoses = 4;
+	static constexpr double kClearLineMs = 10000.0;
+	// ticket 4936: the one "no model tap frame" line comes only when no tap frame has come this long after the load's
+	// roads were first in force (the live smoke: the first frame came 6 s after them); tests set 0
+	double clearNoTapMs = 30000.0;
+	uint64_t clearTaps = 0;
+	double lastClearJobMs = 0;
+	roadsx::ClearanceStats lastClearance;
+	bool clearanceOn() const { return m_choice.clearance != 0; }
+	std::shared_ptr<const roadsx::Clearance> clearanceTable() const { return m_style.clearance; }
+
+	// Ticket 4936: one post's ground hull (iso = world + (ox, oy)) and the plot of its anchor (the nearest plot centre; x
+	// wrapped on a wrapped map, the hull moved with it). False for a post that is not well formed or off the map. Tests.
+	static bool FootprintOfPost(const ClearancePost& p, uint32_t w, uint32_t h, bool wrap, float ox, float oy, uint32_t& plot,
+	                            float anchor[2], std::vector<float>& hull);
 
 private:
 	void say(const char* fmt, ...) const;
@@ -224,6 +258,85 @@ private:
 	};
 	static void ReadRubble(const RoadsFileFn& read, RubbleResult& r);
 	void takeRubble(std::unique_ptr<RubbleResult> r);
+	// ticket 4936: the footprints of the slot's posts, kept per plot for the load (FootprintStore, the worker's alone: it is
+	// touched only inside RunFootprints, which runs on the worker when threaded and in refresh() otherwise). A job is never
+	// replaced, only appended to (its posts and drops would be lost otherwise).
+	struct FootprintJob
+	{
+		std::vector<ClearancePost> posts;
+		std::vector<uint32_t> drops;   // plots whose footprints go (their improvement or resource changed in the feed)
+		uint32_t loadSeq = 0, w = 0, h = 0;
+		bool wrap = false;
+		float ox = 0, oy = 0;
+	};
+	struct FootprintResult
+	{
+		std::shared_ptr<const roadsx::Clearance> table;
+		c5r::Status st;
+		uint32_t loadSeq = 0;
+		uint32_t kept = 0, bad = 0, overflow = 0, dropped = 0;
+		size_t posts = 0;
+		double ms = 0;
+	};
+	struct FootprintKey
+	{
+		uint32_t plot, file, part;
+		int32_t ax, ay;   // the anchor in quarter iso samples (a skinned model: 0, 0; its footprints are joined)
+		uint8_t kind;     // roads::HullKind (kHullCity for a city block or piece: never a reason to move)
+		bool operator<(const FootprintKey& o) const
+		{
+			if(plot != o.plot) return plot < o.plot;
+			if(file != o.file) return file < o.file;
+			if(part != o.part) return part < o.part;
+			if(ax != o.ax) return ax < o.ax;
+			if(ay != o.ay) return ay < o.ay;
+			return kind < o.kind;
+		}
+	};
+	struct FootprintStore
+	{
+		uint32_t loadSeq = 0xFFFFFFFFu, w = 0, h = 0;
+		struct Hull
+		{
+			std::vector<float> pts;   // iso x, y pairs
+			uint32_t poses = 1;       // a skinned model's poses joined so far (at most kSkinnedPoses)
+		};
+		std::map<FootprintKey, Hull> hulls;
+	};
+	void runFootprints(FootprintJob& j, FootprintResult& r);   // on m_fpStore
+	void queueFootprints();      // the slot's posts and the drops to the worker (or run here when unthreaded)
+	void takeFootprints(std::unique_ptr<FootprintResult> r);
+	uint64_t clearRouteHash() const;   // the footprints on route plots of m_in (a change asks for a production)
+	// ticket 4934 W1 (extras.md X3.9a): the compose of a (tap set, road decals) pair, on the worker when threaded. The job
+	// holds both by shared_ptr (immutable once published), so the render thread's later sets and productions never touch it.
+	struct ComposeJob
+	{
+		std::shared_ptr<const c5r::decal::DecalSet> tap;
+		std::shared_ptr<const roadsx::RoadDecals> roads;
+		uint64_t version = 0;
+		uint32_t loadSeq = 0;
+		bool removeTapRoutes = true;
+	};
+	struct ComposeResult
+	{
+		std::shared_ptr<const c5r::decal::DecalSet> tap;
+		uint64_t version = 0;
+		uint32_t loadSeq = 0;
+		std::shared_ptr<const c5r::decal::DecalSet> out;   // null when st failed
+		c5r::Status st;
+		roadsx::ComposeStats cs;
+		double ms = 0;
+	};
+	static void Compose(const ComposeJob& j, ComposeResult& r);
+	bool takeCompose();                  // a finished compose from the worker: in the cache, or dropped as stale
+	void requestClear(const std::shared_ptr<const c5r::decal::DecalSet>& tap);   // the clear mask of a new tap set
+	bool cacheFor(const std::shared_ptr<const c5r::decal::DecalSet>& tap) const;   // the cache holds (tap, version, load)
+	void requestCompose(const std::shared_ptr<const c5r::decal::DecalSet>& tap);   // to the worker, unless queued already
+	// the compose of tap with the roads in force on this thread (the unthreaded path: where "", the lines as before W1; the
+	// hold's fallback: where names it, and a failure is cached for the pair)
+	std::shared_ptr<const c5r::decal::DecalSet> composeHere(const std::shared_ptr<const c5r::decal::DecalSet>& tap, const char* where,
+	                                                        bool cacheFailure);
+	bool endHold();   // true when a hold was in progress (lastHoldPolls / lastHoldMs set)
 
 	ExtrasLogFn m_log = nullptr;
 	void* m_logCtx = nullptr;
@@ -243,8 +356,8 @@ private:
 	// (1), intact (0) or not yet (-1); dropped with the route and at a new load. Kept for FixPillageAtOnce 0 only.
 	std::vector<int8_t> m_madePillaged;
 
-	// in force
-	roadsx::RoadDecals m_decals;
+	// in force (ticket 4934 W1: shared with a queued or running ComposeJob; replaced, never changed in place)
+	std::shared_ptr<const roadsx::RoadDecals> m_decals;
 	bool m_haveDecals = false;
 	uint64_t m_decalsVersion = 0;
 	std::vector<c5r::decal::DecalRect> m_pendingRects;
@@ -258,6 +371,13 @@ private:
 	// compose cache: the tap set and the decals version it was made from
 	std::shared_ptr<const c5r::decal::DecalSet> m_cacheTap, m_cacheOut;
 	uint64_t m_cacheVersion = 0;
+	// ticket 4934 W1: the pair last queued on the worker (null tap: none outstanding), the hold in progress (m_holdFrom < 0:
+	// none) and the refresh() count it started at
+	std::shared_ptr<const c5r::decal::DecalSet> m_reqTap;
+	uint64_t m_reqVersion = 0;
+	uint32_t m_reqLoad = 0;
+	double m_holdFrom = -1;
+	int64_t m_refreshes = 0, m_holdRefresh0 = 0;
 	uint32_t m_clearTapGen = 0xFFFFFFFFu, m_clearLoad = 0xFFFFFFFFu;
 	const c5r::decal::DecalSet* m_clearTap = nullptr;
 	std::string m_lastErr;
@@ -271,10 +391,30 @@ private:
 	std::unique_ptr<Result> m_result;
 	std::unique_ptr<ClearJob> m_clearJob;
 	std::unique_ptr<ClearResult> m_clearResult;
+	std::unique_ptr<ComposeJob> m_composeJob;         // ticket 4934 W1: first after the rubble read (a newer pair replaces it)
+	std::unique_ptr<ComposeResult> m_composeResult;
+	// ticket 4934 W1: the sets a taken compose replaced (the previous composed set, about 1 ms to free on the huge save when
+	// this is its last owner), released on the worker after the compose
+	std::vector<std::shared_ptr<const c5r::decal::DecalSet>> m_retire;
 	// ticket 0979: the albedo read handed to the worker, its result, and whether productions wait for it
 	RoadsFileFn m_rubbleRead;
 	std::unique_ptr<RubbleResult> m_rubbleResult;
 	bool m_rubblePending = false;
+	// ticket 4936: the footprint job waiting (appended to), its result, the worker's store; on this thread the drops not yet
+	// handed on, the feed's improvement / resource per plot at the last table read, the route hash of the table in force and
+	// whether the "no model tap" line was written
+	std::unique_ptr<FootprintJob> m_fpJob;
+	std::unique_ptr<FootprintResult> m_fpResult;
+	FootprintStore m_fpStore;
+	std::vector<uint32_t> m_fpDrops;
+	std::vector<uint64_t> m_fpFeed;
+	uint64_t m_fpRouteHash = 0;
+	double m_fpLineMs = -1e30;     // ticket 4936: the last footprints line (at most one per kClearLineMs; the rest counted)
+	int64_t m_fpLinesHeld = 0;
+	bool m_fpNoTapSaid = false, m_fpArmed = false;
+	uint64_t m_fpTaps0 = 0;   // the slot's tap count when this producer armed it
+	uint32_t m_fpLastLogged[4] = {0, 0, 0, 0};   // the rule's figures last written (all 0: nothing written until it acts)
+	double m_fpNoTapFrom = -1;                   // when the roads were first in force without a tap frame seen
 };
 
 }  // namespace srvextras

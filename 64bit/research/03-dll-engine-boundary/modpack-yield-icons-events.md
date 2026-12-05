@@ -43,7 +43,7 @@ at load is ticket 0915 (`multiplayer-host-fog.md`). Marks: `[C]` read in the fil
 its line 601. The D33 session turned the EXE's own `YieldIcons` system off (rule keys Decal, Forest, FOW, FluidFOW,
 YieldIcons, DistanceFog), as in every patched game. No Lua.log was sent.
 
-## 3. Arms (2026-11-29, EXE 26577625, Goldberg instances, 0.1b5h2's installer `VP64-Patch-0.1b5h2-for-VP5.5.exe`)
+## 3. Arms (2026-11-29, EXE 26577625, test instances, 0.1b5h2's installer `VP64-Patch-0.1b5h2-for-VP5.5.exe`)
 
 Driver `server/evidence/0921/drv_0921.sh` (install, remove, launch, stop and collect through
 `server/evidence/0860/drv_0860.sh`; `check TAG "ARM"` = `yields.lua`, the add-in states, `ev_start.lua`,

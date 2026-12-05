@@ -150,7 +150,7 @@ under `C:/c5-64bit-work/<ticket>/`; the library's master copy on F: (D141; secti
    extra's on and off pictures come from the same bundle (rule E9 of the contribution guide for extras); with every extra
    off it is P1 as before. The player links `server/src/extras/`; `server/tools/sceneshot/README.md`. The player reads the
    unit art through the instance's mods database: an instance whose database has no mod activated fails the unit
-   pre-check, exit 8 (c5h-a at 23:30, [L]); `--install`/`--exe`/`--mods` of another Goldberg copy (c5h-e) replayed.)
+   pre-check, exit 8 (c5h-a at 23:30, [L]); `--install`/`--exe`/`--mods` of another test copy (c5h-e) replayed.)
 3. **The standing check "offline equals live":** `server/tests/render/scenebundle/test_offline_equals_live.py` over
    every bundle of the library, with `C5_SCENE_LIBRARY` (default `F:/c5-64bit-work/scene-library/bundles`),
    `C5_SCENESHOT_EXE` (the built player); the tolerance is `1:1` by default (MC #1403, 0336), `C5_P1_TOLERANCE`
@@ -1892,7 +1892,7 @@ server's `db/units-*.db` (unitfeed's `--db`) and `render.log`. `live.sh` and `se
 (one game process per bundle; `tiny` and `fog` and `huge` with `--after 900 --settle-load 120`, the four full scenes
 with `--after 1500 --settle-load 200` and `tools/scenario/runner.py camera ... scenes_tiny.json --frame
 <coast_c1|river_c1|city_c1|highlights_c1>` beside the run), plus `dialogwatch.py marker` and `df` after every item;
-`--frames 8 --dump all`. Instance c5h-a (Goldberg, C:, Vibrant Textures present), claimed by W-4467 (ticket 0375: the
+`--frames 8 --dump all`. Instance c5h-a (C:, Vibrant Textures present), claimed by W-4467 (ticket 0375: the
 pool refuses 4467, which is not a tracker file on `main`). Every run: `scenebundle: OK` by stamp and checker,
 `provision_verify_rc` 0, the save copy removed, the D155 marker `no box`; `provision.py verify c5h-a --quick` rc 0
 after each series.
@@ -2115,7 +2115,7 @@ the pinned `x64-04b1211b-pfdee656/bin` (DLL 29F58E17...) with that server.exe, c
 154cacf5..., sceneshot f1ab590b.... Drivers `server/evidence/0440/` (`rec_live.py` = 3904's `recorder_live.py` imported
 unchanged plus the `scn` save and `render_units=1` in the run's `extra.cfg`; `live.sh` with `C5_RENDER_FOW_PARTICLES=0`;
 `series.sh`), one game process per bundle, `--frames 8 --dump all`, `--after 900` (Tiny, fog, huge) or 1500 (the four
-scenes, with `tools/scenario/runner.py camera ... scenes_tiny.json`). Instance **c5h-e** (F:, Goldberg), claimed by
+scenes, with `tools/scenario/runner.py camera ... scenes_tiny.json`). Instance **c5h-e** (F:), claimed by
 impl-B-0440, MC #2549's `provision.py align548 c5h-e` and `verify c5h-e` rc 0 first (18:05-18:06); the Tiny source save
 C5H-0167-TINY_0008 (b2ceb663...) copied in from c5h-a for the runs and removed after (c5h-e has the huge one); every run
 `scenebundle: OK` by stamp and checker, `provision_verify_rc` 0, no dialog box; `verify c5h-e` rc 0 at the end; the claim
@@ -2278,7 +2278,7 @@ deps (DLL 74588135...), the layout = the pinned `x64-04b1211b-pfdee656/bin` (DLL
 `server/evidence/0403/` (`rec_live.py` = 0440's: 3904's `recorder_live.py` imported unchanged, the `scn` save and
 `render_units=1`; `live.sh` without 0440's `C5_RENDER_FOW_PARTICLES=0`: the server's default, the particles on;
 `series.sh`), one game process per bundle, `--frames 8 --dump all`, `--after 900` (Tiny, fog, huge) or 1500 (the four
-scenes, `tools/scenario/runner.py camera ... scenes_tiny.json`). Instance **c5h-e** (F:, Goldberg, FOWLevel 3 in its
+scenes, `tools/scenario/runner.py camera ... scenes_tiny.json`). Instance **c5h-e** (F:, FOWLevel 3 in its
 GraphicsSettingsDX11.ini), claimed by impl-B-0403, `verify c5h-e --quick` rc 0 before; the Tiny source save
 C5H-0167-TINY_0008 (b2ceb663...) copied in from c5h-a for the runs and removed after; every run `scenebundle: OK` by stamp
 and checker, `provision_verify_rc` 0, no dialog box (the watcher's marker after each item); `verify c5h-e` rc 0 at the
@@ -2441,7 +2441,7 @@ Evidence excerpts: `server/evidence/0493/exact_tiny_near_on_player_off.txt`, `ex
 `rec_live.py` (3904's `recorder_live.py`, the `scn` save, `render_units=1`), with the particles at the server's
 default (on), `--frames 8 --dump all`, `--after 900` for Tiny, fog and huge and 1500 for the four scenes (camera by
 `tools/scenario/runner.py camera ... scenes_tiny.json`, set 146-151 s after the start). Instance **c5h-a** (C:,
-Goldberg, FOWLevel 3, Vibrant Textures present; it holds both source saves, so nothing was copied in), claimed by
+FOWLevel 3, Vibrant Textures present; it holds both source saves, so nothing was copied in), claimed by
 impl-B-0493 for 0493. On every run: `scenebundle: OK` by stamp and by checker, `provision_verify_rc` 0, and the D155
 marker `no box` afterwards. `provision.py verify c5h-a --quick` rc 0 at the end, then the claim was released (08:57).
 
@@ -2602,7 +2602,7 @@ the same pairs and pool entries) and `near_state_load_refuses_bad_bytes_and_keep
 `sceneshot_test`: format 8.
 
 **The first recording [L, 2026-11-17 12:39-12:45 EST recorded, 12:56 replayed, RTX 4080].** Tiny (`series.sh c5h-d 1 1`,
-instance c5h-d on F:, Goldberg, the Tiny source save copied in from c5h-a by SHA-256 b2ceb663...; build 1e7b6fa66). The
+instance c5h-d on F:, the Tiny source save copied in from c5h-a by SHA-256 b2ceb663...; build 1e7b6fa66). The
 recorder said: `forest at the span's start: 180 records, 34 built, 430 marks, cut 1792x1280 generation 4, seeds 93f4fdb3
 / 29061b83 (17.0 ms)`, `near pairs at the span's start: 56x40 tiles, state 76744 bytes`; `forest.bin` 2,300,452 bytes,
 `near.bin` 76,776 bytes. The checker refused it: the first form required the marks to be multiples of 64, but
@@ -2630,7 +2630,7 @@ a texture frees.
 
 **The library at format 8, trees and near pairs on (`staging-v8/`) [L, 2026-11-17 12:55-14:16 EST recorded, RTX 4080].**
 `server/evidence/0495/series.sh c5h-d` (0493's recipe: one game process per bundle, 0403's driver unchanged, so every
-renderer default of the server is on: units, particles, trees, near pairs). Instance c5h-d (F:, Goldberg, FOWLevel 3,
+renderer default of the server is on: units, particles, trees, near pairs). Instance c5h-d (F:, FOWLevel 3,
 Vibrant Textures; claimed by impl-B-0495). Six bundles by build ffb54304d (12:55-13:36), huge again by 97bfb4d32
 (14:08, the near images; the first huge is kept in `F:/c5-64bit-work/0495/trial/`). Every run: stamp and checker
 `scenebundle: OK`, `provision_verify_rc` 0, the D155 marker `no box`; cameras set 147-209 s after the start;
@@ -2778,7 +2778,7 @@ coast_c1 with the same tool. `camcheck.py` is the cheap first check of any recor
 0502's folder, read only), the pin layout's bin with this server.exe (f9363e10...), proxy (5b0958ef...) and composite
 (a8301678...). Readers from the same branch: c5render, `recorder_test` (30d2d7e2...), `sceneshot` (733cd3ed..., smoke OK).
 
-**The recording [L, 2026-11-17 20:52-20:58 EST, `record_city.sh c5h-d`, RTX 4080].** Instance c5h-d (F:, Goldberg,
+**The recording [L, 2026-11-17 20:52-20:58 EST, `record_city.sh c5h-d`, RTX 4080].** Instance c5h-d (F:,
 FOWLevel 3, Vibrant Textures; claimed by impl-B-0516), 0403's driver `rec_live.py` unchanged (the `scn` save = the copy
 C5H-0301-SCNB_0009 of c5h-d's C5H-0167-TINY_0008, `render_units=1`; every renderer default on), `--after 1500 --frames 8
 --dump all`, settle 200 s; beside it `runner.py camera scenes_tiny.json --frame city_c1`. Bundle
@@ -2999,7 +2999,7 @@ default; backed up by SHA-256 with the driver's standard files and restored by h
 recorder writes the member. One game process per bundle, `--frames 8 --dump all`, `--after 900` (Tiny, fog, huge) and
 `1500` (the four scenes, camera by `runner.py camera scenes_tiny.json`). After each run: stamp and checker, restore by
 hash, `frontend.py restore` and `status` (MC #6596), the D155 marker. **The library: all seven on instance c5h-a (C:,
-Goldberg, FOWLevel 3, Vibrant Textures; MC-B's grant of 11:10, claimed 12:23-13:23) 2026-11-19 12:39-13:22 EST by the
+FOWLevel 3, Vibrant Textures; MC-B's grant of 11:10, claimed 12:23-13:23) 2026-11-19 12:39-13:22 EST by the
 third build** (`series_4883.sh`, `live_4883.sh`), each recorded into a C: folder, copied to F: `staging-v9/bundles/`
 with every member's SHA-256 checked against scene.json (`copy_f.sh`, after F:'s read latency was logged under 50 ms) and
 removed from C: (MC-B #6865, MC #6868). c5h-a's enabled mods equal an untouched instance's (MC #5862, `mods/`). In every
@@ -3245,7 +3245,7 @@ none); a frame replays with the member of the largest NNNNNN <= its index; none 
 76d739ed9 (the code of f808b0f1e; later commits on the branch changed tests and notes only). Readers: c5render,
 `recorder_test.exe` `f44fbbaa...`, `sceneshot.exe` `104f6044...`.
 
-**The recording [L, RTX 4080].** Instance **c5h-e** (F:, Goldberg, EXE `04cfdc71...`; MC-B 21:46: every C: instance
+**The recording [L, RTX 4080].** Instance **c5h-e** (F:, EXE `04cfdc71...`; MC-B 21:46: every C: instance
 was held; `provision.py align548` rc 0 with every file already 5.4.8 and (4a) Squads for VP present, `verify` rc 0
 before and after; F:'s read latency mean 0.00 ms at 21:47, limit 50 ms) 2026-11-19 21:49-21:56 EST, `live_4888.sh c5h-e`
 (4883's `rec_4883.py` recipe, read only: options 12 / 13 on, backed up and restored by SHA-256; `--frames 8 --dump
@@ -3311,7 +3311,7 @@ After it the library has no CPU-built meshes gap and the standing check has no x
 With the Steam install's new EXE every scene case fails at the terrain renderer's init: `NotFound: TerrainShader blob
 0x067d6490 not in the .shader section` (this ticket's first run: `sceneshot_test` 25 passed / 44 failed, `sources_test`
 22 / 2, with `C5R_EXE` set to another copy but `C5_GAME_DIR` unset). Set `C5_GAME_DIR`, `C5R_GAME_DIR` and `C5R_EXE` to
-a Goldberg instance's install (c5h-a, EXE SHA-256 `04cfdc71...`, the EXE every format-9 bundle's pins name); MC-B made it
+a test instance's install (c5h-a, EXE SHA-256 `04cfdc71...`, the EXE every format-9 bundle's pins name); MC-B made it
 an order (2026-11-19, thread 4888): never the Steam install (D200 guard) and not `deps/local-settings.ini`'s `render_exe`
 copy (`b2ce96ae...`, the new EXE by MC-B; not checked here).
 (Corrected 2026-11-19 by ticket 0589, section 33: the `b2ce96ae...` copy is build 4390913, not the new EXE [C, its PE
@@ -3321,7 +3321,7 @@ fallback to the Steam install is gone since 0589.)
 
 ## 33. The render tests' install and EXE build: no Steam default (ticket 0589, 2026-11-19)
 
-Written 2026-11-19 by impl-0589 (account B, branch `task-0589-render-tests-goldberg-default`). Why: section 32's trap.
+Written 2026-11-19 by impl-0589 (account B, ticket 0589). Why: section 32's trap.
 Five render tests fell back to the Steam install when `C5_GAME_DIR` was unset: `sceneshot_test.cpp`, `sources_test.cpp`,
 `water_scene_test.cpp` (two cases), `water/test_water_host.py` and `scenebundle/recorder_bitcompare.py` (a literal Steam
 path) [C, grep of `server/tests` for `steamapps` at d74e7212e]. The other render suites already read `C5R_GAME_DIR` or
@@ -3721,7 +3721,7 @@ The database, localization and Lua DLLs are the 0.1b candidate layout's (06d9e82
 `dll_sha256` is the DLL's** (the stamp reads the lock); each bundle carries a `note:` in `version_notes` saying so
 (`notes_0670.py`; a note that begins neither `gap:` nor `incomplete` changes no reader).
 
-**Recordings [L, instance c5h-a (C:, Goldberg, 4390913), RTX 4080].** Each bundle by the recipe of the one it replaces
+**Recordings [L, instance c5h-a (C:, 4390913), RTX 4080].** Each bundle by the recipe of the one it replaces
 (`rec_0670.sh`): huge = 4888's (`rec_4883.py`, options 12 / 13 on, `--save huge`, units by the TEST key
 `render_units=1`, `--after 900`, settle 120), 11:15-11:20; C4PORT = 4980's (`rec_kit.py`, `ServerUnits = 1`, the kit
 save `C5H-4980-KIT_0009` 74fc7428... copied in and removed, `--after 1800`, `kit.py camera c4_port`, settle 200,
@@ -3775,7 +3775,7 @@ player (depth only: 3,100 to 733,563 values per frame; 0665's acceptance (2)). U
 proxy `40cfdded...`, the render-events DLL `4e6d2490...` (38, reused), readers recorder_test `04cc7f38...`, sceneshot
 `550b539e...` (one LTO link, the server's).
 
-**Recordings [L, 2026-11-22 12:44-13:29 EST, two instances in parallel: c5h-a and c5h-b (C:, Goldberg, 4390913)].**
+**Recordings [L, 2026-11-22 12:44-13:29 EST, two instances in parallel: c5h-a and c5h-b (C:, 4390913)].**
 Each by the recipe of the bundle it replaces (`rec_0672.sh`): huge as 38; the four scenes by 4883's recipe
 (`rec_4883.py --save scn`, the Tiny save's copy `C5H-0301-SCNB_0009`, options 12 / 13 on, units by the TEST key,
 `--after 1500`, settle 200, `runner.py camera tools/scenario/scenarios/scenes_tiny.json --frame <scene>_c1` beside the
@@ -3932,7 +3932,7 @@ its hash; its release build is an LTO link). The composite `3f7e8471...` is W64'
 `proxy/src` unchanged up to a30005c33). Readers from this worktree: recorder_test `f03a60cf...`, sceneshot `97018e3c...`.
 `pins.dll_lock.commit` names deps/dll.lock's pin 1b87dd185, `dll_sha256` this DLL's (as 38).
 
-**Recordings [L, 2026-11-22 18:31-19:05 EST, c5h-a and c5h-c (C:, Goldberg, EXE stamp 0x546CD0A8 = 4390913 checked
+**Recordings [L, 2026-11-22 18:31-19:05 EST, c5h-a and c5h-c (C:, EXE stamp 0x546CD0A8 = 4390913 checked
 before each launch)].** Each by 4980's recipe as 39 (`rec_kit.py`, `ServerUnits = 1`, the kit save `C5H-4980-KIT_0009`
 74fc7428... copied in and removed, `--after 1800`, settle 200, `kit.py camera <case>`, `bundle_refs.py` with the stock
 shot), **without a `server_cfg_extra`**: `render_config` `render_units_shadow` "1". C4PORT first and alone (part 1), then
@@ -4178,7 +4178,7 @@ Written 2026-11-29 14:2x EST by impl-0908s2 (branch `task-0908s2-uprez-changed-f
   colour differences of this size, is this gap, not a regression; any other bundle or a depth difference is not. The
   entry goes when the bundle is recorded again (the next live bundle refresh) on a build that carries 0908's fix.
 - **Closed (ticket 0978, impl-0978, 2026-11-30) [L].** Recorded again by its own recipe on main 47c60c8ad's server
-  (0908's order in it): c5h-a (mods548, EXE 4390913, Goldberg), MC-B's grant, one cycle 06:43-06:48 EST
+  (0908's order in it): c5h-a (mods548, EXE 4390913), MC-B's grant, one cycle 06:43-06:48 EST
   (`server/evidence/0978/rec0978.sh` = 0742's `rec0742.sh` with owner and folders changed; 0742's `stim0742.py`
   unchanged; `--after 1500 --frames 450 --dump every:50`, settle 150 s, `[Renderer] ServerUnits = 1`, the save copy
   `C5H-0742-OVERTAKE_0009` of the instance's Tiny save; Quick Combat and Quick Movement read back false; the DLL's

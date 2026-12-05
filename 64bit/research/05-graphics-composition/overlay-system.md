@@ -1356,7 +1356,7 @@ constants and branch order at other addresses, which stay in the local address t
 
 ### 13.2 Live confirmation (2026-11-28 02:00-02:16 EST, c5h-55-mpk, MC-B's grant #20411)
 
-Setup: instance c5h-55-mpk (Goldberg, VP 5.5 as the DLC modpack, EUI, EXE build 26577625, no CEG), the beta 5 installer
+Setup: instance c5h-55-mpk (VP 5.5 as the DLC modpack, EUI, EXE build 26577625, no CEG), the beta 5 installer
 `0.1b5/VP64-Patch-0.1b5-for-VP5.5.exe` (SHA-256 c49187ee...) laid by `server/evidence/0858/drv_0858.sh` over VP 5.5's
 own release DLL (fd2fc01f...; the installer refuses the instance-aware test build with exit 7, "not one of a Vox Populi
 release"). Options as installed. `GraphicsSettingsDX11.ini` backed up by SHA-256 (f1d9cf01...) and only `OverlayLevel`
@@ -1498,7 +1498,7 @@ before the game. Every description the EXE's start-up can make (13.1: 2048 x 12 
 
 #### 13.7.3 Live check (2026-11-28 02:50-03:03 EST, c5h-55-c, MC-B's grant #20460) [L]
 
-Instance c5h-55-c (Goldberg, VP 5.5 in the mods form, EXE build 26577625), the fixed build laid by
+Instance c5h-55-c (VP 5.5 in the mods form, EXE build 26577625), the fixed build laid by
 `research/02-exe-internals/evidence/4967/lay.py` (it does not lay the modpack form, so not c5h-55-mpk), the helper on,
 `VP64Options.ini` = the beta 5 installer's own set ([Performance] as installed, [Renderer] ServerRenderer, Cities, Combat,
 FarmFields, Landmarks, Units = 1, Arc and Path = 0), `GraphicsSettingsDX11.ini` backed up by SHA-256 and only

@@ -56,14 +56,14 @@ install read at run time, the scene library); no game client in the loop until 4
 | Id | Child | Hours | Needs | After | Offline? | Oracle |
 |---|---|---|---|---|---|---|
 | 4870 | **Premises P1-P4, P3b, P3c, P8 offline** (section 4) on the 83 exports of 3907/3910: every draw of the BuildingShader programs named by material (shaderdump's index), per target, per object of 3910's `index.csv`; slot-1 content; the identity rule (index-buffer content hash and range against the server's own repack of the `.gr2`); the per-draw constants; walls in 3907 (none walled: names the gap); the filter table draft `city_programs` (digests only, D83). Evidence scripts in `render/evidence/0561/4870/` | 4-6 | none | C1 | yes | the exports |
-| 4871 | **Live captures P6, P4-walls** on one Goldberg instance: one capture of a road and a railroad across a river (P6), one capture of a walled, damaged city (P4, and 0337's tower count `floor(length / 12)`), exported with `rdc-export`. *(P5 moved to 4874 on 2026-11-18 by lead-0561: the filter's path 2 checks each program's create site and handle global (`unit-draw-filter.md` 3.2), so the test key `unit_filter_table` cannot show P5 without code.)* | 2-4 | 1 game instance when a place is free (0398 / 0559 first) | none | no | the captures |
+| 4871 | **Live captures P6, P4-walls** on one test instance: one capture of a road and a railroad across a river (P6), one capture of a walled, damaged city (P4, and 0337's tower count `floor(length / 12)`), exported with `rdc-export`. *(P5 moved to 4874 on 2026-11-18 by lead-0561: the filter's path 2 checks each program's create site and handle global (`unit-draw-filter.md` 3.2), so the test key `unit_filter_table` cannot show P5 without code.)* | 2-4 | 1 game instance when a place is free (0398 / 0559 first) | none | no | the captures |
 | 4872 | **The model library**: every BuildingShader model the EXE can draw, read from the install at run time: `ArtDefine_Landmarks` rows (667 rows, 514 models) and their `.fxsxml`, wonder art (`WonderArtInfo`, 76 types, cultural/era/random forms), the seven wall files plus the Great Wall pieces, the 25 city sets (7 cultures x 4 era slots, blocks by class, the ground plane meshes); meshes repacked to the EXE's slot-0 vertex forms (32, 20 or 28 bytes, section 2.1), the identity key of each mesh (4870's rule), textures by material; lazy residency by key | 6-10 | model reader (`models/`) | 4870 (key rule) | yes | the exports' index and vertex buffers, byte-equal |
 | 4873 | **The draw layer and the offline harness**: the four programs (materials 3, 4, 5, 6; VS/PS from the EXE by digest, as terrain does, D13) with the captures' states; `ModelScene` -> draws; the tap-frame file form `.mtap` and the resolved scene `.c5models`; `render/tools/cityscene/`: capture export -> tap frame -> server draw -> compare with the captured scene target on the object's pixels (median, p95, max, difference image, COMMON 25) | 8-14 | 4872 | 4872 | yes | 3907/3910 captures at their own cameras |
 | 4874 | **The compositor's recogniser, filter and tap** (shell, outside touches, Q3): P5 first (the create sites and handle globals of the BuildingShader programs from the create-site table, offline, then one live load with path 2's counters); the units' filter generalised to one table per mode bit (one set of draw hooks, so it must be one recogniser); per class the drop rule (PS + VS pair, then the identity set of 4875); the tap: Unmap copy of the slot-1 instance buffers (deferred contexts included), index-buffer identity at creation (or the 4870 fallback), the constants of P3c; the per-frame section `Local\VPShellModelTap.<exe pid>` with a seqlock and an ack, as the decal tap; `filterState` per bit (section 3.4); stand-in tests (`unit_filter_host` extended) for every refusal and the D118 path | 11-17 | none (stand-in) | 4870 (table) | yes (stand-in) | the stand-in; 4878 live |
 | 4875 | **The server's side**: the tap reader (copy-then-check, refusals counted, last good frame kept), the scene source for `exe` and `own` (own empty until 4880/4881), the identity-set publication to the compositor, the mode writer for `VPMODE_CITIES` / `VPMODE_LANDMARKS` (ready per module, latched per frame, D118 per bit through `filterState`), the two options, the bundle member *(feed kind 34 `kWonderCreated`, section 2.3, moved 2026-11-18 by lead2-0561 to the parked `own` children 4880/4881, MC noted #6134: the `exe` source does not need it)* (the tap frames' file form, D137; scene-bundle rule A), fog from the server's own fog texture in the draws (ends D136's white mask for these models) | 10-16 | 4873, 4874 interfaces | 4873 | yes (bundle replay) | the bundle replays; 4878 live |
 | 4876 | *Closed 2026-11-18 by the MC (#6446), absorbed: 4874 taps the skinned palette and 4873 draws material 6 with it (3910 Lanc07 and Sanc01 at 1.00000); the live checks went to 4878.* **Animated landmarks** (22 models; VS `7a9e17f6`, palette buffer): either the EXE's palette taken by the tap (exact, cheap) or the units' pose layer (Q6) | 3-6 | 4873; Q6 | 4873 | yes | captured palettes (3910) |
 | 4877 | **Bridges**: road and rail bridges (what stock draws at a road across a river, P6); pontoon bridges are landmark rows and come with 4872/4873 | 2-8 (sized after P6) | 4871's capture | 4871, 4873 | yes after P6 | the P6 capture |
-| 4878 | **Acceptance**: the offline catalogue compare at the C1 tolerance (section 6); live on Goldberg instances, D112 acceptance pictures with D114 popups closed; the mixes all off, all on, each option alone, ServerUnits on and off for one (Architect 4); shadows between server- and EXE-drawn models looked at; memory and load time with the options on against off; P7 the filter's and tap's cost on oldpc (PERFORMANCE.md, S3's method, driver named, D175); no crash or box in the acceptance loads (D155, COMMON 30); `docs/OPTIONS.md` rows | 8-12 | game instances, oldpc | all above | no | stock catalogue, live stock |
+| 4878 | **Acceptance**: the offline catalogue compare at the C1 tolerance (section 6); live on test instances, D112 acceptance pictures with D114 popups closed; the mixes all off, all on, each option alone, ServerUnits on and off for one (Architect 4); shadows between server- and EXE-drawn models looked at; memory and load time with the options on against off; P7 the filter's and tap's cost on oldpc (PERFORMANCE.md, S3's method, driver named, D175); no crash or box in the acceptance loads (D155, COMMON 30); `docs/OPTIONS.md` rows | 8-12 | game instances, oldpc | all above | no | stock catalogue, live stock |
 | 4879 | **CPU-built meshes** (added 2026-11-18 by lead-0561 after 4870 #6040): the Great Wall and, if 4871 confirms, the walls are world-space meshes built by the EXE per frame or per city, with no file to key; the tap copies their geometry at run time from the player's process (D83: nothing committed), or they stay with the EXE (outside the identity set) | sized after 4871 | 4874 | 4871, 4874 | yes (captures) | W01 draws 469/617; 4871's walled city |
 | (lead) | **Bundle re-record at format 9** (added 2026-11-18 18:45 by lead2-0561 on MC #6158): 4875's `modeltap/` member raises `kFormatVersion` 8 -> 9 (rules A and B, `offline-scene-harness.md` 24), which refuses every v8 bundle; the epic re-records the offline library once on the epic branch after the last bundle-changing child has merged and before the MERGE-REQUEST; if main reaches 9 first, the number moves to main's + 1 at the rebase and the record is made again | 1-3 | the recorder, an instance only if the library's recipe needs one | 4875 and every later bundle change | per the library's recipe | the library's own checks |
 | | **Path total** | **54-93** (+1-3 re-record) | | | | |
@@ -479,7 +479,7 @@ stand-in host, `[L]` the game, `[I]` inferred.
 ### 10.1 P5 offline: the create sites [C]
 
 `p5_sites.py` (2026-11-18 18:05 EST) reads `render/src/shaders/create_sites_table.inc`, the llvm-objdump listing of build
-4390913 (`<work folder>/2900/2903/dx11.asm`) and the EXE file read-only (a Goldberg copy whose `.text` equals the
+4390913 (`<work folder>/2900/2903/dx11.asm`) and the EXE file read-only (a test copy whose `.text` equals the
 Steam EXE's, `../02-exe-internals/addresses.md`), output `p5_sites.txt` (numbers and digests only, D83):
 
 It finds the create sites of the 10 programs of the model classes: six vertex and four pixel programs for
@@ -666,7 +666,7 @@ numbers a port can use.
 
 ### 10.8 P5 live (c5h-c, 2026-11-18) [L]
 
-Setup: the claimed Goldberg instance c5h-c (workstation, `mods548`, Vibrant Textures present, D94), the product path of
+Setup: the claimed test instance c5h-c (workstation, `mods548`, Vibrant Textures present, D94), the product path of
 3308's prep through `render/evidence/0561/4874/chain_4874.sh` (4757's driver: layout installed and backed up by hash,
 VP64Options.ini `[Renderer] ServerRenderer = 1, ServerUnits = 0`, config.ini the product's D33 list), layout = a copy of
 the pinned `x64-c29442e8-p58724e0` (x64 DLL `2B56A1CD...`, server.exe `FC73E60E...`, proxy `3DFD7521...`, never edited) with
@@ -816,9 +816,11 @@ layer unopened, so the install bound takes the same D118 route as with units on 
 
 ### 11.5 Options and server.cfg keys
 
-`[Renderer] ServerCities` id 12, `[Renderer] ServerLandmarks` id 13 (K4), 0/1, default 0. Id 11 is not on this
-branch (epic 0504's `GameEventsOneCrossing`): a reserved row with an empty key that `FindKey` never returns and that
-the default file and the documentation test leave out; the processes' option lists print it as `[Performance]  = 0`.
+`[Renderer] ServerCities` id 12, `[Renderer] ServerLandmarks` id 13 (K4), 0/1, default 0. A reserved id (a row with
+an empty key, such as ids 19-21 today; id 11 was one on this branch until epic 0504's `GameEventsOneCrossing` landed)
+is never returned by `FindKey`, and the default file, the documentation test and both processes' option lists
+(`LogValues` in the proxy and the server) leave it out [C] (ticket 4931, 2026-12-01; corrected 2026-12-01, was: "the
+processes' option lists print it as `[Performance]  = 0`").
 The proxy (`ModelLines`) writes `render_cities=1` / `render_landmarks=1` only when this boot writes the render lines,
 else one `shell: [Renderer] ServerCities = 1: ...` line says why. No compositor line: 4874's `model_filter` defaults to
 `auto` (the mode word decides). Server keys (`ParseHostConfig`): `render_cities`, `render_landmarks` (0/1),
@@ -908,7 +910,7 @@ MSVC ASan: 19 passed [C].
 
 ### 11.11 The live smoke of 4875 (ticket 4879 step 0, worker-4879, 2026-11-18) [L]
 
-Setup: claimed Goldberg instance c5h-c (workstation, `mods548`, Vibrant Textures), the product path of 3308's prep through
+Setup: claimed test instance c5h-c (workstation, `mods548`, Vibrant Textures), the product path of 3308's prep through
 `render/evidence/0561/4879/chain_4879.sh` / `run_4879_smoke.py` (4874's pattern: 4757's driver, layout installed and
 backed up by SHA-256, restored by hash after the run), VP64Options.ini `[Renderer] ServerRenderer = 1, ServerUnits = 0,
 ServerCities = 1, ServerLandmarks = 1`, config.ini the product's D33 list, no composite test key (`model_filter=auto`);
@@ -1491,7 +1493,7 @@ the per-frame cost while the EXE draws far more family draws (a bigger city view
 ### 12.6 Item 2: the live mixes (c5h-e, c5h-b, 2026-11-19; DLL pin batch 4, before batch 5's MC #6989) [L]
 
 Method (driver `render/evidence/0561/4878/run_4878_live.py` on 4882's, chain `chain_4878.sh`; grant #6809): the
-Goldberg instance c5h-e (F:, `mods548`, Vibrant Textures; `provision.py align548` and `verify` rc 0 at 03:26-03:27; F:'s
+test instance c5h-e (F:, `mods548`, Vibrant Textures; `provision.py align548` and `verify` rc 0 at 03:26-03:27; F:'s
 read latency 03:27:27: median 0.83 ms, p90 1.69 ms over 40 random 64 KB reads, `f_latency.py`), the product path of
 4882's live run (layout = the pin `x64-c29442e8-p58724e0`'s x64 DLL 2b56a1cd with server.exe 0fcb39b5, proxy e0cf4668
 and composite 8e70c73f of `task-4878-acceptance` at the team branch ca5a6ee7c), one prep of the Tiny copy
@@ -1867,7 +1869,7 @@ Built 2026-11-19 17:44-17:46 EST (release, `build_server.py --deps`): server.exe
 `FCC3F674...` and composite `D6A5CADA...` of the same tree (shell/ and proxy/ unchanged by the patch); x64 DLL batch 5
 `78355A75...` from 0551's layout; the fork source at the batch-5 pin 1fd51353e; the stub libraries of batch 4's release
 build_all, whose three stub DLLs are byte-equal to the batch-5 layout's (`setup_0579.sh deps` checks the SHA-256).
-Live: Goldberg c5h-a (C:, `mods548`, Vibrant Textures; granted by MC-B #7143), the product path of 4884's driver
+Live: c5h-a (C:, `mods548`, Vibrant Textures; granted by MC-B #7143), the product path of 4884's driver
 (`run_0579_live.py`, `chain_0579.sh`: prep and restore by SHA-256, `frontend.py restore` after the prep, D155 watcher),
 the huge save copy C5H-0579-HUGE_0350 of C5H-VP8P-HUGE_0350 (`c499d3c6...`, turn 350; the save of 4887's TBPP-HUGE_0350),
 camera at plot (85, 31) (4887's camera 1), ServerUnits 0, no AI turn, the sampler's window 240 s after the mark; arms off
@@ -2995,7 +2997,7 @@ fell from 0.77 to 0.20 us per item; the buffers per pass went from `CreateBuffer
 ### 14.5 Live: the DIAGNOSTIC A/B on c5h-c [L, 2026-11-19 11:19-11:55 EST]
 
 `server/evidence/0561/4884/chain_4884.sh` / `run_4884_live.py` (4882's driver copied; `live_table.py` prints the table):
-Goldberg c5h-c (C:, `mods548`, Vibrant Textures), the product path of 4882 (layout and options backed up by SHA-256 and
+c5h-c (C:, `mods548`, Vibrant Textures), the product path of 4882 (layout and options backed up by SHA-256 and
 restored by hash; `frontend.py restore` and `status` after the prep and at the end; D155 watcher per launch); the pinned
 `x64-c29442e8-p58724e0` x64 DLL (`2B56A1CD...`), the proxy (`63F24332...`) and composite (`DB0DDD04...`) of the team
 branch ca5a6ee7c; VP64Options.ini `[Renderer] ServerRenderer = 1, ServerUnits = 1, ServerCities = 1, ServerLandmarks =
@@ -3077,7 +3079,7 @@ PE stamp 0x546CD0A8; never the Steam install), the three builders that copy the 
 | `0x75a220` (the walls' material entries, cities-and-landmarks.md 1.1) | `movzx edx, word [4*ecx + 0xd90e88]` at `0x75a5f5`, ecx = draw object `+0x4d4` | `[4*edx + 0xd90e60]` at `0x75a64a` | the style of the record's `+0x24` value (clamped 1-4 at creation: America, Asia, Africa, Europe in the table order of asset-pipeline.md 3.5); the TerrainFOW volume of the same style as t9 |
 
 The table is `0xd90e4c + type * 0x14 + style * 4` with Buildings = type 3 (asset-pipeline.md 3.5), so `0xd90e88` is
-Buildings Generic. **Bytes**: on c5h-d's install (Goldberg copy, Vibrant Textures present) the five
+Buildings Generic. **Bytes**: on c5h-d's install (test copy, Vibrant Textures present) the five
 `Assets/colorkeys/Buildings_<Style>_ColorKey.tga` files are byte-equal (SHA-256 `baf5e23ad8d86009...`, also equal to
 `Terrain_{Generic,America,Asia}`), and the five TerrainFOW files are byte-equal (`fc9b869406264f62...`), as 4303 found on
 ten installs (terrain-surface.md 12.2). So the server's `InstallInputs` (t6 = `Buildings_Generic_ColorKey.tga`, t9 =
@@ -3391,7 +3393,7 @@ can stall the thread.)*
   code whose behaviour changed) do not run there (11.4); `ModelsOptions`' hold default is read only by them. No bundle
   member and no `render_config` key changed; the scene library was not re-run [C, by construction].
 
-### 16.5 Live (c5h-d, F:, Goldberg, EXE build 4390913 stamp 0x546CD0A8; 2026-11-21 13:04-13:23 EST) [L]
+### 16.5 Live (c5h-d, F:, EXE build 4390913 stamp 0x546CD0A8; 2026-11-21 13:04-13:23 EST) [L]
 
 Grant MC-B 12:42 (window until 13:45). Layout: `server/evidence/0600/lay.py` prep with this branch's release server.exe
 (`cb193a97...`) and proxy (`0b099198...`), the stage layout's composite (`x64-1b87dd18-pa4c1c84`, `f8f44aa2...`); a TEST
@@ -3558,7 +3560,7 @@ left open until the replay (17.8) is a recorded camera jump of more than a quart
 
 ### 17.5 Live on build 4390913: the fault and the fix (c5h-c, 2026-11-21 17:52-18:24 EST) [L]
 
-Instance c5h-c (C:, Goldberg, mods form, EXE build 4390913 stamp 0x546CD0A8, Vibrant Textures), MC-B grant #9611. Save:
+Instance c5h-c (C:, mods form, EXE build 4390913 stamp 0x546CD0A8, Vibrant Textures), MC-B grant #9611. Save:
 copy `C5H-0652-L43` of `HI-0580-LARGE-M43-SCENE` (`96b54368...`). Driver: scratch `C:/c5-64bit-work/0652/live.sh`
 (0649's newb.sh method). Stock: the instance DLL set to the 43-civ instance-aware `i0ship-f33fc46a-m43-ia`
 (`ba520010...`), put back to `e589306e...` after. Product: the 0.1b rehearsal 43-civ TEST installer
@@ -3592,7 +3594,7 @@ and the fix draws the models from both sides of the seam. (The far views' models
 
 ### 17.6 The acceptance pair on build 26577625 (c5h-new-b, 2026-11-21 18:25-18:38 EST) [L]
 
-Instance c5h-new-b (C:, Goldberg, mods form, Steam build 26577625, Vibrant Textures), MC-B's (C) window. The same save
+Instance c5h-new-b (C:, mods form, Steam build 26577625, Vibrant Textures), MC-B's (C) window. The same save
 copy, driver and installer as 17.5 (the installer laid m43 / i3 / mods form, exit 0; installed `VP64/server.exe`
 `f946bd10...`, composite `db4bcd44...`, manifest `747dfb01...`, all three backed up and put back by hash); the after arm
 only (the before state is 0649's run of 21.5 in `terrain-decals.md`, the same layout and server): server.exe
@@ -3690,7 +3692,7 @@ lag as at the edge of any pan.
 At the tests' own view (half-width about 717 world units, W / 4 = 1,392), a far jump always moves the old models off
 screen.
 
-**Live on build 4390913 (c5h-a, C:, Goldberg, mods form, Vibrant Textures; MC-B GO #10158, 2026-11-22 09:17-09:33)
+**Live on build 4390913 (c5h-a, C:, mods form, Vibrant Textures; MC-B GO #10158, 2026-11-22 09:17-09:33)
 [L], DIAGNOSTIC.**
 - Save: 4985's Tiny kit copy `C5H-4985-SMKK_0009` (`74fc7428...`, 56 columns, W = 3,583, W / 4 = 896).
 - Product layout: this branch at 76f18b115 on the 0.1b pins (server.exe `8e67e742...`, composite `b439ed3b...`), laid
@@ -3856,7 +3858,7 @@ position. Drivers that compare cameras should compare the position or the view r
 > that frame shows NO fog at all (its fog mask is empty), not the old view's fog; the purple is open-sea tiles in the
 > terrain's material fallback colour. Fixes: tickets 0665 (F1) and 0666 (F2).
 
-Instance c5h-new-a (C:, Goldberg, mods form, Steam build 26577625, Vibrant Textures), MC-B's GO of 04:23 (grant #10043).
+Instance c5h-new-a (C:, mods form, Steam build 26577625, Vibrant Textures), MC-B's GO of 04:23 (grant #10043).
 Layout: 4985's build of main 328fd71f3 on the 0.1b pins (server.exe `9286e3e5...`, composite `f6c73a9f...`; main
 9bbad438a differs only in the road extras, default off), laid by `lay.py prep` + `helper on` (not the installer), backed
 up and restored by hash (`restore ok`, saves put back, `provision.py verify --quick` 0, released 04:41). Save: the 4985
@@ -3959,3 +3961,136 @@ Risk accepted: an open whose worker spins for ever with cycles growing is not en
 Tests [C]: `models_test` mode_open case: a progressing open of 1500 s is not ended (default) and ends normally; with the
 ceiling set to 600000 it still ends at 601 s; the frozen open's stall case unchanged; models suite 39 passed.
 Not verified: the live cold arm (needs instance grants from MC-B). `srv_render_host.cpp`'s comment at line 149 still says 600000.
+
+## 22. Ticket 5170 (2026-12-03): no `winsqlite3.dll` under Proton 10.0, so the open never begins (fork #43)
+
+Written 2026-12-03 by impl-5170 (account B, Opus 5.5), offline only: no game was run. Marks: `[C]` code on main 1d4255ea3 and the
+Wine/Proton source trees, `[I]` inferred, `[R]` the reporter's words.
+
+**Report [R].** Fork #43 (2026-12-03 21:39Z): Arch Linux, Radeon RX 7800 XT, **Steam with Proton 10.0-4**, VP 5.5.0 with
+EUI, 0.1b6h2 installed with "the new Civ 5 VP Launcher". Of three new games, two (Carthage, Inca) ended when the first city
+was founded with the D118 text `models: cities: the option is on but the model layer's open has not begun within
+render_models_install_ms=30000 of the load's first drawn frame (no game database copy, or no model layer)`. The Venice game
+did not end. The three attachments (`vp64logs.zip`, `logs_VP64.zip`, `crashlogs.zip`) each hold only a directory entry, 0
+bytes of data: Linux `zip` without `-r` (SHA-256 and listing in `server/evidence/5170/acceptance.txt`). So no log confirms the cause.
+
+**Mechanism [C].**
+1. The text comes from `ModelModeWriter::checkBounds` (`srv_models_mode.cpp`, the `else` branch), which is reached only
+   while the open's state is not `kOpen`. A failed open ends earlier with its own text. So the open never began.
+2. The open begins in `ModelsSceneImpl::startLayer` (`srv_models_scene.cpp`) only when `m_dbPath` is set, and that path
+   comes only from `SrvFeed::GetUnitDatabase`. `GetUnitDatabase` is true only after `SrvFeed::SetUnitDatabase`, which
+   `UnitDatabaseAtLoad` (`srv_remote_main.cpp`) calls only after `DbCopier::Copy` succeeds.
+3. `DbCopier::Copy` (`srv_feed_dbcopy.cpp`) binds SQLite only from `LoadLibraryExW(L"winsqlite3.dll", nullptr,
+   LOAD_LIBRARY_SEARCH_SYSTEM32)` (`GetApi`). If that fails, every copy fails with `winsqlite3.dll not loadable from
+   System32 (error N)`, and the server log gets `units: LOUD: the render side's copy of ... failed: ...` (at most 5 times).
+4. The model layer's own open, `srv_model_layer_c5r.cpp` through `c5m::SqliteTables` (`models/src/art_db.cpp`), would
+   also refuse, with "winsqlite3.dll is not available". So would the unit scene's environment and the minimap's colour
+   read. `srv_remote_savemods.cpp` binds it the same way.
+
+**Proton 10.0 has no `winsqlite3.dll` [C, 2026-12-03, GitHub API].**
+- Upstream Wine imported it on 2026-04-25 (wine-mirror `2369eb25d6` "winsqlite3: Import sqlite3 from upstream release
+  3.51.1").
+- ValveSoftware/wine `proton_10.0` (head `b8fdff8e1f`, 2026-01-19) and `experimental_10.0` have no `dlls/winsqlite3` and
+  no `libs/sqlite3`.
+- `experimental_11.0` (head `4c5e47d409`, 2026-11-25) and `bleeding-edge` have both.
+- Script: `server/evidence/5170/proton_tree.sh <branch>`.
+
+So on Proton 10.x every load on this path fails as in steps 1-4 [I: the reporter's own log is empty].
+
+**Why at the first city [I].** The install bound counts drawn-frame time from the load's first drawn frame (section
+11.15, ticket 0874). With no open it fires 30 s of map time into the game, whatever is on the map. On turn 1 that is
+about when a player founds the first city.
+
+**Earlier Linux and Wine reports fit [C, reports read 2026-12-03].**
+- Fork #18 ("Proton Wineland", a custom build) logged `units: game database copied` and `the model layer is open after
+  13393-14065 ms` with `ServerCities = 1` (`C:/c5-64bit-work/reports/fork18*`, untrusted, not in git). Its Wine had the
+  library.
+- Fork #31 (macOS, Wine and DXMT, ticket 5123) drew models, so its open succeeded.
+- Fork #26 (Proton) ran `ServerRenderer = 0` (K43).
+
+**Not one of the known bound faults.** K40, 0947 and 0958 were slow but progressing loads on a slow disk. 0874 was the
+strategic view's wall time. 4885 counted the bound before the open's end. Here the open never starts.
+
+**Not explained: the Venice game [R, I].** With no `winsqlite3.dll` it should have ended too. Candidates: it was shorter
+than about 30 s of map time; it ran under another Proton; or its options differed. The reporter was asked (reply draft
+`server/evidence/5170/reply-fork43.md`).
+
+**Mitigation for players.** Proton Experimental (`experimental_11.0` has the library), or `[Renderer] ServerCities = 0`
+and `ServerLandmarks = 0`. With `ServerUnits = 1` (the default), the unit scene has no install bound and only waits for
+the copy, so the EXE keeps drawing units [I, `srv_units_mode.cpp` has only the hold and filter fatals].
+
+**Fix (draft, not built).** `server/evidence/5170/fix-ticket-draft.md`: one SQLite of our own, built from the official
+amalgamation, behind one binder for all three sites. Fallback: refuse at boot with the popup naming the library.
+(Corrected 2026-12-03 by 5172: the fix is built, section 22.1.)
+
+**State.** In 0.1b6h2 and in main 1d4255ea3. None of the files involved changed between 0.1b6h1's cut 37be55edc and main,
+except `srv_feed.cpp` by 5146, which is unrelated.
+
+### 22.1 Ticket 5172 (2026-12-03): the fix, the server's own SQLite
+
+Written 2026-12-03 by impl-5172 (account B, Opus 5.5), branch `task-5172-bundled-sqlite`. Marks: `[C]` code and builds of
+this branch, `[L]` live, `[I]` inferred.
+
+**What changed [C].**
+- `deps/sqlite/`: SQLite **3.54.1**'s official amalgamation (`sqlite3.c`, `sqlite3.h`), byte for byte from
+  `https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip` (2,990,966 bytes). The zip's SHA3-256 equals the value
+  sqlite.org publishes on its download page (`92281c86...df28e30`); its SHA-256 is `0a9c8e34...e6ad1f9`. Full hashes, the
+  public-domain notice and how to update: `deps/sqlite/README.md`. Committed as source (no prebuilt library), so the
+  export's clean build has it (`tools/export/allowlist.txt` `[product]` and `[verbatim]`, MC #29114).
+- `server/src/common/sqlite_api.{h,cpp}`: one binder, `c5sqlite::Get()`, returning SQLite's function table. Default: the
+  statically linked amalgamation (`source` = "bundled SQLite 3.54.1"); no SQLite DLL is loaded at all. The TEST key
+  `C5_SQLITE_SOURCE=winsqlite3` (environment, read once) binds System32's `winsqlite3.dll` instead, only to compare; any
+  other value gives a table that is not ok and names the value.
+- The three sites (`srv_feed_dbcopy.cpp`, `models/src/art_db.cpp`, `srv_remote_savemods.cpp`) take that table instead of
+  their own `LoadLibraryExW`. The calls, flags and SQL are unchanged.
+- Compile options (`deps/sqlite/c5sqlite.cmake`, `server/tests/feed/sqlite_bundle.py`, kept equal):
+  `SQLITE_THREADSAFE=1` (the default) and `SQLITE_OMIT_LOAD_EXTENSION=1`, the rest SQLite's defaults. `PRAGMA
+  compile_options` of both, through the binder (`server/evidence/5172/sqlite-compile-options.txt`): the workstation's
+  winsqlite3 is 3.53.4 (msvc-1938) and adds `ENABLE_API_ARMOR`, `ENABLE_COLUMN_METADATA`, FTS3/4/5, RTREE, GEOPOLY, RBU,
+  STAT4, the DBSTAT / DBPAGE / BYTECODE / STMT virtual tables, `OMIT_LOCALTIME` and `MAX_TRIGGER_DEPTH=100`. None of those
+  is used by the three readers: they need `file:` URIs with `mode=ro&immutable=1` (they pass `SQLITE_OPEN_URI`
+  themselves), the online backup API, `PRAGMA data_version` and `PRAGMA quick_check`, all in the default build. Both
+  keep SQLite's default double-quoted-string rule: `SELECT "NoSuchColumn" FROM t` reads the name as a text literal, so
+  `SqliteTables::rows` does not fail on a missing column (unchanged; `models/tests/test_sqlite_bundled.cpp` pins it).
+- Builders: `c5_sqlite_into()` puts `sqlite3.c` (C, warnings off, compiled by the project's own clang-cl, cl.exe in ASan)
+  and the binder into `c5models.lib` and `c5r_models.lib` themselves, so server.exe (`build_server.py` links
+  `c5r_models.lib`) and every Python builder that links `c5r_models.lib` by path get SQLite with no edit. The builders
+  that compile the sites directly (`run_feed_test.py`, `run_render_events_test.py`, `test_savemods.py`) link
+  `sqlite_bundle.py`'s objects.
+
+**Tests [C, 2026-12-03, workstation].**
+- Stand-in for a system without the library: `server/tests/feed/no_winsqlite3.h` rewrites the test program's own import
+  slots of `LoadLibrary{Ex}{A,W}` so every load of a name containing "winsqlite3" returns NULL with
+  `ERROR_MOD_NOT_FOUND` (126), as on Proton 10.0. No code byte is patched; only the test program's IAT.
+- **Failing first:** `run_feed_test.py --dbcopy-src <main's srv_feed_dbcopy.cpp>` (main 63a71aaac): the `--no-winsqlite3`
+  run fails 6 checks, `DbCopyAvailable false: winsqlite3.dll not loadable from System32 (error 126)`, every Copy refused
+  (`server/evidence/5172/feed-failing-first.txt`). With the fix: test_feed 321 checks, 0 failed, winsqlite3.dll never in
+  the process.
+- The 0631 db-copy test (writer busy budget 60 ms) on the bundled SQLite: 12 of 12 copies checked during 1,137 writer
+  commits, writer failures 0; on winsqlite3 by the TEST key: 12 of 12, 1,275 commits, 0 failures. Longest backup step
+  64.5 ms bundled, 46.9 ms winsqlite3, one run each on a busy workstation: an indication, not a measurement (COMMON
+  rule 23).
+- Negative: the TEST key on a system without the library: the copier is unavailable and names `winsqlite3.dll not
+  loadable` (exit 1 as required).
+- `test_savemods.py`: the save's active mods read from a made `Civ5ModsDatabase.db` through the bundled SQLite, plain and
+  with the stand-in (`no_winsqlite3_auto.cpp`, `C5_TEST_NO_WINSQLITE3=1`); negative with the TEST key: the read fails,
+  named, the load goes on. 63/63 with the ASan build.
+- `models/tests/test_sqlite_bundled.cpp`: `SqliteTables` on a database made with the bundled SQLite, opened read-only
+  and immutable, under the stand-in; models' suite 12/12 (two tests skip parts for missing game samples, as before) plain
+  and under MSVC ASan.
+- All builders: `server/evidence/5172/allb_5172.sh` (phases 1, 2, 2r, asan, 3); results in `acceptance.txt`.
+
+**Live and rule A:** `acceptance.txt` (MC-B's GO by START-REQUEST, `server/evidence/5172/drv5172.sh`).
+
+**The cause confirmed by the reporter [R, 2026-12-03 18:27, as relayed by the MC on 5172's issue]:** Proton
+Experimental (which has `winsqlite3.dll`) fixed it on fork #43, and the Venice game had only seemed fine (a quick
+restart). The reporter closed #43; they are told when beta 7 ships the fix.
+
+**Live on the product path [L, 2026-12-03, c5h-55-d, 0.1b6h2 installer with this branch's server.exe,
+ServerCities / ServerLandmarks / ServerUnits = 1]:** a new Tiny game copied the game database in 231.9 ms (6,673 pages,
+0 busy steps) and opened the model layer after 19,953 ms, both model bits 1; a load of a copy of
+HI-KIT-MEDIEVAL-LARGE-55-T200 copied in 176.1 ms and opened after 17,573 ms, both bits 1. `tasklist /m winsqlite3.dll`
+during both: server.exe does not have the library loaded (`server/evidence/5172/acceptance.txt` (5), `live/`).
+
+**Not tested:** a real Proton 10.0 or other Wine without `winsqlite3.dll` (the project has none); the stand-in covers it
+offline, and the reporter can check beta 7.

@@ -105,7 +105,7 @@ extended; the test modes are in `decal_tap.cpp`'s synthetic EXE (results: sectio
 of `shell/evidence/3308/run_3308.py` (imported unchanged by `shell/evidence/0406/run_0406.py`: owner 0406, save copy
 C5H-0406-HUGE_0350 of c5h-g's C5H-VP8P-HUGE_0350, c499d3c6..., 30 turns, no reloads): proxy + server.exe with
 `[Renderer] ServerRenderer = 1`, the composite beside the proxy with its manifest, D33 with Overlay on, ring + fence,
-lockstep, depth; c5h-g (Goldberg on F:, VT present, D94), claimed by 0406, on the workstation loaded by about 11 other
+lockstep, depth; c5h-g (F:, VT present, D94), claimed by 0406, on the workstation loaded by about 11 other
 heavy jobs (`quietlock.py check` 05:47). Builds (`shell/evidence/0406/build_0406.sh`, 2026-11-16 05:51-05:57): server.exe
 release offline from this branch (main 19dc4574 + this ticket; its render code has 0393's tie-rule apply line)
 **67f847c8...**, the pin layout `x64-04b1211b-pfdee656` (DLL **29f58e17...**, COMMON 18), proxy **e498596d...**, the

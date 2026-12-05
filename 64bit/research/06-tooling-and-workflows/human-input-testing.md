@@ -61,7 +61,7 @@ v1.1 (C1 accepted, MC #2212): the product route uses the composite dump once the
 
 ## 4. Live probes for the contract (4501)
 
-**Set-up of every probe (2026-11-16 01:47-02:23 EST, impl-4501, account B) [L].** Instance c5h-a (C:, Goldberg,
+**Set-up of every probe (2026-11-16 01:47-02:23 EST, impl-4501, account B) [L].** Instance c5h-a (C:,
 claimed `--ticket 0392 --address impl-4501`), launched only by `cli.py launch` (dialog watcher on; no box at any
 point), frame cap 30 fps (0157). Three launches:
 1. **Stock route**, 01:47-02:09: the instance's own DLL `i0ship-26234371-ia` (3C2F47DA...), client 2554x1411
@@ -373,7 +373,7 @@ tests `tools/harness/tests/test_hi_actions.py` (hermetic) and `test_hi_actions_l
 
 ### 5.2 Live proofs, stock route `[L]`
 
-2026-11-16 02:43-02:50 EST, c5h-a (C:, Goldberg, claimed `--ticket 0392 --address impl-4502`), the instance's own
+2026-11-16 02:43-02:50 EST, c5h-a (C:, claimed `--ticket 0392 --address impl-4502`), the instance's own
 DLL, client 2554x1411, frame cap 30 fps, `HI4502-TINY_0008` (copy of `C5H-0167-TINY_0008`, b2ceb663..., turn 9),
 auto-loaded by `frontend.py prepare`, units asleep and the auto unit cycle off before the session
 (`setup_scene.lua` of 4501). Session width 1280 (shot px x 1.995 = client px). Independent reads through the Lua
@@ -454,7 +454,7 @@ One `hi.py` call costs about 1 s of Python start and imports. `shot` on stock: P
 
 Ticket 4503 (impl-4503, account B, 2026-11-16). Code: `tools/hi/judge_lua.py`, `judge.py`, `uimap.py`, `deny.py`,
 `frontend_screen.py`; tests `tools/harness/tests/test_hi_judge.py` and `test_hi_judge_static.py`. Live runs on
-c5h-d (F:, Goldberg, stock route, DLL `i0ship-26234371-ia` 3C2F47DA..., mods CP+VP+EUI activated by
+c5h-d (F:, stock route, DLL `i0ship-26234371-ia` 3C2F47DA..., mods CP+VP+EUI activated by
 `frontend.py prepare --mods cp,vp,eui`, save `HI4503-TINY_0009` = copy of `C5H-0301-CAT2_0009`, SHA-256
 b2ceb663..., the same Tiny save as 4501), launched by `cli.py launch` (watcher on, frame cap 30 fps), every action a
 posted message through W1's `tools/hi/actions.py`. Scratch drivers in `C:/c5-64bit-work/0392/4503/scripts/` (not
@@ -766,7 +766,7 @@ are W1's. It writes its own `trace.jsonl` (step records carry `replay_of`, the r
 
 ### 7.3 Live proofs `[L]`
 
-**Set-up (2026-11-16 03:45-05:35 EST, impl-4504, account B).** Instance c5h-a (C:, Goldberg, claimed `--ticket 0392
+**Set-up (2026-11-16 03:45-05:35 EST, impl-4504, account B).** Instance c5h-a (C:, claimed `--ticket 0392
 --address impl-4504`, short), product route by run_3308's prep unchanged (scratch wrapper): pins `x64-04b1211b-pfdee656`
 (proxy 75C40CEC..., server 5B254430..., x64 DLL 29F58E17..., checked after the prep), `shell_composite.dll` 897E235B...
 built by `shell\build.cmd` from `git archive` of fdee65668. The build is not byte-reproducible: 4501 got F6BA4926,
@@ -993,7 +993,7 @@ Built 2026-11-16 `[C]`; hermetic tests `tools/harness/tests/test_hi_checks_repor
 - **Offline result (dry run, 7.5):** the planted fault is classed `stock too` when it fails on both routes and
   `patch only` when it fails on product only; the clean checkpoint is `same`.
 - **Live, the 10-turn divergence (2026-11-16 04:45-05:35 EST, impl-4505)** `[L]`:
-  - Setting: instance c5h-f (F:, Goldberg), client 1914x1051 (D158), frame cap 30 fps.
+  - Setting: instance c5h-f (F:), client 1914x1051 (D158), frame cap 30 fps.
   - Product route: run_3308's prep through scratch `pp.py`, which gives the pins `x64-04b1211b-pfdee656` (proxy
     75C40CEC..., server 5B254430..., x64 DLL 29F58E17...) and a `shell_composite.dll` built from `git archive` of
     fdee65668 (CBE312C6..., not byte-equal to 4501's or 4502's builds of the same commit).
@@ -1169,7 +1169,7 @@ Ticket 4506, impl-4506 (account B), 2026-11-16. Code: `tools/hi/journeys/` (the 
 
 ### 8.3 Recording the journeys `[L]`
 
-**Set-up (2026-11-16 08:33 EST on, impl-4506, account B).** Instance c5h-g (F:, Goldberg; claimed short, ticket
+**Set-up (2026-11-16 08:33 EST on, impl-4506, account B).** Instance c5h-g (F:; claimed short, ticket
 0392, address impl-4506, assert policy hold; the WMC's grant). The release candidate laid as the stage lays it
 (scratch `rec.py prep`): the instance's DLL already `i0ship-26234371-ia` (3C2F47DA...), a test pack by `pack.py` (the
 tag DLL 262AEE88 plus the instance-aware one as a test-only entry, x64 29F58E17, purity 6A0D7B6B), `provision.py
@@ -1382,7 +1382,7 @@ so no 43-civ build could pass D162 with the kit as it stood.
 instance-aware 32-bit DLL `i0ship-f33fc46a-m43-ia` (A071F976...), the plain `i0ship-f33fc46a-m43` (9300FD34...), the
 tag's `(3b) 43 Civs` DLL (01451BD7...), purity.tsv (B6E4C2CD...).
 
-**The instance** `[L]`: c5h-c (C:, Goldberg), claimed for 0580 (MC-B's grant #7137), laid as the stage lays a
+**The instance** `[L]`: c5h-c (C:), claimed for 0580 (MC-B's grant #7137), laid as the stage lays a
 release (scratch `C:/c5-64bit-work/0580/rec.py prep`, 4506's recipe with the m43 bytes): set-dll the m43 -ia DLL
 (the instance's DLL e589306e... kept), a test pack by `pack.py --major-civs 43` (x86 01451BD7 + A071F976 as test only,
 x64 85C0CD53, purity B6E4C2CD, manifest `major_civs: 43`), set-proxy with the layout's proxy, the pack files, pack=1;
@@ -1516,7 +1516,7 @@ Ticket 0643 (impl-0643, account B), a run-and-report: no tool, journey or produc
 journeys had passed only on EXE build 4390913 (8.6, c5h-c, a stage-laid layout).
 
 **The layout.**
-- Instance: c5h-new-b (Goldberg, F:, Steam build 26577625, mods form `cp,vp,eui`).
+- Instance: c5h-new-b (F:, Steam build 26577625, mods form `cp,vp,eui`).
 - Installer: the rehearsal's TEST installer `VP64-Patch-0.1b-rehearsal-for-VP5.4.8-TEST.exe` (ticket 0626,
   release-builds.md 7.4 (b)). 17,541,760 B, SHA-256 `42497629f440799fcd0fc34a5271752239041208f493a340d987b107afee9a3d`,
   variants std+m43. Run from a copy in `C:/c5-64bit-work/0643/installer-test`.
@@ -1914,6 +1914,17 @@ Large 21 27.5 min (8.3 s a turn), Large 30 37 min (11.2 s), Huge 74 min (12.6 s;
   `VP_MODPACK_5_4_8_NEUTRALS` and `VT` (113 MB, `shutil.copytree` as `run_d10.py` `GameDirs` does): 13 DLC. Same seeds,
   database and DLL gave **identical `final-state.json`** in both passes (sha256 equal for all three games): the
   headless game is deterministic, only the header differed.
+  **The other way round crashes the real EXE** (ticket 5112, 2026-12-01, `[C, L]`): a game folder with FEWER DLC than
+  the database c5h plays with (5104's folder held only Expansion2, Shared, Tablet, UI_bc1, VPUI) writes a header with 2
+  DLC; the EXE loads such a save with those 2 DLC only, its database then differs from the one the body was written
+  with, the DLL logs `Save data hash mismatch` and the load ends in VP's "Game Crash" box (0xe06d7363, the trade section
+  running off the file's end). Four of four loads crashed; the same save with only its header's DLC list set to 13
+  loads (`../03-dll-engine-boundary/save-mod-mismatch.md` section 7). **Check every c5h save before a game loads it**:
+  its header must list the same DLC as a save the EXE wrote on the target install (13 on every VP 5.5 test copy):
+  `python -I server/evidence/5112/dlc_header_5112.py check SAVE REFERENCE` (exit 1 and the missing DLC named when
+  not; `show SAVE` lists them); a wrong list is repaired byte-exact with `dlc_header_5112.py swap SAVE REFERENCE OUT`,
+  the body untouched (offline test `server/evidence/5112/test_dlc_header_5112.py`). The c5h log says it at the save:
+  `save DLC list: N package(s)`.
 - **TRAP: `cmd /c c5h.cmd` through Git Bash** ("The syntax of the command is incorrect"; the DLL path's parentheses and
   `/c` rewriting): call `python -m civ5headless` with `PYTHONPATH=<civ5-headless>/python` instead (the driver does).
 
@@ -3230,7 +3241,7 @@ These are 12.7's items 1 and 2.
 ### 13.3 One full sweep of one situation, product route `[L]`
 
 **Set-up (2026-11-16 10:45-12:05 EST, impl-4511, account B).**
-- Instance: c5h-b (C:, Goldberg), claimed `--ticket 0392 --address impl-4511`, short.
+- Instance: c5h-b (C:), claimed `--ticket 0392 --address impl-4511`, short.
 - Client 1914x1051 (WindowRes 1920x1080, D158) and `SinglePlayerAutoEndTurnEnabled = 0`. Both were written before the
   launch, backed up by SHA-256 (GraphicsSettingsDX11.ini f1d9cf01..., UserSettings.ini 5ffa161d...) and restored.
 - Frame cap 30 fps.
@@ -3514,7 +3525,7 @@ Epic 0398 (D159), ticket 4600, impl-0398-w9 (account B), 2026-11-16-. Design: `t
 
 ### 14.1 The save survey: which eras and late features the project's saves hold (part a) `[L]`
 
-impl-0398-w9, 2026-11-16 15:00-15:50 EST, workstation. Instance c5h-h (F:, Goldberg). Claimed for 0398 with assert
+impl-0398-w9, 2026-11-16 15:00-15:50 EST, workstation. Instance c5h-h (F:). Claimed for 0398 with assert
 policy hold; `provision.py align548` and `verify` both rc 0. **Stock route**: the install has no `vpproxy.ini`. DLL: the
 pin `i0ship-26234371-ia` (3c2f47da...). Mods `cp,vp,eui` through `frontend.py prepare --mods cp,vp,eui --load`. The
 client ran at the instance's size, 2554 x 1411. No box opened on any load.
@@ -4138,7 +4149,7 @@ items 32, 33 and 36 with `phase.py` (15.4) live. Phase folder `F:/c5-64bit-work/
 `F:/c5-64bit-work/0398/4602/`; scratch scripts, logs and the instance backups in
 `F:/c5-64bit-work/0398/4602/scripts/` (not committed; the C: scratch folder was removed at the hand-back).
 
-**Setting (items 32 and 33).** c5h-c (C:, Goldberg; claimed by impl-4602, ticket 0398, assert policy hold), the first
+**Setting (items 32 and 33).** c5h-c (C:; claimed by impl-4602, ticket 0398, assert policy hold), the first
 playable laid as 4508 did (9.3; scratch `prep.py`, which also keeps the instance's `quick/` and `auto/` save folders
 by SHA-256): DLL i0ship-26234371-ia, pack of the layout (x64 29f58e17..., server 5b254430..., proxy 75c40cec...,
 purity 6a0d7b6b...), `vpproxy.ini pack=1`; `VP64Options.ini` 9497f85b... with every option commented out (the

@@ -15,7 +15,7 @@ section 3, "No loadstring".
        call and LuaExecCompile text-identical to the proxy's (scratch cmp_runners.py PASS).
 [open] the -ia builds take the instruments by patch (tools/release/stages/build.py IA_PATCHES); a patch row carrying the change
        is outside this ticket's touches (follow-up for lead-0590).
-[pass] live round trip on an old-build instance: c5h-c (Goldberg, build 4390913, stamp 0x546CD0A8 checked by the driver),
+[pass] live round trip on an old-build instance: c5h-c (build 4390913, stamp 0x546CD0A8 checked by the driver),
        2026-11-19 22:49-22:59 EST, granted by MC-B #7344, claim for 0591. python -I proxy/tests/luaexec/live_0591.py (run as
        --name c5h-c, batch-5 layout F:/c5-64bit-work/0551/layouts/x64-1fd51353-p1e09fc7/bin, the proxy 920d53f0... below).
        Product route: server attached, kRt_Boot ok, no FALLBACK, the VP_LUAEXEC thread; frontend.py dismiss exit 0 through

@@ -6,7 +6,8 @@ renderer guard's rule. Nothing is played; no game is started; nothing of the EXE
 1. old      the reproduction: proxy_options.cpp as it was before 0624 (git show REV:..., default 7682d4511, main
             before the fix; its include of the generated-header proxy_rt_internal.h replaced by the one declaration it
             needs, in the scratch copy only) built into options_boot_test.cpp's VP_OPTIONS_BOOT_OLD form: a deleted file
-            is re-created at the table's defaults (ServerRenderer 0, every server feature 0) with no LOUD line, and an
+            is re-created at the table's defaults (ServerRenderer 0, every server feature 0 but ServerUnits, whose
+            default is 1 since ticket 4781) with no LOUD line, and an
             older release's file that lacks the set's keys gives their defaults without a word. Its two checks PASS when
             the gap is there (they describe the old behaviour); the printed lines are the reproduction's evidence.
 2. new      the new code with the proxy's toolchain (clang-cl -m32, VC9 headers, /MT): the set's parser and its

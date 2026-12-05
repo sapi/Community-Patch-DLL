@@ -9,6 +9,7 @@
 //                     [--vp64-options <VP64Options.ini>] [--deadline-s N] [--no-ui] [--no-ui-choice open|remove|close]
 //   vp64helper popup  --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|close]
 //   vp64helper visual-additions on|off|status [--vp64-options <VP64Options.ini>] [--config <config.ini>]
+//   vp64helper terrain-cap on|off|status [--graphics <GraphicsSettingsDX11.ini>] [--config <config.ini>]
 //   vp64helper report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]
 //   vp64helper                 (no argument, no console: a double-click in Explorer) asks, then makes the report
 //
@@ -34,10 +35,27 @@
 //         above never touch it. status prints the value the patch's parser takes and whether a line decides it. Exit 0
 //         ok, 1 failed (nothing changed), 2 usage.
 //
+// terrain-cap (ticket 0984; research/02-exe-internals/terrain-detail-0-interface-icons.md 6): GraphicsSettingsDX11.ini's
+//         [GraphicsDetailSettings] Terrain64Chunks set to 16 (the EXE's own value at Terrain Detail Low and above) when it
+//         is above 16, the player's value kept in vp64-graphics-side.ini beside it; off puts it back where the line still
+//         reads 16 (proxy_cfgini.h TerrainCapOn/Off/Status). --graphics defaults to the file beside config.ini. The
+//         installer runs on in every configuration and off at the removal; the failed popup's "Remove 64bit patch" runs
+//         off after the switch's off; the plain `off` verb keeps the cap. Exit: on/off 0 ok, 1 failed (nothing changed);
+//         status 0 off, 3 on, 4 partial, 5 no file; 2 usage.
+//
 // --config defaults to cfgini::ConfigIniPath() (VPPROXY_TEST_CONFIG_INI, C5_DOCUMENTS, else Documents), --options to
 // vpproxy.ini beside this EXE, --vp64-options to cfgini::OptionsIniPath() (VP64_OPTIONS, else VP64Options.ini beside
 // config.ini: the proxy's own path rule). vpproxy.ini is edited in place (one key's line; every other byte kept; temp +
 // rename).
+//
+// Ticket 5198 (incident 2026-12-04: a test copy's helper ran "off" without --config and restored the owner's own
+// config.ini and VP64Options.ini): a default path in the Documents folder (config.ini from C5_DOCUMENTS or the real
+// Documents, and VP64Options.ini or GraphicsSettingsDX11.ini beside it) is used only by the installed patch: a helper
+// under <config.ini's folder>\MODS (the mods form) or in the game install (vpproxy.ini's game_dir=, else the nearest
+// folder above the helper with the game's EXE: the modpack form), and never by one under a c5-instances, c5-64bit-work
+// or c5-testbed folder. Any other call with such a default prints one "refused:" line, changes and reads nothing of the
+// Documents folder, and exits 6 (a double-click shows the line in a message box). --config, --vp64-options and
+// --graphics always work, as does VPPROXY_TEST_CONFIG_INI (tests).
 //
 // The one switch (issue 0030, the MC's ruling of 2026-11-16): on and off set the whole shell configuration, config.ini's
 // D33 keys and VP64Options.ini's [Renderer] ServerRenderer together (proxy_cfgini.h; installer-notes.md 9).
@@ -951,6 +969,40 @@ int CmdVisualAdditions(const std::wstring& sub, const std::wstring& opt)
 	return 0;
 }
 
+// ---- terrain-cap on / off / status (ticket 0984) ---------------------------------------------------------------------
+// GraphicsSettingsDX11.ini's Terrain64Chunks capped at 16 (cfgini::TerrainCapOn/Off/Status, proxy_cfgini.h): the
+// installer's on in every configuration, the patch's removal's off. Not part of the one switch: `off` keeps the cap (the
+// 32-bit game has the same fault at Terrain Detail Minimum). Exit: on/off 0 ok, 1 failed (nothing changed); status 0 off,
+// 3 on, 4 partial, 5 no file; 2 usage.
+int CmdTerrainCap(const std::wstring& sub, const std::wstring& gfx)
+{
+	if (sub == L"status")
+	{
+		cfgini::Result d;
+		cfgini::State st = cfgini::TerrainCapStatus(gfx, &d);
+		const wchar_t* names[] = {L"off", L"on", L"partial", L"nofile"};
+		Out(L"terrain-cap: status: " + std::wstring(names[(int)st]) + L": " + gfx +
+		    (d.note.empty() ? L"" : L": " + Widen(d.note)) + (d.keys.empty() ? L"" : L"; keys " + Join(d.keys)) +
+		    (d.error.empty() ? L"" : L"; " + Widen(d.error)));
+		switch (st)
+		{
+		case cfgini::State::Off: return 0;
+		case cfgini::State::On: return 3;
+		case cfgini::State::Partial: return 4;
+		default: return 5;
+		}
+	}
+	cfgini::Result r = sub == L"on" ? cfgini::TerrainCapOn(gfx) : cfgini::TerrainCapOff(gfx);
+	if (!r.ok)
+	{
+		Out(L"terrain-cap " + sub + L": FAILED: " + Widen(r.error));
+		return 1;
+	}
+	Out(L"terrain-cap " + sub + L": ok: " + (r.keys.empty() ? L"nothing written" : L"written " + Join(r.keys)) +
+	    (r.note.empty() ? L"" : L": " + Widen(r.note)));
+	return 0;
+}
+
 // ---- the popup -----------------------------------------------------------------------------------------------------
 struct Popup
 {
@@ -1017,6 +1069,15 @@ std::wstring DoRemove(Popup& p, bool* ok)
 	bool untouched = false;
 	*ok = DoOff(p.cfg, p.ini, p.opt, &m, &untouched);
 	p.log(std::wstring(L"Remove 64bit patch pressed: off ") + (*ok ? L"ok: " : L"FAILED: ") + m);
+	if (*ok)
+	{
+		// ticket 0984 (the MC, 2026-11-30): removing the patch also gives back the player's Terrain64Chunks (the off
+		// switch alone keeps the cap); a failure here is logged and does not undo the switch-off
+		cfgini::Result tc = cfgini::TerrainCapOff(cfgini::GraphicsIniPath(p.cfg));
+		p.log(std::wstring(L"Remove 64bit patch: terrain-cap off ") + (tc.ok ? L"ok: " : L"FAILED: ") +
+		      (tc.ok ? (tc.keys.empty() ? L"nothing written" : L"written " + Join(tc.keys)) + (tc.note.empty() ? L"" : L": " + Widen(tc.note))
+		             : Widen(tc.error)));
+	}
 	if (*ok) p.removed = true;
 	if (*ok && untouched)
 		return std::wstring(kRemoveLabel) + L": the patch is switched off, but your config.ini was left as it is: the patch's "
@@ -2176,6 +2237,7 @@ int Usage()
 	    L"[--deadline-s N] [--no-ui] [--no-ui-choice open|remove|close]");
 	Out(L"usage: vp64helper popup --report <dir> [--options <vpproxy.ini>] [--no-ui] [--no-ui-choice open|close]");
 	Out(L"usage: vp64helper visual-additions on|off|status [--vp64-options <VP64Options.ini>] [--config <config.ini>]");
+	Out(L"usage: vp64helper terrain-cap on|off|status [--graphics <GraphicsSettingsDX11.ini>] [--config <config.ini>]");
 	Out(L"usage: vp64helper report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]");
 	return 2;
 }
@@ -2191,6 +2253,47 @@ bool ParseUlong(const std::wstring& s, unsigned long* v)
 	}
 	*v = n;
 	return true;
+}
+
+// Ticket 5198: the exit code of a refused default path (a copy of the helper; nothing changed).
+const int kExitCopyRefused = 6;
+
+// Ticket 5198: the game install a helper in self belongs to: vpproxy.ini's game_dir= (relative to the helper's folder,
+// as the proxy reads it), else the nearest folder at or above self that holds one of the game's EXEs; empty when none.
+std::wstring GameDirFor(const std::wstring& self, const std::wstring& ini)
+{
+	std::string v;
+	if (IniGet(ini, "game_dir", &v) && !v.empty()) return FullPath(ResolveW(self, Widen(v)));
+	static const wchar_t* const kExes[] = {L"CivilizationV_DX11.exe", L"CivilizationV.exe", L"CivilizationV_Tablet.exe"};
+	std::wstring d = FullPath(self);   // no trailing separator but a drive's root ("C:\")
+	while (!d.empty())
+	{
+		const std::wstring sep = d[d.size() - 1] == L'\\' ? L"" : L"\\";
+		for (size_t i = 0; i < sizeof(kExes) / sizeof(kExes[0]); ++i)
+			if (FileThere(d + sep + kExes[i])) return d;
+		const size_t s = d.find_last_of(L"\\/");
+		if (s == std::wstring::npos) break;
+		std::wstring up = d.substr(0, s);
+		if (up.size() == 2 && up[1] == L':') up += L"\\";   // the drive's root
+		if (up == d) break;
+		d = up;
+	}
+	return std::wstring();
+}
+
+// Ticket 5198: the refusal's one line (the console line, or the double-click's message box).
+std::wstring CopyRefusal(const std::wstring& self, const std::wstring& path)
+{
+	return L"refused: this vp64helper.exe (" + self + L") is not the installed patch, so it does not use the default " + path +
+	       L" (the Documents folder's file); name the files with --config, --vp64-options or --graphics; nothing was changed";
+}
+
+// Ticket 5198: true when a default path in the Documents folder (cfg from ConfigIniPath's kFromDocuments) may be used by
+// this helper (the installed patch); options is vpproxy.ini (its game_dir=).
+bool MayUseDefault(const std::wstring& cfg, const std::wstring& options)
+{
+	const std::wstring self = FullPath(ExeDir());
+	return cfgini::InstalledFor(self, FullPath(cfg), GameDirFor(self, options));
 }
 }  // namespace
 
@@ -2212,7 +2315,16 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 	if (argv && argc < 2 && !console)
 	{
 		std::wstring cfg;
+		int cfgSource = 0;
 		LocalFree(argv);
+		// Ticket 5198: a copy of the helper (not the installed patch) never makes a report of the Documents folder's files
+		if (cfgini::ConfigIniPath(&cfg, &cfgSource) && cfgSource == cfgini::kFromDocuments &&
+		    !MayUseDefault(cfg, FullPath(ExeDir() + L"\\vpproxy.ini")))
+		{
+			MessageBoxW(NULL, CopyRefusal(FullPath(ExeDir()), FullPath(cfg)).c_str(),
+			            L"Vox Populi 64-bit patch: diagnostic report", MB_OK | MB_ICONWARNING);
+			return kExitCopyRefused;
+		}
 		if (MessageBoxW(NULL,
 		                L"Make a diagnostic report of the Vox Populi 64-bit patch?\r\n\r\nIt collects the patch's logs of the "
 		                L"last game, its settings, your game's graphics settings and system details (Windows version, graphics "
@@ -2236,8 +2348,10 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 	bool noUi = false, havePid = false;
 	// ticket 4931: "visual-additions on|off|status" takes only --vp64-options and --config
 	const bool visual = verb == L"visual-additions";
-	std::wstring sub;
-	if (visual)
+	// ticket 0984: "terrain-cap on|off|status" takes only --graphics and --config
+	const bool tcap = verb == L"terrain-cap";
+	std::wstring sub, gfx;
+	if (visual || tcap)
 	{
 		sub = argc >= 3 ? argv[2] : L"";
 		if (sub != L"on" && sub != L"off" && sub != L"status")
@@ -2246,16 +2360,18 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 			return Usage();
 		}
 	}
-	for (int i = visual ? 3 : 2; i < argc; ++i)
+	for (int i = (visual || tcap) ? 3 : 2; i < argc; ++i)
 	{
 		std::wstring a = argv[i];
 		bool val = i + 1 < argc;
-		if (visual && a != L"--vp64-options" && a != L"--config")
+		if ((visual && a != L"--vp64-options" && a != L"--config") || (tcap && a != L"--graphics" && a != L"--config") ||
+		    (!tcap && a == L"--graphics"))
 		{
 			LocalFree(argv);
 			return Usage();
 		}
-		if (a == L"--report" && val) report = argv[++i];
+		if (a == L"--graphics" && val) gfx = argv[++i];
+		else if (a == L"--report" && val) report = argv[++i];
 		else if (a == L"--options" && val) options = argv[++i];
 		else if (a == L"--config" && val) cfg = argv[++i];
 		else if (a == L"--vp64-options" && val) opt = argv[++i];
@@ -2268,21 +2384,50 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 	if (options.empty()) options = ExeDir() + L"\\vpproxy.ini";
 	options = FullPath(options);
 	bool cfgVerb = verb == L"on" || verb == L"off" || verb == L"status" || verb == L"failed" || verb == L"report";
-	if (cfgVerb && cfg.empty() && !cfgini::ConfigIniPath(&cfg))
+	int cfgSource = 0;   // 0: --config (or none needed); ticket 5198
+	const bool optGiven = !opt.empty(), gfxGiven = !gfx.empty();
+	if (cfgVerb && cfg.empty() && !cfgini::ConfigIniPath(&cfg, &cfgSource))
 	{
 		Out(L"error: the Documents folder cannot be found; give --config");
 		return 2;
 	}
-	if (visual && opt.empty() && cfg.empty() && !cfgini::ConfigIniPath(&cfg))
+	if (visual && opt.empty() && cfg.empty() && !cfgini::ConfigIniPath(&cfg, &cfgSource))
 	{
 		Out(L"error: the Documents folder cannot be found; give --vp64-options or --config");
 		LocalFree(argv);
 		return 2;
 	}
+	if (tcap && gfx.empty())
+	{
+		if (cfg.empty() && !cfgini::ConfigIniPath(&cfg, &cfgSource))
+		{
+			Out(L"error: the Documents folder cannot be found; give --graphics or --config");
+			LocalFree(argv);
+			return 2;
+		}
+		gfx = cfgini::GraphicsIniPath(cfg);  // beside config.ini
+	}
 	if ((cfgVerb || visual) && opt.empty()) opt = cfgini::OptionsIniPath(cfg);  // issue 0030: VP64_OPTIONS, else beside config.ini
 	if (!opt.empty()) opt = FullPath(opt);
+	// Ticket 5198 (incident 2026-12-04): a default path in the Documents folder only for the installed patch. The files
+	// each verb uses: config.ini (and VP64Options.ini beside it) for the switch's verbs, VP64Options.ini for
+	// visual-additions, GraphicsSettingsDX11.ini for terrain-cap; VP64_OPTIONS names its own file (not a default).
+	if (cfgSource == cfgini::kFromDocuments)
+	{
+		std::wstring def;
+		if (cfgVerb) def = cfg;
+		else if (visual && !optGiven && GetEnvironmentVariableW(L"VP64_OPTIONS", NULL, 0) == 0) def = opt;
+		else if (tcap && !gfxGiven) def = gfx;
+		if (!def.empty() && !MayUseDefault(cfg, options))
+		{
+			Out(CopyRefusal(FullPath(ExeDir()), FullPath(def)));
+			LocalFree(argv);
+			return kExitCopyRefused;
+		}
+	}
 	int rc;
-	if (visual) rc = CmdVisualAdditions(sub, opt);
+	if (tcap) rc = CmdTerrainCap(sub, FullPath(gfx));
+	else if (visual) rc = CmdVisualAdditions(sub, opt);
 	else if (verb == L"on" && report.empty() && !havePid) rc = CmdOn(cfg, options, opt);
 	else if (verb == L"off" && report.empty() && !havePid) rc = CmdOff(cfg, options, opt);
 	else if (verb == L"status" && report.empty() && !havePid) rc = CmdStatus(cfg, options, opt);

@@ -115,6 +115,14 @@ void AnimFeed::start()
 	m_afterWalkCombats.clear();   // ticket 5066 (a)
 	m_fightTaint.clear();
 	m_fightHeldMoves.clear();
+	m_fightHeldDest.clear();   // ticket 0987
+}
+
+// Ticket 0987: the winner's advance behind its combat, as the fights' hold keeps it (seq after the combat's)
+int32_t AnimFeed::heldMoveDest(int32_t owner, int32_t id, uint32_t afterSeq) const
+{
+	auto it = m_fightHeldDest.find(UnitKeyOf(owner, id));
+	return it != m_fightHeldDest.end() && it->second.second > afterSeq ? it->second.first : -1;
 }
 
 // ---- ticket 5066 (a): the mover's combat behind its open walk ---------------------------------------------------------
@@ -413,6 +421,71 @@ size_t AnimFeed::afterWalkWaiting() const
 	return n;
 }
 
+// ---- ticket 5176: a walk's move waits for the walk's first EXE position (the header: setMoveWaitsFirstPos) -------------
+size_t AnimFeed::movesWaiting() const
+{
+	size_t n = 0;
+	for(const auto& kv : m_walks)
+		n += kv.second.heldMoves.size();
+	return n;
+}
+
+void AnimFeed::heldWalkUnits(std::vector<int64_t>& out) const
+{
+	out.clear();
+	for(const auto& kv : m_walks)
+		if(!kv.second.heldMoves.empty())
+			out.push_back(kv.first);
+}
+
+void AnimFeed::giveHeldMoves(const UnitsCore& core, ca::TimelineFrame& out, std::set<int64_t>& movedNow)
+{
+	bool any = false;
+	for(const auto& kv : m_walks)
+		if(!kv.second.heldMoves.empty())
+		{
+			any = true;
+			break;
+		}
+	if(!any)
+		return;
+	// a fight in this close's ops that names the unit takes its figures: main gave the move before it, so the kept move
+	// goes first (fightsFrame runs after this)
+	std::set<int64_t> fought;
+	std::vector<std::pair<int32_t, int32_t>> fighters;
+	for(const Op& o : m_ops)
+	{
+		if(o.combat < 0 || (size_t)o.combat >= m_combats.size())
+			continue;
+		const CombatIn& c = m_combats[(size_t)o.combat];
+		fightersOf(c.rec, c.members, fighters);
+		for(const auto& f : fighters)
+			fought.insert(UnitKeyOf(f.first, f.second));
+	}
+	for(auto& kv : m_walks)
+	{
+		Walk& w = kv.second;
+		if(w.heldMoves.empty())
+			continue;
+		const int32_t owner = (int32_t)(kv.first >> 32), id = (int32_t)(uint32_t)kv.first;
+		uint64_t* by = nullptr;
+		if(fought.count(kv.first))
+			by = &m_c.movesByFight;
+		else if(core.walkHasPos(owner, id) && !m_hold.named(owner, id) && !m_returning.count(std::make_pair(owner, id)))
+			by = &m_c.movesGiven;
+		if(!by)
+			continue;
+		for(const ca::TimelineEvent& ev : w.heldMoves)
+		{
+			out.events.push_back(ev);
+			m_c.events++;
+		}
+		*by += w.heldMoves.size();
+		w.heldMoves.clear();
+		movedNow.insert(kv.first);
+	}
+}
+
 // ---- issue 4783 (W33 #8801): late combat results -------------------------------------------------------------------------
 void AnimFeed::lateResults(const std::vector<SrvFeed::LateCombatResult>& v)
 {
@@ -471,12 +544,24 @@ void AnimFeed::setFightPlayer(AnimFightPlayer* p)
 {
 	m_player = p;
 	m_clock.reset(p ? new FightClock(*p) : nullptr);
+	if(m_clock)
+		m_clock->setAirCap(m_airCap);   // ticket 4988 (0: none)
 	m_hold.clear();
 	m_view.clear();
 	m_returning.clear();   // issue 4724
 	m_preFrozen.clear();   // ticket 5066 (a)
 	m_freezeNow.clear();
 	m_fightHeldMoves.clear();
+	m_fightHeldDest.clear();   // ticket 0987
+}
+
+void AnimFeed::setAirCap(double seconds)
+{
+	if(!std::isfinite(seconds) || seconds < 0)
+		seconds = 0;   // ticket 4988: a bad value is no cap
+	m_airCap = seconds;
+	if(m_clock)
+		m_clock->setAirCap(seconds);
 }
 
 HeldOp AnimFeed::heldOf(const Op& o)
@@ -534,6 +619,8 @@ void AnimFeed::endFights(const std::vector<OwnerEnd>& ends, const UnitsCore& cor
 				m_view.apply(h, core.width(), facing);
 			if(h.kind == SrvFeed::kUnitMoved)
 				m_fightHeldMoves.erase(UnitKeyOf(h.owner, h.id));   // ticket 5066 (a): its walk opens now
+			if(h.kind == SrvFeed::kUnitMoved || h.kind == SrvFeed::kUnitTeleported || h.kind == SrvFeed::kUnitRebased)
+				m_fightHeldDest.erase(UnitKeyOf(h.owner, h.id));    // ticket 0987
 			released.push_back(opOf(h));
 		}
 		FightEndRecord fr;
@@ -682,6 +769,7 @@ void AnimFeed::fightsFrame(const UnitsCore& core, ca::TimelineFrame& out)
 			m_returning.clear();   // issue 4724 (the runner drops the motions of a Reset)
 			m_preFrozen.clear();   // ticket 5066 (a)
 			m_fightHeldMoves.clear();
+			m_fightHeldDest.clear();   // ticket 0987
 			std::vector<Op> none;
 			endFights(lends, core, m_frameId, out.seq, none);
 			work.push_back(o);
@@ -693,6 +781,10 @@ void AnimFeed::fightsFrame(const UnitsCore& core, ca::TimelineFrame& out)
 		{
 			if(o.kind == SrvFeed::kUnitMoved)
 				m_fightHeldMoves.insert(UnitKeyOf(o.owner, o.id));   // ticket 5066 (a): a walk to come at the fight's end
+			// ticket 0987: the advance's plot (live, a melee ship's advance comes as a teleport, kind 13 [L 18.67])
+			if(o.kind == SrvFeed::kUnitMoved || o.kind == SrvFeed::kUnitTeleported || o.kind == SrvFeed::kUnitRebased)
+				m_fightHeldDest[UnitKeyOf(o.owner, o.id)] = std::make_pair(
+				    o.kind == SrvFeed::kUnitMoved ? o.dest : o.kind == SrvFeed::kUnitTeleported ? o.a2 : o.a3, o.seq);
 			continue;
 		}
 		if(r == UnitHold::Overflow)
@@ -777,6 +869,7 @@ void AnimFeed::endWalk(int64_t key)
 	auto it = m_walks.find(key);
 	if(it == m_walks.end())
 		return;
+	m_c.movesDropped += it->second.heldMoves.size();   // ticket 5176: the walk ended with no EXE position
 	if(!it->second.headed)
 		m_c.walksNoHeading++;
 	m_walks.erase(it);
@@ -974,9 +1067,11 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 	}
 	m_frameId = frameId;
 	holdBehindWalks();        // ticket 5065: before any routing (the fights' hold included), as the EXE's queue holds them
+	std::set<int64_t> movedNow;     // units given a move in this frame
+	if(m_posExe && !m_walks.empty())
+		giveHeldMoves(core, out, movedNow);   // ticket 5176: before the fights' step and the frame's ops (feed order)
 	fightsFrame(core, out);   // issue 4774: the fights step; m_ops becomes what passes the hold (released ops first)
 	std::vector<Op> carry;          // issue 4755: arrives whose unit's move is in this frame wait for the next one
-	std::set<int64_t> movedNow;     // units given a move in this frame
 	for(const Op& o : m_ops)
 	{
 		const int64_t key = UnitKeyOf(o.owner, o.id);
@@ -999,10 +1094,37 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				continue;
 			}
 			SrvFeed::UnitRecord r;
-			const int facing = core.record(o.owner, o.id, r) && r.facing >= 0 && r.facing <= 5 ? r.facing : -1;
+			const bool haveRec = core.record(o.owner, o.id, r);
+			const int facing = haveRec && r.facing >= 0 && r.facing <= 5 ? r.facing : -1;
 			if(facing < 0)
 			{
-				m_c.droppedNotHeld++;
+				// no record: the unit left the table (its removal or a load is in this batch and takes its figures)
+				if(!m_moveEndStands || !haveRec)
+				{
+					m_c.droppedNotHeld++;   // the rule before 5165: the figures stay on the move's 1400, the walk open
+					continue;
+				}
+				// ticket 5165: the move's run still ends: the arrive with the facing the timeline last gave the unit, or
+				// Idle (the same 1000) without one; the walk ends as at any arrive
+				auto fc = m_face.find(key);
+				const int last = fc != m_face.end() && fc->second >= 0 && fc->second <= 5 ? fc->second : -1;
+				ca::TimelineEvent st;
+				st.player = o.owner;
+				st.id = o.id;
+				if(last >= 0)
+				{
+					st.kind = ca::EventKind::Arrive;
+					st.a = last;
+				}
+				else
+				{
+					st.kind = ca::EventKind::Action;
+					st.action = ca::ActionKind::Idle;
+				}
+				out.events.push_back(st);
+				m_c.events++;
+				m_c.arrivesNoFacing++;
+				endWalk(key);
 				continue;
 			}
 			ca::TimelineEvent ar;
@@ -1072,6 +1194,13 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				ev.kind = ca::EventKind::Move;
 				ev.a = facing;
 				ev.b = o.pathLen > 0 ? o.pathLen : 0;
+				if(m_posExe && m_moveWaitsFirstPos && !o.released && core.walking(o.owner, o.id) && !core.walkHasPos(o.owner, o.id))
+				{
+					// ticket 5176: the EXE has not started this walk: the move waits in the walk for its first position
+					m_walks[key].heldMoves.push_back(ev);
+					m_c.movesHeld++;
+					continue;
+				}
 				out.events.push_back(ev);
 				m_c.events++;
 				movedNow.insert(key);
@@ -1166,6 +1295,20 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 			break;
 		}
 		default: continue;
+		}
+		auto hw = m_walks.find(key);
+		if(hw != m_walks.end() && !hw->second.heldMoves.empty())
+		{
+			// ticket 5176: a later event of the unit that reaches the controller (one no hold keeps: a damage, a visibility,
+			// an action; 5065 off: its work or fortify) gives the kept moves first, so the controller sees main's order
+			for(const ca::TimelineEvent& mv : hw->second.heldMoves)
+			{
+				out.events.push_back(mv);
+				m_c.events++;
+			}
+			m_c.movesByOrder += hw->second.heldMoves.size();
+			hw->second.heldMoves.clear();
+			movedNow.insert(key);
 		}
 		out.events.push_back(ev);
 		m_c.events++;
@@ -1406,6 +1549,13 @@ bool AnimRunner::apply(const ca::TimelineFrame& f, const std::vector<cu::PlayerI
 			*it = p;
 	}
 	m_walkFacings.follow(f);   // issue 4772: the walk facings fillFigures draws
+	if(m_feed)
+	{
+		std::vector<int64_t> heldWalks;
+		m_feed->heldWalkUnits(heldWalks);
+		if(!heldWalks.empty())
+			m_walkFacings.holdWalks(heldWalks);   // ticket 5176: a walk whose move waits keeps its facing
+	}
 	// 0783: each walking unit's root (the one buildList draws this frame) gives its walk's tangent
 	m_walkFacings.track([&core](int64_t key, float& x, float& y) -> bool {
 		float z = 0;
@@ -1670,6 +1820,21 @@ void WalkFacings::follow(const ca::TimelineFrame& f)
 		}
 		default: break;
 		}
+	}
+}
+
+// Ticket 5176 (header): a unit whose walk's move is kept is drawn as walking, its facing kept (a new walk samples from
+// scratch, as at a move)
+void WalkFacings::holdWalks(const std::vector<int64_t>& keys)
+{
+	for(int64_t key : keys)
+	{
+		auto it = m_h.find(key);
+		if(it == m_h.end() || it->second.walking)
+			continue;
+		it->second.walking = true;
+		it->second.hasSample = false;
+		it->second.hasTan = false;
 	}
 }
 
@@ -2137,6 +2302,12 @@ public:
 		   (in.interceptor.owner == in.attacker.owner && in.interceptor.unit == in.attacker.unit))
 			in.interceptor = ca::CombatSide();
 		run->positioned = positions(f, in, *run);   // issue 4724: the core then times each approach by its distance
+		// ticket 0987 (CombatParams::ship_stock_melee): the attacker's end home, the centre of the combat's plot when the
+		// fights' hold keeps the attacker's kind 12 / 13 / 30 behind this combat to that plot (its advance); else none (it stays)
+		if(r_.m_feed && r_.m_grid && r_.m_width && in.attacker.unit >= 0 && in.plot >= 0 &&
+		   r_.m_feed->heldMoveDest(in.attacker.owner, in.attacker.unit, f.rec.seq) == in.plot)
+			in.has_attacker_end_home = cu::plotCentre(*r_.m_grid, in.plot % (int32_t)r_.m_width, in.plot / (int32_t)r_.m_width,
+			                                          in.attacker_end_x, in.attacker_end_y).ok();
 		AnimRunner& r = r_;
 		run->clips = r_.m_ctl.combatClips([&r](const std::string& clip) -> float {
 			const std::string k = c5m::basename_lower(clip);
@@ -2172,6 +2343,7 @@ public:
 		params.type2_foot_end_after_dying = r_.m_type2FootEndAfterDying;   // ticket 0849 (rule A): the host's or the bundle's
 		params.rush_defender_makes_way = r_.m_rushDefenderMakesWay;   // ticket 5073 (rule A): the host's or the bundle's
 		params.rider_stand_by_shuffle = r_.m_riderStandByShuffle;   // ticket 5077 (rule A): the host's or the bundle's
+		params.hitless_city_strike_lands = r_.m_hitlessCityStrike;   // ticket 5159 (rule A): the host's or the bundle's
 		// ticket 5062 (rule A): a city's own strike flies its owner era's projectile VisEffect, as stock (research
 		// unit-combat-server.md 18.37); off, or the era or its tag not known: no name, the rule before 5062
 		if(r_.m_cityShot && f.rec.attackerCity >= 0)
@@ -2290,7 +2462,9 @@ public:
 			return;
 		const ca::CombatResult& res = it->second->run.result();
 		const std::string head = "fight seq " + std::to_string(f.seq) + " (event id " + std::to_string(f.owner) + ")";
-		if(why == FightEnd::Limit || res.at_limit)
+		// ticket 4988: an air fight ended by the player's cap (AirAnimationMaxSeconds, Fight::capped) did not run to its limit:
+		// no LOUD line; the clock counts it (FightCounters::airCapped, the fights' totals line)
+		if((why == FightEnd::Limit && !f.capped) || res.at_limit)
 		{
 			auto side = [](const ca::SideOutcome& o) {
 				return "standing " + std::to_string(o.standing) + " deaths " + std::to_string(o.died) + " of " + std::to_string(o.planned) +

@@ -374,6 +374,14 @@ static char g_directWineNote[96];           // ticket 0943: a CONFIG ERROR line 
 // by the GPU, so a staging would first need the driver's bytes (the read this avoids).
 static int g_capStage;
 static char g_capStageNote[96];             // ticket 0925: a CONFIG ERROR line for a bad value (logged at the first Present)
+// ticket 5221 (fork #50), two TEST ONLY keys for the stand-in's race (unit_filter_host --race): model_test_copy_move=1 = every
+// Unmap copy moves the copy's memory to a fresh VirtualAlloc block and releases the old one (a read through a stale copy
+// pointer then faults at once, as a large realloc'd block does in the game); model_test_read_spin=<n> = n spins between a
+// deferred skinned draw's taking of the immediate context's id copy and its read of the ids (the window widened). The
+// counters (skin_pend_reads: those reads; copy_moves: the moves) are logged at the stats tick only while a key is set.
+static bool g_copyMove;
+static uint32_t g_readSpin;
+static volatile LONG g_copyMoves, g_skinPendReads;
 static volatile LONG g_mActive;            // any of the three
 static uint32_t g_filterState2 = 0xFFFFFFFFu;
 static volatile LONGLONG g_mDrawQpc, g_mPubQpc;   // the tap's time in the draws and in the publication
@@ -570,6 +578,11 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	ReadKey(L"model_filter_fault", v, 64);
 	g_mfault = !_wcsicmp(v, L"draw") ? MFF_DRAW : !_wcsicmp(v, L"map") ? MFF_MAP : !_wcsicmp(v, L"create") ? MFF_CREATE
 	         : !_wcsicmp(v, L"present") ? MFF_PRESENT : !_wcsicmp(v, L"execute") ? MFF_EXECUTE : MFF_NONE;
+	ReadKey(L"model_test_copy_move", v, 64);   // ticket 5221 (TEST ONLY, see g_copyMove)
+	g_copyMove = !wcscmp(v, L"1");
+	ReadKey(L"model_test_read_spin", v, 64);
+	g_readSpin = (uint32_t)wcstoul(v, nullptr, 10);
+	if (g_readSpin > 1000000u) g_readSpin = 1000000u;
 	// ticket 0788 (see g_mHold): the environment variable C5_SHELL_MODEL_HOLD=0 alone turns the hold off (a diagnostic
 	// switch, no ini key: MC #16446)
 	v[0] = 0;
@@ -644,8 +657,49 @@ static void TurnOff(const char* why, LONG reason)
 	}
 }
 
+// ticket 5221: every __except of this file keeps the exception's record (per thread) for OnException's line, so a player's
+// report names the faulting instruction (module + offset) and, for an access violation, the address read or written
+// (fork #50's report had the code and the detour only)
+static __declspec(thread) EXCEPTION_RECORD t_excRec;
+static __declspec(thread) bool t_excHave;
+static int UfExcFilter(EXCEPTION_POINTERS* p)
+{
+	t_excHave = p && p->ExceptionRecord;
+	if (t_excHave) t_excRec = *p->ExceptionRecord;
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// "at <module>+0x<offset>[ (read|write|execute of 0x<address>)]" from the kept record, or "" when none was kept
+static void ExcSite(char* out, size_t n)
+{
+	out[0] = 0;
+	if (!t_excHave) return;
+	const EXCEPTION_RECORD& r = t_excRec;
+	t_excHave = false;
+	HMODULE m = nullptr;
+	char mod[MAX_PATH] = "?";
+	uintptr_t off = (uintptr_t)r.ExceptionAddress;
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)r.ExceptionAddress, &m) && m)
+	{
+		char path[MAX_PATH] = "";
+		if (GetModuleFileNameA(m, path, MAX_PATH))
+		{
+			const char* b = strrchr(path, '\\');
+			strcpy_s(mod, b ? b + 1 : path);
+		}
+		off -= (uintptr_t)m;
+	}
+	char acc[64] = "";
+	if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2)
+		_snprintf_s(acc, _TRUNCATE, " (%s of 0x%p)", r.ExceptionInformation[0] == 0 ? "read" : r.ExceptionInformation[0] == 1 ? "write" : "execute",
+		            (void*)r.ExceptionInformation[1]);
+	_snprintf_s(out, n, _TRUNCATE, " at %s+0x%IX%s, thread %lu", mod, (size_t)off, acc, GetCurrentThreadId());
+}
+
 static void OnException(const char* where, DWORD code)
 {
+	char site[MAX_PATH + 96];
+	ExcSite(site, sizeof(site));   // first: the record is this thread's last
 	InterlockedExchange(&g_exc, 1);
 	SetOffReason(VPFILTER_R_EXCEPTION);
 	if (InterlockedExchange(&g_off, 1) == 0)
@@ -653,8 +707,8 @@ static void OnException(const char* where, DWORD code)
 		_snprintf_s(g_offWhy, _TRUNCATE, "exception 0x%08X in %s", (unsigned)code, where);
 		InterlockedExchange(&g_dropNow, 0);
 		InterlockedExchange(&g_maskDropNow, 0);   // ticket 4785
-		ULOG("unit_filter: LOUD: EXCEPTION 0x%08X in the %s detour - the unit filter is OFF for this process (every draw passes; "
-		     "the composite goes on)", (unsigned)code, where);
+		ULOG("unit_filter: LOUD: EXCEPTION 0x%08X in the %s detour%s - the unit filter is OFF for this process (every draw passes; "
+		     "the composite goes on)", (unsigned)code, where, site);
 	}
 }
 
@@ -694,7 +748,7 @@ static void OnCreated(const void* bc, SIZE_T n, void* obj, uint8_t stage)
 static void SafeOnCreated(const void* bc, SIZE_T n, void* obj, uint8_t stage)
 {
 	__try { OnCreated(bc, n, obj, stage); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException(stage == VPUNIT_STAGE_VS ? "CreateVertexShader" : "CreatePixelShader", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException(stage == VPUNIT_STAGE_VS ? "CreateVertexShader" : "CreatePixelShader", GetExceptionCode()); }
 }
 
 HRESULT UnitFilter_CreateVS(PFN_UfCreateVS tr, ID3D11Device* d, const void* bc, SIZE_T n, ID3D11ClassLinkage* l, ID3D11VertexShader** out)
@@ -757,7 +811,7 @@ static void SetTracked(void* c, void* shader, bool vs)
 static void SafeSetTracked(void* c, void* shader, bool vs)
 {
 	__try { SetTracked(c, shader, vs); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException(vs ? "VSSetShader" : "PSSetShader", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException(vs ? "VSSetShader" : "PSSetShader", GetExceptionCode()); }
 }
 
 void UnitFilter_VSSet(PFN_UfVSSet tr, ID3D11DeviceContext* c, ID3D11VertexShader* sh, ID3D11ClassInstance* const* ci, UINT n)
@@ -781,7 +835,7 @@ void UnitFilter_OnStateReset(ID3D11DeviceContext* c)
 		for (LONG i = 0; i < n; ++i)
 			if (g_ctxs[i].ctx == c) { g_ctxs[i].vs = g_ctxs[i].ps = UF_NONE; g_ctxs[i].any = 0; break; }
 	}
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("state reset", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("state reset", GetExceptionCode()); }
 }
 
 // ===========================================================================
@@ -1136,6 +1190,11 @@ struct Shadow { void* volatile res; volatile LONG ci; uint8_t* data; uint32_t by
 static const unsigned kShadows = 1024;
 static Shadow g_sh[kShadows];
 static SRWLOCK g_shLock = SRWLOCK_INIT;
+// ticket 5221 (fork #50): the copy lock. A copy's memory is freed only by CopyResize (on the thread of the copy's context),
+// which holds it exclusive; a read of ANOTHER context's copy at a draw (a deferred draw on an EXE worker thread reading the
+// immediate context's copy: PendingIds) holds it shared. Every other read of a copy is made on its own context's thread, or
+// at placement on the render thread (the immediate context's copies), and takes no lock.
+static SRWLOCK g_copyLock = SRWLOCK_INIT;
 static volatile LONG g_nSh, g_shFull, g_omFull, g_shNomem;
 static volatile LONGLONG g_copyBytes, g_copyQpc;
 static volatile LONG g_immCi = -1;          // the immediate context's slot
@@ -1346,6 +1405,31 @@ static bool WrittenPages(Shadow* sh, uint32_t size, bool reset, ULONG_PTR& n, UL
 
 static bool DirectIsWc(Shadow* sh, const void* p, uint32_t bytes);
 
+// A copy's memory grown to at least `bytes` (its older bytes kept: bytes never shrinks, a reference checked at a draw stays
+// in bounds). The only place a copy's memory is freed. model_test_copy_move=1 (TEST ONLY, ticket 5221): every call moves the
+// copy to a fresh VirtualAlloc block and releases the old one, whatever the size.
+static bool CopyResize(Shadow* sh, uint32_t bytes)
+{
+	if (!g_copyMove)
+	{
+		uint8_t* nd = (uint8_t*)realloc(sh->data, bytes);
+		if (!nd) return false;
+		sh->data = nd; sh->cap = bytes;
+		return true;
+	}
+	const uint32_t cap = sh->cap > bytes ? sh->cap : bytes;
+	uint8_t* nd = (uint8_t*)VirtualAlloc(nullptr, cap, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	if (!nd) return false;
+	if (sh->data)
+	{
+		memcpy(nd, sh->data, sh->cap);
+		VirtualFree(sh->data, 0, MEM_RELEASE);
+	}
+	sh->data = nd; sh->cap = cap;
+	InterlockedIncrement(&g_copyMoves);
+	return true;
+}
+
 static void OnMap(ID3D11DeviceContext* c, ID3D11Resource* r, D3D11_MAP type, D3D11_MAPPED_SUBRESOURCE* mp)
 {
 	MaybeMFault(MFF_MAP);
@@ -1549,10 +1633,12 @@ static void OnUnmap(ID3D11DeviceContext* c, ID3D11Resource* r)
 		Shadow* sh = ShadowMake(r, SlotIndex(s));
 		if (sh)
 		{
-			if (sh->cap < m.bytes)
+			if (sh->cap < m.bytes || g_copyMove)
 			{
-				uint8_t* nd = (uint8_t*)realloc(sh->data, m.bytes);
-				if (nd) { sh->data = nd; sh->cap = m.bytes; } else InterlockedIncrement(&g_shNomem);
+				AcquireSRWLockExclusive(&g_copyLock);   // ticket 5221: no deferred draw reads this copy while it moves
+				const bool ok = CopyResize(sh, m.bytes);
+				ReleaseSRWLockExclusive(&g_copyLock);
+				if (!ok) InterlockedIncrement(&g_shNomem);
 			}
 			if (sh->cap >= m.bytes)
 			{
@@ -2264,6 +2350,42 @@ static void GeomPresent(ID3D11Device* dev, uint32_t now)
 	InterlockedExchangeAdd64(&g_gQpc, QpcNow() - q0);
 }
 
+// A skinned draw's ids [off, off + 4 inst) of a copy's memory: the first id and the end of the palette rows they name
+// (palFirst + 96 rows per id, in bytes); false when the copy does not cover them
+static bool IdsScan(const uint8_t* src, uint32_t bytes, uint32_t off, uint32_t inst, uint32_t palFirst, uint64_t& palEnd, uint32_t& id0)
+{
+	if (!src || !inst || (uint64_t)off + 4ull * inst > bytes) return false;
+	memcpy(&id0, src + off, 4);
+	for (uint32_t i = 0; i < inst; ++i)
+	{
+		uint32_t id; memcpy(&id, src + off + 4 * i, 4);
+		const uint64_t e = ((uint64_t)palFirst + (uint64_t)VPSHELL_MODELTAP_PALETTE_ROWS * id + VPSHELL_MODELTAP_PALETTE_ROWS) * 16;
+		if (e > palEnd) palEnd = e;
+	}
+	return true;
+}
+
+// Ticket 5221 (fork #50): the same from a PENDING copy, the immediate context's, which the render thread's Unmap may move
+// and free (CopyResize, when the draws' high-water mark grew) while this deferred draw runs on an EXE worker thread. The
+// read is made under the copy lock (shared; CopyResize holds it exclusive), with the memory and its size taken again inside
+// it, and the lock is released however the read ends (__finally: an exception unwinding to the draw detour's handler
+// never leaves it held, which would stop the render thread's next CopyResize for good).
+static __declspec(noinline) bool PendingIds(const Shadow* sh, uint32_t off, uint32_t inst, uint32_t palFirst, uint64_t& palEnd, uint32_t& id0)
+{
+	bool ok = false;
+	AcquireSRWLockShared(&g_copyLock);
+	__try
+	{
+		InterlockedIncrement(&g_skinPendReads);
+		const uint8_t* const p = sh->data;
+		const uint32_t b = sh->bytes;
+		for (volatile uint32_t k = 0; k < g_readSpin; ++k) YieldProcessor();   // TEST ONLY: the window widened (model_test_read_spin)
+		ok = IdsScan(p, b, off, inst, palFirst, palEnd, id0);
+	}
+	__finally { ReleaseSRWLockShared(&g_copyLock); }
+	return ok;
+}
+
 static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uint8_t cls)
 {
 	const LONG dropBits = g_mDropBits, tapBits = g_mTapBits, tapAll = g_mTapAll;
@@ -2416,9 +2538,12 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		const uint32_t vsCbBytes = BufBytes(g.cb[1]), psCbBytes = BufBytes(g.pcb1);
 		InterestAdd(g.cb[1], vsCbBytes); InterestAdd(g.pcb1, psCbBytes); InterestNeed(g.cb[1], vsCbBytes); InterestNeed(g.pcb1, psCbBytes);
 		if (vsCbBytes > VPSHELL_MODELTAP_CB_MAX_BYTES || psCbBytes > VPSHELL_MODELTAP_CB_MAX_BYTES || vsCbBytes % 16 || psCbBytes % 16) { s->mc[MC_BOUND]++; complete = false; }
+		const Shadow* instSh = nullptr;   // ticket 5221: the copy itself (its memory is taken again under the lock when pending)
+		uint32_t skinId0 = 0;
 		if (complete)
 		{
-			instSrc = Source(s, instRes, instOff + instBytes, instPend);
+			instSh = SourceSh(s, instRes, instOff + instBytes, instPend);
+			instSrc = instSh ? instSh->data : nullptr;
 			if (!instSrc) complete = false;
 		}
 		const uint8_t* vsCbSrc = nullptr; const uint8_t* psCbSrc = nullptr; bool vsCbPend = false, psCbPend = false;
@@ -2430,13 +2555,15 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			// every id's palette rows must be inside the palette's copy. The ids are checked against the copy the draw reads
 			// (for a deferred draw reading the immediate context's copies: against those copies as they are now; the
 			// placement checks again and counts a miss, g_placeMiss, city-renderer.md 10.5 [I])
+			// Ticket 5221 (fork #50): a pending copy is the immediate context's, which the render thread's Unmap may move
+			// (CopyResize: the draws' high-water mark grew) and free while this deferred draw runs on an EXE worker thread;
+			// so its ids are read only under the copy lock (shared; CopyResize holds it exclusive), with the memory and the
+			// bounds taken again inside it. The draw's own context's copy (not pending) is written only by this thread.
 			uint64_t palEnd = 0;
-			for (uint32_t i = 0; i < inst; ++i)
-			{
-				uint32_t id; memcpy(&id, instSrc + instOff + 4 * i, 4);
-				const uint64_t e = ((uint64_t)palFirst + (uint64_t)VPSHELL_MODELTAP_PALETTE_ROWS * id + VPSHELL_MODELTAP_PALETTE_ROWS) * 16;
-				if (e > palEnd) palEnd = e;
-			}
+			const bool idsOk = instPend ? PendingIds(instSh, instOff, inst, palFirst, palEnd, skinId0)
+			                            : IdsScan(instSrc, instSh->bytes, instOff, inst, palFirst, palEnd, skinId0);
+			if (instPend) instSrc = nullptr;   // never read after the lock: a pending copy's rows are resolved at placement (MRef)
+			if (!idsOk) complete = false;
 			InterestNeed(palRes, palEnd > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (uint32_t)palEnd);
 			palSh = SourceSh(s, palRes, 16, palPend);
 			if (!palSh || palEnd > palSh->bytes) complete = false;
@@ -2486,7 +2613,7 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		d.vsCb1 = d.psCb1 = 0xFFFFFFFFu;
 		if (cls == VPMODEL_CLASS_SKINNED)
 		{
-			memcpy(&d.skinId0, instSrc + instOff, 4);
+			d.skinId0 = skinId0;   // ticket 5221: read with the ids above (under the copy lock when pending)
 			if (!instPend && !palPend)
 			{
 				for (uint32_t i = 0; i < inst; ++i)
@@ -2868,12 +2995,12 @@ static void OnExecuteList(ID3D11CommandList* cl)
 static void SafeOnBufferCreated(const D3D11_BUFFER_DESC* bd, const D3D11_SUBRESOURCE_DATA* sd, void* obj)
 {
 	__try { OnBufferCreated(bd, sd, obj); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("CreateBuffer", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("CreateBuffer", GetExceptionCode()); }
 }
 static void SafeOnTextureCreated(const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, void* obj)
 {
 	__try { OnTextureCreated(td, sd, obj); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("CreateTexture2D", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("CreateTexture2D", GetExceptionCode()); }
 }
 
 HRESULT UnitFilter_CreateBuffer(PFN_UfCreateBuffer tr, ID3D11Device* d, const D3D11_BUFFER_DESC* bd, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Buffer** out)
@@ -2897,7 +3024,7 @@ HRESULT UnitFilter_Map(PFN_UfMap tr, ID3D11DeviceContext* c, ID3D11Resource* r, 
 	    (type == D3D11_MAP_WRITE_DISCARD || type == D3D11_MAP_WRITE_NO_OVERWRITE || type == D3D11_MAP_WRITE))
 	{
 		__try { OnMap(c, r, type, m); }
-		__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("Map", GetExceptionCode()); }
+		__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("Map", GetExceptionCode()); }
 	}
 	return hr;
 }
@@ -2909,7 +3036,7 @@ void UnitFilter_Unmap(PFN_UfUnmap tr, ID3D11DeviceContext* c, ID3D11Resource* r,
 	if (sub == 0 && (g_cachedOpen || (g_nInt && !ModelsOff())))
 	{
 		__try { OnUnmap(c, r); }
-		__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("Unmap", GetExceptionCode()); }
+		__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("Unmap", GetExceptionCode()); }
 	}
 	tr(c, r, sub);
 }
@@ -2917,7 +3044,7 @@ void UnitFilter_Unmap(PFN_UfUnmap tr, ID3D11DeviceContext* c, ID3D11Resource* r,
 static void SafeWritten(ID3D11Resource* r)
 {
 	__try { OnResourceWritten(r); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("resource write (model identity)", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("resource write (model identity)", GetExceptionCode()); }
 }
 void UnitFilter_UpdateSubresource(PFN_UfUpdateSub tr, ID3D11DeviceContext* c, ID3D11Resource* dst, UINT sub, const D3D11_BOX* box, const void* p, UINT rp, UINT dp)
 {
@@ -2939,14 +3066,14 @@ void UnitFilter_OnFinishList(ID3D11DeviceContext* c, ID3D11CommandList* cl)
 {
 	if (ModelsOff() || !c || !cl) return;
 	__try { OnFinishList(c, cl); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("FinishCommandList (model records)", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("FinishCommandList (model records)", GetExceptionCode()); }
 }
 
 void UnitFilter_OnExecuteList(ID3D11DeviceContext* c, ID3D11CommandList* cl)
 {
 	if (ModelsOff() || !c || !cl) return;
 	__try { OnExecuteList(cl); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("ExecuteCommandList (model records)", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("ExecuteCommandList (model records)", GetExceptionCode()); }
 }
 
 // ===========================================================================
@@ -3016,7 +3143,7 @@ static bool DrawSlow(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a)
 static __declspec(noinline) bool SafeDrawSlow(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a)
 {
 	__try { return DrawSlow(c, s, a); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("draw", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("draw", GetExceptionCode()); }
 	return false;
 }
 
@@ -3157,7 +3284,7 @@ static void RunPath2(const UnitFilterEnv& e)
 	int failed = -1;
 	bool ok = false;
 	__try { ok = Path2(e, objs, why, sizeof(why), failed); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "access violation 0x%08X while reading the EXE's renderer", (unsigned)GetExceptionCode()); ok = false; }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "access violation 0x%08X while reading the EXE's renderer", (unsigned)GetExceptionCode()); ok = false; }
 	if (!ok)
 	{
 		g_path2 = "refused";
@@ -3203,7 +3330,7 @@ static void RunModelPath2(const UnitFilterEnv& e)
 	int failed = -1;
 	bool ok = false;
 	__try { ok = Path2(e, objs, why, sizeof(why), failed, UF_MODEL0, UF_PROGS); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "access violation 0x%08X while reading the EXE's renderer", (unsigned)GetExceptionCode()); ok = false; }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "access violation 0x%08X while reading the EXE's renderer", (unsigned)GetExceptionCode()); ok = false; }
 	if (ok)
 		for (int i = UF_MODEL0; i < UF_PROGS && ok; ++i)
 		{
@@ -3504,7 +3631,7 @@ static DWORD WINAPI PubThreadMain(void*)
 	{
 		if (WaitForSingleObject(g_pubGo, INFINITE) != WAIT_OBJECT_0) return 1;
 		__try { MergeQueue(g_pubList, g_mergeQ); PubWrite(g_pubList, g_pubJob); }   // ticket 0876 step 2: the merge first
-		__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("model publication (worker)", GetExceptionCode()); }
+		__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("model publication (worker)", GetExceptionCode()); }
 		PubPartyDone();
 		QRecycle(g_mergeQ);   // the merged lists back to the pool (after the taps-done mark: the server's wait comes first)
 		InterlockedExchange(&g_pubBusy, 0);
@@ -3707,7 +3834,7 @@ static void ModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uin
 static void SafeModelOnPresent(const UnitFilterEnv& e, uint32_t word, bool live, uint32_t spid, VPShellMode* m)
 {
 	__try { ModelOnPresent(e, word, live, spid, m); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("Present (models)", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("Present (models)", GetExceptionCode()); }
 }
 
 // ===========================================================================
@@ -3925,6 +4052,8 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 		if (g_mSetAll) ULOG("model_filter: LOUD: model_filter_set=all - TEST ONLY: every fully hashed city and landmark draw counts as in "
 		                    "the identity set (dropped without a server to draw it)");
 		if (g_mfault) ULOG("model_filter: model_filter_fault=%d (TEST ONLY: one access violation in that model path)", g_mfault);
+		if (g_copyMove || g_readSpin)   // ticket 5221
+			ULOG("model_filter: model_test_copy_move=%d model_test_read_spin=%u (TEST ONLY: the copy race of fork #50)", g_copyMove ? 1 : 0, g_readSpin);
 		if (g_mapCacheNote[0]) ULOG("model_filter: %s", g_mapCacheNote);   // ticket 0719
 		if (g_pubAsyncNote[0]) ULOG("model_filter: %s", g_pubAsyncNote);   // ticket 0876
 		if (!g_pubAsync) ULOG("model_filter: model_publish_async=0 - the model publication runs on the main thread in the Present hook (the path before 0876)");
@@ -3977,7 +4106,7 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 	}
 	g_pubHanded = false;   // ticket 0876: set again by this Present's hand-off (UnitFilter_TapsDone reads it)
 	__try { OnPresent(env); }
-	__except (EXCEPTION_EXECUTE_HANDLER) { UfAsanAfterSeh(); OnException("Present", GetExceptionCode()); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("Present", GetExceptionCode()); }
 }
 
 void UnitFilter_ControlTick(void (*log)(const char* fmt, ...))
@@ -4160,6 +4289,8 @@ static void ModelStatsLines(void (*log)(const char*, ...), double el, const UfSu
 	MLog(log, "1s", dd, d, el);
 	MLog(log, "totals", c, cur, el);
 	prev = c;
+	if (g_copyMove || g_readSpin)   // ticket 5221 (TEST ONLY keys set)
+		log("modelfilter race totals: skin_pend_reads=%ld copy_moves=%ld", g_skinPendReads, g_copyMoves);
 	// ticket 4879: the geometry section's totals (only once a CPU-built mesh was seen)
 	if (g_gWanted || g_geomOff)
 	{

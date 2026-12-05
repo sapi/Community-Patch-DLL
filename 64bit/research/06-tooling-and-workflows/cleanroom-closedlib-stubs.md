@@ -137,6 +137,7 @@ Not replaced: `common/stublog.cpp`, `common/stublog.h` (the project's own call l
 - `SYMBOLS-fireworks-dllutil-worldbuilder-flua.md` (and the FLua/FireWorks parts of
   `SYMBOLS-database-localization-lua.md`) describe the old code's x86 evidence; they are notes, not code, but name
   disassembly details: the MC decides whether they stay in `tools/` (the upstream export carries `tools/x64-dll`).
+  *(Decided 2026-12-01, the owner: moved out to `../03-dll-engine-boundary/closedlib-old-notes/`, private in the export.)*
 - `build_stubs.py` groups sources by folder (`lua51` builds Lua and the FLua functions in that folder): the new FLua
   sources need one home, so that no symbol is defined twice.
 - `tools/x64-dll/civ5map/run_ab.py` and its sources stay (the project's A/B); the kit's copy is the clean one.
@@ -301,8 +302,8 @@ the report was refused by its tool rules.
   main with 0931 step 3, which accepts the D332 header as a negation, the check gives `PASS: 0 new findings` and the
   entry lets through 0 hits. The entry (`check.py` lines 335-337 at the time of writing) can now be removed; this
   branch leaves `check.py` alone (not in the ticket's files).
-- Still in `closedlib-stubs/`, left as they were: the `SYMBOLS-*.md` notes, which describe the removed code's x86
-  evidence (section 4: the MC decides whether they stay in `tools/`), and `build_stubs.py`'s `LUAC_PATCH` comment.
+- Still in `closedlib-stubs/`, left as they were: the `SYMBOLS-*.md` notes (moved out on 2026-12-01 to
+  `../03-dll-engine-boundary/closedlib-old-notes/`, private in the export), and `build_stubs.py`'s `LUAC_PATCH` comment.
   That comment states how the game's `lua51_Win32.dll` rounds numbers to integers by naming a function address and its
   x87 instructions. It is the stock Lua build's behaviour, not a closed library, but it reads like a disassembly
   citation.

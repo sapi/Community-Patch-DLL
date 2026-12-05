@@ -242,7 +242,7 @@ game copy that our tooling runs (c5h-*, tb1/tb2 on both test machines, pure_vp) 
   `base/user/config.ini` searched over SSH, no `DLC`/`package` line); `LooseFilesOverridePAK` = 0 does not touch
   package directories (flags 7, section 1.2). VT's packages carry a `<Key>` and no `<SteamApp>`, so Steam's per-game DLC
   switches, which act on Steam apps, cannot remove it [I].
-- The EXE uses VT on the Goldberg instances [L by consequence, 9047]: the EXE's own bake caches on c5h-e equal the
+- The EXE uses VT on the test instances [L by consequence, 9047]: the EXE's own bake caches on c5h-e equal the
   server's VT-based bake bit for bit on hundreds of continent-style tiles (`terrain-bake-verification.md` 4.3), which
   the base pack's textures could not give.
 - **GUID shared with the VP modpack [L, I for the effect]:** VT's GUID `{b5932ae4-0f4f-498f-9333-e2d31b20e095}` is also

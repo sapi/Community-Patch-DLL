@@ -32,9 +32,10 @@ enum FieldBits : uint32_t
 	kFLayout = 1u << 17,        // sets known bit 1 (a GameplayPlotStateChange for the plot)
 	kFArtType = 1u << 18,       // issue 4305: the continent art type (pure getter GetContinentType)
 	kFRiverEdges = 1u << 19,    // ticket 0631: riverEdges (pure getters Is{W,NW,NE}OfRiver); sets known bit 2
+	kFConnectionAnyOwner = 1u << 20,  // ticket 5146: flags bit 5 (kPlotFlagConnectionAnyOwner), with each layout change
 	// what GameplayPlotStateChange carries
 	kFLayoutAll = kFRoute | kFResource | kFImprovement | kFImpPillaged | kFRoutePillaged | kFImprovementState |
-	              kFRouteState | kFLayout,
+	              kFRouteState | kFLayout | kFConnectionAnyOwner,
 	// what a pure-getter read of a plot carries
 	kFGetterAll = kFTerrain | kFPlotType | kFFeature | kFImprovementGetter | kFOwner | kFRiver | kFNaturalWonder | kFFow |
 	              kFArtType | kFRiverEdges | kFGetters,

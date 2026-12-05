@@ -25,6 +25,7 @@
 #include <stddef.h>
 #include "srv_scene_sources.h"      // issue 4457: the file and recording feeds' unit calls
 #include "c5r/fow/fow.h"            // ticket 0403: a real particle state for particles.bin
+#include "c5r/minimap/minimap.h"    // ticket 5203: minimap.c5mm
 #include <cmath>                   // issue 4457
 
 using namespace srvrender::scenebundle;
@@ -700,7 +701,7 @@ static void ExpectRefused(const char* name, const std::wstring& dir, Refusal wan
 // negative through the child (exit code, line, nothing written) and in process.
 static void TestFogMembers()
 {
-	CHECK(kFormatVersion == 11 && std::string(MemberKindName(MemberKind::FogClock)) == "fog_clock", "format version 8 (0495), kind fog_clock");
+	CHECK(kFormatVersion == 12 && std::string(MemberKindName(MemberKind::FogClock)) == "fog_clock", "format version 8 (0495), kind fog_clock");
 	// the feed: the fog's reads (caller 3, full then a diff) parse and resolve as any other table
 	std::vector<uint8_t> feed, rec;
 	EncodeStreamHead(MemberKind::Feed, &feed);
@@ -1328,7 +1329,7 @@ static void TestDecalMember()
 			ReadBytes(d + L"/scene.json", &j);
 			js.assign(j.begin(), j.end());
 		}
-		CHECK(js.find("\"format_version\": 11") != std::string::npos && js.find("\"kind\": \"decal_tap\"") != std::string::npos,
+		CHECK(js.find("\"format_version\": 12") != std::string::npos && js.find("\"kind\": \"decal_tap\"") != std::string::npos,
 		      "scene.json: format_version 4 and kind decal_tap");
 	}
 	{   // render_decals 1 without a member, with the recorder's note: accepted (the live span drew no decals)
@@ -1502,7 +1503,7 @@ static bool BuildUnits(const std::wstring& dir, const MemberList& members, const
 // render_cities / render_landmarks and frames.bin (srv_scene_bundle.h, the block at ModelTapFile).
 static void TestModelTapMember()
 {
-	CHECK(kFormatVersion == 11 && std::string(MemberKindName(MemberKind::ModelTap)) == "model_tap", "format 9, kind model_tap");
+	CHECK(kFormatVersion == 12 && std::string(MemberKindName(MemberKind::ModelTap)) == "model_tap", "format 9, kind model_tap");
 	MemberKind k;
 	CHECK(MemberKindFromName("model_tap", &k) && k == MemberKind::ModelTap, "kind from name");
 	uint32_t idx = 7;
@@ -1529,7 +1530,7 @@ static void TestModelTapMember()
 		std::vector<uint8_t> j;
 		ReadBytes(d + L"/scene.json", &j);
 		const std::string js(j.begin(), j.end());
-		CHECK(js.find("\"format_version\": 11") != std::string::npos && js.find("\"kind\": \"model_tap\"") != std::string::npos,
+		CHECK(js.find("\"format_version\": 12") != std::string::npos && js.find("\"kind\": \"model_tap\"") != std::string::npos,
 		      "scene.json: format_version 9 and kind model_tap");
 		// the player's loader: sorted by frame index, the member in force per frame
 		ModelTapMembers t;
@@ -1659,7 +1660,7 @@ static std::vector<ModelGeomBuffer> MakeGeomBuffers()
 
 static void TestModelGeomMember()
 {
-	CHECK(kFormatVersion == 11 && std::string(MemberKindName(MemberKind::ModelGeom)) == "model_geom", "format 9, kind model_geom");
+	CHECK(kFormatVersion == 12 && std::string(MemberKindName(MemberKind::ModelGeom)) == "model_geom", "format 9, kind model_geom");
 	MemberKind k;
 	CHECK(MemberKindFromName("model_geom", &k) && k == MemberKind::ModelGeom && MemberKindVersion(MemberKind::ModelGeom) == 1,
 	      "kind from name, form version 1");
@@ -1934,7 +1935,7 @@ static void TestUnitsMembers()
 		std::vector<uint8_t> j;
 		ReadBytes(d + L"/scene.json", &j);
 		const std::string js(j.begin(), j.end());
-		CHECK(js.find("\"format_version\": 11") != std::string::npos && js.find("\"kind\": \"units_history\"") != std::string::npos,
+		CHECK(js.find("\"format_version\": 12") != std::string::npos && js.find("\"kind\": \"units_history\"") != std::string::npos,
 		      "scene.json: format_version 5 and kind units_history");
 	}
 	{
@@ -2130,7 +2131,7 @@ static std::vector<uint8_t> MakeNearBytes(uint32_t tx, uint32_t ty)
 static void TestForestNearMembers()
 {
 	MemberKind k;
-	CHECK(kFormatVersion == 11 && MemberKindFromName("forest_state", &k) && k == MemberKind::ForestState &&
+	CHECK(kFormatVersion == 12 && MemberKindFromName("forest_state", &k) && k == MemberKind::ForestState &&
 	          MemberKindFromName("near_pairs", &k) && k == MemberKind::NearPairs && MemberKindVersion(MemberKind::ForestState) == 1,
 	      "format version 8, kinds forest_state and near_pairs");
 	CHECK(strstr(FormatVersionChange(8), "caller 4") && strstr(FormatVersionChange(8), "forest.bin") && strstr(FormatVersionChange(8), "near.bin"),
@@ -2313,12 +2314,95 @@ static void TestForestNearMembers()
 	printf("ok   format version 8: forest.bin, near.bin (%u checks so far)\n", (unsigned)g_pass);
 }
 
+// Ticket 5203 (format version 12): the member kind minimap_inputs (minimap.c5mm, c5r::minimap's C5MM form) against
+// render_config render_minimap and the gap note; the member in a version-11 bundle and a member that does not decode are
+// refused.
+static void TestMinimapMember()
+{
+	CHECK(kFormatVersion == 12 && kMinimapFormatVersion == 12 && std::string(MemberKindName(MemberKind::MinimapInputs)) == "minimap_inputs",
+	      "format 12, kind minimap_inputs");
+	c5r::minimap::Inputs in;
+	in.map.width = 6;
+	in.map.height = 4;
+	in.map.setDefaults();
+	in.plots.assign(24, c5r::minimap::Plot());
+	in.box = c5r::minimap::Box{1, 1, 3, 2};
+	const std::vector<uint8_t> mb = c5r::minimap::encodeInputs(in);
+	std::vector<uint8_t> bad = mb;
+	bad[4] = 9;   // the C5MM version
+	struct Bundle
+	{
+		const char* name;
+		bool member;
+		const std::vector<uint8_t>* bytes;
+		const char* key;   // render_minimap, nullptr = absent
+		std::vector<std::string> notes;
+		uint32_t version;
+		Refusal want;
+	} bundles[] = {
+	    {"minimap_ok", true, &mb, "1", {}, kFormatVersion, Refusal::None},
+	    {"minimap_absent_ok", false, &mb, nullptr, {}, kFormatVersion, Refusal::None},
+	    {"minimap_off_ok", false, &mb, "0", {}, kFormatVersion, Refusal::None},
+	    {"minimap_gap_ok", false, &mb, "1", {"gap: minimap: no picture in the span"}, kFormatVersion, Refusal::None},
+	    {"neg_minimap_missing", false, &mb, "1", {}, kFormatVersion, Refusal::MissingMember},
+	    {"neg_minimap_while_off", true, &mb, "0", {}, kFormatVersion, Refusal::BadValue},
+	    {"neg_minimap_bad_bytes", true, &bad, "1", {}, kFormatVersion, Refusal::BadValue},
+	    {"neg_minimap_in_v11", true, &mb, "1", {}, 11, Refusal::BadValue},
+	    {"minimap_v11_without_member_ok", false, &mb, nullptr, {}, 11, Refusal::None},   // the library's v11 bundles
+	};
+	for(const Bundle& b : bundles)
+	{
+		std::wstring d = Dir(b.name);
+		Writer w;
+		bool ok = w.open(d).ok();
+		if(b.member)
+			ok = ok && w.addMember("minimap.c5mm", MemberKind::MinimapInputs, b.bytes->data(), b.bytes->size()).ok();
+		ok = ok && w.appendStart("frames.bin", MemberKind::Frames).ok() && w.appendStart("cameras.bin", MemberKind::CameraBlocks).ok();
+		for(int f = 0; f < 3; ++f)
+		{
+			FrameRecord r = MakeFrame(f, "");
+			r.flags &= ~kFrameDumped;
+			VPShellCamera c = MakeCamera(f);
+			ok = ok && w.append("frames.bin", &r, sizeof(r)).ok() && w.append("cameras.bin", &c, sizeof(c)).ok();
+		}
+		Manifest m = BaseManifest();
+		m.firstFrameId = 100;
+		m.frameCount = 3;
+		if(b.key)
+			m.renderConfig["render_minimap"] = b.key;
+		m.versionNotes = b.notes;
+		CHECK(w.finish(m).ok() && ok, "%s not written", b.name);
+		if(b.version != kFormatVersion)
+		{
+			// the writer always writes kFormatVersion: an older bundle is made by its manifest's version (as a recorded
+			// version-11 bundle of the library reads)
+			std::vector<uint8_t> j;
+			CHECK(ReadBytes(d + L"/scene.json", &j), "%s: scene.json not read", b.name);
+			std::string js(j.begin(), j.end());
+			const std::string from = "\"format_version\": " + std::to_string(kFormatVersion);
+			const size_t at = js.find(from);
+			CHECK(at != std::string::npos, "%s: no format_version in scene.json", b.name);
+			if(at != std::string::npos)
+			{
+				js.replace(at, from.size(), "\"format_version\": " + std::to_string(b.version));
+				CHECK(WriteBytes(d + L"/scene.json", js.data(), js.size()), "%s: scene.json not written", b.name);
+			}
+		}
+		CheckResult r;
+		if(b.want == Refusal::None)
+			CHECK(CheckBundle(d, &r).ok(), "%s refused: %s", b.name, r.line().c_str());
+		else
+			CHECK(!CheckBundle(d, &r).ok() && r.refusal == b.want, "%s: %s, expected %s", b.name, r.line().c_str(), RefusalName(b.want));
+	}
+	printf("ok   format version 12: minimap.c5mm (%u checks so far)\n", (unsigned)g_pass);
+}
+
 // Ticket 4852 (epic 0528): the farm producer's input lives in render_config (render_farmfields, render_farmfields_state),
 // not in a member: the format stays 8. The checker's cross-checks, the state surviving the manifest's JSON byte for byte,
 // and the rule an older reader relies on: a render_config key it does not know is not refused.
 static void TestFarmConfig()
 {
-	CHECK(kFormatVersion == 11, "the farm keys leave the format at 8");
+	CHECK(kFormatVersion == 12, "the farm keys leave the format at 8");
 	const std::string state = "fv1 seed=12345 farm=3 wheat=-1 map=128,80 world=0x0p+0,0x0p+0,0x1.fffp+12,0x1.4ffp+12 "
 	                          "farms=1.1.2.3.0,2.1.1.4.1,5.2.3.1.0";
 	struct Bundle
@@ -2444,9 +2528,66 @@ static void TestRoadConnectionConfig()
 	printf("ok   ticket 0807: render_roadlayout_connection in render_config (%u checks so far)\n", (unsigned)g_pass);
 }
 
+// Ticket 4936: render_roadlayout_clearance ("0" or "1", RoadClearance) is taken only with render_roadlayout 1 or 2; any
+// other value, or the key without the layout, is refused.
+static void TestRoadClearanceConfig()
+{
+	struct Bundle
+	{
+		const char* name;
+		const char* layout;      // render_roadlayout, nullptr: absent
+		const char* clearance;   // render_roadlayout_clearance, nullptr: absent
+		Refusal want;
+	} bundles[] = {
+	    {"clear_ok_1", "1", "1", Refusal::None},
+	    {"clear_ok_2", "2", "1", Refusal::None},
+	    {"clear_ok_0", "1", "0", Refusal::None},
+	    {"clear_absent_ok", "2", nullptr, Refusal::None},
+	    {"neg_clear_without_layout", nullptr, "1", Refusal::BadValue},
+	    {"neg_clear_layout_0", "0", "1", Refusal::BadValue},
+	    {"neg_clear_2", "1", "2", Refusal::BadValue},
+	    {"neg_clear_word", "1", "on", Refusal::BadValue},
+	    {"neg_clear_empty", "1", "", Refusal::BadValue},
+	};
+	for(const Bundle& b : bundles)
+	{
+		std::wstring d = Dir(b.name);
+		Writer w;
+		bool ok = w.open(d).ok();
+		ok = ok && w.appendStart("frames.bin", MemberKind::Frames).ok() && w.appendStart("cameras.bin", MemberKind::CameraBlocks).ok();
+		for(int f = 0; f < 3; ++f)
+		{
+			FrameRecord r = MakeFrame(f, "");
+			r.flags &= ~kFrameDumped;
+			VPShellCamera c = MakeCamera(f);
+			ok = ok && w.append("frames.bin", &r, sizeof(r)).ok() && w.append("cameras.bin", &c, sizeof(c)).ok();
+		}
+		Manifest m = BaseManifest();
+		m.firstFrameId = 100;
+		m.frameCount = 3;
+		if(b.layout)
+			m.renderConfig["render_roadlayout"] = b.layout;
+		if(b.layout && strcmp(b.layout, "0") != 0)
+			m.renderConfig["render_roadlayout_state"] = "rl1 4 4 0 0";   // the producer's input (else MissingMember)
+		if(b.clearance)
+			m.renderConfig["render_roadlayout_clearance"] = b.clearance;
+		CHECK(w.finish(m).ok() && ok, "%s not written", b.name);
+		CheckResult r;
+		if(b.want == Refusal::None)
+			CHECK(CheckBundle(d, &r).ok(), "%s refused: %s", b.name, r.line().c_str());
+		else
+		{
+			CHECK(!CheckBundle(d, &r).ok() && r.refusal == b.want, "%s: %s, expected %s", b.name, r.line().c_str(), RefusalName(b.want));
+			CHECK(r.line().find("render_roadlayout_clearance") != std::string::npos, "%s: the refusal does not name the key: %s", b.name,
+			      r.line().c_str());
+		}
+	}
+	printf("ok   ticket 4936: render_roadlayout_clearance in render_config (%u checks so far)\n", (unsigned)g_pass);
+}
+
 static void TestParticlesMember()
 {
-	CHECK(kFormatVersion == 11 && std::string(MemberKindName(MemberKind::FogParticles)) == "fog_particles", "format version 8, kind fog_particles");
+	CHECK(kFormatVersion == 12 && std::string(MemberKindName(MemberKind::FogParticles)) == "fog_particles", "format version 8, kind fog_particles");
 	MemberKind k;
 	CHECK(MemberKindFromName("fog_particles", &k) && k == MemberKind::FogParticles && MemberKindVersion(MemberKind::FogParticles) == 1,
 	      "kind from its name, form version 1");
@@ -2552,7 +2693,7 @@ static void TestParticlesMember()
 		std::vector<uint8_t> j;
 		ReadBytes(d + L"/scene.json", &j);
 		const std::string js(j.begin(), j.end());
-		CHECK(js.find("\"format_version\": 11") != std::string::npos && js.find("\"kind\": \"fog_particles\"") != std::string::npos &&
+		CHECK(js.find("\"format_version\": 12") != std::string::npos && js.find("\"kind\": \"fog_particles\"") != std::string::npos &&
 		          js.find("\"render_fow_particles\": \"1\"") != std::string::npos,
 		      "scene.json: format_version 8, kind fog_particles, render_fow_particles");
 	}
@@ -2756,19 +2897,19 @@ static void TestManifestRules()
 	} cases[] = {
 		{"bad JSON", "{", "[", Refusal::BadJson},
 		{"trailing comma", "\"turn\": 9}", "\"turn\": 9,}", Refusal::BadJson},
-		{"older version (a version-3 bundle, issue 4457)", "\"format_version\": 11", "\"format_version\": 3", Refusal::OlderVersion},
-		{"older version (a version-2 bundle, issue 0364)", "\"format_version\": 11", "\"format_version\": 2", Refusal::OlderVersion},
-		{"older version (a version-1 bundle, issue 3911)", "\"format_version\": 11", "\"format_version\": 1", Refusal::OlderVersion},
-		{"older version 0", "\"format_version\": 11", "\"format_version\": 0", Refusal::OlderVersion},
-		{"newer version", "\"format_version\": 11", "\"format_version\": 12", Refusal::NewerVersion},
-		{"older version (a version-8 bundle, ticket 4875: the model tap member)", "\"format_version\": 11", "\"format_version\": 8",
+		{"older version (a version-3 bundle, issue 4457)", "\"format_version\": 12", "\"format_version\": 3", Refusal::OlderVersion},
+		{"older version (a version-2 bundle, issue 0364)", "\"format_version\": 12", "\"format_version\": 2", Refusal::OlderVersion},
+		{"older version (a version-1 bundle, issue 3911)", "\"format_version\": 12", "\"format_version\": 1", Refusal::OlderVersion},
+		{"older version 0", "\"format_version\": 12", "\"format_version\": 0", Refusal::OlderVersion},
+		{"newer version", "\"format_version\": 12", "\"format_version\": 13", Refusal::NewerVersion},
+		{"older version (a version-8 bundle, ticket 4875: the model tap member)", "\"format_version\": 12", "\"format_version\": 8",
 		 Refusal::OlderVersion},
-		{"older version (a version-7 bundle, ticket 0495: the trees and the near pairs)", "\"format_version\": 11", "\"format_version\": 7",
+		{"older version (a version-7 bundle, ticket 0495: the trees and the near pairs)", "\"format_version\": 12", "\"format_version\": 7",
 		 Refusal::OlderVersion},
-		{"older version (a version-6 bundle, ticket 0493: the feed's read order)", "\"format_version\": 11", "\"format_version\": 6",
+		{"older version (a version-6 bundle, ticket 0493: the feed's read order)", "\"format_version\": 12", "\"format_version\": 6",
 		 Refusal::OlderVersion},
-		{"older version (a version-5 bundle, ticket 0403)", "\"format_version\": 11", "\"format_version\": 5", Refusal::OlderVersion},
-		{"older version (a version-4 bundle, issue 0440)", "\"format_version\": 11", "\"format_version\": 4", Refusal::OlderVersion},
+		{"older version (a version-5 bundle, ticket 0403)", "\"format_version\": 12", "\"format_version\": 5", Refusal::OlderVersion},
+		{"older version (a version-4 bundle, issue 0440)", "\"format_version\": 12", "\"format_version\": 4", Refusal::OlderVersion},
 		{"unknown format", "\"c5-scene-bundle\"", "\"c5-scene-bundle-x\"", Refusal::UnknownFormat},
 		{"missing key", "\"turn\": 9", "\"turnx\": 9", Refusal::MissingKey},
 		{"unknown key", "\"bundle_id\"", "\"extra\": 1, \"bundle_id\"", Refusal::UnknownKey},
@@ -2795,7 +2936,7 @@ static void TestManifestRules()
 	// an older bundle missing a key of version 1 is refused as older, not as the key
 	{
 		std::string t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 1");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 1");
 		t.replace(t.find("\"bundle_id\""), 11, "\"bundle_idx\"");
 		Manifest x;
 		CheckResult r;
@@ -2809,7 +2950,7 @@ static void TestManifestRules()
 		CHECK(*FormatVersionChange(1) == 0 && *FormatVersionChange(kFormatVersion + 1) == 0 && *FormatVersionChange(0) == 0,
 		      "FormatVersionChange outside 2..%u is not empty", kFormatVersion);
 		std::string t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 7");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 7");
 		Manifest x;
 		CheckResult r;
 		const std::string want = "format_version 7 is older than 9 (refused, not read; changed since: version 8: the trees and the near-camera "
@@ -2819,19 +2960,19 @@ static void TestManifestRules()
 		          r.why.find("; record the bundle again)") != std::string::npos,
 		      "version 7 names the trees and the near pairs only: %s", r.line().c_str());
 		t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 6");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 6");
 		CHECK(!ParseManifest(t, &x, &r).ok() && r.refusal == Refusal::OlderVersion && r.why.find("version 7: the feed's read order") != std::string::npos &&
 		          r.why.find("version 8: the trees") != std::string::npos,
 		      "version 6 names versions 7 and 8: %s", r.line().c_str());
 		// ticket 4875: a version-8 bundle (the library before 4875) is refused naming version 9's model tap member only
 		t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 8");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 8");
 		CHECK(!ParseManifest(t, &x, &r).ok() && r.refusal == Refusal::OlderVersion &&
 		          r.why.find("format_version 8 is older than 9") == 0 && r.why.find("version 9: the cities and landmarks") != std::string::npos &&
 		          r.why.find("modeltap/frame<NNNNNN>.mtap") != std::string::npos && r.why.find("version 8:") == std::string::npos,
 		      "version 8 names the model tap member only: %s", r.line().c_str());
 		t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 1");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 1");
 		CHECK(!ParseManifest(t, &x, &r).ok() && r.refusal == Refusal::OlderVersion, "version 1: %s", r.line().c_str());
 		size_t at = 0;
 		for(uint32_t v = 2; v <= kFormatVersion; ++v)
@@ -2844,7 +2985,7 @@ static void TestManifestRules()
 		}
 		CHECK(r.why.find("version 1:") == std::string::npos, "version 1 lists itself: %s", r.why.c_str());
 		t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": 0");
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": 0");
 		CHECK(!ParseManifest(t, &x, &r).ok() && r.refusal == Refusal::OlderVersion && r.why.find("version 2: ") != std::string::npos,
 		      "version 0: %s", r.line().c_str());
 	}
@@ -2886,14 +3027,14 @@ static void TestNegatives()
 	{
 		std::wstring d = Dir("neg_older_version");
 		BuildFull(d, Full{false}, nullptr);
-		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 11", "\"format_version\": 1"), "edit");
+		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 12", "\"format_version\": 1"), "edit");
 		ExpectRefused("older format_version (version 1)", d, Refusal::OlderVersion, "");
 	}
 	{   // ticket 0493: a version-6 bundle (recorded before the feed's read order of f916762a5) through the child: exit code,
 		// the line naming the change, nothing written
 		std::wstring d = Dir("neg_older_read_order");
 		BuildFull(d, Full{false}, nullptr);
-		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 11", "\"format_version\": 7"), "edit");
+		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 12", "\"format_version\": 7"), "edit");
 		ExpectRefused("older format_version (version 7)", d, Refusal::OlderVersion, "");
 		int code = -1;
 		std::string out;
@@ -3222,7 +3363,7 @@ static void TestWriter()
 // a format-9 bundle's form 1 (344-byte records) is still read, with the flag clear and a raw size of 0.
 static void TestShadowUnitMask()
 {
-	CHECK(kFormatVersion == 11 && kOldestReadFormatVersion == 9 && sizeof(ShadowRecord) == 352 && kShadowRecordBytesForm1 == 344 &&
+	CHECK(kFormatVersion == 12 && kOldestReadFormatVersion == 9 && sizeof(ShadowRecord) == 352 && kShadowRecordBytesForm1 == 344 &&
 	          kUnitMaskDropped == 8,
 	      "format 11, oldest read 9, record 352 / 344, flag 8");
 	CHECK(MemberKindVersion(MemberKind::Shadow) == 2 && MemberKindVersionFor(MemberKind::Shadow, 10) == 2 &&
@@ -3318,7 +3459,7 @@ static void TestShadowUnitMask()
 	for(const Case& c : cases)
 	{
 		std::string t = js;
-		t.replace(t.find("\"format_version\": 11"), 20, "\"format_version\": " + std::to_string(c.format));
+		t.replace(t.find("\"format_version\": 12"), 20, "\"format_version\": " + std::to_string(c.format));
 		t.replace(t.find("\"members\": {}"), 13, entry + std::to_string(c.member) + "}}");
 		Manifest x;
 		const bool ok = ParseManifest(t, &x, &r).ok();
@@ -3334,7 +3475,7 @@ static void TestShadowUnitMask()
 // format-10 bundle without the member is still read, one with it is refused.
 static void TestWaterFrames()
 {
-	CHECK(kFormatVersion == 11 && kWaterFramesFormatVersion == 11 && kOldestReadFormatVersion == 9 && sizeof(WaterFrameRecord) == 56 &&
+	CHECK(kFormatVersion == 12 && kWaterFramesFormatVersion == 11 && kOldestReadFormatVersion == 9 && sizeof(WaterFrameRecord) == 56 &&
 	          kWaterCopyInForce == 1 && std::string(MemberKindName(MemberKind::WaterFrames)) == "water_frames" &&
 	          MemberKindVersion(MemberKind::WaterFrames) == 1,
 	      "format 11, record 56, flag 1, kind water_frames form 1");
@@ -3424,10 +3565,10 @@ static void TestWaterFrames()
 		CHECK(BuildFull(d, f, nullptr), "build");
 		ExpectRefused("water_frames.bin missing in format 11", d, Refusal::MissingMember, "water_frames.bin");
 		// the same bundle as format 10 (written before 0622): read as before
-		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 11", "\"format_version\": 10"), "edit");
+		CHECK(ReplaceInFile(d + L"/scene.json", "\"format_version\": 12", "\"format_version\": 10"), "edit");
 		CHECK(CheckBundle(d, &r).ok(), "format 10 without water_frames.bin is read: %s", r.line().c_str());
 		d = Dir("wf_in_v10");
-		CHECK(BuildFull(d, Full(), nullptr) && ReplaceInFile(d + L"/scene.json", "\"format_version\": 11", "\"format_version\": 10"), "build");
+		CHECK(BuildFull(d, Full(), nullptr) && ReplaceInFile(d + L"/scene.json", "\"format_version\": 12", "\"format_version\": 10"), "build");
 		ExpectRefused("water_frames.bin in format 10", d, Refusal::BadValue, "water_frames.bin");
 		const std::vector<WaterFrameRecord> two = {WaterRec(100, &c1), WaterRec(101, &c1)};
 		f = Full();
@@ -3542,7 +3683,9 @@ int wmain(int argc, wchar_t** argv)
 	TestParticlesMember();   // ticket 0403
 	TestForestNearMembers();   // ticket 0495
 	TestFarmConfig();          // ticket 4852
+	TestMinimapMember();       // ticket 5203
 	TestRoadConnectionConfig();   // ticket 0807
+	TestRoadClearanceConfig();    // ticket 4936
 	TestShadowUnitMask();      // ticket 4749 (format version 10)
 	TestWaterFrames();         // ticket 0622 (format version 11)
 	TestWriter();

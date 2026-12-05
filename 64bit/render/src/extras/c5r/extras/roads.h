@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "c5r/decal/decal.h"
 #include "c5r/forest/cut.h"
@@ -125,6 +126,8 @@ const char* junctionName(Junction j);
 bool junctionFromName(const std::string& name, Junction& out);
 
 struct RubbleSilhouettes;   // ticket 0979, below
+struct Clearance;           // ticket 4936, below
+struct ClearanceMemo;       // ticket 4936, below
 struct LayoutOptions {
     Style style = Style::Spline;
     Connect connect = Connect::Tidy;    // the network produce() builds (layOut takes the network it is given)
@@ -151,6 +154,17 @@ struct LayoutOptions {
     // Ticket 0979: the rubble pictures' silhouettes (RubbleSilhouettes, below), read from the player's albedo at load; null:
     // the stamps drawn with the keep-outs alone (0892's look). Shared and never changed once made.
     std::shared_ptr<const RubbleSilhouettes> rubble;
+    // Ticket 4936 (RoadClearance): the ground footprints of the models standing on plots (Clearance, below); null or
+    // empty: the layout byte for byte as without it. On a route plot (not a city) whose pieces come within the drawn half
+    // width + clearanceMargin of a footprint, the plot's pass point moves (at most clearanceMaxShift iso samples) to where
+    // they clear it, or come nearest to it. Styles Straight and Line only (the product's); the edges' middles never move, so
+    // a neighbour's half of each edge stays as it is.
+    std::shared_ptr<const Clearance> clearance;
+    float clearanceMargin = 1.0f;     // iso samples beyond the strip's drawn half width (0 .. 8)
+    float clearanceMaxShift = 22.0f;  // the farthest a pass point moves (iso samples, 2 .. 24; the edges' middles are 32 out)
+    // The moves found by earlier layOuts (ClearanceMemo, below): the same output, found again without the search. Null:
+    // none. Changed by layOut: one caller at a time (the producer's worker).
+    std::shared_ptr<ClearanceMemo> clearanceMemo;
 };
 
 // Ticket 0807: the two-lane look. Each lane is the band's strip (its three v rows) of kLaneHalf x the drawn half width,
@@ -250,6 +264,67 @@ Status rubbleSilhouettesFromDds(const uint8_t* data, size_t size, RubbleSilhouet
 // The route curves' textures (albedo, height, spec), resolved by c5r::gamefs as the tap's names are.
 extern const char* const kRouteTextures[3];
 
+// ---- ticket 4936: RoadClearance's footprints ----
+// The ground footprints of the models that stand on plots (the server's producer makes them from the model tap's frames,
+// research/05-graphics-composition/extras.md X4b), per plot convex polygons in the iso frame, counter-clockwise. A footprint
+// belongs to the plot whose centre is nearest its model's anchor; its points lie around that plot's own centre (plotCentre,
+// never shifted by a wrap period). Two kinds: kHullModel (improvements and resources: the rule moves a pass point to keep
+// the strips off them) and kHullCity (city blocks and city pieces: never a reason to move, but a move may not take the
+// strips farther into them; the feed has no city mark, so city plots are left alone).
+enum HullKind : uint8_t { kHullModel = 0, kHullCity = 1 };
+struct Clearance {
+    uint32_t width = 0, height = 0;   // the map's (layOut refuses another map's)
+    std::vector<uint32_t> plots;      // the plots holding footprints, ascending, unique
+    std::vector<uint32_t> firstHull;  // per entry of plots: its first hull; plus one past the end (plots.size() + 1 entries)
+    std::vector<uint32_t> hullStart;  // per hull: its first point (pairs); plus one past the end (hulls() + 1 entries)
+    std::vector<uint8_t> hullKind;    // per hull: HullKind
+    std::vector<float> points;        // x, y pairs
+    size_t hulls() const { return hullStart.empty() ? 0 : hullStart.size() - 1; }
+    // the hulls of plot `plot`: [first, last) into hullStart; false when it holds none
+    bool hullsOf(uint32_t plot, uint32_t& first, uint32_t& last) const;
+    uint64_t hash() const;   // FNV-1a 64 over the size, the plots, the kinds and the points (equal tables, equal hashes)
+};
+const uint32_t kMaxClearanceHulls = 65536;
+const uint32_t kMaxHullPoints = 64;   // a hull with more points keeps every k-th (a slightly smaller polygon)
+struct FootprintIn {
+    uint32_t plot = 0;          // y * width + x
+    std::vector<float> points;  // x, y pairs (iso, around the plot's centre), any order: their convex hull is kept
+    uint8_t kind = kHullModel;  // HullKind
+};
+// The convex hull of n x / y pairs, counter-clockwise, without collinear points (fewer than 3 distinct points: those).
+void convexHull(const float* xy, size_t n, std::vector<float>& out);
+// A Clearance from footprints in any order: per footprint the convex hull of its points (fewer than 3 points, or an area
+// below 0.01: left out), sorted by plot and then by content, so the result is the same for every order of the input.
+// Errors (out empty): BadLayout (a size of 0 or above kMaxPlotsPerAxis, a plot outside the map, a point not finite, more
+// than kMaxClearanceHulls hulls).
+Status buildClearance(uint32_t width, uint32_t height, const std::vector<FootprintIn>& in, Clearance& out);
+// What the rule did in one layOut (RoadDecals::clearance).
+struct ClearanceStats {
+    uint32_t plots = 0;           // route plots laid out with a model footprint (kHullModel) on them or reaching in from a neighbour
+    uint32_t hit = 0;             // of those, the plots whose pieces (pass point unmoved) came within the half width + margin of one
+    uint32_t moved = 0;           // pass points moved
+    uint32_t unresolved = 0;      // hit plots still within it after the search (the nearest kept; e.g. a model on an edge's middle,
+                                  // or one that a move would only trade for city blocks)
+    uint32_t skippedCity = 0;     // city plots with footprints: left alone
+    uint32_t skippedStyle = 0;    // plots with footprints in a style the rule does not act in (the splines)
+    uint32_t candidates = 0;      // pass points tried
+    uint32_t memoHits = 0;        // plots whose move came from the memo (no search)
+    float maxShift = 0;           // the largest move (iso samples)
+};
+// Ticket 4936: the clearance rule's moves kept between layOuts. A plot's move is a pure function of its neighbourhood (its
+// index, band, city mark and edges, its neighbours' bands, the options that shape its pieces and the footprints near it), so
+// a key over exactly those finds a move made before, and the output is byte for byte the one a search would give. The
+// producer keeps one per load; a re-lay after new footprints then searches only the plots whose neighbourhood changed.
+struct ClearanceMemo {
+    struct Entry {
+        float sx = 0, sy = 0;   // the move
+        bool hit = false, unresolved = false;
+    };
+    std::unordered_map<uint64_t, Entry> moves;
+    size_t maxEntries = 65536;   // past it the memo starts empty again
+    uint64_t hits = 0, misses = 0, clears = 0;
+};
+
 struct RoadDecals {
     std::vector<std::string> textures;          // kRouteTextures
     std::vector<decal::Decal> decals;           // one per piece of a route plot (list order 0 .. n - 1)
@@ -258,6 +333,11 @@ struct RoadDecals {
     // the centre lines, for tests and the diagrams: per decal its piece's points (iso), ended by a NaN pair
     std::vector<float> lines;
     std::vector<uint32_t> lineStart;            // per decal: index into `lines` (pairs), plus one past the end
+    // ticket 4936: the plots whose pass point the clearance rule moved (ascending) and their moves (iso x, y pairs); what the
+    // rule did. Not part of the drawn output (roadChange and the decals do not read them).
+    std::vector<uint32_t> movedPlots;
+    std::vector<float> moves;
+    ClearanceStats clearance;
     bool empty() const { return decals.empty(); }
 };
 

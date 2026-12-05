@@ -35,7 +35,7 @@ Counted by `inventory.py` over the working tree (files, not occurrences; `.git`,
 | DX11 stamp 0x546CD0A8 | 25 | 18 | 11 | 40 | 12 | 84 | 9 |
 | DX9 / Tablet stamps 0x546CCB59 / 0x546CD5F8 | 0 | 1 | 3 | 9 | 2 | 0 | 0 |
 | EXE SHA-256 workstation `b2ce96ae...` | 1 | 0 | 2 | 29 | 1 | 7 | 9 |
-| EXE SHA-256 Goldberg `pure_vp` `04cfdc71...` | 0 | 1 | 4 | 20 | 0 | 130 | 6 |
+| EXE SHA-256 test instances' `pure_vp` `04cfdc71...` | 0 | 1 | 4 | 20 | 0 | 130 | 6 |
 | EXE SHA-256 laptop `ba0c491b...` (oldpc's is `d2ccb491...`, not counted) | 0 | 2 | 0 | 2 | 0 | 35 | 2 |
 | EXE size 16,982,584 | 0 | 0 | 0 | 3 | 1 | 15 | 6 |
 | Steam build id 4390913 | 20 | 3 | 3 | 26 | 2 | 14 | 7 |
@@ -82,7 +82,7 @@ update moves the two D3DX libraries from version 42 to 43. (D83 edit 2026-11-25,
 per library with their function counts were replaced by this description.) The workstation's SysWOW64 already holds `D3DX9_43.dll`, `d3dx11_43.dll`, `D3DCompiler_43.dll`
 (2026-11-19 listing) [C]. So do `oldpc` and the `laptop` (ssh, read only, 2026-11-19 21:30): `D3DX9_43.dll` 1,998,168 B,
 `d3dx11_43.dll` 248,672 B, `D3DCompiler_43.dll` 2,106,216 B, the same sizes as the workstation's, next to the `_42`
-files [C]. Goldberg instance copies use the host's SysWOW64, so nothing is missing for `_43` on any project machine.
+files [C]. Test instance copies use the host's SysWOW64, so nothing is missing for `_43` on any project machine.
 
 ## A.2 Mechanisms by which the product touches the EXE
 
@@ -197,7 +197,7 @@ If the new EXE keeps the same compiler and the patch's shape holds (part B check
 - **Tests**: 18 test files carry the stamp; 270 VA literals in tests (fake images, expected values).
 - **Tools**: 11 tool files check the stamp (`tools/harness/instance.py`, `shell/tools/view_mask.py`,
   `shell/tools/gt_reader.py`, `tools/i0b/read_masks.py`, `perf/...`), `tools/instances/provision.py`
-  (stamp/size refusal from 0583), the Goldberg instance provisioning (CEG gone may simplify it), `render/build.py`
+  (stamp/size refusal from 0583), the test instance provisioning (CEG gone may simplify it), `render/build.py`
   (EXE hash).
 - **Research**: 116 notes keep their addresses as facts about build 4390913. One line per section README and a
   build column in `addresses.md` are enough; a rewrite is not.
@@ -336,10 +336,9 @@ So, by static analysis: an in-memory write to `.text` or `.rdata` (VirtualProtec
 by anything in the new EXE. Caveats [I]: a future update can add a check again; Steam itself (overlay, client) is not
 known to inspect game memory for Civ V (no VAC listing found); the write exists only in memory, so every launch must
 make it again. Also follows [I]: hardware breakpoints and debuggers no longer end the process (the 0x8000DEAD path is
-gone), and a Goldberg copy no longer needs the Steam client as the DRM responder (`headless-and-parallel-testing.md`
-on `STEAM_DRM_IPC`).
+gone).
 
-Live check that would confirm it (not run; it needs the MC's go and runs on a Goldberg copy of the new build, never on
+Live check that would confirm it (not run; it needs the MC's go and runs on a test copy of the new build, never on
 the owner's install): a test DLL in the instance changes one `int3` padding byte that no code reaches (for example new VA
 0x49240E, between two functions) and one `.rdata` byte that no code reads, verifies both writes, then plays 50 AI
 turns and a save and load. Pass: no exit, no crash, the same game as an unpatched control run.
@@ -386,7 +385,7 @@ Work for a migration to build 26577625 (not started; D200 needs the owner's OK):
 | Stamp checks | 10 duplicated constants + `proxy_session.h` | one build table |
 | `d3dx9_42` name | lockstep probe, test host | `_43` (or whatever the EXE imports) |
 | Tests | 18 files with the stamp, 270 VA literals, fake images | regenerate with the tables |
-| Tools | 11 tool files (stamp, size, hash), `provision.py`, Goldberg provisioning, `render/build.py` | the stamp table; provisioning may get simpler without CEG |
+| Tools | 11 tool files (stamp, size, hash), `provision.py`, test-instance provisioning, `render/build.py` | the stamp table; provisioning may get simpler without CEG |
 | Lua channel | the `proxy_luaexec.cpp` runner (`loadstring`) and the fork's `CvLuaSupport.cpp` | `load` with a reader, or a C closure |
 | Research | 116 notes with old addresses | a build label (and a new-build column in `addresses.md`), no rewrite |
 | Upstream VP | a fourth column in `CvExeAddresses.h` (19 addresses carried and checked here) | VP's maintainers, or a PR on the owner's word |
@@ -489,7 +488,7 @@ before the pack check and the server), `proxy/src/proxy_report.cpp` (the [exe] b
   10/10 (unknown + stock: 32-bit DLL, one report, popup, no second one on the next start; unknown + A'': exit 3,
   `vp64helper failed`; 26577625 by the switch: the 64-bit boot); the installer: the six 0588 cases 6/6 (since 4963 in
   `tools/harness/tests/test_installer.py`, `test_0588_*`) and `test_installer.py` 25/25. Exit lines and the build used: `evidence/0588/acceptance.txt`.
-- **Not verified:** no live run on a Goldberg instance (the switch on build 4390913); the windowed popups were not
+- **Not verified:** no live run on a test instance (the switch on build 4390913); the windowed popups were not
   looked at (the helper's `--no-ui` form is what the suites see).
 
 #### The DX9 and Touch EXEs of a known build (ticket 0863, fork issue #11, 2026-11-28) [C, unit tests; not run live]
@@ -570,7 +569,7 @@ VP shares: the Lua sandbox for EUI and CPK, and VP's own EXE table.
 - No live run of the new build: all of part B is static. The EUI include failing, the Lua channel failing and the
   patch's behaviour on the unknown EXE are read from code.
   *Partly verified 2026-11-19 23:04 EST (epic 0590 C3, `06-tooling-and-workflows/headless-and-parallel-testing.md`
-  3.8b) [L]:* the new EXE runs as a Goldberg copy (instance c5h-new-a: gbe's `steam_api.dll`, started directly by the
+  3.8b) [L]:* the new EXE runs as a test copy (instance c5h-new-a, started directly by the
   harness, one process from launch to stop, no exit, no Steam relaunch) and played 8 AI turns of a VP Duel game on
   `i0ship-e96457fd-ia`; the Lua channel fails exactly as read (`=VP_LUAEXEC:127: attempt to call upvalue 'loadstring'
   (a nil value)`); EUI's `loadstring` include did not run in the mods form (CP's own `InfoTooltipInclude.lua` replaces
@@ -632,7 +631,7 @@ runs it. The composite was added (`lay.py composite`) only for the developer-swi
 
 Evidence for ticket 0600 (MC, p8: a renderer init failure must end in the popup and the report, never a grey map).
 
-**Setup [L, 2026-11-20 03:29-03:44 EST].** Workstation, instance c5h-new-b (F:, Goldberg copy of Steam build
+**Setup [L, 2026-11-20 03:29-03:44 EST].** Workstation, instance c5h-new-b (F:, test copy of Steam build
 26577625, stamp 0x6AF3837D, SizeOfImage 0x063A2000). 32-bit fallback DLL `+ia4968` `ff0f6e86...`; x64 DLL of the pin
 1fd51353e (`6a040b70...`), server.exe `8299feb7...`, proxy `06bbdbd5...`, composite `0696cefd...` (team branch
 d012115ec, release, C.1; before 4964-4966). config.ini in the A'' form written by `vp64helper on` (Decal, Forest, FOW,
@@ -697,7 +696,7 @@ Instance c5h-a (build 4390913), the C.1 layout and the composite, a new Standard
 ships them (D197: `[Performance] AiSkipVisualDrain = 1`, `AiDrainUnordered = 1`, `AiUpdateTickMs = 0`), compared with
 a run of main's pinned layout (`deps/dll.lock` `release`) on the same instance and save: no new refusal is the pass.
 
-How [L, 2026-11-20 03:51-04:30 EST, workstation, c5h-a (C:, Goldberg, build 4390913), cloak on the hidden desktop]:
+How [L, 2026-11-20 03:51-04:30 EST, workstation, c5h-a (C:, build 4390913), cloak on the hidden desktop]:
 each arm `lay.py prep c5h-a --build B --composite-dll D [--composite-ini I] --work W`, `lay.py helper c5h-a on`
 (config.ini A'', VP64Options.ini `ServerRenderer = 1`), `evidence/4967/c_settings.py c5h-a` ([Performance] as above;
 vpproxy.ini `leader_scenes=1`, **not** the shipped default, which has no key = off, so that the leader-scene code runs
@@ -760,7 +759,7 @@ read in the code before the run and reported to the lead), merged here, and **th
 game, leader screen, 10 turns, the turn-10 autosave loaded again and 3 more turns. Its turn-0 save is the save of the
 build-4390913 arms (C.4.4), so the world pictures compare the same game.
 
-Run [L, 2026-11-20 05:04-05:17 EST, workstation, c5h-new-a (F:, Goldberg, build 26577625), 32-bit fallback DLL
+Run [L, 2026-11-20 05:04-05:17 EST, workstation, c5h-new-a (F:, build 26577625), 32-bit fallback DLL
 `+ia4968` `ff0f6e86...`, x64 DLL `ee45ec65...` of the pin 1fd51353e; cloak on the hidden desktop; Steam client
 running; the lead's stage-2 suite and W3's shell suites ran beside it]:
 `lay.py prep c5h-new-a --build C:/c5-64bit-work/4967/layout2 --composite-dll .../shell-build2/bin/shell_composite.dll`,
@@ -817,7 +816,7 @@ helper orphan, as in part 1), popup closed by the owner's path (exit 0, cloaked,
 restore ok. **Pass: still the popup and the 32-bit game.**
 
 **C.4.4 Build 4390913 (c5h-a): the head's layout against main's pinned layout on the same save.** [L, 2026-11-20
-05:25-05:40 EST, c5h-a (C:, Goldberg, build 4390913), its own 32-bit DLL as fallback, x64 DLL as the arm's layout;
+05:25-05:40 EST, c5h-a (C:, build 4390913), its own 32-bit DLL as fallback, x64 DLL as the arm's layout;
 cloak on the hidden desktop.] Driver `C:/c5-64bit-work/4967/c2_arm.sh ARM BUILD COMPOSITE [INI]` and `c2_end.sh ARM`
 (the part-1 C steps: `lay.py prep`/`helper on`/`c_settings.py`, the save copy, `c_prepare.py load`, launch, `c_drive.py
 --turns 10`, end shot, stop with the human-turn hook, logs, save copy removed, `lay.py restore`). Both arms load
@@ -898,7 +897,7 @@ pins x64 `1fd51353e` / i0 `5d18d3d6c`, work `C:/c5-64bit-work/0590/lead5/run`, 1
 `build_installer.py --test-build`. [C, logs] build: x64 1264 s, shell 440 s; layout `x64-1fd51353-p4c01046`: proxy
 `799033d4...`, server.exe `33bfca13...`, x64 DLL `3f1c1112...`, compositor `d2c9fc20...`, vp64helper `a53fde12...`;
 pack manifest `2f54391a...`; installer `VP64-Patch-x64-1fd51353-p4c01046-for-VP5.4.8-TEST.exe` 9,439,944 B, SHA-256
-`91a9579ccdf84072f70fb3f51af9113ab100da1663ba4fd1fc3a7aa809911831` (a TEST build: Goldberg copies only, never the owner or
+`91a9579ccdf84072f70fb3f51af9113ab100da1663ba4fd1fc3a7aa809911831` (a TEST build: test copies only, never the owner or
 GitHub, D27; kept in that work folder). **The test data came from the pre-update core database:** the default
 `core_db` (the workstation's live game cache) was rebuilt by build 26577625 and breaks `c5h snapshot`
 (release-driver.md, testdata; ticket 0612), so `C5_CORE_DB` named a copy of 0574's pre-update database
@@ -906,7 +905,7 @@ GitHub, D27; kept in that work folder). **The test data came from the pre-update
 test_installer 35 OK; test_proxy_session 154/154 and test_proxy_rt 203/203 (session_unit included) against the take's
 x64 build; shell test_exe_tables_shell_b 25 passed, shell static signature tests 6 passed.
 
-**Run (a): the product path without any developer switch [L].** [L, 2026-11-20 13:53-14:04 EST, c5h-new-a (F:, Goldberg,
+**Run (a): the product path without any developer switch [L].** [L, 2026-11-20 13:53-14:04 EST, c5h-new-a (F:,
 build 26577625, mods form), the instance's own 32-bit DLL `ff0f6e86...` as fallback, `VP64_DEV_READY_BUILD` unset]:
 driver `C:/c5-64bit-work/0590/lead5_a.sh` (4967's `lay.py prep` with the take's layout and compositor,
 `vp64helper on`, `c_settings.py` ([Performance] as 0.1b, `leader_scenes=1`), `c_prepare.py new`, `cli.py launch`
@@ -921,7 +920,7 @@ READY`, water (29), ice (21; generation applied), overlay (8), shadow, decal, cu
 forest drawn (render.log `forest ... state=ACTIVE`). Lines only in this run against arm B: the newer `[Extras]` status
 lines (both off by default) and one shadow status variant; none is a refusal. `lay.py restore` ok.
 
-**Run (b): the installer-laid layout on a Goldberg copy [L].** [L, 2026-11-20 14:06-14:18 EST, c5h-new-b (F:, Goldberg,
+**Run (b): the installer-laid layout on a test copy [L].** [L, 2026-11-20 14:06-14:18 EST, c5h-new-b (F:,
 build 26577625), VP 5.4.8 in the **mods form** (no modpack instance of this build exists; the modpack form is not
 verified on it)]: driver `C:/c5-64bit-work/0590/lead5_b.sh` (0574's install check: the player's state by
 `provision.py set-dll --dll` the tag's 32-bit DLL `262aee88...`, tree listing, the installer silent through
@@ -940,7 +939,7 @@ ModUserData: 73 entries, the game's own). The instance's DLL put back (`set-dll 
 --quick ok. Note: `set-dll --original` puts back the instance's FIRST DLL, not the one before the run; use
 `--previous` (seen here, corrected the same minute).
 
-**Regression on build 4390913 [L].** [L, 2026-11-20 14:25-14:32 EST, c5h-d (F:, Goldberg, build
+**Regression on build 4390913 [L].** [L, 2026-11-20 14:25-14:32 EST, c5h-d (F:, build
 4390913, mods form), the same flipped layout, the same driver and settings as run (a)]: `known and supported: the
 64-bit path starts` for build 4390913, new Standard game 0 -> 10, stop exit 0, no orphan, LOUD 0 and FALLBACK 0 in all
 four logs, no box. Against 4967's build-4390913 arm (C.4.4, team layout): no refusal only in this run (the lines only
@@ -1104,7 +1103,7 @@ the first beta's take 0601 makes one). A player whose pack lacks the export sees
 and one D118 report (`srv_hidden_embark.cpp` `Decide`) [C].
 
 **C.7.2 Run M: the whole set in the mods form (DIAGNOSTIC layout)** [L, 2026-11-20 16:58-17:15 EST, workstation,
-c5h-new-a (F:, Goldberg, build 26577625, mods548, Vibrant Textures), its 32-bit DLL `ff0f6e86...` as fallback, no
+c5h-new-a (F:, build 26577625, mods548, Vibrant Textures), its 32-bit DLL `ff0f6e86...` as fallback, no
 developer switch]. Layout: 0606's flipped release layout (server `33bfca13`, composite `d2c9fc20`) with this ticket's
 proxy (`486b933d...`, built from the team branch at ac68b5bd8 with 0619's gate, `build_proxy.py` 70 s) and **0616's
 x64 DLL of the 0.1b pin 1b87dd185** (`1719a788...`, `C:/c5-64bit-work/0616/x64-release`, built with int-0616's marker
@@ -1232,7 +1231,7 @@ branch `task-0623-modpack-log-exit-loud`).
   `proxy/tools/test_proxy_rt.py --only-units --asan`: the units and arc programs link with `proxy_session.cpp` and every
   byte-equal check against the base commit passed; `--only-shell --asan`: the OutDir checks of both forms pass (the
   results of the last run are in `evidence/0623/runs.txt`).
-- **Live, modpack form, installer-laid** [L, 2026-11-20 19:47-20:03 EST, workstation, c5h-new-mpk (Goldberg, modpack548,
+- **Live, modpack form, installer-laid** [L, 2026-11-20 19:47-20:03 EST, workstation, c5h-new-mpk (modpack548,
   build 26577625), Vibrant Textures; int-0616's i3 TEST installer on 0606's flipped layout with this branch's proxy and
   composite, rc1's option set without HiddenEmbarks]: the proxy sets `VPSHELL_OUT_DIR=<My Games>\Sid Meier's
   Civilization 5\Logs`, the composite's second line names that folder, `<game>\Assets\DLC\VP_MODPACK\Logs` is never made;
@@ -1254,7 +1253,7 @@ branch `task-0623-modpack-log-exit-loud`).
   the run. Everything under `Logs\VP64` is the product's own folder. The new RemoveLogs step names the composite's files in
   `Logs` by their whole name (`shell_composite.` + anything + `.log` or `.csv`), never `Logs\*`; the player's look-alikes
   stay (installer-notes 13.4 item 5). The box's caption now names `VP64Options.ini` (MC #8776).
-- **Live, item D (ticket 0619's acceptance 4) on build 4390913** [L, 2026-11-20 20:05-20:24 EST, c5h-d (F:, Goldberg,
+- **Live, item D (ticket 0619's acceptance 4) on build 4390913** [L, 2026-11-20 20:05-20:24 EST, c5h-d (F:,
   mods548), Vibrant Textures; `lay.py prep` + `helper on` with the same layout; save copy `C5H-0301-4906-IWPL_0008` of
   `C5H-0167-TINY_0008`; `lt.py` through the live-reload gate]: `boot: exe build: build 4390913 ... known and supported`;
   `ice_remove` (45,4): request 1, 271 ice plots, **ice ok (0 set, 1 cleared, Ice_Reload 226.8 ms)**; `ice_add`: request 2,

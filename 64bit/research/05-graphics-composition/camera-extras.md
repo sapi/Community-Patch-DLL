@@ -5,7 +5,7 @@ rotate the camera, perhaps via the CameraStartRotatingCCW / CameraStartRotatingC
 CameraStopRotatingCW events. Investigation and design only; no product code. impl-0781, 2026-11-25.
 
 Tags: `[C]` read-only headless Ghidra decompile of build 4390913 (scratch, never committed: D83) or the source of this
-repository; `[L]` a live run on a Goldberg test instance; `[I]` inferred; `[O]` the offline scene harness (sceneshot).
+repository; `[L]` a live run on a test instance; `[I]` inferred; `[O]` the offline scene harness (sceneshot).
 Addresses are build-4390913 VAs at ImageBase 0x400000; the GameViewState (GVS) offsets hold on build 26577625 too
 (`research/02-exe-internals/new-exe-build-26577625.md`: structure offsets unchanged, 11 of 11 camera patterns carried).
 The controller is the object at GVS+0x44; its fields are written below as GVS offsets (controller +X = GVS +X+0x44).
@@ -59,9 +59,9 @@ The controller is the object at GVS+0x44; its fields are written below as GVS of
   yaw by itself (wider at 45 degrees) [C], [L: 896 x 704 at yaw 0, 896 x 896 at yaw -145, 704 x 896 at yaw -81, same
   zoom].
 
-### 1.3 Live: the events on a Goldberg instance [L]
+### 1.3 Live: the events on a test instance [L]
 
-Set-up (all live runs of this note): instance c5h-new-a (Goldberg, EXE build 26577625, mods548: CP, VP 5.4.8, EUI;
+Set-up (all live runs of this note): instance c5h-new-a (EXE build 26577625, mods548: CP, VP 5.4.8, EUI;
 Vibrant Textures present, D94), the -ia 32-bit DLL `Release-5.4.8-50-g5d18d3d6c` (sha256 ff0f6e86...), save
 `C5H-4773-TINY_0018` (Tiny, Spain, turn 18), hidden window (cloak, offscreen), 30 fps cap, 2554 x 1411 client. Driver
 `proxy/evidence/0781/drv_0781.sh` (phases `launch`, `trial`, `full`, `zoom`, `install`, `remove`), reader and the test

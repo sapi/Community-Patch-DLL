@@ -13,7 +13,7 @@ The verifier's scripts are in `shell/evidence/9031/tools/` (`v9031.py` the live 
 Marks: [C] measured here offline (dump, disassembly, stand-in run, own code); [L] measured here in the live game;
 [I] inferred. "Their tool" = the team's own program rerun.
 
-Live runs: instance c5h-a (Goldberg, cloaked), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...C83B4, the pin
+Live runs: instance c5h-a (cloaked), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...C83B4, the pin
 `deps/i2-shell-test.lock`, installed with `provision.py set-dll`), CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350,
 `shell_composite.dll` built from the clone (SHA-256 fd5f464d...24d7). Four launches 12:37-13:52 plus one that stayed in
 the menu, all with guard self-test ok and start-up watch ok, no dialog, no crash, no hang; ToggleStrategicView never
@@ -148,7 +148,7 @@ window and flood the log.
 
 ## 4. Grid against the EXE's own outlines, and the water fix of issue 3012, live [L]
 
-Setup: c5h-a (Goldberg, cloaked), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...C83B4, installed by
+Setup: c5h-a (cloaked), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...C83B4, installed by
 `provision.py set-dll`), CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350, **stock configuration** (only OverlayDebug and
 ColorKeyEdit off, so the EXE draws `SerialEventHexHighlight`), 2554x1411 windowed; `shell_composite.dll` built from the
 clone, `insert=present`, `blend=alpha`; `shell_server.exe --scene grid --grid-scale 0.9 --heightmap
@@ -367,7 +367,7 @@ Not corrected (outside the files the verifier may edit; for the MC): `shell/READ
 
 **Not verified here:** the one-hour soak and whether a stock game grows the same 155 MB (claim 9b; no stock soak run);
 clicks at zoom 20.5 (the posted wheel did not move the zoom in that run); the strategic view (bug 3010, forbidden);
-exclusive fullscreen, the Steam overlay, real alt-tab (Goldberg, cloaked); D3D creation failures and MinHook failures
+exclusive fullscreen, the Steam overlay, real alt-tab (cloaked); D3D creation failures and MinHook failures
 (no fault injection, as the team states); the ASan build against the verifier's hostile cases (run on the plain build
 only); V5 and V6 (code review only). The 0.9 % all-grey PrintWindow captures are explained as capture artifacts [I],
 not proven.
@@ -453,7 +453,7 @@ Pitfall found: `ASAN_OPTIONS=log_path=D:\...\asan` unquoted makes every instrume
 "AddressSanitizer: ERROR: expected '=' in ASAN_OPTIONS" (the drive colon separates options): quote the path, as
 `shell/README.md` says (`log_path="D:/.../asan"`). A first ASan run with the unquoted path (203 failed) was discarded.
 
-**Live check of the water clamp z 10 (2026-11-13 03:52-03:59 EST) [L].** c5h-c (Goldberg, cloaked, guard self-test ok,
+**Live check of the water clamp z 10 (2026-11-13 03:52-03:59 EST) [L].** c5h-c (cloaked, guard self-test ok,
 start-up watch ok), DLL `i2-shell-test` b92373aeb, CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350, the instance's
 stock configuration (OverlayDebug and ColorKeyEdit off), `shell_composite.dll` built from this branch (`insert=present`,
 `blend=alpha`, own section `Local\VPShell3012`), `shell_server.exe --scene grid --grid-scale 0.9 --heightmap

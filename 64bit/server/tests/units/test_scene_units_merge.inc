@@ -25,6 +25,7 @@ struct MergeRig
 		af.setFightPlayer(&fp);
 		core.setAnimFeed(&af);
 		core.setPositionsExe(true);
+		af.setMoveWaitsFirstPos(false);   // ticket 5176: these cases test their rules at main's move timing (moveheld_*: on)
 		// (0, 1001) on plot 23 facing east (1); (1, 2001) on plot 24 facing west (4)
 		port.units = {Rec(0, 1001, 7, 23, 1, cu::kFlagVisible, 0, 100, 1), Rec(1, 2001, 7, 24, 4, cu::kFlagVisible, 0, 100, 2)};
 		core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 23), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7, 0, 24)}), t);

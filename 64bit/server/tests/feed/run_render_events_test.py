@@ -35,6 +35,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 FEED = REPO / 'server' / 'src' / 'feed'
 SRC = [FEED / 'srv_render_events.cpp', FEED / 'srv_feed.cpp', FEED / 'srv_feed_dbcopy.cpp', HERE / 'test_render_events.cpp']
+# Ticket 5172: srv_feed_dbcopy.cpp takes SQLite from server/src/common/sqlite_api.cpp and the bundled amalgamation
+# (deps/sqlite/); their objects (sqlite_bundle.py) are linked into every program built from SRC.
+sys.path.insert(0, str(HERE))
+import sqlite_bundle  # noqa: E402
+OBJS = []   # filled in main() for the clang-cl builds
 VCVARSALL = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
 NOWIN = 0x08000000  # CREATE_NO_WINDOW
 CANARY = r'''#include <stdio.h>
@@ -120,7 +125,7 @@ def clang(x64build, env, out, args, name):
 
 def build_exe(x64build, env, out, exe, inc, extra=()):
     rc, text = clang(x64build, env, out, list(extra) + ([f'/I{inc}'] if inc else []) +
-                     [f'/Fe{out / exe}', f'/Fo{out}\\'] + [str(s) for s in SRC] +
+                     [f'/Fe{out / exe}', f'/Fo{out}\\'] + [str(s) for s in SRC] + [str(o) for o in OBJS] +
                      ['/link', 'kernel32.lib'], exe)
     if rc:
         print(text[-4000:])
@@ -165,8 +170,13 @@ def asan(out, inc, dlls):
     flags = ['/nologo', '/EHsc', '/W4', '/utf-8', '/Zi', '/Oy-', '/Od', '/MD', '/std:c++14', '/fsanitize=address',
              '/D_CRT_SECURE_NO_WARNINGS', f'/I{inc}']
     (out / 'asan-obj').mkdir(exist_ok=True)
+    try:
+        sobjs = sqlite_bundle.objects('asan', cl, env, out)   # ticket 5172
+    except RuntimeError as e:
+        print(f'run_render_events_test: ASan: {e}')
+        return 2
     for exe, srcs, fl in (('asan_canary.exe', [out / 'asan_canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address']),
-                          ('test_render_events_asan.exe', SRC, flags)):
+                          ('test_render_events_asan.exe', SRC + sobjs, flags)):
         cmd = [cl] + fl + [str(s) for s in srcs] + ['/Fe' + str(out / exe), '/Fo' + str(out / 'asan-obj') + '\\',
                                                       '/Fd' + str(out / (exe + '.pdb'))]
         cp = run(cmd, cwd=str(out), env=env)
@@ -217,6 +227,11 @@ def main():
     x64build = load_x64build()
     env = x64build.load_vcvars_env(lambda m, echo=True: None, out / 'vcvars-env.json')
     fails = 0
+    try:
+        OBJS[:] = sqlite_bundle.objects('clang', x64build.CLANG_CL, env, out)   # ticket 5172
+    except RuntimeError as e:
+        print(f'run_render_events_test: {e}')
+        return 2
 
     # 1. the unit against the fork's real header
     if not build_exe(x64build, env, out, 'test_render_events.exe', inc):

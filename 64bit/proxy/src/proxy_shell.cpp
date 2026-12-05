@@ -250,8 +250,9 @@ struct Config
 	bool farm;                 // ticket 4853: Configure wrote render_farmfields=1 ([Renderer] ServerFarmFields = 1)
 	bool cities;               // ticket 4875: Configure wrote render_cities=1 ([Renderer] ServerCities = 1)
 	bool landmarks;            // ticket 4875: Configure wrote render_landmarks=1 ([Renderer] ServerLandmarks = 1)
+	bool minimap;              // ticket 5203: Configure wrote render_minimap=1 ([Renderer] ServerMinimap = 1)
 };
-Config g_cfg = {false, 0, false, false, false, INVALID_HANDLE_VALUE, {0}, {0}, {0}, 0, false, false, false, false, false};
+Config g_cfg = {false, 0, false, false, false, INVALID_HANDLE_VALUE, {0}, {0}, {0}, 0, false, false, false, false, false, false};
 char g_refused[400] = "";  // ticket 0624: why ConfigureRender refused the product composite ("" = not refused)
 
 // Issue 3308: the boot number of this EXE process. The proxy can be unloaded and loaded again in one EXE process (a
@@ -566,6 +567,8 @@ const DWORD ARROWS_BIT = 0x00400000;      // ticket 0199 part 2: cleared while t
                                           // config.ini keeps Arrows on, so the system is started and never crashes on it)
 const DWORD MOVEMENTPATH_BIT = 0x00800000;   // ticket 0300 part 2: cleared while the server draws the path's models
                                              // ([Renderer] ServerPath; config.ini keeps MovementPath on, as Arrows)
+const DWORD MINIMAP_BIT = 0x00080000;        // ticket 5203 (route (a)): cleared while the server's minimap is live and
+                                             // the EXE's rectangle is its box's; set for one frame at a box change
 const DWORD MARKER_EVERY_MS = 2000;
 const DWORD READBACK_EVERY_MS = 60000;    // test switch: one read-back line a minute (origin: one per game turn)
 const DWORD WATCH_EVERY_MS = 10;          // the watcher's period (Sleep; the system timer may round it up to ~15.6 ms)
@@ -605,6 +608,10 @@ bool g_bTerrain = false;     // the product rule: clear the Terrain bit (the com
 bool g_bProduct = false;     // ServerRenderer = 1: the config rule (and Terrain) stay in force without the test switch
 bool g_bArrows = false;      // ticket 0199 part 2: clear the Arrows bit (the server draws the arc; set before InstallAt)
 bool g_bPath = false;        // ticket 0300 part 2: clear the MovementPath bit (the server draws the path; before InstallAt)
+bool g_bMinimap = false;     // ticket 5203: the Minimap bit may be cleared (ServerMinimap = 1, the composite loaded)
+volatile LONG g_bMinimapClear = 0;   // ticket 5203: route (a)'s answer of the last frame (main thread, under g_lock)
+volatile LONG g_dwViewGen = 0;       // ticket 5203: + 1 at every GameViewState taken (FindViewMask), for route (a)
+bool g_bQuietApply = false;          // ticket 5203: route (a)'s writes after its first 20 log no line (the counters do)
 DWORD g_dwBase = 0;
 DWORD g_dwLoggedBadApp = 0;
 DWORD g_dwKeep = 0;
@@ -862,6 +869,9 @@ volatile LONG* FindViewMask(DWORD* pdwConfig, DWORD* pdwGvs)
 			return NULL;
 		}
 		g_bLastGvsValid = true;
+		// ticket 5203: a GameViewState the EXE has not rendered the minimap in: route (a) keeps the bit until its next frame
+		InterlockedIncrement(&g_dwViewGen);
+		InterlockedExchange(&g_bMinimapClear, 0);
 		if (bFirst)
 			Logf("GameViewState at 0x%08lx (app 0x%08lx)", dwGvs, dwApp);
 		else if (bSame)
@@ -878,8 +888,9 @@ DWORD ClearBits()
 {
 	// 3606: + Waves (0x200000), D33 decision 2 (i); ticket 0199 part 2: + Arrows (0x400000) while the server draws the arc
 	// ticket 0300 part 2: + MovementPath (0x800000) while the server draws the path's models
+	// ticket 5203: + Minimap (0x80000) while route (a) says so (the server's minimap live, not a pulse frame)
 	return (g_bTerrain ? (TERRAIN_BIT | 0x00200000) : 0) | (g_bArrows ? ARROWS_BIT : 0) | (g_bPath ? MOVEMENTPATH_BIT : 0) |
-	       g_dwClear;
+	       (g_bMinimap && g_bMinimapClear ? MINIMAP_BIT : 0) | g_dwClear;
 }
 
 // szWhy "boot" / "re-check" (the Update hook) / "watch"; bReadback: log the mask even when nothing is cleared (test switch, once a minute).
@@ -905,8 +916,9 @@ DWORD Apply(const char* szWhy, bool bReadback, double dPollGapMs)
 		const DWORD dwAfter = OrBits(pView, dwRestore);
 		g_dwCleared &= ~dwRestore;
 		g_dwWrites++;
-		Logf("%s (Updates %lu): keep=0x%08lx clear=0x%08lx: set back 0x%08lx: view 0x%08lx -> 0x%08lx", szWhy, g_dwUpdates,
-		     g_dwKeep, dwClearBits, dwRestore, dwBefore, dwAfter);
+		if (!g_bQuietApply)
+			Logf("%s (Updates %lu): keep=0x%08lx clear=0x%08lx: set back 0x%08lx: view 0x%08lx -> 0x%08lx", szWhy, g_dwUpdates,
+			     g_dwKeep, dwClearBits, dwRestore, dwBefore, dwAfter);
 	}
 
 	LONG lOld = *pView;
@@ -927,6 +939,7 @@ DWORD Apply(const char* szWhy, bool bReadback, double dPollGapMs)
 		if (dPollGapMs >= 0)
 			_snprintf_s(szGap, sizeof(szGap), _TRUNCATE, " (watcher: the previous poll %.1f ms before saw them clear)",
 			            dPollGapMs);
+		if (!g_bQuietApply)
 		Logf("%s (Updates %lu): config 0x%08lx keep 0x%08lx clear 0x%08lx: view 0x%08lx -> 0x%08lx (cleared 0x%08lx), read "
 		     "back 0x%08lx, GameViewState 0x%08lx%s",
 		     szWhy, g_dwUpdates, dwConfig, g_dwKeep, dwClearBits, static_cast<DWORD>(lOld), static_cast<DWORD>(lNew),
@@ -1064,11 +1077,13 @@ bool InstallAt(DWORD dwBase, bool bProduct, bool bTerrain, DWORD dwKeep, DWORD d
 	g_dwLastMarkerTick = GetTickCount();
 	g_dwLastReadbackTick = g_dwLastMarkerTick;
 	g_bActive = true;
-	Logf("active: exe=%s base=0x%08lx rule: view &= config | 0xFF000000%s%s%s; keep=0x%08lx "
+	Logf("active: exe=%s base=0x%08lx rule: view &= config | 0xFF000000%s%s%s%s; keep=0x%08lx "
 	     "clear=0x%08lx%s",
 	     VpExeBuildLabel(g_iBuild), g_dwBase, bTerrain ? ", Terrain (0x1) cleared (the composite is loaded)" : "",
 	     g_bArrows ? ", Arrows (0x400000) cleared (the server draws the arc, ticket 0199)" : "",
-	     g_bPath ? ", MovementPath (0x800000) cleared (the server draws the path's models, ticket 0300)" : "", g_dwKeep, g_dwClear,
+	     g_bPath ? ", MovementPath (0x800000) cleared (the server draws the path's models, ticket 0300)" : "",
+	     g_bMinimap ? ", Minimap (0x80000) cleared while the server's minimap is live, set for one frame at each box change "
+	                  "(route (a), ticket 5203)" : "", g_dwKeep, g_dwClear,
 	     bTestSwitch ? " (test switch crashlogs\\viewmask.enabled; log crashlogs\\viewmask.log)" : "");
 	Apply("boot", true, -1);
 	LeaveCriticalSection(&g_lock);
@@ -1155,6 +1170,9 @@ void Reset()
 	g_bProduct = false;
 	g_bArrows = false;   // ticket 0199
 	g_bPath = false;     // ticket 0300
+	g_bMinimap = false;  // ticket 5203
+	g_bMinimapClear = 0;
+	g_dwViewGen = 0;
 	g_dwBase = g_dwKeep = g_dwClear = g_dwCleared = g_dwLastGvs = g_dwLastApp = g_dwLoggedBadApp = 0;
 	g_bLastGvsValid = false;
 	g_dwUpdates = g_dwWrites = 0;
@@ -1165,7 +1183,73 @@ void Reset()
 	g_watchFaults = 0;
 	LeaveCriticalSection(&g_lock);
 }
+
+// Ticket 5203: route (a)'s answer, on the EXE's main thread once per frame. A change is written into the view at once
+// (a pulse must reach this frame's minimap entry; the watcher would take up to 10 ms). The GameViewState is the main
+// thread's own object here, but the write goes through the watcher's SEH guard all the same.
+DWORD MinimapApplyGuarded()
+{
+	DWORD dw = 0;
+	static int s_calls = 0;
+	g_bQuietApply = ++s_calls > 20;
+	__try
+	{
+		dw = Apply("minimap", false, -1);
+	}
+	__except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+	{
+		g_bLastGvsValid = false;
+		g_dwLastApp = 0;
+		g_watchFaults++;
+	}
+	g_bQuietApply = false;
+	return dw;
+}
 }  // namespace Mask
+
+}  // namespace (closed for ProxyShellMinimap, which proxy_ui_bridge_rt.cpp calls; opened again after it)
+
+// ================================================================================================ route (a), ticket 5203
+// The view mask's side of the server's minimap (proxy_ui_bridge.h MinimapRoute decides; proxy_ui_bridge_rt.cpp calls).
+namespace ProxyShellMinimap
+{
+// True when the bit may be cleared at all this boot (ServerMinimap = 1 and the composite loaded: OnBoot).
+bool Allowed() { return Mask::g_bMinimap && Mask::g_bActive; }
+// The GameViewState count (a new one has not rendered the minimap yet).
+uint32_t ViewGen() { return static_cast<uint32_t>(Mask::g_dwViewGen); }
+// clear: keep 0x80000 cleared from this frame on; false: set it back now (a pulse, or not live).
+void SetClear(bool clear)
+{
+	if (!Mask::g_bMinimap || !Mask::g_bActive) return;
+	Mask::EnsureLock();
+	EnterCriticalSection(&Mask::g_lock);
+	const LONG want = clear ? 1 : 0;
+	if (Mask::g_bMinimapClear != want)
+	{
+		InterlockedExchange(&Mask::g_bMinimapClear, want);
+		Mask::MinimapApplyGuarded();
+	}
+	LeaveCriticalSection(&Mask::g_lock);
+}
+// The bit as the EXE's view holds it now (1 set, 0 cleared, -1 no GameViewState).
+int BitNow()
+{
+	if (!Mask::g_bActive || !Mask::g_bLastGvsValid || !Mask::g_dwLastGvs) return -1;
+	int r = -1;
+	__try
+	{
+		r = (*reinterpret_cast<const volatile LONG*>(Mask::g_dwLastGvs + Mask::GVS_OFF_VIEW) & Mask::MINIMAP_BIT) ? 1 : 0;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		r = -1;
+	}
+	return r;
+}
+}  // namespace ProxyShellMinimap
+
+namespace
+{
 
 // ================================================================================================ the white fog mask
 // Issue 0172 (the product form of issue 3011's test-DLL fix, decision D56; whether it ships is the owner's question 0098).
@@ -1965,6 +2049,57 @@ std::string FarmLines(bool writesServerCfg, bool renderLines)
 }
 }  // namespace
 
+// ================================================================================================ the minimap option
+// Ticket 5203 (epic 0377, research/05-graphics-composition/minimap-server.md 4): [Renderer] ServerMinimap (id 51). With 1,
+// and only when this boot writes the server's render lines, server.cfg gets render_minimap=1 (the server draws the minimap
+// into its two shared textures), the Lua bridge is asked for its minimap install (the broadcast into the main section and
+// route (a) in the frame hook: proxy_ui_bridge_rt.cpp), and OnBoot lets the view mask clear the Minimap bit (0x80000)
+// once the composite is loaded, only while route (a) says the server's minimap is live. Otherwise nothing is written and
+// one line says why. With 0 (the default) nothing changes.
+namespace ProxyUiBridgeRt
+{
+void RequestMinimap();
+}  // namespace ProxyUiBridgeRt
+namespace ProxyShellDefault
+{
+void RequestMinimap()
+{
+	ProxyRtInt::Log("shell: [Renderer] ServerMinimap = 1: the Lua bridge's glue is not linked into this program: no minimap "
+	                "install");
+}
+}  // namespace ProxyShellDefault
+#pragma comment(linker, "/alternatename:?RequestMinimap@ProxyUiBridgeRt@@YAXXZ=?RequestMinimap@ProxyShellDefault@@YAXXZ")
+
+namespace
+{
+const char kMinimapLines[] = "render_minimap=1\n";
+
+std::string MinimapLines(bool writesServerCfg, bool renderLines)
+{
+	g_cfg.minimap = false;
+	if (ProxyRtInt::ProxyOptions().ServerMinimap() == 0) return std::string();
+	const char* why = NULL;
+	if (g_cfg.option == 0)
+		why = "[Renderer] ServerRenderer = 0 (the server draws the minimap only with its renderer on)";
+	else if (!writesServerCfg)
+		why = "vpproxy.ini server_config= names the server's config (that config decides)";
+	else if (!renderLines)
+		why = "the server's renderer is off for this boot (the composite was refused: the shell: line above)";
+	if (why)
+	{
+		ProxyRtInt::Log("shell: [Renderer] ServerMinimap = 1: no minimap key in server.cfg, no minimap install, the Minimap "
+		                "view bit kept: %s; the game draws its own minimap", why);
+		return std::string();
+	}
+	ProxyRtInt::Log("shell: [Renderer] ServerMinimap = 1: server.cfg gets render_minimap=1; the Lua bridge's minimap install "
+	                "is asked for; the EXE's Minimap view bit (0x80000) is cleared only while the server's minimap is live "
+	                "and set for one frame at each change of the EXE's explored box (route (a))");
+	ProxyUiBridgeRt::RequestMinimap();
+	g_cfg.minimap = true;
+	return std::string(kMinimapLines);
+}
+}  // namespace
+
 // ================================================================================================ the model options
 // Ticket 4875 (epic 0561, research/05-graphics-composition/city-renderer.md 3.3 and 11): [Renderer] ServerCities (id 12)
 // and ServerLandmarks (id 13). Each with 1, and only when this boot writes the server's render lines, adds its server.cfg
@@ -2088,6 +2223,7 @@ std::string Configure(bool writesServerCfg)
 	             + ArcLines(writesServerCfg, !lines.empty())     // ticket 0199: "" with ServerArc = 0
 	             + PathLines(writesServerCfg, !lines.empty())    // ticket 0300: "" with ServerPath = 0
 	             + FarmLines(writesServerCfg, !lines.empty())    // ticket 4853: "" with ServerFarmFields = 0
+	             + MinimapLines(writesServerCfg, !lines.empty()) // ticket 5203: "" with ServerMinimap = 0
 	             + ModelLines(writesServerCfg, !lines.empty());  // ticket 4875: "" with ServerCities = ServerLandmarks = 0
 }
 
@@ -2349,6 +2485,10 @@ void OnBoot()
 		if (g_cfg.path && !Mask::g_bPath)
 			ProxyRtInt::Log("shell: [Renderer] ServerPath = 1 but the composite is not loaded: the MovementPath view bit is "
 			                "kept (the game draws its own path markers)");
+		Mask::g_bMinimap = g_cfg.option == 1 && loaded && g_cfg.minimap;   // ticket 5203: route (a) may clear the bit
+		if (g_cfg.minimap && !Mask::g_bMinimap)
+			ProxyRtInt::Log("shell: [Renderer] ServerMinimap = 1 but the composite is not loaded: the Minimap view bit is "
+			                "kept (the game draws its own minimap)");
 		Mask::InstallAt(exeBase, g_cfg.option == 1, terrain, keep, clear, marker, true);
 	}
 
@@ -2438,6 +2578,7 @@ void Reset()
 	g_cfg.boot = 0;
 	g_cfg.arc = false;   // ticket 0199
 	g_cfg.path = false;  // ticket 0300
+	g_cfg.minimap = false;   // ticket 5203
 	SetEnvironmentVariableA(VP64SHELL_BOOT_ENV, NULL);   // issue 3308: the next Configure is a first boot again
 }
 unsigned long Boot()

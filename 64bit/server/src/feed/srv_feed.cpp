@@ -260,6 +260,8 @@ bool ApplyMask(PlotRecord& r, uint32_t mask, const PlotRecord& v)
 	if (mask & kFRoutePillaged) SetFlag(r, 4, (v.flags & 4) != 0);
 	if (mask & kFNaturalWonder) SetFlag(r, 8, (v.flags & 8) != 0);
 	if (mask & kFCity) SetFlag(r, 16, (v.flags & 16) != 0);
+	if (mask & kFConnectionAnyOwner)   // ticket 5146
+		SetFlag(r, kPlotFlagConnectionAnyOwner, (v.flags & kPlotFlagConnectionAnyOwner) != 0);
 	if (mask & kFFow) r.fow = v.fow;
 	if (mask & kFImprovementState) r.improvementState = v.improvementState;
 	if (mask & kFRouteState) r.routeState = v.routeState;

@@ -47,7 +47,7 @@ beta had the workstation).
    same inputs on the laptop (capture_job), the lockstep's numbers on a hidden workstation instance, the server's
    pass split by stage, the terrain stage's parts (live logs and offline per draw), stock against product interface
    pictures on one hidden instance, a player's diagnostic report (vp64helper report), the unit flags against the
-   server's figures in observer autoplay (4.37)
+   server's figures in observer autoplay (4.37), the EXE's minimap view bit toggled live and the minimap probes (4.38)
 5. [Measurement](#5-measurement): quiet lock, turn benchmark, testbed series, memory, metrics ledger, disk, studies
 6. [Coordination](#6-coordination): queue, tracker, hand-back and merge request, privacy grep, monitors, worktrees,
    session log, export
@@ -66,6 +66,12 @@ The working form is first.
   `MSYS_NO_PATHCONV=1` to `cmd //c` (0587: built nothing). PowerShell: `cmd /c tools\harness\native\build.bat`.
   A job that captures frames also needs `tools/capture/bin/dupcap.exe` (created by the command), git-ignored too:
   `cmd //c tools\\capture\\build.cmd` first (0874, 2026-11-28, 10 min lost in a fresh worktree, `[I]`).
+  TRAP (5133, 2026-12-02, `[L]`): a `C5_HARNESS_BIN` or checkout bin built before 0473 (the main checkout's bin was
+  from 2026-11-15 on that day) makes every vp64helper start fail with `CreateProcessW error 1114`, so no patch popup and
+  no WER box. Since 5144 (2026-12-02) `helper_launch` checks this on the workstation and refuses such a bin before
+  anything starts (`StaleChildGuard`; `cli.py launch` prints `error: C5_CHILD_GUARD: <file> has no child mode ...` and
+  exits 1): rebuild the bin it names with the command above; a `WARNING (5144)` in the launch's stderr (no
+  `CHILDREN child_guard=1` line) means the same (run-and-drive-the-game.md 7.3.3).
 - **Exit codes hidden by `| tail` and `;`.** Start driver scripts with `set -u -o pipefail`, chain with `&&`, write
   suite output to a file and read its summary line. About 47 min lost, 17+ incidents (merges committed after a
   failed merge among them). [EFFECTIVENESS.md](../../docs/briefs/EFFECTIVENESS.md) lines 94-97.
@@ -248,6 +254,11 @@ Needs exe_tables; `--deps` a finished `build_all.py` folder of the same `--confi
 `<out>/bin` (server.exe, civ5save.exe, the x64 DLL and its libraries, PDBs: ready for `server/run_server.py --bin`),
 `<out>/proxy/bin` (`--no-proxy` skips it), `<out>/render`; last line `build_server: OK` or `build_server: FAILED: <why>`
 · 0616, 2026-11-20 · `[I]`, options `[L]` help · [release-builds.md](release-builds.md) 6.5-6.6, script docstring.
+No shared deps folder at the lock's commit (2026-12-01: none under `keep/` for 126d6de1a): copy a plain source at the lock
+(`python -I tools/x64-dll/src_fingerprint.py --dir <copy>` must say "matches deps/dll.lock") and leave out `--deps`;
+build_server then builds the DLL and its libraries too (LTO link place). TRAP `[L]`: set `C5_RELEASE=Release-5.5` for that
+build: without it build_all's smoke step loads the 5.4.8 test database and the 5.5 DLL stops in CacheGameDatabaseData
+with 0xC000001D (`build_all: FAILED at step smoke`) · 4938, 2026-12-01, about 8 min lost.
 Segment Heap server (allocator trial): the same command with `--heap-type segment` (an embedded manifest; default
 `default` = no manifest). Two arms for an A/B: build both from ONE clean commit (the build id is in `.text`), then check
 `python -I -X utf8 perf/evidence/5037/pesections.py <a>/bin/server.exe <b>/bin/server.exe` (`.text` same) and, while it
@@ -275,6 +286,11 @@ python -I -X utf8 proxy/build_proxy.py --src C:/c5-64bit-work/keep/pins-5.5-a98c
 Needs VS 2008, LLVM, exe_tables; `--config` defaults to release; `--no-purity-test` drops step 7 (not for release
 checks) · 61-73 s with the purity test cached (`C:/c5-64bit-work/cache/purity-test/`), about 4-6 min otherwise ·
 `<out>/bin/`, `build-proxy.log`, `build-proxy.json` · 0616, 2026-11-20 · `[L]` help · [proxy-build-settings.md](proxy-build-settings.md).
+TRAP (0984, 2026-11-30, `[L]`): at main 0793258100 `deps/dll.lock` pins 126d6de1a, and the command above with
+`keep/pins-5.5-a98c277ed` stops at once ("plain copy (no .git) that is not the locked commit 126d6de1a"): make a copy at
+the lock's commit as section 1.1 says, or pass `--unlocked` on purpose. A change to the helper alone
+(`proxy/helper/*`) is linked by `build_proxy.py`'s own step 5b in `python -I proxy/tools/test_vp64helper.py --scratch
+<dir>` (the `buildstep` case, with the build's environment; seconds), without a pin source.
 
 ### 1.5 I want the shell programs and the composite (plain, or ASan)
 Git Bash, through the quiet lock (the `C5_SHELL_BUILD` value is THIS checkout's own folder; unset = refused, exit 2):
@@ -303,6 +319,38 @@ default build tree `C:/c5-64bit-work/render-build/<key>/<config>` per checkout �
 options `[L]` help (bare: the docstring is the documentation) · `render/build.py` docstring.
 
 The full ASan render build without tests: `python -I perf/quietlock/quietlock.py run --who <t> --what "render asan" -- python render/build.py --asan --build-dir C:/c5-64bit-work/<t>/build-asan` (cold about 3-4 min); this configuration builds with /WX, so a constant-expression check in a test fails with C4127 (the one-off of 2026-11-22 after 0665) `[L]`.
+
+### 1.6b I want the server's minimap pass (c5r::minimap) tested offline and against step A (ticket 5202)
+```
+python -I perf/quietlock/quietlock.py run --who <t> --what "minimap tests" -- python render/build.py --build-dir C:/c5-64bit-work/<t>/rb --test -R c5r_minimap
+python -I render/tests/minimap/mkstate.py --out F:/c5-64bit-work/<t>/states --bundle C:/c5-64bit-work/scene-library/bundles/C5H-0301-HUGE_0350_20261122-124422_workstation --stock2 F:/c5-64bit-work/0035/captures/huge/stock2 --shots0552 F:/c5-64bit-work/0552/shots
+python -I perf/quietlock/quietlock.py run --who <t> --what "minimap compare build" -- python render/build.py --build-dir C:/c5-64bit-work/<t>/rb --target c5r_minimap_compare
+C5R_GAME_DIR=<install> C:/c5-64bit-work/<t>/rb/tests/minimap/c5r_minimap_compare.exe F:/c5-64bit-work/<t>/states [--state huge_load] [--srgb 0] [--weight-bits N] [--diff-out <scratch>]
+python -I perf/quietlock/quietlock.py run --who <t> --what "scenebundle minimap" -- python -I server/tests/render/scenebundle/build_scenebundle_tests.py --out C:/c5-64bit-work/<t>/sb --run --only minimap_inputs_test
+```
+ctest `c5r_minimap_test` (9 tests; needs C5R_GAME_DIR as every render test; `--asan --test -R c5r_minimap` the same under
+ASan) · mkstate.py about 1 min, its states and every picture stay in scratch (COMMON 27) · c5r_minimap_compare is built
+but not a ctest test: without a state folder it prints `SKIP: ...` and exits 77; last lines `FR2: minimap: seq 4 full 2
+partial 0 frame-only 2 unchanged 0; every picture equal to a fresh full draw: yes` and `RESULT: 4 state(s) compared` ·
+the member builds its own c5render (about 3 min), needs C5R_EXE, C5R_GAME_DIR and the C: library copy (C5_SCENE_LIBRARY
+to override), last line `build_scenebundle_tests: OK: 1 test program(s) passed in ...` · 5202 (2026-12-01) · `[L]` ·
+[minimap-server.md](../05-graphics-composition/minimap-server.md) 3.6.
+Since 5207 (2026-12-02, `[L]`): `mkstate.py` adds the bundle's River mesh (C5MM file form 2; `--no-rivers` for the old
+states); `c5r_minimap_compare.exe --dump-textures <scratch>` (C5R_GAME_DIR set) writes the seven Minimap DDS files to
+scratch and prints their formats; the member test also checks the ice/River mesh conversions (`RESULT: 95 passed`).
+The live minimap rows on a 0.1b6h1 layout (one game copy, claimed; launches about 2 min to the map on 2026-12-02):
+`bash server/evidence/5207/build_5207.sh all` (needs the held host patch in the working tree: `git apply
+server/evidence/5207/host-5207.patch`, never committed while srv_render_host.cpp is held), then `run_5207.sh INSTANCE prep`,
+`run_5207.sh INSTANCE 0`, `run_5207.sh INSTANCE 1`, `cmp_5207.sh`, `run_5207_pulse.sh INSTANCE FPS K` (the composite's
+pulse dump: `C5_MMPULSE_DUMP=<folder>` in the game's environment) and `pulse_cmp.py <folder>`, `run_5207.sh INSTANCE
+restore`; a rebuilt server swapped in with `swap_5207.sh INSTANCE` (all under `server/evidence/5207/`) · minimap-server.md 6.7.
+
+### 1.6c I want a test program to run as on a system without System32's winsqlite3.dll (Proton 10.0), or to compare the bundled SQLite with winsqlite3
+- Stand-in: include `server/tests/feed/no_winsqlite3.h` and call `NoWinsqlite3::Install()` (the test program's own LoadLibrary* import slots refuse any "winsqlite3" name with error 126), or link `server/tests/feed/no_winsqlite3_auto.cpp` and set `C5_TEST_NO_WINSQLITE3=1` (prints `NO-WINSQLITE3 slots N refused N loaded no` at exit).
+- Feed suite with the stand-in, the TEST key and the negative: `python -I perf/quietlock/quietlock.py run --who <t> --what "feed tests" -- python -I server/tests/feed/run_feed_test.py --out <dir> [--asan] [--dbcopy-src <another srv_feed_dbcopy.cpp>]` (about 2 min; 3 min with --asan; the first run compiles sqlite3.c, about 40 s).
+- The other SQLite source for a comparison: environment `C5_SQLITE_SOURCE=winsqlite3` (TEST key, read once; unset = the bundled 3.54.1).
+- Every builder of the SQLite change: `bash server/evidence/5172/allb_5172.sh 1|2|2r|asan|3` (1 server.exe at the pin 137 s; 2 every Python builder 37 min; 2r render tests 27 min; asan 40 s; 3 rule A, MC-B's slot) · `C5_5172_SRC/DEPS/ALLB` move the inputs.
+- Live smoke of a branch's server.exe on the 0.1b6h2 layout, new game and a load: `ROOT5172=<root> bash server/evidence/5172/drv5172.sh <inst> claim|stamp|rest|snap take|install|swap <server bin>|opts|new TAG|watch 100 TAG|collect TAG|check TAG|stop|putsave <exact save path> NAME|launch NAME|swapback|opts back|remove|rmsave NAME|snap restore|final|release` (about 15 min; set ROOT5172 or every phase waits a minute on pool.py list) · research: city-renderer.md 22.1, deps/sqlite/README.md. · 5172, 2026-12-03 `[L]` · [known-crash-causes.md](known-crash-causes.md) K56.
 
 ### 1.7 I want the x64 DLL and its libraries in one command (build_all)
 ```
@@ -539,7 +587,7 @@ The report: `<work>/tier-report.md`, its first line the gate (`GATE PASS ...` or
 first failing checkpoint: ...`); for a take that stopped before its last stage:
 `python -I tools/release/tiers/stages/tierreport.py <work>`. D162 answer of a tier take:
 `python -I tools/release/take_release.py <tag> --art-check --work <tier work>` (reads the tier's hi_journey).
-Needs a base take whose build and pack are intact; for the journeys one clean Goldberg instance of build 26577625 in
+Needs a base take whose build and pack are intact; for the journeys one clean test instance of build 26577625 in
 the mods form (`C5_RELEASE_HI_INSTANCE`) and `C5_HARNESS_BIN` in a fresh checkout · 50-60 min when only proxy,
 shell, tools or Lua changed on an accepted base, 90-105 min on a first take of new code (busy workstation) · exit 0
 tier reached · `[C]`, options `[L]` help 2026-11-21 · [validation-tiers.md](validation-tiers.md) 15-17,
@@ -663,6 +711,14 @@ flash about 55 min), so a setting slip costs the whole remaining plan's start; t
 stage at a time (`set.sh`). The instance stage on a 5.5 instance passes since ticket 0894 (2026-11-29; before it, arm.py exit 5
 on the Tiny save's leader_screen and a refused idle window: see the instance stage block below). The installer from a
 main checkout at or after a0d5018a8 with `--source-tag export/x64-<rev7> --source-dll-commit <pin>` (`installer.sh`).
+A CANDIDATE TO THE OWNER AFTER THE 1 h HOTFIX SUITE ON MOVED PINS (beta 6, 0905, D349, 2026-11-30, `[L]`; scripts `tools/release/evidence/0905/`, release-builds.md 17): the intermediate light stages first (`light.sh` = `stages.sh` std and m43 side by side; the 43-civ intermediate plan has NO `census` stage, its hotfix plan has one), then a HOTFIX tier over that same work folder `hot.sh std|m43 --only <stage>` (= `take_tier.py <tag> --tier hotfix --base-take <own inter> --base-unaccepted --require-adoption ...`: whole adoption, the x64 release-pgo RELINKED and checked byte-equal, one more LTO link per variant), in `hotseq.sh` order (journeys before savetest), then `installer.sh` with `WS/WM` = the hotfix folders (`--source-tag export/x64-<rev7>` needs no local tag). Afterwards the intermediate game stages as ONE side-by-side driver `tier.sh std --from offline` (flash needs the folder's one driver), the laptop's Steam state read around it by a read-only job (`steamstate0905.py` through `tb.py --host laptop submit --wait --file <it>=steamstate0905.py`, then `tb.py --host laptop logs <job>`), a scenes STOP judged by `diffmask.py BASE.png CAND.png MASK.png SIDE.png` (no GPU) and the release owner's `<work>/scenes/accept.json`, then `--only scenes` again. Play the journeys on a C: instance: on an F: copy the stock route's database rebuild outlasted the 600 s front-end wait. About 2 h 20 min from the cut to the installer; the full intermediate tier after it about 6 h (sweep 3 h, flash 4 h with the laptop's frame fetches).
+A HOTFIX OF A RELEASED BETA WHOSE FIX IS A DLL COMMIT (0.1b6h1, 5087, 2026-12-01, `[L]`; scripts `tools/release/evidence/5087/`, release-builds.md 18): the cut is a branch from the beta's cut with one commit per code part (`part.sh NAME MERGE PATHS...`), and the fix's pin move as its own commit when main has none (`mksrc.sh` plain copies by `git archive`; the locks by hand; `python -I -X utf8 proxy/gen/regen_model.py --src <copy> --lock deps/dll.lock --out <dir> --write` (`--out` is required); `derive_purity.py --src <copy> --dll <any x64 DLL> --out <dir> --commit <pin>`, a dropped row re-audited by hand and re-cited `[cited at <pin>]`, `AUDITED_AT`, `--make-baseline --fork <clone>`, `cmp_baselines.py`, `test_purity_drops.py`; `iapatch.py --fork <clone> --commit <i0 pin> --patch tools/release/ia/ia-<old pin>.patch`, then a copy under the new pin's name and its README row). A release-pgo build of the new pin with the OLD pin's locked profile (an MC override) is the descriptor key `"pgo_commit_override": {"commit": "<x64 pin, 40 hex>", "ruling": "<who, where>"}` in the take's descriptor copy (`mkdesc.py`): the build stage logs `PGO COMMIT OVERRIDE (...)` with the unmatched count and records it; any other retrain reason still stops. Then 0905's form above (intermediate light stages over the beta's intermediate takes, the hotfix tier over them), with `hot.sh` naming the granted journey instance. Give each `stages.sh` run its own log (a wait on "STAGES OK" in a shared log is released by the first run), and run stages that touch one take's `state.json` one at a time (an m43 journey that reads the std take's state failed with PermissionError while std's tier report wrote it). A F: work folder is slow on a loaded workstation (source copies and the game copy of testdata: 8-40 min); prefer C: when it has room. The WHOLE intermediate tier over the last hotfix tier's takes, same pins (5087 pass 4, 2026-12-02, `[L]`): `i4.sh` = `take_tier.py ... --tier intermediate --base-take <work>/{std,m43}/hot3 --base-unaccepted --places headless=4,game=3,gpu=1`, std as ONE driver over the plan, m43 by `--only` to pack then `--from wholegames` after std's pack (`run4.sh`); the base's scene set first (`boot4.sh` = `scenes.py bootstrap --base-take <hot3>`); after a failed suites barrier `i4.sh std --from narrowing` (`run4b.sh`); before flash read the laptop's free space (`python -I tools/testbed/tb.py --host laptop info`, `free_bytes`); the installer and its test twin (`inst4run.sh`: `NAME=<rel>-TEST-dev TESTBUILD=1 installer4.sh`) once both `take_release.py <tag> --owner-check --work <take>` say yes. GO to installers: 2 h 37 min.
+A HOTFIX WHOSE DLL FIXES ARE FORK BRANCHES (0.1b6h2, 5148, 2026-12-02, `[L]`; scripts `tools/release/evidence/5148/`, release-builds.md 19):
+pins = the last release's pins plus each fix branch's commits, picked in order in the take's own `--shared` clone (plain `git
+cherry-pick <c>`, authors kept, no `-x`; `mkpins.sh`), pushed as NEW branches `x64-vp55-<release>` / `i0-vp55-<release>`; then
+`lockedit.py` + `pinmove2.sh` (regen_model, derive_purity, re-baseline, the -ia patch copy, iapatch) and `mkdesc.py`
+(`pgo_commit_override` on the new x64 pin). A headless smoke of new pins is a SAVE played on (`smoke20.sh`: `run_server.py --load`
+HUGE_0350-B 350 -> 370, about 2.5 min); a spec new game never advances turn 0 on VP 5.5.
 The intermediate tier (0630 M2, 2026-11-23, `[L]`; validation-tiers-m2.md 8.4i): `take_tier.py ... --tier intermediate` runs the
 suites ALONE right after the build, as a barrier with a 60 min budget (20 min with B's and A's heavy starts held; 60+ min beside 9
 heavy jobs): ask MC-B for a held barrier hour. release-hotfix (320 tests) and release-intermediate (165) replace release-tiers in
@@ -743,8 +799,30 @@ The real installer: the same without `--test-build`, plus `--source-commit <the 
 ticket 0767; `--source-repo` defaults to the setting `fork_url`); each work folder must pass `take_release.py <tag> --art-check`
 (D162), else exit 4; the 43-civ waiver only on the MC's word (`--art-check-waiver m43 "D199: <reason>"`); never to
 the owner or GitHub without the 0082 confirmation (D166). Dry check without compiling: `--stage-only`.
+Live checks before the D162 journeys end (5148 re-take, 2026-12-03, MC-B's OK): build the `--test-build` from the
+same takes as soon as both packs end, live-check it, then build the real one after both GATE PASSes and compare the
+two `payload` folders file by file (`find . -type f -exec sha256sum {} \;`): only `std/` and `m43/VP64-NOTICE.txt`
+may differ (the test build's "THIS IS A TEST BUILD" line); then a short re-check on the real one. Script:
+`tools/release/evidence/5148/retake/` (installer2.sh with `SKIP_OWNER_CHECK=1 TESTBUILD=1`; cmpdeliv's compare is
+the find line above) · 5148, 2026-12-03 · `[L]`.
 Needs both takes' build and pack stages; ISCC 6.2.2 at `C:/Program Files (x86)/Inno Setup 6/ISCC.exe` (SHA-256
-pinned); lua/zlib tarballs (`--deps`); a Community-Patch-DLL clone for VP's Lua fixes (`--vp-clone`) · 26 s ·
+pinned); lua/zlib tarballs (`--deps`); a Community-Patch-DLL clone for VP's Lua fixes (`--vp-clone`; since 5113 it
+must hold the open pull request #13750 at its pinned head: `git -C <clone> fetch upstream
++refs/pull/13750/head:refs/remotes/upstream/pr/13750`, else exit 4 "has no refs/remotes/upstream/pr/13750"; since 5116
+also #13748 at its pinned head: `git -C <clone> fetch upstream +refs/pull/13748/head:refs/remotes/upstream/pr/13748`, same
+refusal; since 5120 also #13755 and #13756: `git -C <clone> fetch upstream +refs/pull/13755/head:refs/remotes/upstream/pr/13755
++refs/pull/13756/head:refs/remotes/upstream/pr/13756`, same refusal; since 5124 also upstream master at or past `8cbddf877`
+(the merged #13723 and #13706, and #13379 for the INTRODUCED_BY check): `git -C <clone> fetch upstream
++refs/heads/master:refs/remotes/upstream/master`, else exit 2 "lacks the commit"; since 5131 also #13759 (it brings #13750's merge
+commit 96d5e4743 too; the #13750 ref is no longer checked): `git -C <clone> fetch upstream
++refs/pull/13759/head:refs/remotes/upstream/pr/13759`, and #13748 fetched ANEW (its pin moved to 21cb1c0), same refusal;
+since 5149 also #13760 at its pinned head 7c07a9a27: `git -C <clone> fetch upstream
++refs/pull/13760/head:refs/remotes/upstream/pr/13760`, same refusal;
+a clone of your own with those refs, leaving the shared clone's refs alone: `server/evidence/5131/clone_5131.sh` (5149's
+`server/evidence/5149/clone_5149.sh` adds #13760 and upstream master); regenerate
+or check the table with `python -I tools/installer/vp_lua_fixes.py --fork <clone> [--check]`, from a script file when
+the clone's path names GitHub (the worktree guard), 2026-12-01 `[L]`; 5131's form: `bash server/evidence/5131/gen_5131.sh
+[--check]`) · 26 s (over 2 min on the busy workstation, 2026-12-02 5131: run it in the background) ·
 `--out` (new or empty): `VP64-Patch-<release>-for-VP<x.y.z>[-TEST].exe`, `SHA256SUMS.txt`, `build-record.json`,
 `payload/`, `iscc.log` · 0626, 2026-11-21 (test build) · `[I]`, options `[L]` help ·
 [installer-notes.md](installer-notes.md) 12-13, [tools/installer/README.md](../../tools/installer/README.md).
@@ -768,6 +846,18 @@ stage): run, from the branch's worktree, in the background, each stage in turn
 for survey, branches, testdata, lock, build, narrowing, census, model, purity, pack, then
 `build_installer.py --work <w>/run --out <new folder> --release-name <name> --test-build` (no `--work43`) · 31 min,
 build 21 min with the LTO link · one-off 9081, 2026-11-22 00:44-01:16 `[L]` · [installer-notes.md](installer-notes.md) 16.10.
+Faster, when only the installer's own code changed: a TEST installer of the work branch from a release take that
+already exists (read only; the branch's patch64.iss, the take's payload), from the branch's worktree:
+`python -I perf/quietlock/quietlock.py run --who <t> --what "installer test build" -- python -I tools/installer/build_installer.py --work C:/c5-64bit-work/0905/std/hot --out <new folder> --release-name <name>-UNTESTED --test-build`
+(beta 6's standard take; a later beta's `<cand>/hot` or `/inter` the same) · about 1 min · then silent runs on a granted
+instance by `research/06-tooling-and-workflows/evidence/2600/run_installer.py <exe> --dir <MG> --gamedir <game> --action
+install|remove --procroot <instance root>/<I> --log <f> [--extra /P64VPUIPAGETEST=<f> /P64FINISHTEST=<f>]` (one
+`--extra` with all switches: a second `--extra` replaces the first), e.g. `tools/installer/tests/evidence/5096/live.sh` ·
+5096, 2026-12-01 `[L]` · [installer-notes.md](installer-notes.md) 20.3.
+The VPUI warning's tests (VP's real `Highlights.xml` from the clone; `C5_VP_CLONE`):
+`python -I perf/quietlock/quietlock.py run --who <t> --what "installer tests" -- python -I -X utf8 tools/installer/tests/test_vpui.py -v`
+· 13 tests, 55-90 s · and the table against the clone `python -I tools/installer/vpui_check.py --check` · 5096,
+2026-12-01 `[L]` · [installer-notes.md](installer-notes.md) 20.2.
 The options page from a built server.exe (4940, 2026-11-22, `[L]`): `server.exe --write-options X.ini --write-options-schema X.tsv`,
 then `tools/installer/options_schema.py`'s `build_page(<both files read as bytes, decoded UTF-8>, {}, 'i3')`. Trap: reading them
 with `read_text` turns CRLF into LF and the page refuses them.
@@ -786,11 +876,24 @@ the install side `python -I perf/quietlock/quietlock.py run --who <t> --what "vp
 `vp_own_fixes.py` (every build) · 0917, 2026-11-29 `[L]` · [upstream-lua-fixes.md](../03-dll-engine-boundary/upstream-lua-fixes.md) 9.
 
 ### 1.13a I want to publish a release on the fork: the order, and the check before the draft goes public
-The order (MC only; D346): push the export commit and its tag `export/x64-<rev7>` to the release branch (`x64`,
-`master` after 0991) and run `sync_check.py after` (6.9); make the release a DRAFT whose body names the tag; attach the
+The package first (5164, 2026-12-03): `package.py` on the public tip with `--dll-branch <the pin's branch>
+--author-file C:/c5-64bit-work/keep/fork-author.txt` (the command under "The export commit on the public tip" below).
+When the pin moved it makes the public line itself: each pin commit since the last export's pin again on the tip, with
+its own author, author date and message (no cherry-pick line), the handle as committer and the tip's `64bit/`, then
+the export commit; all of them go into `ops/export/public.tsv`, so `sync_check.py before` passes on that line. No hand
+rebuild (0.1b6h2's line was rebuilt by hand, and `before` refused it on the commit ids). `summary.txt` lists each pin
+commit with its author; check it. A merge commit in the pin, or a pin that does not grow from the last export's pin,
+is exit 2: linearise the pin, or name the old pin with `--dll-since`. `--squash-dll` (one commit, authors lost) only
+against D346 on the owner's word. Rehearsed on 0.1b6h2's data: the 11 pin commits and the export commit equal the
+released line in tree, author, author date, committer and message ([upstream-export.md](upstream-export.md) 29) ·
+`[C]` tests, rehearsal.
+The order (MC only; D346): push the export commit to the release branch `master` and, in the same push, to `x64`
+while it exists (5114: one fast-forward push of the same commit, the line `package.py`'s `summary.txt` prints, `git
+push origin <E>:refs/heads/master <E>:refs/heads/x64`), push its tag `export/x64-<rev7>`, and run `sync_check.py after`
+(6.9; it checks `master` = E and `x64` = `master`); make the release a DRAFT whose body names the tag; attach the
 installer, `vp64-<pin9>.profdata` (D338) and a `SHA256SUMS.txt` with a line for every other asset; then run, read-only:
 ```
-python -I -X utf8 tools/release/publish_check.py <release> --installer <installer out>/VP64-Patch-<release>-for-VP<x.y.z>.exe --clone <fork clone> [--branch master]
+python -I -X utf8 tools/release/publish_check.py <release> --installer <installer out>/VP64-Patch-<release>-for-VP<x.y.z>.exe --clone <fork clone> [--branch <the record's source.branch; default master since 5114>]
 ```
 and publish only on exit 0 (the draft stays a draft on a FAIL). The fork's address is the setting `fork_url`
 (`C5_FORK_URL`) or `--fork URL`; the build record is `build-record.json` beside the installer (`--record` otherwise);
@@ -829,7 +932,12 @@ C5_VP_RELEASE=5.4.8 python -I tools/x64-dll/vp_release.py
 (prints the release and the three paths; exit 2 for an unknown value, which also stops every builder at start). Then the
 commands of 1.1-1.13 unchanged, e.g. `C5_VP_RELEASE=5.4.8 python -I -X utf8 server/build_server.py --src <a copy or git
 checkout at e11d5b9ef> --deps <a 5.4.8 build_all> --config release --out <out>`, and the take: `C5_VP_RELEASE=5.4.8
-python -I tools/release/take_release.py Release-5.4.8 --carry pins ...` (1.11, 1.12). A plain source copy at the pin:
+python -I tools/release/take_release.py Release-5.4.8 --carry pins ...` (1.11, 1.12). No 5.4.8 deps folder anywhere
+(2026-12-02, none under `C:/c5-64bit-work`): `git -C <fork clone> archive e11d5b9ef` into `C:/c5-64bit-work/<t>/src548`
+(a script file: the worktree guard refuses `git -C` on the fork clone inline), then `C5_VP_RELEASE=5.4.8 python -I -X
+utf8 server/build_server.py --src C:/c5-64bit-work/<t>/src548 --config release --out C:/c5-64bit-work/<t>/srv` without
+`--deps`: build_all builds the DLL too (one LTO link place: ask MC-B first; lld-link 531 s, 13.4 GB peak), whole build
+1,492 s, `srv/bin` ready for `lay.py prep --build` · impl-5123 2026-12-02 · `[L]`. A plain source copy at the pin:
 `git -C <fork clone> archive e11d5b9ef` as 1.1 (the fingerprint in the lock checks it). The 5.4.8 model check:
 `C5_VP_RELEASE=5.4.8 python -I proxy/gen/regen_model.py --src <5.4.8 copy> --out <dir>` (EQUAL wanted; 16 min on a loaded
 machine). After a re-pin of the 5.4.8 lock: `derive_purity.py` `AUDITED_AT_BY_RELEASE['5.4.8']` = the pin, then
@@ -837,8 +945,21 @@ machine). After a re-pin of the 5.4.8 lock: `derive_purity.py` `AUDITED_AT_BY_RE
 `gen_pure_list.py --check` (seconds). Tests: `tools/x64-dll/tests/test_vp_release.py` (18, seconds) and
 `proxy/tests/test_purity_drops.py` with and without the setting · 9087, 2026-11-27 `[L]` ·
 [release-builds.md](release-builds.md) 8, [vp548-backports.md](../03-dll-engine-boundary/vp548-backports.md).
+New 5.4.8 DLL branches for a major beta (D355; beta 7's: `i0-548-beta7` / `x64-548-beta7`): a `--shared` fork clone of your
+own (1.1; the `Release-*` tags come from `upstream`, the fork has none), then per branch `bash
+tools/release/evidence/5097/scripts/pick.sh <new branch> <base: f33fc46a4 or 1b87dd185> <commit>...` (in-memory
+`merge-tree` picks committed by `commit-tree`: original author and message, the handle as committer from
+`C:/c5-64bit-work/keep/fork-author.txt`, no cherry-pick line, D329; a conflict is logged and skipped, seconds for 13
+commits); a conflicted pick by hand in a scratch worktree (`conflict.sh`, resolve with the Edit tool, `commit_port.sh`);
+checks `verify.sh` (patch ids i0 = x64, identities) and `cmplines.sh` (changed lines equal the source's); compile checks
+as 1.8 (x64 fast `--unlocked --shorten`, 0.1b stubs) and 1.9 (i0 debug); `push.sh` (new branches only, by URL) ·
+5097, 2026-12-01 `[L]` · [vp548-backports.md](../03-dll-engine-boundary/vp548-backports.md) 11.
 
 ---------------------------------------------------------------------------------------------------------------------
+A 5.4.8 server layout without a 5.4.8 source copy (5176, 2026-12-04, `[L]`): `git archive` of the fork at the 5.4.8 pin into a
+tar, then `tar --force-local -xf` (without it a C: path is read as a remote host), then `C5_VP_RELEASE=5.4.8
+server/build_server.py --src <copy> --deps F:/c5-64bit-work/0908s2/deps548 --config release --offline` (245 s, no LTO link)
+and shell + layout: `server/evidence/0042/5176/live5176_build.sh all` (6 min).
 
 ## 2. Tests
 
@@ -891,6 +1012,28 @@ HRESULT) or `--test-no-ctx4 80004002`; `ring_consumer.exe ... --test-no-ctx4 800
 timing cases of test_ring.py (`wait_ends_at_its_deadline`, `killed_consumer_then_new_consumer`) go red under another
 team's load on main's binaries too (ABAB 2026-11-28): rerun alone before blaming a change ·
 [shared-texture-and-compositor.md](../05-graphics-composition/shared-texture-and-compositor.md) 18.
+A CPU-sync frame past the GPU wait (K55, ticket 5167, 2026-12-03, `[L]` account B): with `C5_SHELL_BUILD` and
+`C5_RENDER_TEST_BUILD` as above, through `quietlock.py run --who <t>`: `python -X utf8 -m pytest -q -p no:cacheprovider
+shell/tests/test_join_ring.py -k cpu_wait` (3 cases, about 70 s; the whole file 7 cases, 160 s). The TEST ONLY server.cfg
+keys behind them: `render_test_cpu_wait_fail_at=N` (the sink's N-th CPU-sync wait reports its timeout at once) and
+`render_test_cpu_wait_slow_at=N` + `render_test_cpu_wait_slow_ms=MS` (that wait's GPU counts as busy for MS ms, default
+2500). The same keys live, with CPU sync forced on a VP 5.5 mods-form copy (claim and MC-B's GO; a fresh Tiny game, the
+auto and auto/prev autosaves snapshotted by hash and put back): run a COPY of `server/evidence/5167/drv_5167.sh` from the
+worktree root, `INST claim; snap; (vp64aside.sh out); lay <build_server out WITH the proxy> <shell build>/bin; extra
+<file with the key>; new; watch 60 T; settle; stop; collect T; unextra; ...; unlay; (vp64aside.sh back); snaprestore;
+release` (about 4 min a launch). Trap `[L]`: `pool.py claim --address` must be an address the queue knows (an
+implementer's own name is refused: give the dispatcher's). Trap `[L]`: an all-builders script edited while a phase of it
+runs went on at the old byte offset after the phase (`ebundle-programs: command not found`, then a syntax error; a STOP
+file in its work folder kept any later step from starting): always run a copy ·
+[shared-texture-and-compositor.md](../05-graphics-composition/shared-texture-and-compositor.md) 18.7.
+The ring's MSAA resolve cases (tickets 0809, 5153; 12 cases, about 40 s): with `C5_FRAME_BUILD` as above, through
+`quietlock.py run --who <t>`: `python -I -X utf8 -m pytest -q -p no:cacheprovider shell/frame/tests/test_ring.py -k
+"msaa_world_resolved or msaa_colour_with_alpha_zero or msaa_capped"`. Fails-before against main's `ring_sink.cpp` without a
+second worktree: `git archive -o <t>/old.tar HEAD shell/frame shell/common`, `tar -x` into `<t>/src-old`, put main's file
+there (`git show origin/main:shell/frame/ring_sink.cpp > <t>/src-old/shell/frame/ring_sink.cpp`), build with that tree's
+`shell\frame\build.cmd <t>\frame-old` (build.cmd compiles the sources next to itself) and run the NEW test file with
+`C5_FRAME_BUILD=<t>/frame-old`. Script: `server/evidence/5153/allb5153.sh` phases `old` / `new` · 5153 (2026-12-02) · `[L]`
+once its run is in `polar-ice.md` 14.1.
 The fatal end of a hung server (ticket 0697): `-k fatal_end` (`test_exact_hung_server_fatal_end_writes_the_totals`):
 `test_host.exe ... --fatal-sink` sets the composite's hung sink and ends as the proxy's `Fatal(3)` does
 (`VPShell_FlushTotals("fatal", ...)`, then TerminateProcess 3); the composite's log ends with `pacing totals: why=fatal`.
@@ -1047,6 +1190,13 @@ export C5_SCENE_LIBRARY=C:/c5-64bit-work/scene-library/bundles
 export C5_SCENE_ASSET_ROOT=C:/c5-64bit-work/scene-asset-root/mods548-vt
 python -I server/tests/render/run_all.py --out C:/c5-64bit-work/<t>/rulea --exe <copy>/CivilizationV_DX11.exe --game <copy> --who <t> --only offline-equals-live
 ```
+Rule A is FOUR suites, not this one alone: offline-equals-live, render-host, scenebundle-programs and scenebundle-py
+(run_all without `--only`, or each by its own `--only`), run alone and only on MC-B's GO; a pass names all four counts
+(5171, 2026-12-04: a split run was lost to reading this section as one suite).
+A gap note for one recording that lands with a merge: a dated `KNOWN_GAPS` entry in
+`server/tests/render/scenebundle/test_offline_equals_live.py` (form and rules in its comment: keyed on the exact bundle
+folder, frames before the entry's first frame still checked, xfail with the note, and a FAIL asking for the removal once no
+frame differs any more); scene.json notes live in the library outside git (5176, 2026-12-04, `[C]`).
 Set `C5_SCENE_LIBRARY` to the checked C: copy (4.3): only then does run_all run `scenelib.py check` (the test's own
 default is the F: master). `C5_SCENE_ASSET_ROOT` may be exported globally: run_all passes it only to this suite.
 TRAP `[L]` (0899, 2026-11-29): `--no-build` with `--only offline-equals-live` into an `--out` whose earlier run built the
@@ -1100,7 +1250,13 @@ to the block "0879 GAME FOLDER CALLS" of `server/src/remote/srv_remote_lua.cpp` 
 Unitfeed:
 `python -I server/tools/unitfeed/build_unitfeed.py --out <dir>`, then
 `UNITFEED_BIN=<dir>/bin C5_UNITS_DB=<db copy> C5R_GAME_DIR=<copy> C5R_EXE=<copy>/CivilizationV_DX11.exe UNITSCENE_EXE=<render build>/tools/unitscene/unitscene.exe UNITANIM_EXE=<render build>/tools/unitanim/unitanim.exe PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest -q server/tools/unitfeed/test_unitfeed.py --basetemp <dir>/pytest`
-(also after any change to the scene bundle format). Unit-extras seams:
+(also after any change to the scene bundle format). TRAP (5165, 2026-12-03 `[L]`): `<render build>` must be a whole
+`render/build.py --build-dir <dir>` build; a `--target c5render` build has no `tools/unitscene` or `tools/unitanim`, and
+`test_replay_one_command` and `test_compare_anim` fail on the missing path (2 failed, 23 passed). A/B/OFF of a change
+to the units feed sources without a host key: `<bin>/unitfeed_fixture.exe <variant> <bundle dir> <db copy>` for each of
+good, aiturn, aiturnforest, aiturnplains, special, nukelong, nuker1, cityshot, cityshotnoplot, then each build's
+`<bin>/unitfeed.exe --bundle <bundle dir> --db <db copy> --install <copy> --out <out>` and `diff -rq` of the outs
+(`server/evidence/0042/5165/allb5165.sh` phase r). Unit-extras seams:
 `python -I server/tests/extras/units/build_units_extras_tests.py --out <dir> --c5render <render build dir>` (required),
 then `<dir>/bin/test_units_extras.exe` · 72/72 plain and ASan, 19/19 trigger scenes, unitfeed 19, seams 13/13
 (0042 W32, 2026-11-20) · `[I]` · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 13.6, 19.2.
@@ -1108,6 +1264,24 @@ The roads scenes test (4940, 2026-11-22, `[L]`, 10 tests about 14 min): `python 
 'roads scenes' -- python -I -m pytest server/tests/extras/test_roads_scenes.py -q -p no:cacheprovider -rA --basetemp <dir>` with
 `C5_SCENESHOT_EXE=<sceneshot build>/bin/sceneshot.exe`, `C5_SCENE_LIBRARY=C:/c5-64bit-work/scene-library/bundles`, `C5_GAME_DIR`
 and `C5R_EXE` = a pure_vp install, `C5_SCENE_MODS=<mods548-vt asset root>/Documents/My Games/Sid Meier's Civilization 5/MODS`.
+The road compose's cost on the calling thread, offline (4934 W1, 2026-12-01, `[L]`, about 1 min a build, 30 s a run):
+`python -I perf/quietlock/quietlock.py run --who <t> --what "composebench build" -- python -I server/evidence/0454/4934/build_bench.py
+--out <dir> [--after]` (`--after`: a branch with `SceneRoads::composeReady`), the route bands of a bundle
+`python -I render/evidence/0454/4933/plotsbin.py <bundle> <dir>/huge_plots.bin`, then
+`bash server/evidence/0454/4934/run_bench.sh <dir>/composebench.exe <out> 3 30` (arms interleaved, the bands read from
+`C:/c5-64bit-work/0454/w1/*_plots.bin`: edit `SCR` for yours) and `python -I server/evidence/0454/4934/bench_stats.py <out>`
+(pooled n / median / p95 / sd per arm, and the composed set's hash equal across modes) · extras.md X3.9a. TRAP: a wait loop
+on `RoadLayoutProducer::busy()` never ends while a result sits in its slot (only `refresh()` takes it): poll with
+`refresh()` + `composeReady()` as the scene does (W1's first after-run hung 6 min).
+An extra's live smoke on a VP 5.5 instance and its quiet E8 on oldpc (4934 W1, 2026-12-01, `[L]`):
+`bash server/evidence/0454/4934/live_w1.sh src|build|dry|check|prep|arm|end [INST]` (Tiny REL55 copy 8 -> 18, about 7 min
+claimed; `live_w1.py lines` gives the producer's pass rule), then `SHIP=<new> LAYOUT=<its build>/layout bash
+server/evidence/0454/4934/mkship_e8w1.sh`, `SHIP=... OUT=<F: folder> GRANT=<GO id> [DRY=1] bash
+server/evidence/0454/4934/series_e8w1.sh` (12 quiet headed jobs ABBA, about 6.5 min each on tb1-55, huge T350) and
+`python -I -X utf8 server/evidence/0454/4934/an_e8w1.py <OUT>` · extras.md X3.9a. TRAPS: `lay.py prep` exits 2 "VP64
+exists: not a clean start" when the instance's user folder holds an earlier run's `VP64/` (c5h-55-c had six failure
+reports): move it aside and put it back after `end`; on a testbed copy the job's prep refuses the same and names the
+cure, a granted `tools/testbed/jobs/product_path.py --phase clean --instance tb1-55` job (about 1 min).
 Traps (0642, 2026-11-23, `[L]`): `run_effect_routes_test.py` needs `--render-build <render/build.py build dir>` (the `--out <dir>
 [--asan]` form alone exits 2); `test_units_runner.py` needs `C5_UNITS_TEST_EXE=<out>/bin/test_scene_units.exe`; the loader test of
 `test_decal_wiring.py` needs `C5R_TINY_TAP` (a Tiny tap; the default path is on D:).
@@ -1140,13 +1314,48 @@ block "0864 FILE EXIST" of `server/src/srv_ifaces.cpp` with clang-cl x64 (and, w
 18 cases, 46/46 checks · exit 0 pass, 1 a check failed, 2 set-up · run it after a change to that block ·
 [multiplayer-missing-dlc.md](../03-dll-engine-boundary/multiplayer-missing-dlc.md) 5, 6.
 
+The units' bone pose (`render/src/effects/bone_pose.cpp`, the walk-clip props' launcher pose; 0838, 2026-11-27, `[L]`, no game,
+install-backed: it skips without `C5R_GAME_DIR`): `bash server/evidence/0838/build0838.sh plain --target c5r_effects_test_bone_pose`
+(render/build.py through quietlock into `F:/c5-64bit-work/0838/render-plain`, about 2 min warm), then `bash
+server/evidence/0838/run0838.sh F:/c5-64bit-work/0838/render-plain OUT.txt [ROUNDS]` (C5R_GAME_DIR = the render_game_dir
+setting; ROUNDS sets C5R_BONE_POSE_BENCH, the cost rounds; about 10 s) -> 5 tests, 0 failed checks. In the render suite:
+`python render/build.py --test -R test_bone_pose`. ASan: `build0838.sh asan --target c5r_effects_test_bone_pose` (MSVC, into
+`F:/c5-64bit-work/0838/render-asan`; the MSVC `bin/Hostx64/x64` folder on PATH) -> 5/5, 0 reports. Run it after a change to
+`bone_pose.cpp` or `c5r/effects/bone_pose.h` ·
+[unit-server-scene.md](../05-graphics-composition/unit-server-scene.md) 19.17.1 (0838: the cause, the fix, the test).
+The units queue test (0973's per-unit queue, 5171's held embarks): `python -I perf/quietlock/quietlock.py run --who <t>
+--what "units queue" -- python -I server/tests/units/run_units_queue_test.py --units <build_units_tests out> [--asan]
+[--main-api]` · 5171, 2026-12-04 · `[L]`.
+The recorded walk embarks offline (5182, 2026-12-04, `[L]`): `python -I server/tests/effects/run_embark_scenes.py --fixture
+<unitfeed_fixture.exe> --arm MAIN=<unitfeed.exe> [--arm OFF=<unitfeed.exe built with setHoldWalkEmbarks(false)>] --db <db>
+--install <copy> --work <dir> [--expect-fail OFF]` (cases walkembark-out0/out1/in0/in1; `RESULT PASS n/m`): a change to the
+embark path shows up as a swap frame off the EXE's arrival · [unit-server-scene.md](../05-graphics-composition/unit-server-scene.md) 17.7.7.
+
 ### 2.6 I want the proxy's tests (most are scripts, not pytest files)
 ```
 python -I perf/quietlock/quietlock.py run --who <t> --what "proxy farm guard test" -- python -I proxy/tests/test_farm_guard_proxy.py --scratch <new dir>
 python -I proxy/tests/thread_stop/test_thread_stop.py --scratch <new dir>   # 0812: the orderly thread stop, 7/7, seconds
 python -I -X utf8 proxy/tests/test_crash_filter.py --scratch <dir>
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -m pytest -q -p no:cacheprovider proxy/tests/test_build_settings.py proxy/tests/test_purity_drops.py
+python -I perf/quietlock/quietlock.py run --who <t> --what "exe box test" -- python -I proxy/tests/exe_box/test_exe_box.py --scratch <new dir>
 ```
+`test_exe_box.py` (5109, 2026-12-01, `[L]`, about 3 min with ASan: `test_exe_box: 10/10 passed`; `--no-asan` about 1 min):
+the proxy's watch of the EXE's modal boxes; its program shows real MessageBoxes, always on a hidden desktop (the script
+does it). TRAP `[L]`: a posted `WM_COMMAND` `IDOK` does not close an `MB_OK` box on Windows 11 26100 (its button has id
+2); and `MessageBoxW` shows its window about 2 s after the call on a hidden desktop ·
+[terrain-bake-slow-first-use.md](../05-graphics-composition/terrain-bake-slow-first-use.md) 7.8.8.
+`test_crash_filter.py` (5142, 2026-12-02, `[L]`, about 3 min with ASan: `test_crash_filter: 195/195 passed` with
+`external`; `--only planted,external --no-asan` about 30 s): the proxy's crash record incl. its code-address lines; the
+case `external` runs `proxy/tests/provoke_fault.py` on the stand-in.
+**I want a player's `exe-crash.txt` code addresses read** (5142, `[L]`): the `return:`/`frame:` lines give
+`<module>+0x<rva>`; EXE lines: `python -I tools/exebuild/addr_match.py <EXE of the report's build> <EXE 4390913> vas.txt`
+(the `(VA ...)` values, one per line) and name the 4390913 function; proxy or composite lines: `llvm-symbolizer
+--obj=<that release's CvGameCore_Expansion2.dll or shell_composite.dll, PDB beside it> --relative-address 0x<rva>`.
+Keep build-26577625 values local (D202) · [fork26-worker-planner-crash.md](fork26-worker-planner-crash.md) 6.10.
+**I want a test game crashed on purpose, to see the crash record live** (5142, 2026-12-02, `[L]` on c5h-55-c, with the
+claim and the coordinator's GO; never on a game that autosaves): `bash server/evidence/5142/drv_5142.sh <inst>
+claim|snap|install|swap <proxy>|putsave|launch|settle|provoke|record|collect|swapback|rmsave|snapdiff|remove|release`
+(README there; `record` prints the lines masked); about 18 min for the whole cycle.
 `test_farm_guard_proxy.py` is a script (`--scratch`, `--no-asan`; under pytest it errors "fixture 's' not found"):
 11/11 (0042 W32, 0627, 2026-11-20). The same `--scratch <dir>` form runs `proxy/tools/test_cfgini.py`,
 `proxy/tools/test_vp64helper.py`, `proxy/tests/combat_hold/test_combat_hold.py`, `proxy/tests/minimap_fog/test_minimap_fog.py`
@@ -1181,13 +1390,43 @@ hutest against a build_server output (0681, 2026-11-22, `[L]`, about 1 min): `py
 --what hutest -- python -I proxy/tools/hutest/build_hutest.py --b <build_server out> --src
 C:/c5-64bit-work/keep/pins-5.5-a98c277ed/src-x64-a98c277ed --deps C:/c5-64bit-work/keep/pins-5.5-a98c277ed/deps-x64-release --out <scratch>`; ends
 `hutest: PASS`.
+hutest on a SHIPPED release's own binaries, no server build (5108, 2026-12-01, `[L]`, about 1 min per arm): make a `--b` folder
+by hand, `<b>/bin/` = the payload's `VP64/server.exe`, `lua51_x64.dll`, `CvGameDatabase_x64.dll`, `CvLocalization_x64.dll`
+and `<b>/proxy/bin/CvGameCore_Expansion2.dll` = the payload's proxy (or a `build_proxy.py` output to test a proxy fix against
+the shipped server: proxy/gen and proxy/model must be unchanged since the release's tools commit, else the schema differs);
+`--src` a plain DLL source at the lock (`src_fingerprint.py --dir` "matches"), `--deps` any 5.5 `build_all` folder (its
+stubs only: `keep/pins-5.5-8459e414d/deps-x64-release` worked). Script: `server/evidence/5108/hutest_arms.sh`. The
+`pacing: FAILED check exe` line in its log is the fake host's, expected.
 The negative run (0693, 2026-11-23, `[L]`): add `--break`; it ends `hutest --break: PASS (every perturbed value was caught, nothing
 else failed)` with 17 expected failures (20 since ticket 0314). `--no-build` reuses the hutest binaries in `--out`.
+The save-read scenarios (5134, 2026-12-02, `[L]`): `--scenario readthrow` (and `readthrow-unknown`): the fake DLL's own
+`ICvGame1::Read` throws inside the served call; PASS = the server ended on purpose (server-report.txt `save-read: the DLL
+threw a C++ exception while reading the save in ...`, host exit 3). On a shipped server without the 5134 catch it FAILS
+(`result: FAILED: an exception (see server.log)`). Shipped-layout arm without a build: `--b` = the take's
+`layout/x64-<dll8>-p<tools8>-pgo` folder (bin/ and proxy/bin/ as the runbook's shipped-binaries line), `--src` the pin's
+DLL source, `--deps C:/c5-64bit-work/keep/pins-5.5/deps-x64-release`; about 2 min with the fake DLL's build ·
+`server/evidence/5134/README.md`.
 Since 0737 (2026-11-25, `[L]`) every hutest run's last line is `real Documents check: passed (...)`; a `FAILED` there
 means the run wrote into the real Documents (exit 1; the entry is left alone, tell the MC). Each run folder holds its own
 `Documents/My Games/Sid Meier's Civilization 5/VP64/reports` (the pacing check's `install-exe` report of every run lands
 there). Offline check of the helpers: `python -I proxy/tools/hutest/test_documents_redirect.py` (9/9, seconds) ·
 [proxy-design.md](../03-dll-engine-boundary/proxy-design.md) 34.4.
+**hutest bench of the plot block** (5111, 2026-12-01, `[L]`): the check `plot_block_burst` runs 11 soundscape-shaped
+bursts 1.05 s apart (about 12 s more per run) and prints `BENCH plot_block_burst ... burst_us ...`; the proxy writes one
+`local: plot block 1s:` line per burst into `<out>/run/vpproxy.log`. Two proxy variants against one server: build each with
+`python -I -X utf8 proxy/build_proxy.py --src <pin src> --gen <build_server out>/gen --out <dir>/proxy --config release
+--no-purity-test` (35-50 s; copy `<build_server out>/bin` to `<dir>/bin`), run hutest with `--b <dir>` per arm, interleaved,
+keeping each run's `vpproxy.log`, then `python -I server/evidence/5111/an5111.py --min-burst 1000 --skip-first 1
+A=<run1>,<run2>... B=...` (per-burst means, sd, 95 % intervals, differences). About 1.3 min a run with `--no-build`. The batch
+counts are exact; times on the workstation are an indication only (D106) · scripts `C:/c5-64bit-work/5111/bench3.sh`'s shape ·
+[proton-focus-hitch.md](../08-performance/proton-focus-hitch.md) 8.7.
+**A proxy of this branch for an older release's payload** (5111, 2026-12-01, `[L]` build): `git archive -o <t>/tools.tar
+<the release's tools_commit from its build-record.json>`, `tar --force-local -x` into `<t>/tools-<arm>`, put the changed
+proxy source file in (only if it is identical at both commits apart from the change), a fork copy at THAT tools commit's
+`deps/dll.lock` pin (runbook 1.1 route; check the fingerprint against that lock, not the current one), then from
+`<t>/tools-<arm>`: `python -I -X utf8 proxy/build_proxy.py --src <that fork copy> --out <t>/proxy-<arm> --config release
+--no-purity-test` (35 s; LOUD "repo unknown" in the build id: no .git) and `SHIP=<t>/ship-<arm> PROXY=<t>/proxy-<arm>/bin bash
+server/evidence/5111/mkship5111.sh` (0.1b6h1's payload by hash + that proxy) · 5111.
 The proxy Lua bridge on upstream master (tickets 0308, 0313, 0314; 0314's scripts in
 `research/03-dll-engine-boundary/evidence/0314/`, `[L]` 2026-11-24): (1) a `git clone --shared --no-checkout` of the local fork clone
 `Community-Patch-DLL-x64` into `C:/c5-64bit-work/<t>/fork`, `git -C .../fork tag -f Release-5.4.9 ba8aafdca` (local only, never
@@ -1284,6 +1523,9 @@ The keyboard-hook unit tests alone (0720, 2026-11-23, `[L]`, about 1 min, 61 s w
 `python -I perf/quietlock/quietlock.py run --who <t> --what kbhook -- python -I proxy/tools/test_proxy_rt.py --build <build_server out>
 --scratch C:/c5-64bit-work/<t>/rt --only-kbhook [--asan]`. A stall table of composite logs: `python -I shell/evidence/0720/stalls.py
 <shell_composite*.log>`.
+The Force Resync unit tests alone (5125, 2026-12-02, `[L]`, 9-13 s with `--asan`; 9/9 checks, section 10 of the script;
+needs this checkout's exe_tables for its catalogue, 1.14): `python -I perf/quietlock/quietlock.py run --who <t> --what resync --
+python -I -X utf8 proxy/tools/test_proxy_rt.py --build <any path> --scratch C:/c5-64bit-work/<t>/rt --only-resync [--asan]`.
 
 ### 2.7 I want the tools, tracker, queue and ops tests
 | Folder | Command | Count, time, last |
@@ -1406,6 +1648,7 @@ and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (the script is in a scratch folder: copy 
 | `server/src/effects/srv_fight_geometry.cpp`, `srv_trigger_tap.cpp` | U6 + `build_trigger_scene.py` (7) |
 | `server/src/units/srv_units_queue.cpp`, `_records.cpp`, `_seed.cpp` | U6 + the matching `server/tests/units/run_units_*_test.py` (7) |
 | `srv_trigger_stream.cpp`, `srv_units_anim.cpp`, `srv_units_core.cpp`, `srv_units_mode.cpp`, `srv_units_scene.cpp` | U6 (6) |
+| `server/src/units/srv_units_scene.h` (header) | U6 + `server/tests/effects/build_trigger_scene.py` (trigger_scene `--product` includes it, 5185) |
 | `render/src/common/status.cpp` | `run_trigger_emitter_test.py`, `run_extras_test.py`, `cities/build_models_tests.py`, `cut_tap/build_cut_tap_tests.py`, `decal/build_decal_tests.py`, `ice/build_ice_tests.py`, the three `liveterrain/` builders (9) |
 | `ipc/src/marshal.cpp` | `proxy/build_proxy.py`, `proxy/tests/inout/test_inout.py`, `proxy/tools/test_proxy_rt.py`, `server/build_server.py`, `server/tests/run_rt_ring_test.py` (5) |
 | `ipc/src/channel.cpp`, `common.cpp`, `endpoint.cpp`, `ring.cpp`, `wait.cpp` | `proxy/build_proxy.py`, `proxy/tools/test_proxy_rt.py`, `server/build_server.py` (3) |
@@ -1418,7 +1661,10 @@ and `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (the script is in a scratch folder: copy 
 | `render/src/**`, `models/**` (CMake) | every builder that links `c5render.lib` or `c5r_models.lib`: R13, U6, the `server/tests/render/*` builders, `build_trigger_scene.py`, `run_effect_routes_test.py`, `run_all.py`, `shell/build.cmd` |
 
 TRAP: `build_trigger_scene.py --asan` on main needs `CL=-wd4456` in `<out>/vcvars-env.json` (the builder runs cl in
-that cached environment; `/wd4456` passed from MSYS becomes a path) · 0796 W178 (2026-11-26) · `[L]`.
+that cached environment; `/wd4456` passed from MSYS becomes a path) · 0796 W178 (2026-11-26) · `[L]`. Still so on
+main bedb3fa30: the file exists only after a first (failing) try, then the second build passes · 5121 W232 (2026-12-03) ·
+`[L]`. `server/tests/extras/units/build_units_extras_tests.py` has no `--asan` option (it refuses the argument): the
+extras have no ASan arm · 5121 W232 (2026-12-03) · `[L]`.
 
 Each builder links with `python -I <builder> --out <dir> [--asan] [--c5render <dir>]` through `quietlock.py run` · `[C]`
 (static scan, NOT VERIFIED by a link today).
@@ -1467,6 +1713,12 @@ A change to `server/src/remote/srv_remote_feed.cpp` or `srv_remote_objects.cpp` 
 test and the server build. TRAP (0907, 2026-11-29 `[L]`): `run_remote_feed_test.py` without `--src` takes `git archive`
 of `deps/dll.lock`'s commit from the default fork clone, and that clone does not hold main's pin ac472986a (exit 2, "not a
 tree object"): pass `--src <a fork tree>`, e.g. the 8459e414d git copy of `server/evidence/0907/build_0907.sh src`.
+*5173, 2026-12-03 `[L]`: at the pin d351d20b3 the default works with no `--src`/`--fork` (it archives from
+the default x64 fork clone, `tools/x64-dll/build.py` DEFAULT_SRC): `python -I perf/quietlock/quietlock.py run --who <t> --what "remote
+feed test" -- python -I server/tests/feed/run_remote_feed_test.py --out <dir>`, about 1 min, 385 checks. Failing-first
+against main's file (swap it in, run, `git checkout` it back; the file committed first): `bash
+server/evidence/5173/failfirst_feed.sh`; the same for `render/src/extras/roads.cpp` and `c5r_extras_roads`:
+`bash server/evidence/5173/failfirst.sh` (about 2 x 4 min). Do not edit the swapped file while either runs.*
 `bash server/evidence/0907/tests_0907.sh plain|asan` (about 1 min plain, a few min with `--asan`) and `bash
 server/evidence/0907/build_0907.sh server` (server.exe at 8459e414d for a swap into 0.1b5h2, `--unlocked`, about 3 min) ·
 0907 (2026-11-29) · `[L]`.
@@ -1515,6 +1767,19 @@ reruns tests). A new option id also moves `test_options_schema.py`'s pin of the 
 Movement off by `Network.SendGameOptions`; TRAP `[L]`: the scenario runner's `quiet.lua` calls `FinishMoves()` on every unit,
 so give a unit `SetMoves(MaxMoves())` before a Lua `RebaseAt` / move, else it returns false; a PrintWindow capture takes
 2-3 s on a busy workstation, so a flight under 2 s is caught only at its start) · about 5 min a run.
+A change to the fight clock, the units feed or scene and the render host together, with a new option id (4988, 2026-12-01,
+`[L]`): `bash server/evidence/0455/4988/allb_4988.sh 1|2a|2b|3` from the worktree root. 1 = build_server release on
+main's pin `126d6de1a` from copies, in `C:/c5-64bit-work/<t>/pin/`, of 0981's `src-x64-126d6de1a` and its `deps-pgo3`
+(the beta 6 take's build_all output at that commit; no LTO link of your own). It took 127 s, with the proxy, and
+`C5_RELEASE_TEST_DB` set as 1.3 says. 2a = the fight clock (plain + ASan), test_options x86/x64, the schema test, and the
+trigger emitter, effect routes and trigger scene builders of `srv_units_fights.cpp`: 2.5 min. 2b = the other builders:
+26 min. 3 = rule A. TRAP `[L]`: a copy of another ticket's allb script still names that ticket's folders. Run it
+only after the first edit, never right after `cp` (a phase-1 run of 4987's copy wrote into F:/c5-64bit-work/4987/allb).
+TRAP `[L]`: `deps/dll.lock` moved from `ac472986a` to `126d6de1a` (main 0793258100), so 4987's pin copies are refused.
+Live air fights (an air strike, a far one, an interception by a city state's AA gun, a Nuclear Missile) with Quick Combat
+off, and the EXE's hold per fight from the proxy's `combat hold: drop id N by OwnerEnd after X ms`: `bash
+server/evidence/0455/4988/live_4988.sh shell|claim|begin|prep|run cap<N>|off|end` on a mods55 instance (lay.py lays the
+mods form only), `air_4988.py fights` / `spans --cap N`.
 Every builder after a change to `server/src/render/landmarks/srv_models_scene.h` (it reaches every server render unit
 through `srv_render_scene.h`, so R13 + `cities/build_models_tests.py`), `srv_models_scene.cpp` or `srv_model_layer_c5r.cpp`
 (0709, 2026-11-23 14:30-16:41, `[L]`): `bash C:/c5-64bit-work/0709/impl/allb0709.sh 1|2|3|4` from the worktree root
@@ -1543,6 +1808,8 @@ C5_4982_ALLB). 1 = render ctest whole + build_server on the 0.1b pins, 11 min; 2
 unit shadow, sceneshot --smoke, 15 min; 3 = run_all render-host, scenebundle-programs, scenebundle-py, offline-equals-live, 33 min, only in
 MC-B's rule A slot; 4 = the five unit-extras scene tests with phase 2's sceneshot, 17 min; 5 = run_all fow/overlay/shadow-ice/water/forest
 scene suites, 13 min; 6 = phase 3 without offline-equals-live (no slot), for a relink after a main merge.
+Every builder of 5171's change (srv_units_core.*): `bash server/evidence/0042/5171/allb5171.sh 1|2`; the A/B/OFF unitfeed
+and trigger-scene comparison: `bash server/evidence/0042/5171/runab5171.sh m|b|off|r` · 5171, 2026-12-04 · `[L]`.
 
 ### 2.11 I want the closed-library replacements' own checks (`tools/x64-dll/closedlib-stubs`, `civ5map`)
 ```
@@ -1596,6 +1863,7 @@ python -I tools/instances/provision.py verify <inst> --quick                 # b
 python -I tools/instances/provision.py verify <inst> --full                  # 56-76 s on C:
 python -I tools/instances/provision.py set-dll <inst> --dll <path>/CvGameCore_Expansion2.dll
 python -I tools/instances/provision.py set-dll <inst> --previous             # a run's restore step (not --original)
+python -I tools/instances/provision.py set-dll <inst> --original             # instance.json's dll.original_sha256, by hash
 python -I tools/instances/provision.py set-proxy <inst> --bin <build>/bin --proxy <build>/proxy/bin/CvGameCore_Expansion2.dll
 python -I tools/instances/provision.py set-proxy <inst> --original [--runs-to <new folder outside the instance>]
 python -I tools/instances/provision.py create <name> --like <existing inst>   # coordinators; 8.2 GB, 106-123 s
@@ -1608,6 +1876,20 @@ TRAP (0971, 2026-11-30, `[L]`): check the DLL's SHA-256 after every `set-dll`. O
 `set-dll --previous` left 63e997c1 in place, not the fd2fc01f it replaced. The release DLL the installer takes is
 `keep/vp-release/vp-Release-5.5/user/MODS/(1) Community Patch/CvGameCore_Expansion2.dll` (fd2fc01f, also that instance's
 `run/dll-original`): set it with `--dll`, then compare the hash with what was there before the run.
+`set-dll --original` (5081, 2026-12-01, `[C]` tests `test_original_*_5081`): installs the file whose SHA-256 is
+instance.json's `dll.original_sha256`. `run/dll-original` is used only when it has that hash; it holds the DLL found at
+the first `set-dll --dll` swap, which on an instance made with `create --dll` is that DLL, not the original. Before 5081
+`--original` took `run/dll-original` as it was: on c5h-55-mpk (2026-11-30, MC-B #25021) it laid 63e997c1 (vp55-ia), not
+the fd2fc01f of the record. Otherwise it takes a file of that hash from the record (`dll.original_source`, then the DLL
+history's sources) or the store (the profile's modpack source, the VP release tree's Community Patch DLL), prints a
+`NOTE: --original is instance.json's dll.original_sha256 ...` line naming both hashes, and leaves `run/dll-original` as
+it is. No file has the hash: `refusing --original: ... nothing written`, with the `--dll` command to use. A
+`run/dll-original` that is not its own `kept_sha256` is refused. A record without `original_sha256` keeps the old
+meaning (the kept copy). 2026-12-01 read-only check `[L]`: c5h-55-c and c5h-55-a keep fd2fc01f = their record;
+c5h-55-mpk and c5h-55-mpk2 keep 63e997c1 against a record of fd2fc01f (`[I]` both made with `create --dll` vp55-ia:
+their first history entry replaces 63e997c1). Their `dll.original_source` names a pure_vp `VP_MODPACK` path that does not
+exist (a modpack profile's create lays the modpack from the store but records the pure_vp path); the store
+(`keep/vp-release/modpack55`) has fd2fc01f, so `--original` on them now takes it from there.
 Stale SQLite journals (front end never idle): `python -I tools/harness/sqlite_journal.py scan --instance <inst>`,
 then `clean --instance <inst> --owner <you> --backup-dir <dir>` · [run-and-drive-the-game.md](run-and-drive-the-game.md) 11.4.
 Back up and restore files by hash: `python -I tools/harness/backup.py backup --out <dir> --instance <inst> [files ...]`,
@@ -1731,6 +2013,11 @@ python -I tools/instances/provision.py set-dll <inst> --dll <work>/hi_journey/ke
 python -I tools/instances/provision.py verify <inst> --quick
 python -I tools/harness/pool.py release <inst> --owner <claim owner>
 ```
+TRAP (5134, 2026-12-02, `[L]`): the c5h copies' OWN install `MainMenu.lua` (`5c525c54...`, what `frontend.py restore`
+puts back) is not stock: on the first ReloadUI of each MainMenu context it loads a "newest" single-player save by
+itself (after MODS > NEXT, and again after Exit to Main Menu, then from the plain no-mods state: a CP-only load of a VP
+save, K52), and its "newest" may be another run's autosave. A run that needs a given save: `frontend.py prepare --load
+NAME`, or `prepare --mods ""` (stock-acting, no auto-load) and the menu clicks of `server/evidence/5134/drv_5134.sh`.
 Compare mg-0 with mg-2 as the stage does (`tree_diff` in `tools/release/tiers/stages/hi_journey.py`: rows under
 `Logs\ cache\ ModdedSaves\ Saves\ ModUserData\` are run outputs, anything else is a difference); vpproxy.ini needs no
 step (the removal deletes it; check its hash against `kept/vpproxy.ini.<sha12>.bak` first). No game launch, so it is
@@ -1775,6 +2062,12 @@ Live smoke of a unit extra on the 4980 kit with E1 (4982, 2026-11-23, `[L]`, abo
 `bash server/evidence/0455/4982/smoke_4982.sh src|build|dry|check|prep|e1|statscmp|arm|end|stock [INST] [ARM]` (a copy of 4986's; claim
 first; an extra's counts are in the run's render.log ` | x shown=... foot=...` line, collected by lay.py collect under
 C5_SMOKE_WORK/pp/<label>/runs-Logs-VP64/).
+E1 (statscmp on vs off) of a renderer extra on a VP 5.5 mods-form copy (4938, 2026-12-01, `[L]` on c5h-55-c, about 11 min
+for the pair on the REL55-TINY_0008 copy, turns 8 -> 18): `bash server/evidence/0454/4938/smoke_4938.sh build|dry|check|prep|e1|statscmp|end
+[INST] [e1on|e1off]` (claim first; `check` stops unless the CP DLL is instance.json's `dll.original_sha256`; `end` puts it
+back with `provision.py set-dll --original`). A copy whose `<user>/VP64` holds earlier runs' reports (lay.py prep: "not a
+clean start"): with MC-B's yes, `bash server/evidence/0454/4938/vp64aside_4938.sh aside|back <inst>` moves it aside and
+back by its SHA-256 list (`back` after `end`).
 A main-thread stall probe from a second process, no input (0720, 2026-11-23, `[L]`): `python -I shell/evidence/0720/hangprobe.py sample
 --pid <game pid> --seconds S --out F.csv` (WM_NULL SendMessageTimeout 200 ms every 250 ms + IsHungAppWindow; prints the unanswered
 spans); `hangprobe.py activate --pid P on|off` posts WM_ACTIVATE so the EXE runs its hook install / unhook. The live kbhook check and its
@@ -1803,11 +2096,19 @@ The stand-in test of a leader screen's frames (no UpdateViews) against the scene
 python -X utf8 -m pytest -q -p no:cacheprovider shell/tests/test_leader_scene.py shell/tests/test_msaa.py` (0844, 2026-11-27, `[L]`:
 16 passed on main with the fix three times; 2 of test_leader_scene's 3 fail on 7b58a8214 without it).
 `ROOT0844=F:/c5-instances` (or the C: root) skips the slow `pool.py list`. Traps: on a VP 5.5 cp + vp load (no EUI compat
-mod) the EXE shows `Texture Load Error ... DC45_WorkerPlanner.dds` at every load; it holds the EXE, and after 120 s the
-fog's slow-load bound ends the game (the patch popup follows): press its OK at once (a coordinator's override; COMMON 29).
-`tools/harness/diplo.py` does not arm on VP 5.5's UI (`LeaderHeadRoot has no OnClose`), so `turns.py wait` stalls on an
-AI leader screen (exit 3 after its timeout): answer REFUSE by a posted click at (0.459, 0.978), the deal screen's button,
-as `lc_0844.sh` does; a human-opened leader screen closes with Goodbye at (0.501, 0.980). Never edit a driver script
+mod) the EXE shows `Texture Load Error ... DC45_WorkerPlanner.dds` at every load; it holds the EXE, and when it opened
+before the fog's install, 120 s after the EXE's first drawn map frame the fog's slow-load bound ends the game (the patch
+popup follows after OK); press its OK at once (a coordinator's override; COMMON 29). Tick `cp,vp,eui` (frontend.py's
+default) on an EUI instance and the box does not come (5091, 2026-12-01: terrain-bake-slow-first-use.md 7.8;
+`server/evidence/5091/drv_5091.sh` holds and presses it on purpose under a grant).
+Since 5090 (2026-12-02, `[L]` on c5h-55-c with `cp,vp` and with `cp`) `tools/harness/diplo.py` arms on EUI's own leader
+screen too (the cp + vp or cp-only load without the EUI compatibility mod; `diplo arm` prints `ui=eui`) and `turns.py
+wait` passes AI leader screens; before, it refused with `LeaderHeadRoot has no OnClose` and the wait stalled (exit 3).
+A branch older than 5090 still needs the old answer: REFUSE by a posted click at (0.459, 0.978), the deal screen's
+button, as `lc_0844.sh` does; a human-opened leader screen closes with Goodbye at (0.501, 0.980) (0.945, 0.953 on the
+EUI layout, 3.5d2). One AI-contact turn on a claimed copy: `bash tools/harness/evidence/5090/drv_5090.sh <inst> snap`,
+`dllia`, `new A "cp,vp"`, `contact A`, `stop`, `dllback`, `saves-back --remove-new` (`C5_HARNESS_BIN` a copy, 3.5d2;
+about 4 min per game on C:) · run-and-drive-the-game.md 12.2. Never edit a driver script
 while it runs (bash reads it as it goes: a syntax error at the next line). One load to the leader screen about 3 min on F:.
 On a VP 5.4.8 instance (9087, 2026-11-27, `[L]` on c5h-new-b; release-builds.md 8.6): the installer refuses the provisioned
 test DLL (exit 7, "not one of a Vox Populi release"): keep the instance's DLL by SHA-256, then `python -I tools/instances/provision.py
@@ -1861,6 +2162,16 @@ minute later); `drv_0984.sh menu` waits for Lua.log's "MainMenu: Restoring MainM
 ... stop needs a human-turn check"). Work folder `W0984` (default `C:/c5-64bit-work/0984/run`) ·
 [terrain-detail-0-interface-icons.md](../02-exe-internals/terrain-detail-0-interface-icons.md) 6.
 
+The texture handle table on **any** EXE build that `tools/exebuild/addr_match.py` carries from 4390913 (26577625
+included; 5193, 2026-12-04, `[L]` on c5h-55-a, about 2 s, the carried addresses only in a local cache, D202):
+`python -I server/evidence/5193/handles_x.py --pid <game pid> --old %USERPROFILE%/c5-instances/c5h-a/install/CivilizationV_DX11.exe [--json OUT]`.
+The modules of a 32-bit game process (`tasklist /m` from a 64-bit shell lists only the WOW64 ones):
+`python -I server/evidence/5193/mods.py --pid <pid>`. A 43-civ CP-only arm with a turn and camera looks:
+`server/evidence/5193/drv_5193.sh` (set-up phases delegate to 0900's driver) and `tarm_5193.sh INST TAG "KEYS" N UNTIL "WHAT"`
+(about 4 min an arm on F:). **TRAP (5193, 2026-12-04):** `vp64helper.exe` run by hand from an instance's CP folder
+without `--config`, `--options` and `--vp64-options` acts on the REAL user's Documents (its defaults), not the
+instance's: always pass all three for the instance's files (`drv_5193.sh helper`) · [fork15-banners-min-terrain.md](../05-graphics-composition/fork15-banners-min-terrain.md).
+
 ### 3.5b I want a new game with a chosen civilisation, then a save of it (0766, 2026-11-25, `[L]`)
 ```
 C5_FRONTEND_ASSETS=<a copy of 0580's fe-assets: the skill's MainMenu.lua + human=> python -I -X utf8 -c "import sys; sys.path.insert(0,'.'); from tools.harness import frontend; from tools.harness.instance import Instance; frontend.prepare(Instance.load('<inst>'), ('cp','vp','eui'), None, new_game='map=Continents;size=WORLDSIZE_TINY;ais=3;minors=-1;speed=GAMESPEED_STANDARD;handicap=HANDICAP_PRINCE;human=CIVILIZATION_POLYNESIA', restore_first=True)"
@@ -1879,6 +2190,279 @@ CvPlayer.cpp:34626 (a box: D155). New game to the load screen about 3 min on C:;
 The -ia DLL of Release-5.5 itself: runbook 1.9 in a worktree of the fork at Release-5.5 with
 `git apply tools/d10/evidence/0766/ia-b0bce8c2f-0766.patch` and a version stub (or a take, which picks the patch by
 base, IA_PATCHES row 0766); about 7 min under load.
+
+### 3.5c I want a new game on a chosen map script or World Builder map, on a modpack instance with a release laid (5093, 2026-12-01, `[L]`)
+```
+bash server/evidence/5093/drv_5093.sh <inst> install                     # EXE5093 = the installer (default beta 6's); W5093 work folder
+bash server/evidence/5093/drv_5093.sh <inst> new Europe WORLDSIZE_HUGE 5   # map = script or .Civ5Map basename; size; AIs
+bash server/evidence/5093/drv_5093.sh <inst> grid 10                     # the newest run's feed / field / fog / LOUD / FAILED lines
+bash server/evidence/5093/drv_5093.sh <inst> mapput Assets/DLC/Expansion/Maps/Europe.lua Europe_5093 ; ... maprm Europe_5093
+bash server/evidence/5093/drv_5093.sh <inst> swapsrv <build_server out>/bin ; ... swapsrv back   # server.exe only, by SHA-256
+bash server/evidence/5093/drv_5093.sh <inst> turns 22 ; ... stop ; ... collect <tag> ; ... remove
+```
+`new` makes the skill's front end with a World Builder lookup (`mkassets.py`: `Modding.GetMapFiles()` by basename) and
+stops at once when the menu prints "cannot start" (it waited 10 min before). `mapput` puts a copy of a stock map script
+under its own name in the instance's Maps folder with `handler_off.lua` on top: the engine then finds no Lua error
+handler and the script's `GetMapInitData` grid and wrap reach the DLL under the patch (they do not otherwise: ticket 5094);
+the game's file is never committed. A beta-6-based server.exe: `git archive` beta 6's tools commit, `git apply` the
+change, `server/build_server.py --src <copy of the pin's src> --deps <copy of beta 6's deps-pgo3> --config release
+--offline --no-proxy` (137 s); swap it alone (main's wire files moved since beta 6, so main's server.exe is not swapped
+into beta 6). New Huge game to the map about 4 min; 22 early Huge turns (5 AIs) about 5 min · TRAP `[L]`: a World Builder map
+does not start on beta 6 (known-crash-causes.md K45, ticket 5100) · TRAP `[C]`: on a mods-form copy the five
+`DLC_SP_Maps` maps (Bering Strait) are not in `Modding.GetMapFiles()`, VP's modinfo blocks that DLC (ticket 5110,
+[civ5map-format.md](../03-dll-engine-boundary/civ5map-format.md) 11); see what a copy offers with
+`python -I server/evidence/5110/map_listing.py C:/.../install "C:/.../Documents/My Games/Sid Meier's Civilization 5"` ·
+[fog-of-war.md](../05-graphics-composition/fog-of-war.md) 15.
+
+### 3.5d I want a test mod from MODS in a new game, units placed by Lua, an off / release / swapped-server series (5107, 2026-12-01, `[L]`)
+```
+export ROOT5107=F:/c5-instances      # the instance's root (default %USERPROFILE%/c5-instances); W5107 work folder, C5_OWNER5107 claim owner
+bash server/evidence/5107/drv_5107.sh <inst> modput ; ... modrm      # the test mod "(9) 5107 Single Unit Test" (its SQL from the ticket) in / out by hash
+bash server/evidence/5107/drv_5107.sh <inst> dllia ; ... dllback     # patch-off arm: the vp55-ia DLL (Lua channel) / the release DLL back by hash
+bash server/evidence/5107/drv_5107.sh <inst> install ; ... remove    # beta 6's installer (drv_5093.sh / drv_0860.sh)
+bash server/evidence/5107/drv_5107.sh <inst> new <tag> ; ... place <tag> "<what>" ; ... units ; ... stop ; ... collect <tag>
+bash server/evidence/5107/drv_5107.sh <inst> su 0|back ; ... swapsrv <build_server out>/bin|back   # ServerUnits / server.exe alone, by hash
+```
+A new Tiny game with cp,vp,eui + the test mod (mods form) or the test mod alone (modpack form), about 2-2.5 min to the
+map; `place` puts units next to the start Settler and records one picture. TRAPS `[L]`: (1) a test mod that changes VP's
+own rows needs `<References>` to CP and VP in its modinfo, or the mods form applies it BEFORE VP; (2) on the MODPACK form
+with beta 6 any extra mod from MODS breaks the server (engine-utility handle lost, no map script, the game ends):
+use a mods-form copy; (3) beta 6's installer writes `ServerUnits = 1`; (4) `lua.py` prints the chunk's answer in JSON
+quotes; (5) each new game rotates `ModdedSaves/single/auto` into `prev`, dropping older autosaves of the copy; (6) a
+game ended by the patch (fog bound) leaves the front end prepared: `frontend.py -i <inst> restore` before `provision.py
+verify` · [unit-formations.md](../05-graphics-composition/unit-formations.md) 13.1.
+
+### 3.5d2 I want an AI leader screen opened, pictured and closed; a static-picture leader; off / release arms (5128, 2026-12-02, `[L]`)
+```
+export C5_HARNESS_BIN=C:/c5-64bit-work/<t>/hbin   # a COPY of the main checkout's tools/harness/native/bin (see TRAP 1)
+bash server/evidence/5128/drv_5128.sh <inst> snap ; ... shots 1|back ; ... modput|modrm   # autosaves; UseScreenShots by hash; test mod
+bash server/evidence/5128/drv_5128.sh <inst> new <tag> [mod] ; ... leader <tag> "<what>" [--keep --wait 15]
+bash server/evidence/5128/drv_5128.sh <inst> comp 20      # the composite's lockstep / insertion lines (nopub, noins, notmap)
+python -I tools/harness/cli.py -i <inst> click 0.945 0.953  # Goodbye on VP 5.5 + EUI (0844's 0.501,0.980 misses it)
+```
+`dllia`, `install` (0.1b6h1 by default, `EXE5128`), `remove`, `stop`, `collect` as 3.5d. New Tiny game about 2.5 min;
+the opener meets the first AI by Lua first. `GraphicsSettingsDX11.ini` `UseScreenShots = 1` gives every stock leader its
+static picture (no mod needed). TRAPS `[L]`: (1) a worktree has no `tools/harness/native/bin`; pointing
+`C5_HARNESS_BIN` into the main checkout's folder made the session's worktree guard refuse every later command (the path
+names the repository), so copy the binaries to a work folder; (2) in-game Lua `GameInfo.Leaders` showed the unmodded
+`ArtDefineTag` while the mod's change was in the database (`DB.Query` returned it) and the EXE used it: check with
+`DB.Query`; (3) the Lua channel is dead while a leader screen is up (it holds CvGame::update) · section 16.16 of
+[shared-texture-and-compositor.md](../05-graphics-composition/shared-texture-and-compositor.md).
+The same with a composite swapped in by hash, map pans and counters per window (5140, 2026-12-02): `W5140=<work>
+C5_HARNESS_BIN=<copy> bash server/evidence/5140/drv_5140.sh <inst> composite <shell build>/bin/shell_composite.dll` (the
+manifest rewritten; `compositeback` puts both back by hash), `... leader <tag> "<what>"` (pictures under issue 5140),
+`... pan <tag>` (key pans, wheel zooms, one picture), `... collect <tag>`, then `... counts <tag>`: per window between the
+stamps in `marks.txt` the `lockstep 1s:` sums (pub_uv, nopub, notmap, nouv, ...) and the `stats` sums (comp_n,
+miss_nomatch). Every other phase passes to drv_5128.sh · section 16.17 of the same file. TRAP `[L]`: on a MODPACK copy a
+new game without mods autosaves to `Saves/single/auto`, not `ModdedSaves/single/auto` (drv_5128.sh `snap` covers only the
+latter): copy both folders before the first new game (5140 lost an earlier test autosave pair that way).
+
+### 3.5d3 I want stock against a branch's server before and after a fix, at a chosen MSAA, on a player's save (5153, 2026-12-03, `[L]`)
+```
+export ROOT5153=<the instance root from pool.py list>   # skips a pool list (about a minute under load)
+bash server/evidence/5153/drv_5153.sh <inst> claim|snap|put           # claim, the auto folder's hashes, the save copy in
+bash server/evidence/5153/arms5153.sh O4 UN N4 UN SD S4 SP           # lay old -> arm -> unlay, lay new -> arm, stock arm
+bash server/evidence/5153/drv_5153.sh <inst> rmsave|msaarestore|snapcheck|verify|release
+```
+`lay old|new` lays `build_server.py` outs (`srv-old` = an archive copy of the branch with main's file, `srv` = the branch;
+`allb5153.sh` phase `o`), `msaa N` sets `MSAASamples` from a SHA-256 backup, `arm TAG WHAT` = launch, the popup's Close,
+the Lua camera (`ice_look.lua`), one Visual Checks shot, the safe stop, the logs. About 3-4 min per arm on C:; on F:
+(c5h-55-a) one load sat on the load screen for over 15 min. Traps: (1) `lay.py prep` refuses while `<user>/VP64` exists
+(left by earlier owners' patch runs on c5h-55-c): move it aside with a hash list and put it back after
+(`server/evidence/5153/vp64aside.sh out|back`, paths for c5h-55-c at its top); (2) the stock arm needs the Lua channel:
+the instance's VP 5.5 release DLL has none, so `provision.py set-dll <inst> --dll keep/vp-release/dlls/vp55-ia/...` for
+that arm and `set-dll <inst> --previous` after (3.6's traps); a load already started without it: `stop_nolua.py -i <inst>
+--settle 60`, then `frontend.py -i <inst> restore`; (3) never edit a driver while an arms script runs (bash re-reads it per
+call: one unlay ended with `TAG: unbound variable` after its restore).
+
+### 3.5d4 I want a second game in ONE EXE session: an in-game load, or Exit to Main Menu with a second proxy boot (5163, 2026-12-03, `[L]`)
+```
+export ROOT5163=<inst root>; D=server/evidence/5163/drv_5163.sh      # W5163 work folder, EXE5163 installer (default 0.1b6h1)
+bash $D <inst> snap take ; bash $D <inst> install ; bash $D <inst> putsave <src> <NAME>     # autosaves by hash; installer; save copies
+bash $D <inst> swap <dir with server.exe> <shell build bin>                     # optional: a branch's composite/server, by hash
+bash $D <inst> launch <BIG>                                                     # prepare --mods cp,vp,eui --load, in game
+S=$(date +%s); bash $D <inst> load2 <SMALL>                                     # form A: the game menu's load (same server)
+S=$(date +%s); bash $D <inst> menu ; bash $D <inst> menuload <SMALL>            # form B: Exit to Main Menu, MODS NEXT BACK (boot 2), LOAD GAME
+bash $D <inst> verdict $S                                                       # exit 0 PASS / 1 FAIL (ackResult 5, cannot install) / 2 undecided
+bash $D <inst> collect <TAG> 2 ; bash $D <inst> stop ; bash $D <inst> swapback ; bash $D <inst> remove ; bash $D <inst> snap restore
+```
+The Lua channel is dead in the front end: form B's menu steps are posted clicks (client fractions at the c5h copies' 2554 x
+1410 client). Another client size (read `cli.py -i <inst> status --json`'s `client`; c5h-55-d was 1914 x 1051 on
+2026-12-03 from 11:2x after its ini said 1920 x 1080): the controls keep their pixel size, centred, so map each fraction
+as `0.5 + (f - 0.5) * 2554 / W` and `0.5 + (f - 0.5) * 1410 / H` (5148 re-take 2's driver copy takes `POS_CLIENT "W H"`:
+`tools/release/evidence/5148/retake2/lv/d5163/drv_5163.sh`, also its `click NAME` and `menuwait RUN` phases) · `[L]`.
+TRAPS `[L]`: Exit to Main Menu alone keeps the mods active and the same server (no second boot); the modded
+single-player menu's BACK deactivates them and the prepared MainMenu activates them again (`shell: boot 2 of this EXE
+process`). A run folder count does not show a new boot (`KeepRuns` 10 keeps the count): compare the newest folder's name.
+Never edit the driver while a phase of it runs (bash reads the script as it goes: a launch ended in a syntax error).
+`cli.py stop` refuses at the front end (no human-turn check): leave the game from a map, or close the D118 popup with
+`cli.py -i <inst> dismiss --button Close --patch-popup --requested-by <owner>` after a fatal (the EXE is already gone)
+A branch's composite for an OLDER release's installed layout (so it matches that release's proxy): `git archive --format=tar
+-o <work>/rel.tar <the release's tools commit>` (one git command), unpack into `<work>/src-rel`, copy the changed files in,
+then `C5_SHELL_BUILD="<work>\\shell-build-rel" python -I perf/quietlock/quietlock.py run --who <t> --what "shell build" --
+cmd //c "<work>\\src-rel\\shell\\build.cmd"` (about 3 min); `swap` then rewrites `shell_composite.sha256` for the release's
+proxy (shell_manifest OK) and takes a server.exe folder too (give one holding the installed server.exe to swap the
+composite alone) · one form about 6-8 min · c5h-55-c, impl-5163 · [terrain-decals.md](../05-graphics-composition/terrain-decals.md) 23.
+
+
+### 3.5d5 I want a save-free embark or move test on a VP 5.5 copy (5168, 2026-12-03, `[L]` c5h-55-d)
+```
+bash server/evidence/0042/5168/drv5168.sh <inst> claim|stamp|rest|snap take|install|new TAG
+python -I -X utf8 server/evidence/0042/5168/e5168.py <inst> setup|case TAG out|in
+# then: stop; remove; dllia/dllback; snap restore; final; release (phases of drv5168.sh)
+```
+The install needs no set-dll when the at-rest DLL is VP 5.5's release DLL. `tree5168.py` lists the user folder WITHOUT
+ModdedSaves/Saves (treehash.py's list hashes every save, including copies of the owner's). TRAPS `[L]`: a worktree needs
+`C5_HARNESS_BIN` (the main checkout's `tools/harness/native/bin`) or the launch fails "bg_helper32.exe is missing"; a Lua
+reveal that meets an AI opens its leader screen and the Lua channel times out until Goodbye is clicked (EUI layout 0.944,
+0.953), then the tech Continue (0.434, 0.674) and the natural wonder Close (0.4996, 0.644); a river crossing ends a land
+unit's move; a path longer than one turn's moves stops after the first part (give MaxMoves by promotions, SetMoves alone
+is not enough); embarked units cannot enter ocean; the embark step ends the move · W237 · [unit-server-scene.md](../05-graphics-composition/unit-server-scene.md) 17.7.5.
+5171 (2026-12-04, `[L]` c5h-55-d): `bash server/evidence/0042/5171/drv5171.sh swap|swapback` (a branch server.exe into the
+laid 0.1b6h2 copy by hash, and back), `server/evidence/0042/5171/e5171.py` (the embark release against the EXE's
+Destroyed) and `clk5171.py` (the Lua clock against wall time, 17-32 ms) · [unit-server-scene.md](../05-graphics-composition/unit-server-scene.md) 17.7.6.
+0742's overtaking scene as a live look with any server layout (5176, 2026-12-04, `[L]` c5h-a), on MC-B's GO: `bash
+server/evidence/0042/5176/live5176.sh <inst> claim|snap take|rec|snap restore|release` (rec about 6 min; the bundle stays in the
+worker's folder).
+### 3.5d6 I want farms, roads and resources made by Lua in a fresh game, pictured, stock against installed-patch arms (5174, 2026-12-03, `[L]` c5h-55-c)
+```
+D=server/evidence/5174/drv5174.sh      # W5174 work folder, C5_JOB_OWNER the claim's owner; MC-B's GO first (a START-REQUEST)
+bash $D <inst> stamp ; bash $D <inst> rest ; bash $D <inst> snap take           # build check; DLL + VP64Options.ini by hash; auto saves by hash
+bash $D <inst> dllia ; bash $D <inst> new stock ; bash $D <inst> sites stock "<arm>" ; bash $D <inst> stop ; bash $D <inst> dllback
+bash $D <inst> install ; bash $D <inst> new p1 ; bash $D <inst> sites p1 "<arm>" ; bash $D <inst> stop
+bash $D <inst> opt ServerFarmFields 0 ; ... ; bash $D <inst> opt back           # one key over the installed file, back by hash ([Extras] keys appended)
+bash $D <inst> remove ; bash $D <inst> snap restore ; bash $D <inst> final
+python -I server/evidence/5174/sheet5174.py <W>/shots <tag>                     # a 2 x 2 sheet of an arm's four pictures (not committed)
+```
+`sites` runs `site5174.lua`: pick (sites chosen and revealed on the MAIN thread with `Map.UpdateDeferredFog()`), build
+(features, resources, roads, farms, main thread), read, a minute's wait, then `shots` (the natural wonder popup closed,
+camera per farm, one Visual Checks picture each). About 2.5 min to the map, 3 min per arm's sites and pictures. TRAPS
+`[L]`: Lua changes from the channel thread without the fog flush never reach the EXE (no fields, LookAt ignored); a
+forest removed by Lua leaves the stock terrain tile stale for minutes (sites are feature-free); a tile next to a new farm
+can stay half stale until the camera pans away and back; the reveal can meet an AI: its leader screen kills the
+channel ("never picked up") until Goodbye `cli.py -i <inst> click 0.944 0.953`; `UI.IsPopupOpen` is nil, use
+`UI.IsPopupTypeOpen(ButtonPopupTypes.BUTTONPOPUP_NATURAL_WONDER_REWARD)`, which still answered false while the popup was up: look at each arm's first picture and rerun `shots` after `cli.py click 0.4996 0.644`; VP's DLL resets a farm plot's continent art
+(rice -> Asia, maize -> America) so `Plot:SetContinentArtType` does not hold on a farm · [farm-fields-layout.md](../05-graphics-composition/farm-fields-layout.md) 19.
+The road over a rice farm, `[Extras] FixFieldsOverRoads` (5175, 2026-12-03, `[L]`): every builder of the change
+(vp64_options.*, srv_farmfields.*, srv_render_scene.*, srv_render_host.cpp, sceneshot.cpp):
+`bash server/evidence/5175/b5175.sh o|i|f|fa|1|2b|2c|3` (o options plain + ASan 1 min; i installer schema 3 s; f c5render
++ the farm producer test about 3-6 min; fa the same under ASan; 1 server.exe at the pin 166 s; 2b the R13 builders; 2c
+shell; 3 rule A, MC-B's slot) · `C5_5175_SRC/DEPS/ALLB` move the inputs. The live look at a road across a rice farm, key
+0 and 1 (5174's site on fresh Tiny games, a branch server.exe swapped into the installed 0.1b6h2 layout), with MC-B's
+GO only: `bash server/evidence/5175/drv5175.sh <instance> claim|rest|snap take|install|swap <srv bin>|fix 0|1|opt
+ServerFarmFields 0|1|new TAG|arm TAG "ARM"|stop|collect TAG|check TAG|swapback|remove|snap restore|final|release` ·
+[extras.md](../05-graphics-composition/extras.md) X3.20.
+A live per-figure read of a stock fight (each figure's requested and played action, state, the deaths planned and done) on
+an EXE 4390913 copy (5178, 2026-12-04, `[L]` c5h-a), with MC-B's GO: `bash server/evidence/0042/5178/drv5178.sh <inst>
+claim|stamp|rest|snap take|pre|dllia|launch|dismiss|ingame`, then `python -I -X utf8 server/evidence/0042/5178/s5178.py <inst>
+scene`; `... opts off`; `... case LABEL ATK DEF [DIR] [DUMP_S]` (one non-invasive `cdb -pv` read with `sim5178.cdb` DUMP_S s
+after the order; that fight is not timed) or `... batch time|dump|ref`; `python -I server/evidence/0042/5178/cdbsum5178.py
+<cdb files>`; end: `stop, dllback, post, snap restore, release`. Needs `C5_HARNESS_BIN` (the main checkout's
+`tools/harness/native/bin`). About 6 s a fight, a read 1.5-2.6 s. TRAPS: a `$$` comment in a `$$><` script swallows the
+whole script (the file is read as one line: no comments); after launch, `frontend ingame` stays NOT IN GAME
+[load_screen_ready] until `frontend dismiss` clicks Continue; a `--target`-only `render/build.py --asan --test` fails
+"ASan canary missing" (build the whole ASan tree) · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.87.
+A per-phase timeline of a stock melee fight with each figure's requested and played action, no pause (5184, 2026-12-04,
+`[L]` c5h-b), on MC-B's GO: `bash server/evidence/0042/5184/drv5184.sh <inst> claim|stamp|rest|snap take|pre|dllia|launch`,
+then `drv5184.sh <inst> sample 2400` in the background (simfig5184.py, ReadProcessMemory only, build 4390913 only, ends with
+the game), `frontend dismiss` at load_screen_ready, `s5178.py <inst> scene` / `opts off`, `bash server/evidence/0042/5184/f5184.sh
+<inst> 2` (12 Swordsman x Spearman fights, about 2 min); end: `stop, dllback, post, snap restore, release`. Route S at the same
+damages: `TSX=--type2-phase2 bash server/evidence/0042/5184/rs5184.sh <trigger_scene.exe> <out> <cases file>`; tables: `bash
+server/evidence/0042/5184/tables5184.sh`. Needs `C5_HARNESS_BIN`. TRAP: trigger_scene's defaults are the library's, not the
+server's (`keys5184.py` lists the difference: type2_phase2 only on 2026-12-04); a parity calibration must pass
+`--type2-phase2` · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.90.
+A per-strike read of a stock melee fight with each figure's target (5188, 2026-12-04, `[L]` c5h-b), on MC-B's GO: `bash
+server/evidence/0042/5188/drv5188.sh <inst> claim|stamp|rest|snap take|pre|dllia|launch`, then `drv5188.sh <inst> sample 2400` in
+the background, `frontend dismiss` at load_screen_ready (retry every 10 s until rc 0; about 1 min), `s5178.py <inst> scene` /
+`opts off`, `bash server/evidence/0042/5188/f5188.sh <inst> "sw ww ws"` (24 fights, about 4 min); end: `stop, dllback, post, snap
+restore, release`. Route S with named units: `TSX=--type2-phase2 bash server/evidence/0042/5188/rs5188.sh <trigger_scene.exe> <out>
+<cases file>`; tables: `bash server/evidence/0042/5188/tables5188.sh`. TRAP: a target whose high half is 0x100 + the figure's own
+participant is a friendly figure, not participant 256 · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.92.
+Figures a fight leaves stuck in a state (5160, 2026-12-04, `[C]`): apply `server/evidence/0042/5160/trace-controller-5160.patch`
+for a diagnostic build only (`git apply`; `render/build.py --target c5render`; `build_trigger_scene.py`; `git apply -R`), then
+`EXE=<ts> RUNS=<dir> DB=<db> bash server/evidence/0042/5160/riders5160.sh`. Every A-B runner difference explained by held
+requests: `allb5160.sh` phase h (`C5R_TRACE_5160_HELD=1` writes `<out>/held5160.txt`) and `ab5160.py`. Open rule A passes on
+the queue: `python -I server/evidence/0042/5160/rulea_open.py SINCE [--wait]`. A live look's quick modes: run_4779 switches only
+Quick Combat off; a session that needs Quick Movement off too sends GAMEOPTION_QUICK_MOVEMENT false in the same chunk
+(run5160.py's form) and reads both back in qc_read_off · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.86.
+
+### 3.5e I want the same map twice: fixed seeds, a new game, the map plot by plot, two arms compared (5113, 2026-12-01, `[L]`)
+```
+bash server/evidence/5113/drv_5113.sh <inst> snap ; ... seed 13750 ; ... install     # EXE5113 = the installer; W5113 work folder
+bash server/evidence/5113/drv_5113.sh <inst> asp A|B|show|back                    # one VP file swapped by hash (5113's)
+ARMS5113="B A B A B A" bash server/evidence/5113/series_5113.sh <inst>           # per arm: asp, new (Huge Continents), dump, stop
+python -I -X utf8 server/evidence/5113/mapdump.py cmp <W>/inst-<inst>/map-1B.tsv <W>/inst-<inst>/map-2A.tsv   # exit 0 equal
+bash server/evidence/5113/drv_5113.sh <inst> remove ; ... seed back
+```
+`seed N` sets `MapRandSeed` and `SyncRandSeed` in the copy's `config.ini` (kept by SHA-256; `seed back` restores it;
+remove the patch first, its helper keeps a copy of config.ini); with both fixed, a new game with the same setup makes
+the same map. `mapdump.py dump` reads every plot through the Lua channel (plot type, terrain, feature, resource and
+quantity, river edges, area, continent art, improvement, owner) and each player's start plot, 4 rows per call; `gen
+LUA.LOG` prints the map script's seconds from "Map Script: Generating Map" to its last line (on the workstation an
+indication only, D106). New Huge game to the map about 4-5 min on C:.
+With map options and a VP file swapped three ways (5116, 2026-12-02, `[L]`, instance on F:):
+```
+bash server/evidence/5116/drv_5116.sh <inst> snap ; ... seed 5116 ; ... install   # EXE5116 = the installer; W5116 work folder
+bash server/evidence/5116/series_5116.sh <inst> "5A-hot:A:ContinentsPlus:TXT_KEY_MAP_OPTION_TEMPERATURE:3,TXT_KEY_MAP_OPTION_RAINFALL:2" 12G:G:Europe
+python -I -X utf8 server/evidence/5116/bands.py <W>/inst-<inst>/map-5A-hot.tsv <W>/inst-<inst>/map-6G-hot.tsv <W>/inst-<inst>/resources.txt
+bash server/evidence/5116/drv_5116.sh <inst> mmu back ; ... remove ; ... seed back ; ... saves-back --remove-new
+```
+`mkassets.py` adds `newGameSetup` "mapopt=NAME:VALUE,..." (the map script's options by name, as Advanced Setup sets them;
+`dump` reads them back with `Map.GetCustomOption`); a worktree needs `C5_HARNESS_BIN` (the driver defaults it to the main
+checkout's `tools/harness/native/bin`); `git -C <clone>` in a script file, not on the command line (the worktree
+guard). New Standard game to the map 6-15 min on the busy workstation; a series touches `STOP` in the work folder to
+end before the next arm.
+Two VP files swapped together by hash (today's rows T, the combined rows C from a TEST installer's payload, a variant
+C2 made by `variant_5131.py`), with the patch OFF on a VP 5.4.8 mods copy (the shipped bytes are the same for 5.4.8 and
+5.5) (5131, 2026-12-02, `[L]`, c5h-new-a under `%USERPROFILE%/c5-instances`):
+```
+export ROOT5131=$(cygpath -m "$USERPROFILE")/c5-instances      # the copy's root (default F:/c5-instances); W5131 work folder, EXE5131 installer, PAY5131 its payload/vpfix, VAR5131 variants
+bash server/evidence/5131/drv_5131.sh <inst> snap ; ... seed 5131 ; ... files show
+bash server/evidence/5131/series_5131.sh <inst> 1T-cont:T:Continents 2C-cont:C:Continents 7C2-amaz:C2:Amazon_XP ...
+python -I -X utf8 server/evidence/5113/mapdump.py cmp <W>/inst-<inst>/map-1T-cont.tsv <W>/inst-<inst>/map-2C-cont.tsv
+bash server/evidence/5131/drv_5131.sh <inst> files back ; ... seed back ; ... saves-back --remove-new
+```
+`arm` (one per series item) = 5116's `new` + `dump` + `mapdump.py gen` (map script seconds from Lua.log, an indication
+only, D106) + the safe stop; one line per arm in `<W>/inst-<inst>/results5131.tsv`. On a modpack copy the driver
+delegates to 5120's (both save trees, Tiny games, `MAP5131`). TRAP `[L]`: with the patch installed, run `seed N`
+BEFORE `install` (snap ; stamp ; seed ; install), or `seed back` restores the post-install config.ini (the helper sets
+six `[DisableSystems]` keys to 1 on install); fixed on c5h-55-mpk on 2026-12-02 by setting those keys back to 0, which
+gave the pre-install hash.
+On the modpack form, a VP map script or UI file swapped by hash, a Lakes Tiny game per arm, and a check inside a popup's
+own Lua state (5120, 2026-12-02, `[L]`, c5h-55-mpk2 on F:):
+```
+bash server/evidence/5120/drv_5120.sh <inst> snap ; ... stamp ; ... install ; ... seed 5120    # EXE5120 = the installer
+bash server/evidence/5120/drv_5120.sh <inst> new 1PA "TXT_KEY_MAP_OPTION_RESOURCES:3,TXT_KEY_MAP_OPTION_BODIES_OF_WATER:1"
+bash server/evidence/5120/drv_5120.sh <inst> dump 1PA ; ... trade 1PA     # trade only from turn 1 (turns.py end first)
+python -I tools/harness/lua.py --instance <inst> --state ChooseTradeUnitNewHome --timeout 120 -f server/evidence/5120/tradeui.lua
+bash server/evidence/5120/drv_5120.sh <inst> lua lakes|trade A|P|show|back ; ... remove ; ... seed back ; ... saves-back --remove-new
+```
+The driver finds the form itself (modpack: the files under `Assets/DLC/VP_MODPACK/Mods/`, no mods activated,
+`C5_FRAME_CAP_AFTER=shell_composite.dll`) and snaps both `ModdedSaves/single/auto` and `Saves/single/auto`. Traps: in
+the modpack form VP's map scripts have no row of their own: `GameInfo.MapScripts` lists `Assets\Maps\Lakes.lua` with
+VP's name `TXT_KEY_MAP_LAKES_VP` (the VFS serves the pack's file for the base path), so `map=lakes`, not a path; with
+a busy F: the Lua channel misses its 15 s (`--timeout 90`); city states found their cities in turn 1, so a set-up
+that needs them runs after one `turns.py end`; `lua.py --states` lists a popup's state (`ChooseTradeUnitNewHome`); its
+Player objects are userdata with a protected metatable (a method cannot be wrapped).
+The same check OFFLINE, no game and no place: a VP map script before and after a Lua change, run in a plain Lua 5.1 on a
+stand-in map API, seed by seed (5149, 2026-12-02, `[L]`, workstation, about 4-16 s per arm):
+```
+python -X utf8 server/evidence/5149/mapgen_5149.py [--clone C:/c5-64bit-work/5149/cpd] [--seeds 5149,1,2] [--cases STANDARD:2,HUGE:1]
+python -X utf8 server/evidence/5149/mapgen_5149.py --mutate --seeds 5149 --cases STANDARD:2 --out <scratch>.tsv   # negative control: expect DIFFERENT
+```
+Plain python (lupa from the user site, `lupa.lua51`). `include()` is answered from the clone's `Release-5.5` tree by file
+name (MapmakerUtilities.lua = the table's fixed file by `vp_lua_fixes.apply_chain`, VPUI_core.lua empty); the base game's
+IslandMaker.lua and TerrainGenerator.lua are not there, so island groups are skipped; the plots, landmasses and
+`Map.Rand` are `server/evidence/5149/mock_5149.lua`'s own. It proves a changed Lua function returns the same on the
+inputs the script's phase gives it, not that the game's maps are equal; for another script or phase, copy the driver
+and change the Lua `DRIVER` text (missing engine calls fail with `mock_5149: no plot method X`; add them to the mock).
+Lines from impl-5149.
+
+A net message sent through the Lua channel on a game with the patch, pin against fix (5132, 2026-12-02, `[L]`):
+`sh server/evidence/5132/drv_5132.sh <inst> dll <fix DLL>` (the DLL and the manifest's `x64_dll.sha256` by hash),
+`sh server/evidence/5132/arm_5132.sh <inst> <tag> <msg> [watch s]`, `sh server/evidence/5132/fix_arm_5132.sh <inst> <fix DLL>`;
+the refusal lines are in `<run>/Logs/custommods.log` (lower case). On a saturated F: a launch can stall before its window (25 s CPU,
+no log): use a C: instance. Lines from impl-5132 (#28015).
 
 ### 3.6 I want to play turns, run Lua, take a screenshot, send keys
 ```
@@ -1954,7 +2538,7 @@ set-proxy "not the recorded proxy"; recovery: `provision.py set-proxy <inst> --o
 folder pointed at `install/Assets/DLC/VP_MODPACK/Mods/(1) Community Patch`).
 Trap (0865, `[L]`): on c5h-55-mpk the composite never inserts (shell_composite.log `hook IDXGISwapChain::Present: target ...
 is in steam_api.dll ... NOT hooked`, then `WARNING: ... no Present seen`; render.log `terrain state=NO_CAMERA`; a grey world):
-its Goldberg steam_api wraps Present. Product-layout pictures need a mods-form instance (c5h-55-c, c5h-55-a).
+the test copy's own steam_api.dll wraps Present (a player's install, with Valve's steam_api.dll, does not). Product-layout pictures need a mods-form instance (c5h-55-c, c5h-55-a).
 Trap (0865, `[L]`): `provision.py set-proxy` alone (the D28 layout, `drv_0865.sh setproxy`) loads no composite: the EXE draws
 the world and the server does not render (no render.log); never a picture of the server's fog.
 
@@ -1993,6 +2577,14 @@ observer, `Game.GetAIAutoPlay()` 2147483455) keeps playing turns after the load,
 `python -I tools/harness/lua.py --instance <inst> "Game.SetAIAutoPlay(0) return Game.GetAIAutoPlay()"` (answers 0;
 the turn then stays put) · `[L]`.
 
+TRAP (5087, 2026-12-02): on a loaded box the Lua channel answers only now and then, so `cli.py stop` (and the tier stages' stop)
+times out or refuses (exit 4/6) while the game is fine. At the load screen with the channel silent, `frontend.py dismiss` cannot act:
+one posted click on "Continue Your Journey" (`cli.py -i <inst> click 0.8677 0.6889`, a 2554 x 1411 client; from a `cli.py shot`)
+brings the game into play. Then retry the in-game exit until stop_readiness holds (it sends nothing before):
+`python -I -X utf8 tools/release/evidence/0626/g0626.py exit <inst>` every ~15 s (exit 2 = not ready, 0 = the EXE ended by itself),
+then `frontend.py -i <inst> restore` and `cli.py -i <inst> leftovers`. A sweep killed at its bound leaves its HI session open
+(the next `sweep.py run` refuses "an HI session is active"): `python -I tools/hi/hi.py -i <inst> --by <owner> session end` · `[L]`.
+
 TRAP (0679, 2026-11-22): a stock arm with Vox Populi's own released DLL has NO Lua channel: `frontend.py ingame` and
 `dismiss` never answer ("the channel is dead ... no process had created the events"), the load screen stays up, and an
 AI-autoplay save cannot be stopped from Lua once dismissed (a safe stop would then never settle). Stop on the load screen
@@ -2022,6 +2614,29 @@ game · `--fatal`/`--after-fatal` no run found 2026-11-11..21; `marker` 0643 (20
 A crash at exit with no box (0678, 2026-11-22, `[L]`): before the exit, start
 `python -I shell/evidence/0164/cdb_watch.py start --pid <game pid> --out <F: folder>`; it writes a full dump (about 1.5 GB,
 about 20 s) when the process faults. Write it to F:, not C:.
+A crash with no box at a menu click or a mod change, under cdb with NO breakpoint (0545's form), first-chance AVs logged
+with module and stack, module loads and unloads timed to the ms (5158, 2026-12-03, `[L]`, reproduced twice):
+`ROOT5158=<inst root> DWELL5158="90 90 290 120 140 60" bash server/evidence/5158/try_5158.sh <inst> <TAG> setup` (claim, GO,
+the save copy put in and touched newest first: `drv_5158.sh <inst> snap take|putsave <src> <name>|touchsave <name>`; one try
+about 15 min with those dwells, 4 min without; dump in `F:/c5-64bit-work/5158/cdb-<TAG>/`; the route clicks are named in
+`drv_5158.sh` `pos`). TRAP: 5134's driver's "loadgame" (y 0.4383) is SET UP GAME in the single-player menu; LOAD GAME
+there is y 0.4709. TRAP: a crash line's address (`run/gbe/crashes.txt`) cannot be placed by today's module map: 32-bit
+images move between sessions of one boot (quartz.dll 0x513F0000 in two games, 0x77290000 in another); match the low 16
+bits against a module's offset instead. Reading such a dump offline: `cdb.exe -z <dmp> -cf <commands>` with `.exr -1`,
+`.ecxr`, `!heap -x <addr>` (free / decommitted = a use-after-free), `s -d 00010000 L?7ffe0000 <ptr>` to find who points
+at an object (5158 walked an SQLite cursor to its statement's SQL this way: `server/evidence/5158/README.md`).
+A fix of the installer for a hotfix cut that lags `main` (5158, 2026-12-03, `[L]`): `git diff <base> -- tools/installer`
+into a patch, a copy of the cut's `tools/installer` and `tools/harness/tests` with CRLF made LF, `patch -p1`, the rejects
+by hand, the fix table regenerated by the cut's own generator (`python -I <copy>/tools/installer/vp_lua_fixes.py --fork
+<clone> --out <copy>/tools/installer/vp_lua_fixes.tsv`, from a script: the clone path names GitHub), the suites run in the
+copy (`P64TEST_WORK=C:/c5-64bit-work/<t>/tests-h2`), then the patch and the patched files with their SHA-256
+(`C:/c5-64bit-work/5158/h2-row/README.txt` is the model).
+A box held on purpose and pressed under a coordinator's box grant (5109, 2026-12-01, `[L]`, about 55 min on a cold F:
+mods55 instance): `TEXBOX_OVERRIDE="<the grant's words>" bash server/evidence/5109/live_5109.sh claim|snap|begin|aside|prep|run
+TAG HOLD|end` from the worktree root (the WorkerPlanner load box with cp + vp, then a box in play from
+`server/evidence/5109/inplay_box.lua`; `FOLLOW=1 ... run TAG HOLD` follows a game whose launch's window wait ran out).
+TRAP: an AI leader or trade screen holds the Lua channel silent (`frontend.py ingame`: "Lua channel silent"): look with
+`cli.py shot --no-record` and refuse it with `cli.py click` · [terrain-bake-slow-first-use.md](../05-graphics-composition/terrain-bake-slow-first-use.md) 7.8.9.
 
 ### 3.9 I want to hear the game's sounds (raise the Effects volume for a sound check)
 No tool raises a volume: `audio.py` only mutes and measures, and every instance has `Effects.Volume = 0`. Launch with
@@ -2121,6 +2736,74 @@ C:/c5-64bit-work/keep/pins-5.5-8459e414d/deps-x64-release --config release --no-
 DLL and PDB swapped; any other probe file the same way (copy run_probe.sh and change the file name, as
 `server/evidence/0902/diag_where.lua` was run) · Trap: a DLL binding's `luaL_where(L, 1)` is the DLL's C wrapper, not
 the Lua caller; use level 2 · [player-limits.md](../03-dll-engine-boundary/player-limits.md) 9.1.
+A DLL visibility leak, pin against a fix, headless (5119, 2026-12-02, `[L]`, about 6 s per run, MC-B's grant first): two
+copies of one layout `bin` (0981's `srv-pgo3/bin` = the pin's release-pgo), the fix's DLL and PDB put into one; then per arm
+`sh server/evidence/5119/run_5119.sh probe <layout bin> <run dir> 4` (Continents Standard 1001/2002; `SEEDS5119="1111 2222"`
+other seeds, `SPEC5119=<spec>` another spec), `grep -a "P5119|" <run dir>/Logs/Lua.log`, one `SUMMARY` per read (A, B = the
+leak cases, CA, CB, CJ = controls, all leaked-plot counts). The fix's DLL from a fork branch:
+`bash server/evidence/5119/build_fix.sh` (release-pgo with the pin's locked profile, one LTO link place, about 7 min). The
+20-turn smoke: `sh server/evidence/5119/run_5119.sh smoke <bin> <run dir> <copy of VP55-HUGE_0350-B> 370`. Traps `[L]`:
+`Plot:GetVisibilityCount` returns the turn's maximum under VP's `CORE_DELAYED_VISIBILITY`, so read a leak at a later
+turn (`GameEvents.PlayerDoTurn`); an ice plot is water that needs no embarkation (a sea test site must have no ice); a
+unit made by `InitUnit` on water is not embarked (the embark promotion comes after its first `setXY`): `Unit:Embark()`
+embarks it with a sight refresh; `continental-drift-standard-fixed-seed.json` does not start on the 5.5 game folder (exit 2);
+the smoke (20 huge turns, about 140 s) ended without `final-summary.txt` ("summary:19 ... 'f' (a nil value)" in Lua.log, both
+DLLs) on server builds before 5126: `--dll-logs` filled the C runtime's 512 streams (5126 `[L]`, fixed: limit 8192; a run
+of an older server.exe still shows it, and loses the DLL logs past about 506). Open streams of a running server and the
+io.open check per turn (5126, 2026-12-02, `[L]`, MC-B's grant, about 4-5 min): `sh server/evidence/5126/run_5126.sh <layout
+bin> <new run dir> <save copy> 370` (`<run>.open-files.tsv`, `P5126|` lines in Lua.log; server.log and server-report.txt
+say `dll log files: ... could not be opened; C runtime stream limit ...`)
+· [upstream13740-embarked-sight-leak.md](../03-dll-engine-boundary/upstream13740-embarked-sight-leak.md) 4, 6.
+A DLL fix that needs changed game data, pin against fix, headless x64 and x86 (5120, 2026-12-02, `[L]`, MC-B's grant):
+a test copy of the release database with your rows, `python -I server/evidence/5120/mkdb.py
+C:/c5-64bit-work/keep/release-5.5-db/Civ5DebugDatabase.db F:/c5-64bit-work/<t>/db-x` (here: `UNITCLASS_MISSIONARY`
+NULL for every civilization; the source is checked unchanged by SHA-256), then
+`sh server/evidence/5120/run_5120.sh x64 <layout bin> <run dir> <db copy> 10` (run_server.py, Continents Standard fixed
+seed) or `... x86 <x86 DLL> <run dir> <db copy> 10` (c5h called as 0771 does, `python -m civ5headless` with `PYTHONPATH`;
+`cmd //c c5h.cmd` mangles the arguments); the 20-turn smoke `... smoke <bin> <run dir> <save copy> 370`. A stop on x64 is
+in `<run>/server-symbolized.log` ("EXCEPTION ... in Update", symbolized frames; the server catches it, so no
+`crashlogs/crashes.log`), on x86 in `<run>/crashlogs/crashes.log` (the host writes `nopopups.please`, so no box) · about
+10 s to a stop, 20 s x86 · builds: `bash server/evidence/5120/build_5120.sh x64|x86` (release-pgo with the pin's
+profile; the x86 release inside the link place, `server/evidence/5120/x86_rel_linkplace.py`) ·
+[upstream-dll-takes.md](../03-dll-engine-boundary/upstream-dll-takes.md).
+Lua bindings of a DLL fix read on a loaded save, pin against fix, headless (5124, 2026-12-02, `[L]`, MC-B's GO, about
+5 s per arm after the load, 40 s with it): `sh server/evidence/5124/run_5124.sh probe <layout bin> <run dir> <save copy>`
+(run_server.py `--load` + `--lua-probe server/evidence/5124/probe_5124.lua`, one turn; `grep "P5124|" <run>/Logs/Lua.log`;
+a probe that stops the game shows as `EXCEPTION ... in arm autoplay at CvGameCore_Expansion2.dll+0x...` in `server.log`:
+symbolize with `"C:/Program Files/LLVM/bin/llvm-symbolizer.exe" --obj=<that arm's DLL> --relative-address 0x...`, the PDB
+beside it); the smoke `... smoke <bin> <run dir> <save copy> 370`. TRAPS: the server's Lua has no `PreGame` setters (the
+PreGame table is the EXE's), so setup-side fixes need a live client; a probe's loop over every civ's cities reaches
+city-states' cities, where `City:CanBuyPlot` stops the game in `GetBorderPromiseState` (mod-only path): loop majors
+first. Fork branches of merged upstream commits: `bash server/evidence/5124/fork_setup.sh` (own clone, origin and
+upstream master), `fork_branch.sh` (picks without -x, range-diff, merge-tree against other beta branches),
+`fork_push.sh` (task branches only) · [upstream-dll-takes.md](../03-dll-engine-boundary/upstream-dll-takes.md) 7.
+An open pull request's head onto such a branch (5124, 2026-12-02, `[L]`): in the clone `git fetch
+https://github.com/LoneGazebo/Community-Patch-DLL.git +refs/pull/<n>/head:refs/pr/<n>` (read only), then in the task
+worktree `git -c user.name=<handle> -c user.email=<noreply> cherry-pick <head>` (the worktree guard refuses the
+`GIT_COMMITTER_*` environment form and `git -C <computed path>`), `git range-diff <parent>..refs/pr/<n> <old head>..<branch>`.
+The live look of a DLL fix on a VP 5.5 mods-form copy with a TEST installer and the DLL swapped by manifest hash
+(`[L]`, 5124, about 40 min with the clean-up): `bash server/evidence/5124/drv_5124.sh <inst> snap`, `install`, `dllswap`,
+`new L2 "cp,vp,eui"`, `look L2`, `counsel L2`, `stop`, `dllback`, `remove`, `saves-back --remove-new`, then
+`provision.py verify <inst> --quick`. TRAP: `new ... "cp,vp"` on an EUI instance raises the WorkerPlanner texture box
+at the load (a coordinator's override to press OK); `look`'s `Exe.CanScheduleResync` answer comes off the UI thread
+(`not_ui_thread`).
+The arguments the DLL sends with GameEvents, pin against fix, headless (5154, 2026-12-03, `[L]`, about 2-3 min per arm for
+20 turns): `sh server/evidence/5154/run_5154.sh probe pin|fix <layout bin> [turns]` (`RUNTAG=b` for a second run of an
+arm); `GameEvents.<Name>.Add(f)` in a `--lua-probe` file stays registered for the autoplay turns that follow (the
+server's own GameEvents, `srv_lua.cpp` `LuaDispatch`); a listener that returns nothing changes no accumulator. Stimuli
+that raise an event on demand from Lua: `Player:SetAnarchyNumTurns` (PlayerAnarchyBegins), `Player:DoEventChoice(<id>)`
+of an `EventChoice_FreeUnitClasses` row (EventUnitCreated). Per-turn totals: a `GameEvents.PlayerDoTurn` listener.
+`grep "P5154|" <run>/Logs/Lua.log`. TRAP: never edit a shell script while `sh` runs it (sh reads it as it goes: the
+running copy ended in "unexpected EOF"). Two upstream picks that change ADJACENT lines stop `cherry-pick` with a conflict
+in either order: resolve keeping both (`server/evidence/5154/resolve_13766.py`, which refuses any other shape); the
+range-diff then shows `!` in one context line only.
+Merging main into a branch that was built on an older branch of another ticket, after main took that ticket as a revised
+squash (5124 on 5120, 2026-12-02, `[L]`, about 2 min instead of 12 hand-merged files): `git merge --no-commit --no-ff
+origin/main`; list the files the branch changed since the merge base that main has (`git diff --name-only <base> HEAD`,
+`git ls-tree -r --name-only origin/main`, `comm -12`) and `git checkout origin/main --pathspec-from-file=<list>`; then
+`git diff <old dependency head> <branch head> -- <those files> > own.diff` and `git apply -3 --index own.diff`; fix
+what conflicts, regenerate generated tables with their generator, and check `git diff --numstat MERGE_HEAD` against
+`git diff --numstat <old dependency head> <branch head>` (equal when only the branch's own changes remain).
 A long start save on a new VP release, headless with the 32-bit DLL, loadable by the client (0771, 2026-11-25, `[L]`):
 database `cd ~/Documents/civ5-headless && ./c5h.cmd dbcache --snapshot cache/db/snapshot/4DF730138BA1F0EE/snapshot.db
 --mods-dir <release tree>/user/MODS --mod <CP>:<v> --mod <VP>:<v> --mod <EUI>:1 --dll <DLL>` (12 s); a game folder WITHOUT
@@ -2157,9 +2840,22 @@ layout `bash research/07-architecture-decisions/evidence/0594/build_layout.sh` (
 scratch DLL built from a local fork branch: `setup_fork.sh`, edit, `kb_wide.sh --config release` (546 s) and `LAYOUT=... SUFFIX=...`
 on run_one.sh · past 32,767 plots the pin's DLL crashes (tactical AI) · [idea-0594-massive-maps-stage1.md](../07-architecture-decisions/idea-0594-massive-maps-stage1.md) 9.
 
+Which EXE-to-DLL interface methods stored runs saw the EXE call (5301, 2026-12-02, `[C]`, offline, about a minute)
+`python -I tools/ifcat/stored/stored_counters.py [--local-list FILE]` writes `tools/ifcat/evidence/5301/` (seen, via, per-interface, gaps, runs, unmatched .tsv, meta.json, summary.md); `--local-list` adds the local run folders to the `*_local` columns only.
+Live coverage (5303, epic 5300 W2, 2026-12-02, `[L]`; interfaces-and-traffic.md 12.6): `bash tools/ifcat/live/s8_mp.sh up|menus|lobbyhost|lobbyjoin|start|orders <list>|turns N|exit|collect TAG|down`;
+`python -I tools/ifcat/live/cfg_fix.py <config.ini> <manifest sha256> --write`; `python -I tools/ifcat/live/collect_live.py collect --runs <runs file>`.
+Traps: `python -I proxy/tools/proxy_snapshot.py --pid <EXE pid> --label <class>:<words> --log-dir <run folder>` before every launcher stop;
+`touch <W5303>/inst-<inst>/STOP` before relaunching a game a `run_chunks.py` run fed; never pipe a `drv_5303.sh` phase into `tail -0`; UI callbacks
+only armed on `Events.LocalMachineAppUpdate` or clicked, never through the Lua channel (a deadlock). Lines from lead-5300 (#28034).
+
+The static pass over EXE build 4390913: which DLL interface methods the EXE has call sites for (5302, 2026-12-02, `[C]`, Ghidra headless on a COPY of the project)
+The recipe, steps, timings and traps are in `exe-interface-static-pass.md` (this section); the scripts are `tools/ifcat/static/`, the output `tools/ifcat/evidence/5302/`. Build 26577625 output goes only to the private folder (`carry.py` refuses anything else, D363).
+
 ### 3.12 I want to run something on oldpc or the laptop (the testbed queue)
 Runs there go only through the testbed queue, with a `headless@H`, `game-instance@H` (`--headed`) or `quiet@H`
 (`--quiet --expect-min N`) queue place; commit first (the job runs your HEAD). Never start anything over plain SSH.
+Every `submit` needs MC-B's grant: `--grant <the GO entry on desk 0136>` or `TB_GRANT=<entry>` (ticket 0977,
+2026-11-30; a claim is not a grant; quiet-testbed.md 35).
 ```
 python -I -X utf8 tools/testbed/tb.py --host oldpc status
 python -I -X utf8 tools/testbed/tb.py --host <H> submit --name "<t> <what>" --timeout 1800 --file <x64 build>/bin=x64/bin -- "%TESTBED_PYTHON%" <script in the repo> <args>
@@ -2175,6 +2871,24 @@ shipping builds 21-24 s · 0042/4778, 2026-11-21 (`server/evidence/0042/4778/sub
 [quiet-testbed.md](quiet-testbed.md), [tools/testbed/README.md](../../tools/testbed/README.md),
 [tools/testbed/RECIPE-queue-place.md](../../tools/testbed/RECIPE-queue-place.md). Ready-made jobs: `tools/testbed/jobs/`
 (`headless_series.py`, `product_path.py`, `live_session.py` with `tools/testbed/live.py`).
+
+A testbed host's disk: the runner's retention (issue 0187; ticket 5141, runner 5141.1, 2026-12-02). Every 30 min it
+removes finished jobs' `src/ bin/ work/ tmp/` after 72 h and the image files of their `out/` (png jpg jpeg bmp dds)
+after 168 h, both after 12 h while the disk is under `min_free_gb`; a job never fetched keeps its frames. A pass now,
+a hold, a release, and the roll-out of a runner change (no job running on the host; jobs that run are adopted):
+```
+python -I -X utf8 tools/testbed/tb.py --json --host <H> prune --dry-run   # what would go; --json adds the frames counts
+python -I -X utf8 tools/testbed/tb.py --host <H> prune [--max-jobs N]   # a real pass; runner/last-prune.json keeps it
+python -I -X utf8 tools/testbed/tb.py --host <H> retention <JOB> [--keep --why "<t> ..." | --release]
+python -I tools/testbed/commission.py --host <H> --scratch C:/c5-64bit-work/<t>/ship ship-tooling   # after a change to tools/testbed/remote/ or hosts/<H>.json
+python -I -X utf8 tools/testbed/tb.py --host <H> prune --dry-run        # the NEW code already (ctl starts the shipped runner.py)
+python -I tools/testbed/commission.py --host <H> restart-runner         # the new runner prunes at once
+```
+Host keys (in `hosts/<H>.json` or the host's `<root>/host-local.json`): `job_retention_h`, `job_retention_low_space_h`,
+`out_frames_retention_h`, `out_frames_exts`, `out_frames_need_fetch`, `prune_max_jobs_per_pass`, `min_free_gb` ·
+laptop 2026-12-02: ship-tooling 2 min, restart 26 s, a pass 7 s with nothing to remove · 5141 `[L]` ·
+[quiet-testbed.md](quiet-testbed.md) 22 and 38,
+[tools/testbed/README.md](../../tools/testbed/README.md) item 6.
 
 A job on the host's **VP 5.5 copy** instead of its 5.4.8 slot instance (0802, 2026-11-26): name the copy and the 5.5
 saves; without these two the job runs on 5.4.8 as before. Copies: `tb1-55` (laptop, oldpc), `tb2-55` (oldpc); roots
@@ -2393,6 +3107,12 @@ launch. The 4779 chain refuses an F: instance while F: latency is over 50 ms (rc
 for a C: instance. `trigger_scene` does not create its `--out` folder: `mkdir -p` it first, or it exits 5 at the trigger log
 (`triggers.log: Io: cannot create`). `trigger_scene --clip-times` prints every animation of both sides' members with the
 length the core reads (`clips:`). Lines from lead-0042 (#17363, 5074's W174), 2026-11-26.
+Fog cases (5139, 2026-12-02, [L]): `sh server/evidence/0042/5139/live_5139.sh snap | arm F5U|F5P TAG | unsnap` (INSTANCE=<claimed>;
+about 11-14 min an arm); reader `python -I -X utf8 server/evidence/0042/5139/an5139.py <root>/pics/<arm>-<S>-<tag> [--render <out>/render.log]`.
+Traps: a K answer value must not contain ';' (the channel splits answers on it, and a readlog with one such line loses the rest);
+a Lua set-up that returns early loses all its K answers (answer `{}`); a barbarian attacker from the fog moves only if its team
+sees and has revealed the path; a 4779 defence-path burst is 40 s at 1 s unless the driver recompiles phases (`run_5139.py`).
+Lines from W231 (#27871), 2026-12-02.
 
 ### 3.14 I want a live land/water check with the land/water step OFF (`C5_RENDER_LIVE_LANDWATER=0`)
 ```
@@ -2441,6 +3161,15 @@ python -I server/evidence/0615/4914/saves_snap.py restore --instance <inst> --wo
 `put` never overwrites; `restore` moves every save the run made (and the put copy) to `<work>/saves_moved/` and puts
 back by hash any save the run overwrote (the loads overwrite `AutoSave_*`) · seconds · 0615 W8/W9, 2026-11-21 ·
 `[L]` 2026-11-21 · [live-terrain.md](../05-graphics-composition/live-terrain.md) 11.2.
+
+**A save a headless tool wrote (civ5-headless, a server direct-mode save) gets its header DLC list checked first**:
+```
+python -I server/evidence/5112/dlc_header_5112.py check <save>.Civ5Save <a save the EXE wrote on that install>.Civ5Save
+python -I server/evidence/5112/dlc_header_5112.py swap <save>.Civ5Save <that reference> <new copy>.Civ5Save   # exit 1 above
+```
+Exit 1 names the missing or extra DLC; such a save crashes the EXE at load (K49). `swap` rewrites only the header's DLC
+block (body and pregame byte-identical, checked) · under 1 s · 5112, 2026-12-01 · `[L]` 2026-12-01 (four loads) ·
+[save-mod-mismatch.md](../03-dll-engine-boundary/save-mod-mismatch.md) 7.
 
 ### 3.16 I want to prove an instance is back as I claimed it, before I release it
 ```
@@ -2506,6 +3235,10 @@ build; on that instance's DLL the city and unit bindings refuse a Lua boolean wh
 and production blocks the turn (ENDTURN_BLOCKING_PRODUCTION): pass 0 / 1; a farm is not built on a plot outside the borders
 (`build.lua` gives an unowned plot to the capital).
 
+The old build's headless Ghidra read for your own ticket (5101, 2026-12-01): copy `$USERPROFILE/tools/ghidra-projects/civ5` to your own folder (249 MB) and W221's `Dec.java` + `dec.sh` with your paths, 25-40 s per call, items d:/t:/r:/s:/o:/x:; vtables and constants by reading the input copy's bytes (a PE section map script). Nothing it prints is committed (D83).
+
+The EXE's name hashes (an effect's or an event's name, e.g. `PROJECTILE` 0xC89BA0AD, `ProjectileEnd` 0xDC1F9F07) are the CRC-32 of the text without the final xor: `python -I -c "import zlib; print(hex(zlib.crc32(b'ProjectileEnd') ^ 0xFFFFFFFF))"`; a float constant at a VA is read from the project's input copy with a few lines of Python (the PE section table; e.g. 0x9E4B24 = 0.14) · 5095 (2026-12-01) · `[C]` · effects-server.md 1.1.1.
+
 ---------------------------------------------------------------------------------------------------------------------
 
 ### 3.19 I want the release's installer-laid layout at a chosen graphics setting, with a composite swapped in by hash
@@ -2533,22 +3266,22 @@ bash server/evidence/0864/drv_0864.sh <inst> swap <build_server out>            
 bash server/evidence/0864/drv_0864.sh <inst> swapback                            # both back by hash
 bash server/evidence/0864/drv_0864.sh <inst> menu                                # the game to its main menu (no front-end patch, no load)
 bash server/evidence/0864/host_lan.sh <inst> <tag> "<what>"                      # MULTIPLAYER, LAN, host; hovers Ready, clicks it, two diagnostic pictures
-bash server/evidence/0864/gbe_lan.sh <inst> on <other port> [<steamid> <name>] | off   # Goldberg networking on a loopback LAN, the instance's steam_settings by hash
+bash server/evidence/0864/gbe_lan.sh <inst> on <other port> [<steamid> <name>] | off   # the instance's networking on a loopback LAN, its settings by hash
 ```
 `host_lan.sh` posts clicks at client fractions read for a 2560x1440 window; the pictures go to the Visual Checks feed (issue 0864). A
-lone host already shows the Ready block of fork issue 10 (the check is local to each player). TRAP: two Goldberg instances on ONE
+lone host already shows the Ready block of fork issue 10 (the check is local to each player). TRAP: two test instances on ONE
 machine do not complete a LOCAL NETWORK join: the joiner lists the host's game, then "Error joining multiplayer session." (its
 `Logs/net_connection_debug.log`: `JoinRoomFailed ... Error Code: 0`; the host logs no attempt); why is not established. Corrected
 2026-11-29 (0915): an INTERNET game joins between the same two instances on one machine (3.20a); was "use two PCs for a join" ·
 0864 (2026-11-28, c5h-55-mpk and c5h-55-mpk2, 0.1b5h1, EXE 26577625) · `[L]` ·
 [multiplayer-missing-dlc.md](../03-dll-engine-boundary/multiplayer-missing-dlc.md) 5.
 
-### 3.20a I want a two-human multiplayer game on ONE machine (two Goldberg instances, INTERNET join), and the host's fog result
+### 3.20a I want a two-human multiplayer game on ONE machine (two test instances, INTERNET join), and the host's fog result
 ```
 bash server/evidence/0860/drv_0860.sh <inst> install                       # on both (EXE0860 = the release installer; W0860 work folder)
 bash server/evidence/0860/drv_0860.sh <host> swap <server bin> <shell bin> # optional: a branch's server.exe + composite on the host, by hash
 ROOT0864=<host root> bash server/evidence/0864/gbe_lan.sh <host> on <joiner port>
-ROOT0864=<joiner root> bash server/evidence/0864/gbe_lan.sh <joiner> on <host port> 76561199869884580 joiner0915
+ROOT0864=<joiner root> bash server/evidence/0864/gbe_lan.sh <joiner> on <host port> <steamid> <name>
 W0864=<work> bash server/evidence/0915/join_arm.sh <host> <joiner> <tag> "<arm text>"   # menus, INTERNET host + join, Ready, waitfog
 bash server/evidence/0915/waitfog.sh <inst> [seconds]                      # the newest run's fog install or failure, bounded
 ```
@@ -2580,7 +3313,7 @@ installed release's server.exe, whose calls land in the run folder; `checkf full
 ### 3.20c I want frame rate and the proxy's calls per frame in a host-alone multiplayer game against single player (one modpack instance)
 ```
 export H0910=<inst> J0910=<inst> W0910=C:/c5-64bit-work/<t>/ws      # H = J: the host alone (c5h-55-mpk2 on 2026-11-29)
-bash perf/evidence/0910/ws0910.sh begin ; bash perf/evidence/0910/ws0910.sh lan on   # gfx/user ini backed up, WaitForVSync 0; Goldberg networking on
+bash perf/evidence/0910/ws0910.sh begin ; bash perf/evidence/0910/ws0910.sh lan on   # gfx/user ini backed up, WaitForVSync 0; loopback LAN networking on
 bash perf/evidence/0910/ws0910.sh install                 # 0.1b5h2 by its installer (drv_0860.sh); `remove` takes it out
 INGAME0910=1800 bash perf/evidence/0910/ws0910.sh mp1 P1  # host-alone INTERNET game, meas0910 rest + pan, its AutoSave_Initial kept
 bash perf/evidence/0910/ws0910.sh spnew P1-spn            # a NEW single-player game with the same settings (another map)
@@ -2619,6 +3352,25 @@ server.exe's hash). The arm script reads the main checkout's harness binaries th
 has none); a command line naming that path is refused by a worktree-isolated session's checker: put it in a script file.
 The game is the same as 0962's (33,365 position calls in K1). Set-up 10 min, the arm 17 min, restore 5 min on a loaded
 workstation · 0971 (2026-11-30, c5h-55-c, EXE 26577625) · `[L]` · [unit-server-scene.md](../05-graphics-composition/unit-server-scene.md) 17.6.3.
+
+### 3.20e I want the Force Resync pressed in a two-human multiplayer game with the patch, and turns after it (5125, 2026-12-02, `[L]`)
+```
+W5125=<work> bash server/evidence/5125/setup_5125.sh up <proxy dll>   # saves snapped (incl. multi/auto), 0.1b6h1 on both, host proxy + #13706 DiploCorner by hash, Goldberg LAN
+W0864=<work> bash server/evidence/0915/join_arm.sh c5h-55-mpk c5h-55-mpk2 <tag> "<arm>"   # menus, INTERNET host + join, Ready, waitfog (3.20a)
+bash server/evidence/5125/drv_5125.sh <inst> button                      # ForceResyncButton hidden/disabled in the DiploCorner state
+python -I tools/harness/cli.py -i c5h-55-mpk click 0.9029 0.1566        # the host's button (2554x1411 client; take a picture first, it moves with the corner's buttons)
+bash server/evidence/5125/drv_5125.sh c5h-55-mpk logs                    # 's_wantForceResync set (was 0)'
+bash server/evidence/5125/turns_5125.sh c5h-55-mpk c5h-55-mpk2 6        # turn 0 (the resync at its end) + 5 turns, both humans
+python -I tools/harness/lua.py --instance <inst> --state InGame "UI.ExitGame()"   # joiner first, after the newest multi/auto save settled
+W5125=<work> bash server/evidence/5125/setup_5125.sh down               # everything back by hash; then provision.py verify <inst> --quick
+```
+The resync shows in the EXE's `Logs/net_message_debug.log` (`NetForceResync`, then the host's save in chunks) and as
+`Saves/multi/auto/AutoSave_Resync.Civ5Save`; each server loads the session again in the same run (`server.log`: `save variant:`,
+`units: load setup 2 ended`). `Exe.CanScheduleResync()` through the Lua channel answers `not_ui_thread`: read the button. The
+first picture after the load lacked the interface; take a second. `C5_HARNESS_BIN` in a fresh clone (3.20d's note; put it in a
+script file). Set-up 1 min, menus to game 9 min, press to turn 6 about 6 min, restore 2 min · 5125 impl-5125b (2026-12-02,
+c5h-55-mpk + c5h-55-mpk2, EXE 26577625, 0.1b6h1, proxy 48a6dabf) · `[L]` ·
+[multiplayer-missing-dlc.md](../03-dll-engine-boundary/multiplayer-missing-dlc.md) 4.4.
 
 ### 3.21 I want a test instance whose Documents folder has a non-ASCII name (and a release laid into it)
 ```
@@ -2697,7 +3449,7 @@ python -I render/evidence/0454/4940/linesdiagram.py OUT.png X0,Y0,X1,Y1 LABEL=LI
 cameras (`4933/bundlecams.py prep`, `aim`, `use`), `c5r_roadgen ... --dtap stock.dtap --out V.dtap` per variant, one
 sceneshot per case and variant, a 3 x 2 sheet per case; `--record` puts each sheet into Visual Checks. Edit the paths at
 its top (work `F:/c5-64bit-work/4940`, `bin/` holds copies of `c5r_roadgen.exe` and a sceneshot build, `--install` a
-Goldberg copy's install, `--mods` a MODS folder) · needs PIL and the scene library on F: · a huge shot about 2.3 min, a
+test copy's install, `--mods` a MODS folder) · needs PIL and the scene library on F: · a huge shot about 2.3 min, a
 Tiny one about 40 s; the roadgen step under 1 s · sheets in `<work>/previews/`, a log per scene `<work>/<scene>/previews.log` ·
 4940, 2026-11-22 · `[L]` · stops before 01:38-04:00 and on `<work>/STOP`, resumes with `--resume` ·
 [docs/extras/roads.md](../../docs/extras/roads.md) 4e, [extras.md](../05-graphics-composition/extras.md) X3.10.
@@ -2786,6 +3538,11 @@ No standing tool reads the taps; they are bundle members (`decals/load<NNNN>.dta
 by evidence scripts: `python -I render/evidence/0454/4930/dtap.py FILE.dtap`,
 `python -I render/evidence/0166/4106/dtap_ties.py FILE.dtap X,Y` · `[C]` · [terrain-decals.md](../05-graphics-composition/terrain-decals.md) 9-10,
 [city-renderer.md](../05-graphics-composition/city-renderer.md) 10-11.
+Each tapped model instance's anchor and ground footprint (convex hull as drawn) in the decal tap's sample frame, resolved
+against the model library: `sh render/evidence/0454/4936/build.sh <build dir>`, then
+`<build dir>/tools/fp4936/fp4936.exe --game <install> --mod "<MODS>/(2) Vox Populi" --mod "<MODS>/(1) Community Patch" --mod "<MODS>/(3a) VP - EUI Compatibility Files" --db <a units db copy> --ox <cut ox> --oy <cut oy> --out fp.tsv <bundle copy>/modeltap/frame*.mtap`
+(ox / oy: `forest.bin`'s cut origin, floats at byte 80; road strips crossing them: `count4936.py`) · under 1 min for 150
+frames · 4936 (2026-12-01) · `[C]` · [extras.md](../05-graphics-composition/extras.md) X4b.1.
 A top-down picture of the decals around one decal kind from a `.dtap` (draw order, tile seams in red; textures read from
 the install's packs, pictures outside git; an approximation of the decal pass, not the server's bake):
 `python -I server/evidence/0887/decal_stack.py FILE.dtap --game-dir "<install>/Assets" --game-dir "<install>/Resource" --mods "<My Games>/MODS" --match landmark_decal_afr --out C:/c5-64bit-work/<t>/stack`
@@ -2794,6 +3551,13 @@ An improvement appearing live on a product layout, Lua-set or built by a worker 
 reference (0888's lay.py driver form): `bash server/evidence/0887/live_0887.sh mklayout|dry|check|prep|run|runw|end ...`
 (header lists the environment) · about 17 min per `run`, about 20 min per `runw` on Tiny · 0887 (2026-11-29) · `[L]` ·
 [terrain-decals.md](../05-graphics-composition/terrain-decals.md) 22.
+Fight switches as the product runs them (5185, 2026-12-04, `[C]`): add `--product` to any trigger_scene run that is compared
+with stock or with the server (every parity calibration; for rs5184.sh `TSX=--product`); it sets every switch the server sets
+from `srvunits::UnitsOptions`' defaults, an explicit switch still wins. `trigger_scene --print-switches [--product ...]` prints
+`switch NAME 0|1` and exits. The check: `python -I server/tests/effects/test_product_switches.py [--exe <ts>/bin/trigger_scene.exe]`
+(seconds; pytest form with `C5_TRIGGER_SCENE_EXE`); it fails when a server fight default and `--product` part. TRAP:
+trigger_scene's default arm is the library's (CombatParams), not the product's · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.91.
+
 The trigger log is offline only (written by `trigger_scene.exe`; no live server key writes it):
 ```
 python -I perf/quietlock/quietlock.py run --who <t> --what "trigger scene build" -- python -I server/tests/effects/build_trigger_scene.py --out C:/c5-64bit-work/<t>/ts
@@ -2801,6 +3565,41 @@ python -I perf/quietlock/quietlock.py run --who <t> --what "trigger scenes" -- p
 ```
 `WORK/<case>/triggers.log`, `RESULT PASS|FAIL n/m` (19 cases) · 0042 (2026-11-21) · `[L]` help ·
 [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 7.5-7.6.
+A strike whose clip has no hit trigger (VP's Scout 1140, the Mobile SAM 1160 on a city), the regression runner on the same
+`trigger_scene.exe`, with a base built without 5121 (main before it, or the switch flipped off by hand):
+`python -I perf/quietlock/quietlock.py run --who <t> --what "hitless scenes" -- python -I -X utf8 server/tests/effects/run_hitless_scenes.py --exe <ts>/bin/trigger_scene.exe [--exe-base <base ts>/bin/trigger_scene.exe] --game <render_game_dir> --db <db copy> --work <dir> [--seeds 1,...,6] [--cases scout,sam] [--base-only] [--key0]`
+`--key0` (ticket 5159, 2026-12-03): adds an arm with `--no-hitless-city-strike` (`[Extras] FixHitlessCityStrike = 0`): the sam case must hold to 12.000 s with no 1160 landed, the scout case must land; the server's test key is `render_units_hitless_city_strike=0|1` in server.cfg (wins over the options file) · `[C]` 5159.
+· 24 runs about 1 min · `RESULT PASS 24/24` · 5121 (2026-12-02) · `[L]`. Every attack code of an install copy whose clip
+lists no Action and no Transfer under that code: `FPKSCAN=<render build>/tools/fpkscan/fpkscan.exe bash
+server/evidence/5121/extract_art.sh <install copy> <scratch>` (about 4 min), then `python -I -X utf8
+server/evidence/5121/hitless_census.py <scratch> [--db <db copy>]` (seconds; game files stay in scratch, D83) · 5121 ·
+`[L]` · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.79.
+Zero-length run charges (1120, t0 = t1) on one `trigger_scene.exe` (5157, 2026-12-03), from the repository root through
+`quietlock.py run`: `[DBF=<db copy>] [TURNS="0 1 2 3"] [SEEDS="1 2"] bash server/evidence/0042/5157/ties5157.sh
+<ts>/bin/trigger_scene.exe <out dir>` (six foot pairs, `--dump-core`; about 2.5 min for 48 runs) · last line `RESULT runs=N
+zero1120 att=a def=d; 1140 right after a zero 1120 att=.. def=..; shortest real 1120 ..; at limit ..` (main 819401ff6: 42
+and 30; with `charge_tie_in_reach` 0 and 0) · per figure request sequence, a zero-length 1120 marked (0): `python -I
+server/evidence/0042/5157/ties5157.py <out dir> --seq` (seconds) · 5121's Scout fight over turns 0-3 x seeds 1-6 the same
+way: `bash server/evidence/0042/5157/scout5157.sh <ts>/bin/trigger_scene.exe <out dir>` (about 1 min; 12 s holds take
+longer) · `[L]` · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.85.
+One long frame at every frame F of a fight, the count held to the 12 s limit (5122, 2026-12-03): from the repository root
+`EXE=<ts>/bin/trigger_scene.exe OUT=<dir> DB=<db copy> [CASE=knb|s15] [SEED=1 FROM=60 STEP=1 TO=110 LEN=0.7 EXTRA=...]
+bash server/evidence/5122/sweep5122.sh` (through `quietlock.py run`) · knb = 5088's kn_kill_b on the live facings, s15 =
+4743's Pathfinder (FROM=20) · one line per F, last line `RESULT <case> seed S len L: N of M at the 12 s limit` · about 3-4 min
+for 51 runs · main's rider path 24 of 51, main 1 of 51, with 5122's fix 0 of 51 · `[L]`. Which figure such a fight leaves
+stuck, and the request that took its state's exit away: `git apply server/evidence/5122/trace-controller.patch` in your
+worktree (`render/src/unitanim/controller.cpp`; a diagnostic build only: `git restore` the file before any commit or
+product build), build render lib (`--target c5render`) + trigger_scene into their own folders, run the case with `C5R_TRACE_5122=<player>:<unit id>` and its stdout kept, then `python -I -X utf8
+server/evidence/5122/stuck5122.py <run dir> [...]` (seconds) · 5122 · `[L]` ·
+[unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.81.
+A fight cut at a chosen limit (5136, 2026-12-03): `trigger_scene.exe ... --limit SECONDS` (CombatParams::limit; not given,
+12 s). The figures a limit leaves on a run or walk request over a limit sweep of 5127's Warrior-on-Brute fight, from the
+repository root through `quietlock.py run`: `EXE=<ts>/bin/trigger_scene.exe OUT=<dir> DB=<db copy> [SEEDS="1 2 3"]
+[TURNS="0 1 2 3"] [FROM=2.6 TO=4.3] bash server/evidence/0042/5136/lim5136.sh <tag>` · one line per limit and run (5127's
+ts5127.sh line), last line `RESULT <tag>: N runs, K at the limit, M figures left moving` · 104 runs (the default: seed 1,
+facings 0-3, 2.6-4.3 s every 2/30 s) about 5-6 min · with `limit_cut_walker_refaces` off (main's rule) 456 figures in 46
+runs, on 0 · 5136 · `[L]` ·
+[unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.82.
 A main reference `trigger_scene.exe` for a byte identity, without a second worktree (0798, 2026-11-27): archive only the
 folders the builder compiles from main and link against your own branch's `c5render` (valid when the branch changes no
 compiled render source; say so). A whole-tree `git archive` stalled 18 min in `shell/evidence` on a loaded F:, and a
@@ -2890,6 +3689,29 @@ server/evidence/0042/4745/w52-run/phases52.csv --json <work>/stock-summary.json`
 Trap: c5r_unitanim_combat_scene exits 5 (cannot write summary.txt) when `--out` does not exist. The W52 sampler is the only stock
 figure-position source (dumps, timelines and 0557 carry none).
 
+The ProjectileEnd children's scale on the install's art, with a main reference build (5095, 2026-12-01): `python -I perf/quietlock/quietlock.py run --who <t> --what "child scale" -- python -I -X utf8 server/tests/effects/run_child_scale_scenes.py --exe <branch ts>/bin/trigger_scene.exe --exe-base <main ts>/bin/trigger_scene.exe --game "<render_game_dir>" --db <units.db copy> --work <dir> [--off] [--cases b1,...] [--expect-fail]` · about 90 s for 9 cases with a base · prints the landing one-shots per case (`pin NAME scale=S n=N`), `moved NAME n=N` with a base, `RESULT PASS|FAIL n/m` · whether two trigger-log folders differ only by landing one-shots 1 -> 0.14: `python -I server/evidence/5095/diff_landing.py <dir A> <dir B>` (seconds) · TRAP: the game path has spaces; a runner command kept in a shell string variable splits it (`unrecognized arguments: Meier's Civilization V`): use a bash array · 5095 (2026-12-01) · `[L]` · effects-server.md 4.
+
+A landing's ProjectileEnd child at the identity rotation, one entry per landing, with a base reference build (5106, 2026-12-02): `python -I perf/quietlock/quietlock.py run --who <t> --what "end one" -- python -I -X utf8 server/tests/effects/run_end_one_scenes.py --exe <branch ts>/bin/trigger_scene.exe --exe-base <base ts>/bin/trigger_scene.exe --game "<render_game_dir>" --db <units.db copy> --work <dir> [--off] [--cases b1,...] [--expect-fail]` · about 50 s for 9 cases with a base · prints the landing one-shots per case (`pin NAME scale=S identity|frame n=N`), `moved N dropped D` with a base, `RESULT PASS|FAIL n/m` · how many ProjectileEnd entries each VisEffect of an install has: `fpkscan extract <install>/Resource/Common/EffectData.fpk <scratch> civ5artdefines_viseffects.xml` then `python -I -X utf8 server/evidence/5106/census_end.py <scratch> <install>` (seconds) · a base build from a commit without a worktree: `git archive --format=tar -o <scratch>/base.tar <commit>`, `tar --force-local -xf` into a folder, `build_trigger_scene.py` run from inside it · 5106 (2026-12-02) · `[L]` · effects-server.md 4.1.
+
+Every `.dge` node value and the hint 7 census of an install copy (5101, 2026-12-01, `[L]`): `FPKSCAN=<render build>/tools/fpkscan/fpkscan.exe sh server/evidence/5101/dge_census.sh <install> <scratch out> [<MODS folder>]` (about 4 min; game files in scratch only, D83). A live negative arm with an older layout: `INSTANCE=<inst> sh server/evidence/5101/live/live5101.sh TAG <layout>`; a 'not refused' live row needs such a pre-fix arm. TRAP (5101): a script's bare `server/build_server.py --out` fails at once on the default `--src` against deps/dll.lock: link server.exe through the live layout build (`--src` the D293 fork tree `--unlocked --offline`). TRAP (5101): `test_liveterrain_build.py` takes `--hook-run <c5render dir>`, not `--c5render`.
+
+Route S's fight on both clocks, each event stamped by its OWN frame (fight clock = sum of dt, figure clock = sum of
+min(dt, 0.2)), with the frames over 0.2 s that made the figures drop time (5085 W219, 2026-12-01, `[C]`):
+`python -I -X utf8 server/evidence/5085/clock5085.py <server.c5anim> <attacker id> <defender id> [--max-dt 0.2]`;
+figline_5057's times against own-frame stamps: `python -I -X utf8 server/evidence/5085/refig5085.py <server.c5anim> <a> <d>`.
+Trap: `figline_5057.py` stamps an ev record with the frame line BEFORE it, but the timeline writes a frame's events
+before their own frame line: its times are short by a long frame's dt where a hitch carries an event.
+
+*5060 (W215, 2026-12-01, `[C]`/`[L]`, unit-combat-server.md 18.66):* the gun-strike runner pin, the offset rerun and the live gun-attacker pair:
+`python -I perf/quietlock/quietlock.py run --who <t> --what "gun strike scenes" -- python -I server/tests/effects/run_gun_strike_scenes.py --exe <trigger_scene.exe> --game <render_game_dir> --db <db copy> --work C:/c5-64bit-work/<t>/gun [--before-only | --after-only] [--csv OUT.csv]`
+(5060 W215, 2026-12-01: PASS 16/16 on main; the knob-off arms fail by design). The offset rerun:
+`EXE=<rb>/tests/unitanim/c5r_unitanim_combat_scene.exe OUT=<work> sh server/evidence/5060/run_off5060.sh` (612 runs, about
+9 min). The live gun-attacker pair with stock's sampler (5060 W215, 2026-12-01, `[L]`): `sh server/evidence/5060/build5060l.sh`
+(6 min), copy 4797's `mss_log.dll` into `C:/c5-64bit-work/0042/w215/live/msslog/` (the script refuses without it), claim, then
+`INSTANCE=<inst> sh server/evidence/5060/live5060.sh <TAG> "u p"` (15 min both arms); per-figure stock moves:
+`python -I -X utf8 server/evidence/5060/figmove5060.py --sim <raw>/sim-S5060u-<tag>.jsonl --cases g_rifle,g_inf,g_tank,g_mech,g_inf_t,hm_warrior`;
+route S's actions per unit: `python -I -X utf8 server/evidence/5060/actions5060.py <BIG>/anim-S5060p-<tag>/server.c5anim 0:<id>=<name> ...`.
+
 ### 4.7 I want a RenderDoc capture of the EXE's own drawing, and its export
 ```
 python -I tools/harness/cli.py -i <inst> launch --preload %USERPROFILE%/tools/renderdoc-1.47/x86/renderdoc.dll --capture-dir C:/c5-64bit-work/<t>/captures
@@ -2900,6 +3722,17 @@ The capture folder on C: or F:, never D: (the harness refuses it); only the allo
 (address space); never qrenderdoc on the desktop · 91-148 MB per capture; `rdc-export --select all` 54-180 s ·
 0585 export (2026-11-20) `[I]` · `[C]` · [renderdoc-capture.md](../05-graphics-composition/renderdoc-capture.md),
 [tools/harness/README.md](../../tools/harness/README.md) "Preload and RenderDoc captures".
+
+### 4.7a I want to read an EXE shader's code (a captured DXBC), or a scene bundle's ice fields, without a game
+```
+python -I server/evidence/5153/disasm_dxbc.py <export>/shaders/<id>_<sha8>.dxbc C:/c5-64bit-work/<t>/<name>.txt
+python -I server/evidence/5153/icefields.py <bundle>/ice/gen0000000001.ice [...]
+```
+The first disassembles with the system's `d3dcompiler_47.dll` (`D3DDisassemble` through ctypes; no SDK, under a second);
+the text is decompiler-like EXE material: keep it outside git and describe behaviour only (D83). Captured blobs: an
+`rdc-export` folder's `shaders/` (4301's ice set: `F:/c5-64bit-work/0169/4301/ref/stock_load1/shaders/`). The second prints
+the ice object's fields an ice member carries (IceFrame rows 4-27: water height, box, light directions, repeats, subsurface
+and underwater colours; `polar-ice.md` 7), to compare two bundles or builds · 5153 (2026-12-02) · `[L]`.
 
 ### 4.8 I want a full memory dump of a live game (it keeps running)
 `python -I tools/harness/cli.py -i <inst> dump --out F:/c5-64bit-work/<t>/dumps [--child server.exe]`, or any process:
@@ -3518,6 +4351,23 @@ arm's repair and leaves the proxy layout in place. TRAP: `tb.py fetch --include`
 leaves a partial tar: fetch after the job ended. · 0799 impl-0799, 2026-11-27 · `[L]` ·
 [quick-combat-extra.md](../05-graphics-composition/quick-combat-extra.md) 14.
 
+### 4.24b I want stock's fight length for a chosen unit pairing on a workstation copy (Lua clock, patch off)
+```
+OWNER5156=<claim owner> bash server/evidence/0042/5156/drv5156.sh <inst> pre      # saves snapshot, vp55-ia DLL in by hash, save copy in
+bash server/evidence/0042/5156/drv5156.sh <inst> launch ; ... ingame ; ... dismiss
+cd server/evidence/0042/5156 && python -I -X utf8 s5156.py <inst> opts off && python -I -X utf8 s5156.py <inst> scene
+python -I -X utf8 s5156.py <inst> case <LABEL> land|river|city <ATTACKER> <DEFENDER|-> [OWNER DMG DIR SHOTS]   # or: batch scout|sam|tank|ref
+bash server/evidence/0042/5156/drv5156.sh <inst> stop ; ... post                  # DLL back by hash, saves restored, verify
+python -I -X utf8 server/evidence/0042/5156/table5156.py                         # the table of cases/*.json
+```
+0557's melee driver with a direction filter (DIR 0-5 = attacker -> defender; city: city -> attacker): a fresh pair placed by
+Lua, the attack as the interface's move order, RunCombatSim -> EndCombatSim by the Lua clock (12 s = the EXE's limit),
+DIAGNOSTIC shots into Visual Checks. A VP 5.5 mods-form copy whose at-rest DLL is the release DLL (fd2fc01f); `pre`
+refuses any other. TRAP: the scene's reveal brings popups (natural wonder, ruins, city-state greeting) over the shots;
+no popup callback through the Lua channel: close them by `cli.py -i <inst> click X Y` on their Close button (positions
+from a `cli.py shot`). About 15 min from launch to release on C: (load about 4 min) · 5156, 2026-12-03 · `[L]` on
+c5h-55-c · [unit-combat-server.md](../05-graphics-composition/unit-combat-server.md) 18.79.
+
 ### 4.25 I want a player's save with the player's extra mods on a hidden instance, small drags in an AI turn, and the model frames the server lacks (per frame)
 ```
 bash server/evidence/0788/rep0788.sh claim                                     # INST (c5h-a), W (C:/c5-64bit-work/0788/ws: use your own)
@@ -3686,9 +4536,10 @@ C:/c5-64bit-work/<t>/before` (exit 0 = old FAILS, fix PASSES; about 2 min) · 08
 
 ### 4.33 I want a player's diagnostic report (no failure: a wrong picture, a stutter), or to make one myself
 The player: close the game, double-click `vp64helper.exe` in the patch's folder (`MODS\(1) Community Patch`) and answer
-Yes. From a console in that folder (or with the paths given, e.g. on a test instance):
+Yes. From a console in that folder (the player); an agent, on a test instance or any copy, ALWAYS names the files
+(ticket 5198: a copy's helper refuses the default Documents paths with exit 6; never run a copy's helper without them):
 ```
-vp64helper.exe report [--config <My Games>/config.ini] [--options <patch folder>/vpproxy.ini] [--vp64-options <VP64Options.ini>] [--no-ui]
+vp64helper.exe report --config <My Games>/config.ini --options <patch folder>/vpproxy.ini --vp64-options <My Games>/VP64Options.ini [--no-ui]
 python -I proxy/tools/test_vp64helper.py --scratch C:/c5-64bit-work/<t>/helper [--asan]   # its tests (report_cases); 517/517 with --asan in under 2 min
 ```
 Best with the game closed (a running game's logs are taken as they stand, without the end-of-process totals) · seconds ·
@@ -3696,8 +4547,12 @@ Best with the game closed (a running game's logs are taken as they stand, withou
 with the zip selected (`--no-ui`: the line `open: explorer /select,<zip>`, nothing opened); exit 0, 1 not written, 2
 usage · 0861 (2026-11-28) · `[L]` (the test suite, `--no-ui`; the double-click's message boxes `NOT VERIFIED`, no
 window on the workstation) · [diagnostic-report.md](diagnostic-report.md). On a test instance give `--config` (the
-instance's config.ini) and `--options`, or copy the helper into the instance's patch folder: the defaults are found
-from the helper's own folder and Documents (C5_DOCUMENTS honoured).
+instance's config.ini), `--options` and `--vp64-options`. Corrected 2026-12-04 (ticket 5198; replaced "or copy the
+helper into the instance's patch folder: the defaults are found from the helper's own folder and Documents
+(C5_DOCUMENTS honoured)"): a helper under c5-instances, c5-64bit-work or c5-testbed, or anywhere but the installed
+patch's folder, refuses the default Documents paths (C5_DOCUMENTS included) with exit 6 and one `refused:` line
+(installer-notes.md 9). `tools/harness/tests/test_safety_helper_paths.py` fails on any call in the repository, and on
+any code line here, that runs the helper without them.
 
 ### 4.34 I want frame rate at rest, VSync on against off (oldpc's visible window), and stock against an installed beta (hidden workstation instance)
 oldpc, quiet headed jobs on the VP 5.5 copy, one at a time (0686 m1440, impl-0686m, 2026-11-28, `[L]`):
@@ -3824,12 +4679,35 @@ main checkout's path (`.../GitHub/c5-64bit-patch/...`) beside a git command is r
 `env0970.sh` builds `C5_HARNESS_BIN` from `%USERPROFILE%` instead.
 0970, 2026-11-30 · `[L]` · [pan-coherence.md](../05-graphics-composition/pan-coherence.md) 7.7.
 
+### 4.38 I want the EXE's minimap render switched off live, or the minimap click, panel and ping probes (ticket 5200, epic 0377)
+
+- **Live view-bit toggle** (the EXE's Minimap render on or off without a restart): write `crashlogsiewmask.enabled` = `clear=0x0`
+  before the launch (the test switch is then on); later `clear=0x<bit>` clears the bit and `clear=0x0` sets it back, each taking
+  effect within 2 s. `server/evidence/5200/drv_0377_r1.sh` does it with its `marker zero|on|restore` step. Back up and restore
+  the `crashlogs` marker files by SHA-256 (AGENTS.md 4).
+- **Minimap probes**: `ROOT377=<pool root> bash server/evidence/5200/drv_0377_r1.sh INST probe clicks|panel|ping ARM LABEL [X Y]`;
+  `run_arm.sh` and `run_mid.sh` beside it run a whole arm end to end. Results and verdicts: research/05-graphics-composition
+  minimap-server.md section 1. A T0 save for it: `C5H-0377-R1-T0` (Small Continents 66x42) in `C:/c5-64bit-work/0377/w1/inputs`
+  (0552's `C5H-0552-T0` is gone).
+
+*5200 R2 and 5203 (2026-12-01, `[L]`):* `ROOT5200=<pool root> bash server/evidence/5200/drv_5200_r2.sh INST inputs|snap|install|swap|ini on|marker on|load NAME|setup|request L|probe ...|log L|stop|swapback|ini restore|marker restore|remove|restore`; the mid arm `bash server/evidence/5200/run_mid_r2.sh INST`. Composite back-buffer dumps where PrintWindow gives grey or cloud panels: `bash server/evidence/5200/r2_dumps.sh INST ARM N GAP` (each BMP moved from Logs to F:, the panel checked by `r2_bbcrop.py`). TRAP: on the installer-laid mods layout the composite's log is `Documents/My Games/Sid Meier's Civilization 5/Logs/shell_composite.log`, not the run folder. The minimap copy's offline test: `C5_SHELL_BUILD=<build> PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I perf/quietlock/quietlock.py run --who <t> --what minimap_copy -- python -I -m pytest -q -p no:cacheprovider shell/tests/test_minimap_copy.py` (or `<build>/bin/minimap_copy_host.exe [-v]`; 133 checks after 5203, about 2 s). A proxy build at the lock without a new source copy: `python -I proxy/build_proxy.py --src <existing x64 src copy> --out <dir>` (53 s). TRAP: Git Bash rewrites clang-cl slash flags as paths: use dash flags or `MSYS_NO_PATHCONV=1`. `test_overlay_tap.py` needs `C5_OVERLAY_READER`, built by `python -I server/tests/render/overlay/test_reader_build.py --out <dir>` (about 1 min; the suite about 8 min). 5203's live smoke and builders: `server/evidence/5203/` (`drv_5203.sh`, `run_smoke`, `mmlive_read`, `allb_5203.sh`); `test_proxy_rt.py --only-shell` needs the proxy's `bin`. TRAP: raising the scene bundle's `format_version` breaks `bundle_format_test.cpp` and `sceneshot_test.cpp`, which hold the literal (5203 raised 11 -> 12).
+
 ## 5. Measurement
 
 A claim of speed follows [PERFORMANCE.md](../../docs/briefs/PERFORMANCE.md): grade A = at least 6 interleaved runs per
 arm (12 for under 1 %), quiet lock held, builds of the current pins named on the command line (COMMON 18), timing
 for a claim on the testbed (COMMON 23); a workstation number outside an MC window is "an indication". Every number
 is `<id>@<version>` of `perf/ledger/registry.json`.
+
+Minimap acceptance live (5204, 2026-12-01): a live minimap acceptance on an F: 26577625 copy: server/evidence/5204/prep_w9.sh INST prep|restore, run_w9_early.sh INST ARM [N] [K], INGAME5204=1 run_w9_late.sh INST ARM, run_w9_obs.sh INST ARM, run_w9_mem.sh INST ARM LABEL N, mem_series_w9.sh INST A3:0 B4:1 ..., finish_w9.sh INST (restore + DLL hash + leftovers + verify), cmp_w9.sh, mem_table.py, pulse_scan.py; W7's drv_5204.sh phases, turns_5204.py, cmp_panels.py (5204, 2026-12-01, [L], minimap-server.md 5.6/5.13).
+
+TRAP: composite back-buffer dumps on an F: instance hold the Present 5-16 s and take route (a) out of LIVE; set shot_dir on C: with server/evidence/5204/compini.sh INST shotdir DIR (restore by hash).
+
+TRAP: the composite's shot trigger is polled every 500 ms: no frame-exact dump.
+
+An in-game load of a save copy (drv_5204.sh reload, Events.PlayerChoseToLoadGame) takes 1.5-5 min against 6-18 min for a launch of an F: copy.
+
+Minimap, observer toggle to another player (5206, 2026-12-01, `[L]`): on a copy of the VP 5.5 kit T200 save, a fresh load + 5 AI turns, then 0683's mt_observer.lua on and off hands control to player 14 (with 2 AI turns, back to player 0): `server/evidence/5206/run_5206_obs.sh INSTANCE 5 3`. `bash server/evidence/5206/drv_5206.sh INSTANCE mmlive LABEL` prints slot, block size, box state, box, boxGen, pulses, live losses, picBoxGen and the compositor's state, then camgrid.py the grid map size the proxy reads. TRAP (5206): in a worktree-isolated session read another branch's folder with `git archive -o TAR BRANCH FOLDER` then `tar --force-local -x` (git show in a shell loop is refused).
 
 ### 5.1 I want to run a long command under the quiet-machine rules, hold the lock, or end my stale job
 ```
@@ -3911,6 +4789,16 @@ product_path's layout, then `python -I -X utf8 tools/testbed/tb.py --host oldpc 
 render/evidence/0698/job_0698.py analyse <fetch>/out` (writes summary_0698.txt; `lines_capped` says when the first-use counts are lower
 bounds). Trap: the residency's `bake_cpu_max_ms` on the terrain 1 s line is a running maximum since the field: use the run's last
 value as its longest bake. Trap: Git Bash's tar reads `C:/...` as a remote host: use `tar --force-local`.
+
+Route S's cost series on oldpc (ticket 4778, 2026-12-01, `[L]`): `HEADSHA=<sha> sh server/evidence/0042/4778/build_4778b.sh` (about 5 min through the quiet lock), then `GRANT=<GO id> sh server/evidence/0042/4778/submit_4778b.sh` (13 arms, about 18.7 min per arm on the huge t350 save, 4.1 h). `python -I server/evidence/0042/4778/eq_4778.py <fetched job>` gives the in-job D164 verdict; `python -I server/evidence/0042/4778/why_4778.py <job> [<older job>]` the load, cores, server thread ranks and the lockstep waits (fetch `out/arms/R*/shell_composite.log` with `--include` first). `tb.py fetch` may serve an old job of the same name: check the job id.
+
+The unit scene's memory by stage, offline, and the 5105 before/after arms (TEST switches C5_RENDER_UNITS_KEEP_CPU_COPIES, C5_RENDER_UNITS_DRAW_OWN_ENV; the 'units mem 60s' render.log line): the commands and traps are in `../05-graphics-composition/unit-combat-server.md` 14.10.5 (5105, 2026-12-01).
+The DLL's heap calls per turn and per call site for a candidate DLL (5181, 2026-12-04, `[L]`, about 1 min per window plus
+3 min of symbolizing each): `bash server/evidence/5181/scripts/count.sh <name> <folder with the DLL and PDB> [G L]` (a copy
+of 5177's hooked `srv-hc2` bin, VP64_HEAPCOUNT=1), then `python -I -X utf8 server/evidence/5181/compare_sites.py <before
+analysis.txt> <before smallsites.txt> <after analysis.txt> <after smallsites.txt>`; the before side is 5177's G2/L2 with
+`smallsites.py --top 400` (`server/evidence/5181/scripts/before.sh`). A 5.5 grade A pair of two DLLs on oldpc:
+`server/evidence/5181/tb5181.py arm|inputs|submit` (TB_GRANT=<MC-B's GO id>) and `scripts/analyze_job.sh <job>` · 5181 · `[L]`.
 
 ### 5.4 I want per-turn memory of a live game, or a release acceptance run into the ledger
 ```
@@ -4123,16 +5011,20 @@ reference from an exported script to an unexported repository file against `tool
 last line `export_deps: PASS` (exit 0) or `FAIL (n)` with `HELP-FAIL`, `NEW-REF`, `STALE` lines; about 9 s; as a test:
 `python -I -X utf8 -m unittest discover -s tools/export/tests -p "test_export_deps.py"` (12 tests, about 12 s, on HEAD:
 commit first) · `[L]` 2026-11-28 · [upstream-export.md](upstream-export.md) 23.
-The export commit on the public `x64` tip, the export tag, the ledger lines and the sync check (0873, D306, 2026-11-28,
-`[C]` tests only, never run on the real fork):
+The export commit on the public tip, the export tag, the ledger lines and the sync check (0873, D306, 2026-11-28,
+`[C]` tests only, never run on the real fork). Since 5114 (2026-12-01) the public tip is `origin/master` (the fork's
+default branch, where outside pull requests go) and `origin/x64` is a lockstep branch: `--fetch` fetches both, the sync
+check refuses when `x64` has a commit `master` lacks, and the push moves both to the same commit (`summary.txt` prints
+the one command); `--no-lockstep` on all three commands once `x64` is retired (upstream-export.md 28):
 ```
 export C5_EXPORT_AUTHOR="<the owner's name> <<id>+<login>@users.noreply.github.com>"   # never committed
-python -I -X utf8 tools/export/package.py --rev <rev> --fork-clone <own clone> --fetch --dll-branch <the pin's branch> --out C:/c5-64bit-work/<t>/package [--last-export <public commit>] [--landed <S>=<import commit>] [--drop <path>]
-python -I tools/export/sync_check.py before --fork <clone> --export-commit <E> --rev <rev> --manifest <out>/files.tsv   # again right before the push, after a fetch
-python -I tools/export/sync_check.py after --fork <clone> --export-commit <E> --manifest <out>/files.tsv            # after the push, fetched back
-python -I tools/export/import_patch.py --upstream <clone> --commit origin/x64 [--dll-out <file>]                     # an outside commit of x64 into a branch here
+python -I -X utf8 tools/export/package.py --rev <rev> --fork-clone <own clone> --fetch --dll-branch <the pin's branch> --author-file C:/c5-64bit-work/keep/fork-author.txt --out C:/c5-64bit-work/<t>/package [--last-export <public commit>] [--landed <S>=<import commit>] [--drop <path>]
+python -I tools/export/sync_check.py before --fork <clone> --export-commit <E> --rev <rev> --manifest <out>/files.tsv   # again right before the push, after a fetch of master and x64
+git -C <clone> push origin <E>:refs/heads/master <E>:refs/heads/x64                                                   # MC only, at the release (runbook 1.13a)
+python -I tools/export/sync_check.py after --fork <clone> --export-commit <E> --manifest <out>/files.tsv            # after the push, fetched back: master = E, x64 = master
+python -I tools/export/import_patch.py --upstream <clone> --commit origin/master [--dll-out <file>]                  # an outside commit of master into a branch here
 ```
-The first package on today's `x64` needs `--last-export` (the ledger `ops/export/public.tsv` (created by the command) has no line of the earlier
+The first package on today's `master` needs `--last-export` (the ledger `ops/export/public.tsv` (created by the command) has no line of the earlier
 pushes); exit 1 = a check refused (`<out>/sync-check.txt`), 2 = usage or "nothing to commit"; a release names the export
 commit only once it is pushed · the tests: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -I -X utf8 -m unittest discover -s
 tools/export/tests -p "test_[pi]*.py"` through `quietlock.py run` (about 8 min) ·
@@ -4211,3 +5103,30 @@ alone: `python -I proxy/build_proxy.py --model-only --src <DLL source> --out <di
 3. `bash server/evidence/0945/derive_oldpc.sh $PWD`, plus `burst0945.py RUNDIR f3`.
 Trap: editing submit0945.sh while a series runs breaks that series' tail.
 
+
+
+4781 (2026-12-02, `[L]`, W225): an options default live, and four traps met on the way
+(a) A live check of an options DEFAULT (the file without the key): `sh server/evidence/0042/4781/build_live_4781.sh` (the 5.4.8 product layout, about 9 min), then per session `INSTANCE=<inst> sh server/evidence/0042/4781/live_4781.sh K1D|K1U|K2|K3 <tag>` (run_4781.py's arm d: the release set with the ServerUnits line removed; 15-20 min for the Tiny sessions, 70 min for 30 huge AI turns). TRAP: run_4757's check_arm refuses any options file without a ServerUnits line ('ServerUnits unset, arm d wants 1') before the launch; run_4781.py replaces that check for arm d.
+(b) TRAP: a city's ranged strike cannot be re-armed within one turn by City:SetMadeAttack(false): the second and third DoTask(TASK_RANGED_ATTACK) give no RunCombatSim. One bombard-then-melee case per turn.
+(c) The dead-entry repair count (5102) of a whole live timeline: `python -I render/build.py --config Release --target unitanim --build-dir <F: dir>`, then `unitanim play --timeline <big>/anim-<S>-<tag>/server.c5anim --game <render_game_dir> --db <the instance's cache/Civ5DebugDatabase.db copy> --out <F: dir> --no-c5units`; the count is 'dead_entry_repairs N' at the end of stdout, the lines on stderr. A 30-turn huge timeline: 149,695 frames, 88 min, about 67 GB of CSV (programs.csv): out on F:, delete programs/status/masks.csv after. The replay's dice differ from the live run's (18.73).
+(d) After a pin move on main, an all-builders phase 1 on the new pin from copies (no LTO of one's own): the take's `C:/c5-64bit-work/<take>/src-x64-<pin>` and `F:/c5-64bit-work/<take>/std/hot<N>/build/x64-<pin>/deps` (build_all release-pgo output), e.g. 5087's for d351d20b3; `C5_4781_SRC=... C5_4781_DEPS=... bash server/evidence/0042/4781/allb_4781.sh 1` (503 s beside other jobs).
+(e) A huge AI-turn session overwrites the copy's AutoSave_Post_<turn> files of earlier sessions on the same save: snapshot ModdedSaves/single/auto (and Saves/single/auto) with SHA-256 first and put the overwritten files back by hash after (W225's snap.py / snapcmp.py / snaprestore.py in C:/c5-64bit-work/0042/w225, not committed).
+
+5088 (2026-12-02, W223): two route S rider tools
+(a) A one-long-frame stall sweep, offline `[C]`: `sh server/evidence/5088/hitch5088.sh` runs kn_kill_b with ONE frame of 0.7 s at frame F = 60..110 (seed 1) and writes `hitch-sweep.txt`; on main 4593ba249, 24 of 51 end at the 12 s limit (ticket 5122).
+(b) Per-phase rider times from a live controller timeline `[L]`: `python -I server/evidence/5088/live/phases5088.py` (the last rider at its line after the charge starts, per case; compares two runs, as `phases-w223bp-vs-w212bp.txt`).
+
+TRAP (5303, wB-5300, 2026-12-02): before a launcher stop, signal a proxy snapshot (`python -I proxy/tools/proxy_snapshot.py --pid <EXE pid> --label <label> --log-dir <run folder>`) or the proxy's per-method totals of that session are lost; touch a chunk driver's STOP file before any relaunch · `[L]`.
+
+5146 (2026-12-02, `[L]`): a road extra's live off / on smoke and a feed-side option
+(a) Product-path smoke of a road look on a mods55 instance, off and on arms with the camera on the plots that differ:
+`INST=<inst> bash server/evidence/5146/live_5146.sh claim | begin | prep | opts Extras.<Key>=<v> | run TAG | end` from the
+worktree root (begin snapshots ModdedSaves/single/auto + auto/prev with copies and SHA-256, end puts them back by hash and
+moves new files out; the save is a copy of `keep/vp55-saves/HI-KIT-MEDIEVAL-LARGE-55-T200`; about 3 min a launch, 10 min in
+all). The root comes from `pool.py list` (c5h-55-c is on C:). Needs the worktree's harness bin (the fresh-worktree build
+above); without it `cli.py launch` stops on `bg_helper32.exe is missing`. `conn_any.lua` lists the connection plots the
+DLL hands over as plain (that save: 3, all on nobody's land).
+(b) A new feed bit and its option, with every unit test that needs no game copy: `bash server/evidence/5146/allb_5146.sh
+1 | 2a` (1 = build_server on copies of the pin's source and deps, 80-253 s; 2a = extras, feed and remote feed tests plain +
+ASan, test_options x86 / x64 + ASan, the schema test, options boot, ui record, about 10 min); `run_remote_feed_test.py
+--fork <a fork clone holding the lock's commit>` instead of `--src`.

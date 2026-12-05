@@ -95,6 +95,7 @@ what they need into their `--out` or `--scratch` folder (`C:/c5-64bit-work/0627/
 | `proxy/tests/combat_hold/test_combat_hold.py` | `--scratch` | 15/15 |
 | `proxy/tests/livereload/test_livereload.py` | `--scratch` | 10/10 |
 | `proxy/tests/luaexec/test_luaexec.py` | `--scratch` | 9/9 |
+| `proxy/tests/luamultret/test_luamultret.py` | `--scratch` | 9/9 (`luamultret_test` 24/24 in the proxy's toolchain and under MSVC x86 ASan, canary caught; about 1 min). Added by ticket 5094 (fork PR #28), first Windows run 2026-12-01 18:07 EST on the branch task-5094-lua-multret, not in the 2026-11-20 sweep [L] |
 | `proxy/tests/ui_bridge/test_ui_bridge.py` | `--scratch` | 9/9 |
 | `proxy/tests/inout/test_inout.py` | `--scratch` | 20/20 |
 | `server/tests/guard/test_server_child_guard.py` | `--out` | 23/23 |

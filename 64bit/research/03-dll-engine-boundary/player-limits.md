@@ -457,7 +457,7 @@ not in the EXE (no `MAX_MAJOR_CIVS` string in it): the DLL writes them into `Def
 `MAX_MINOR_CIVS`, `MAX_PLAYERS`, `MAX_TEAMS`, `BARBARIAN_PLAYER`, `BARBARIAN_TEAM`, `INSERT OR REPLACE`). So every Lua
 loop written against `GameDefines.MAX_*` follows the DLL's build: in the 43 build it sees 43 / 20 / 63 / 64.
 
-**Counts [C, `lua_scan.py` 2026-11-15; the Goldberg install `%USERPROFILE%/Desktop/pure_vp` (VP 5.4.7 modpack), read
+**Counts [C, `lua_scan.py` 2026-11-15; the test install `%USERPROFILE%/Desktop/pure_vp` (VP 5.4.7 modpack), read
 only; the fork's Lua by `git grep` at `04b1211b8`]:**
 
 | Lua set | .lua files | files using player constants | uses of `MAX_MAJOR_CIVS` / `MAX_CIV_PLAYERS` / other player constants |
@@ -785,7 +785,7 @@ pregame matches unless `GAMEOPTION_KEEP_UNMET_PLAYERS_UNKNOWN` is on (5.1).
 - The same holds for the 32-bit DLLs (upstream's 22 and 43 builds share this source), so it is upstream behaviour,
   not something the 64-bit patch adds [I].
 
-**Proposed live check for 4254** (copies of saves with their own names only; Goldberg instances from the pool, D135;
+**Proposed live check for 4254** (copies of saves with their own names only; test instances from the pool, D135;
 pictures labelled diagnostic, D112):
 1. Offline, server headless: load a copy of a 22-build save (the D10 tiny T25 save) in `run_server.py` with the 43
    DLL, and a 43-build save (a 30-major game on a large map, T25) with the 22 DLL; controls 22->22 and 43->43. Record:
@@ -1311,7 +1311,7 @@ fails at once, and no run loads into a wrong game.
   playable wrong game.
 - The DLL's only reaction is the log line (5.1).
 
-**5. The same through the proxy and the EXE** [L, 2026-11-15 08:46-08:50, instance c5h-c (Goldberg, hidden desktop,
+**5. The same through the proxy and the EXE** [L, 2026-11-15 08:46-08:50, instance c5h-c (hidden desktop,
 claimed and restored); `live_xload.py`, `live/`].
 - Set-up: the 43 layout installed with `provision.py set-proxy` (development layout, no pack, no purity file).
   The load, from the load menu by the harness, was `X4254-22-TINY_0008`, a copy of the instance's 22-build save
@@ -1356,7 +1356,7 @@ claimed and restored); `live_xload.py`, `live/`].
 
 ### 8.4 The 43-civilisation games, the stock arm and the leader-scene stall check (4255)
 
-Written 2026-11-15 07:47-13:30 EST by the 4255 worker (account B). Workstation runs on the Goldberg instance c5h-h
+Written 2026-11-15 07:47-13:30 EST by the 4255 worker (account B). Workstation runs on the test instance c5h-h
 (F:, pool owner 4255); timing and memory here are workstation indications (COMMON 23, D106), not product claims.
 Evidence and scripts: `evidence/0334/4255/` (`leader_stall.py`, `pp_4255.py`, `summarize.py`); run folders under
 `F:/c5-64bit-work/0334/4255/` (not committed: `per-turn.csv`, `memory.csv`, `run.json`, `summary.json`, logs; the
@@ -1779,7 +1779,7 @@ with ef677a065 and 6b2388f61, before the second commit.)
 
 ## 10. Fork #15: wrong unit flags and notification icons until a reload, on the 43-civ build (ticket 0900, 2026-11-29)
 
-Written 2026-11-29 01:10 to 02:40 EST by the 0900 implementer (account B). Live runs on c5h-55-a, a VP 5.5 mods-form Goldberg
+Written 2026-11-29 01:10 to 02:40 EST by the 0900 implementer (account B). Live runs on c5h-55-a, a VP 5.5 mods-form test
 instance on EXE build 26577625, under MC-B's grant #21920. Driver and Lua probes: `server/evidence/0900/` (`drv_0900.sh`
 phases prep, cponly, install, new, load, lua, look, shot, stop, remove, stockdll, cfgoff, cfgback, cpfull, unprep).
 Pictures are in Visual Checks as DIAGNOSTIC (issue 0900) and under `C:/c5-64bit-work/0900/`, outside git. The

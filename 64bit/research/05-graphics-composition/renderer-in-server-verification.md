@@ -5,7 +5,7 @@ as-built sections of `renderer-in-server-design.md` (1.1-4.13) by its own measur
 code, `[L]` measured live by 9055, `[R]` 9055's own analysis of the team's raw records (code written from the CSV writer's
 column list and the log formats, no team analysis code), `[I]` inferred.
 
-**Set-up.** Workstation, instance c5h-b (Goldberg, `%USERPROFILE%/c5-instances`), DX11 EXE 04CFDC71..., CP/VP/EUI, window
+**Set-up.** Workstation, instance c5h-b (`%USERPROFILE%/c5-instances`), DX11 EXE 04CFDC71..., CP/VP/EUI, window
 2554 x 1411, RTX 4080. **Asset set (D94): Vibrant Textures present**, `install/Assets/DLC/VT` 55 files, 47,300,858 B, VT hash
 **`45b3b43359279105fd9d0924e71192d413af38ad22c9d73fd00eacc2c73f0a45`** (9049's method, recomputed by 9055's own
 `D:/c5-64bit-work/9055/scripts/vthash.py` from asset-pipeline.md 1.7's description). Builds from a **fresh clone of main at

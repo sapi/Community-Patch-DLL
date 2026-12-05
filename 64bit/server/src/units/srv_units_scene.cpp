@@ -306,8 +306,13 @@ struct PrecheckRun
 // first units frame finds the renderer open and its rows cached: the 140-600 ms the open and the first prepare cost on the
 // render thread after a load (one Present of that length under D242) run here, before the first map frame that draws units.
 // The renderer and the environment are touched only by this thread until `done`; the render thread joins before it reads
-// anything. The renderer keeps pointers into `env` (its GameFilesProvider), so the host keeps this object as long as it
-// keeps the renderer.
+// anything. The renderer keeps pointers into the files it was opened on (its GameFilesProvider), so the host keeps this
+// object as long as it keeps the renderer.
+// Ticket 5105 (unit-combat-server.md 14.10): the renderer is opened on the host's own GameFiles (`hostFiles`, the render
+// thread's environment: GameFiles is read-only after its open, every read const, so the two threads share it) and takes from
+// `env` only its database, which UnitRenderer::open alone reads; the worker frees `env` right after the open, before
+// the rows load (so their allocations reuse its pages). Before 5105 the renderer pointed into `env`'s own files and the host kept the pre-check's whole environment
+// for the renderer's life: about 50-60 MB of private bytes on the huge save (offline, 14.10).
 struct OpenRun
 {
 	std::thread th;
@@ -321,6 +326,8 @@ struct OpenRun
 	size_t tableUnits = 0;
 	std::unique_ptr<Env> env;          // given by startOpen (the passed pre-check's), else opened here
 	bool envReused = false;
+	const c5r::gamefs::GameFiles* hostFiles = nullptr;   // ticket 5105: the host's files (null: env's, as before 5105)
+	bool releaseAfterUpload = false;   // ticket 5105: ModelCache::setReleaseAfterUpload of the renderer
 	std::unique_ptr<cu::UnitRenderer> r;
 	std::string envWhy;
 	c5r::Status openSt, uploadSt;
@@ -357,9 +364,13 @@ struct OpenRun
 				const int64_t t1 = srvrender::Qpc();
 				envMs = srvrender::QpcToMs(t1 - t0);
 				r.reset(new cu::UnitRenderer());
-				openSt = r->open(dev, env->gf, *env->db, env->exe, env->install);
+				openSt = r->open(dev, hostFiles ? *hostFiles : env->gf, *env->db, env->exe, env->install);
 				const int64_t t2 = srvrender::Qpc();
 				openMs = srvrender::QpcToMs(t2 - t1);
+				if(openSt.ok() && r->models())
+					r->models()->setReleaseAfterUpload(releaseAfterUpload);   // ticket 5105
+				if(hostFiles)   // ticket 5105: open() was the database's only reader; freed here, before the rows load into the heap
+					env.reset();
 				if(openSt.ok())
 				{
 					for(const auto& w : warm)
@@ -436,6 +447,31 @@ public:
 		m_core.setPositionsExe(m_opt.positionsExe);   // issue 4755
 		if(m_opt.anim)
 			m_core.setAnimFeed(&m_animFeed);
+		// ticket 5105, TEST ONLY: the before arms of one build (C5_RENDER_UNITS_KEEP_CPU_COPIES=1: the drawing renderer keeps
+		// its textures' and meshes' CPU copies; C5_RENDER_UNITS_DRAW_OWN_ENV=1: the worker's renderer reads the pre-check's
+		// files and the host keeps that environment, as 0704 built it)
+		char v[8] = {};
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_KEEP_CPU_COPIES", v, sizeof(v)) && v[0] == '1')
+		{
+			m_releaseAfterUpload = false;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_KEEP_CPU_COPIES=1: the drawing renderer keeps its CPU copies after the upload "
+			    "(ticket 5105's before arm)");
+		}
+		v[0] = 0;
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_DRAW_OWN_ENV", v, sizeof(v)) && v[0] == '1')
+		{
+			m_drawOwnEnv = true;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_DRAW_OWN_ENV=1: the worker's renderer reads the pre-check's files, the host "
+			    "keeps that environment (ticket 5105's before arm)");
+		}
+		// ticket 5138, TEST ONLY: the OFF arm of the fog filter's fight keep (C5_RENDER_UNITS_FIGHT_FOG=0: as before 5138)
+		v[0] = 0;
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_FIGHT_FOG", v, sizeof(v)) && v[0] == '0')
+		{
+			m_opt.fightKeepsFogged = false;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_FIGHT_FOG=0: the fog filter hides a unit a running fight or an open walk "
+			    "names on a plot the active team does not see (ticket 5138's off arm, the filter as before 5138)");
+		}
 	}
 	~UnitsHost() override
 	{
@@ -566,6 +602,19 @@ public:
 				m_animPostedFrames = m_animRecord.frames();
 		}
 		testCollect();
+		if(++m_secondLines % 60 == 0 && m_draw && m_draw->models())   // ticket 5105: what the drawing renderer keeps, once a minute
+		{
+			const cu::ModelCache::CpuBytes cb = m_draw->models()->cpuBytes();
+			char ml[400];
+			snprintf(ml, sizeof(ml),
+			         "units mem 60s: rows=%zu models=%zu meshes=%zu textures=%zu gpu_textures=%zu vertex_mb=%.1f index_mb=%.1f "
+			         "texture_file_mb=%.1f texture_payload_mb=%.1f release_after_upload=%d draw_env=%s",
+			         m_draw->cachedRows(), cb.models, cb.meshes, cb.textures, cb.gpuTextures, cb.vertexBytes / 1048576.0,
+			         cb.indexBytes / 1048576.0, cb.textureFileBytes / 1048576.0, cb.texturePayloadBytes / 1048576.0,
+			         m_draw->models()->releaseAfterUpload() ? 1 : 0,
+			         m_drawRun ? (m_drawRun->env ? "worker" : "host") : "host");
+			say(ml);
+		}
 		const CoreCounters& c = m_core.counters();
 		snprintf(out, n,
 		         "units 1s: ready=%d precheck=%s table=%zu listed=%zu culled=%zu not_drawn=%zu drawn_frames=%lld pass_draws=%llu "
@@ -633,7 +682,7 @@ public:
 		         "units totals: ready=%d precheck=%s entries=%zu precheck_ms=%.0f batches=%llu unit_events=%llu table_copies=%llu frames=%llu "
 		         "listed=%llu culled=%llu drawn_units=%llu pass_draws=%llu not_ready_frames=%lld no_grid_frames=%lld dumps=%llu | seeds "
 		         "created=%llu freed=%llu held=%llu episodes=%llu | anim %s frames=%llu events=%llu creates=%llu removes=%llu held=%zu "
-		         "not_held=%llu not_formed=%llu work_stops=%llu work_unknown=%llu redraws=%llu player_changes=%llu resyncs=%llu start_frame=%lld | "
+		         "not_held=%llu arrive_no_facing=%llu not_formed=%llu work_stops=%llu work_unknown=%llu redraws=%llu player_changes=%llu resyncs=%llu start_frame=%lld | "
 		         "fog hidden_units=%llu unfiltered_frames=%lld |%s",
 		         ready() ? 1 : 0, precheckState(), m_preEntries, m_preMs, (unsigned long long)c.batches, (unsigned long long)c.unitEvents,
 		         (unsigned long long)c.tableCopies, (unsigned long long)c.frames, (unsigned long long)c.listed, (unsigned long long)c.culled,
@@ -642,7 +691,9 @@ public:
 		         (unsigned long long)sc.outOfStepEpisodes, !m_opt.anim ? "off" : m_anim && m_anim->isOpen() ? "on" : "not-open",
 		         (unsigned long long)m_animFeed.counters().frames, (unsigned long long)m_animFeed.counters().events,
 		         (unsigned long long)m_animFeed.counters().creates, (unsigned long long)m_animFeed.counters().removes, m_animFeed.held(),
-		         (unsigned long long)m_animFeed.counters().droppedNotHeld, (unsigned long long)m_animFeed.counters().createsNotFormed,
+		         (unsigned long long)m_animFeed.counters().droppedNotHeld,
+		         (unsigned long long)m_animFeed.counters().arrivesNoFacing,   // ticket 5165
+		         (unsigned long long)m_animFeed.counters().createsNotFormed,
 		         (unsigned long long)m_animFeed.counters().workStops, (unsigned long long)m_animFeed.counters().workUnknown,
 		         (unsigned long long)m_animFeed.counters().redraws, (unsigned long long)m_animFeed.counters().playerChanges,
 		         (unsigned long long)m_animFeed.counters().resyncs, (long long)m_animStartFrame, (unsigned long long)m_fogHiddenTotal,
@@ -675,9 +726,19 @@ public:
 				snprintf(out + used3, n - used3, " fight_walk=%llu/%llu/%llu", (unsigned long long)ac.fightWalkHeld,
 				         (unsigned long long)ac.fightWalkBehind, (unsigned long long)ac.fightWalkDropped);
 		}
+		if(m_animFeed.airCap() > 0 && m_animFeed.fights())   // ticket 4988: only with the cap on (off: the line as before)
+		{
+			const size_t used4 = strlen(out);
+			if(used4 < n)
+				snprintf(out + used4, n - used4, " air_cap=%gs/%llu", m_animFeed.airCap(),
+				         (unsigned long long)m_animFeed.fights()->counters().airCapped);
+		}
 		const size_t used2 = strlen(out);   // ticket 0711: the begins run as frame jobs, and those run inline at the join
 		if(used2 < n)
 			snprintf(out + used2, n - used2, " | jobs %lld inline=%lld", (long long)m_jobsTotal, (long long)m_jobsInlineTotal);
+		const size_t used5 = strlen(out);   // ticket 5138: only when a fight kept a fogged unit (else the line as before)
+		if(m_fogKeptTotal && used5 < n)
+			snprintf(out + used5, n - used5, " fog_fight_kept=%llu", (unsigned long long)m_fogKeptTotal);
 		trigLine("units trigger totals", false);   // ticket 4728
 		extrasText(out, n);   // issue 4981
 	}
@@ -905,6 +966,12 @@ private:
 	int64_t m_openWaitFrames = 0;                 // ticket 0704: frames not drawn while the worker opened (this open)
 	uint64_t m_openRuns = 0, m_openStale = 0;     // ticket 0704: worker opens started, dropped (another device or database)
 	bool m_openAsyncFailed = false;               // ticket 0704: the worker thread could not start: opened here from then on
+	// ticket 5105 (unit-combat-server.md 14.10): the drawing renderer frees its CPU copies after the upload
+	// (ModelCache::setReleaseAfterUpload), and the worker's renderer reads the host's files (its environment freed at the
+	// take); each has a TEST switch restoring the behaviour before 5105 (the before arm of one build, read at construction)
+	bool m_releaseAfterUpload = true;
+	bool m_drawOwnEnv = false;
+	uint64_t m_secondLines = 0;                   // ticket 5105: the units mem line every 60th second line
 	std::unique_ptr<cu::UnitRenderer> m_draw;
 	BuiltFrame m_built;
 	bool m_lastFrameOk = false;
@@ -978,14 +1045,18 @@ private:
 	int64_t m_fogUnfilteredFrames = 0;    // frames without a filter (no states, no active team, another grid)
 	const char* m_fogState = "none";      // the last frame's: "on", "none" (no states), "no-team", "grid"
 	std::set<std::string> m_fogSaid;
+	std::set<int64_t> m_fogKeep;          // ticket 5138: the frame's FightKeysOf (fightKeepsFogged)
+	std::set<int64_t> m_fogWalking;       // ticket 5138: the units walking at the last FightKeysOf
+	uint64_t m_fogKeptTotal = 0;          // ticket 5138: unit-frames kept for a fight on an unseen plot
 	void filterByFog();
 };
 
 }  // namespace (issue 4470: the fog filter's two functions are srvunits', declared in srv_units_scene.h)
 
 // Issue 4470: 4463's filter as one function (srv_units_scene.h), moved here unchanged from UnitsHost::filterByFog.
+// Ticket 5138: keep (null: as before) lists units that stay whatever their plot's state.
 FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::PlayerRecord>& players, uint32_t feedWidth,
-                            const uint8_t* states, size_t n, uint32_t width, uint32_t height)
+                            const uint8_t* states, size_t n, uint32_t width, uint32_t height, const std::set<int64_t>* keep)
 {
 	static_assert((int)c5r::fow::PlotState::Visible == 0, "setPlotStates documents 0 = visible");
 	FogFilterResult r;
@@ -1014,7 +1085,7 @@ FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::Player
 	if(r.why)
 		return r;
 	r.state = "on";
-	std::set<int64_t> hidden;
+	std::set<int64_t> hidden, kept;
 	for(cu::UnitScene& sc : built.copies)
 	{
 		std::vector<cu::UnitInput>& v = sc.units;
@@ -1026,6 +1097,11 @@ FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::Player
 				                       return false;
 			                       const size_t i = (size_t)u.plot_y * width + (size_t)u.plot_x;
 			                       const bool seen = u.plot_x >= 0 && u.plot_y >= 0 && (uint32_t)u.plot_x < width && i < n && states[i] == 0;
+			                       if(!seen && keep && keep->count(UnitKeyOf(u.player, u.id)))
+			                       {
+				                       kept.insert(UnitKeyOf(u.player, u.id));   // ticket 5138: FightKeysOf names it
+				                       return false;
+			                       }
 			                       if(!seen)
 				                       hidden.insert(UnitKeyOf(u.player, u.id));
 			                       return !seen;
@@ -1042,8 +1118,27 @@ FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::Player
 		         ps.end());
 	}
 	r.hidden = hidden.size();
+	r.kept = kept.size();
 	built.listed -= (std::min)(built.listed, hidden.size());
 	return r;
+}
+
+// Ticket 5138: srv_units_scene.h FightKeysOf (a fight names it, or its walk was open at the last call and is now)
+void FightKeysOf(const UnitsCore& core, const BuiltFrame& built, std::set<int64_t>& out, std::set<int64_t>& walking)
+{
+	out.clear();
+	std::set<int64_t> now;
+	for(const cu::UnitScene& sc : built.copies)
+		for(const cu::UnitInput& u : sc.units)
+		{
+			const int64_t k = UnitKeyOf(u.player, u.id);
+			const bool walks = core.walking(u.player, u.id);
+			if(walks)
+				now.insert(k);
+			if(core.heldInFight(u.player, u.id) || (walks && walking.count(k)))
+				out.insert(k);
+		}
+	walking.swap(now);
 }
 
 bool FogStatesOfTable(const std::vector<SrvFeed::PlotRecord>& table, uint32_t width, uint32_t height, std::vector<uint8_t>& states)
@@ -1097,10 +1192,15 @@ namespace {
 // not see (after a load the DLL sends such units no Visibility call, note 2.5 (a)). After build, before the module sees
 // the frame. Issue 4470: the rule is FilterByFog (srv_units_scene.h), which unitfeed calls too; this keeps the counters
 // and says each reason for an unfiltered frame once.
+// Ticket 5138: with UnitsOptions::fightKeepsFogged (on) a unit a queued or playing fight names, or whose walk is open,
+// stays listed (FightKeysOf).
 void UnitsHost::filterByFog()
 {
+	if(m_opt.fightKeepsFogged)
+		FightKeysOf(m_core, m_built, m_fogKeep, m_fogWalking);
 	const FogFilterResult r = FilterByFog(m_built, m_core.players(), m_core.width(), m_havePlotStates ? m_plotStates.data() : nullptr,
-	                                      m_havePlotStates ? m_plotStates.size() : 0, m_plotStatesW, m_plotStatesH);
+	                                      m_havePlotStates ? m_plotStates.size() : 0, m_plotStatesW, m_plotStatesH,
+	                                      m_opt.fightKeepsFogged ? &m_fogKeep : nullptr);
 	m_fogState = r.state;
 	m_fogHidden = r.hidden;
 	if(r.why)
@@ -1111,6 +1211,10 @@ void UnitsHost::filterByFog()
 		return;
 	}
 	m_fogHiddenTotal += r.hidden;
+	if(r.kept && m_fogKeptTotal == 0)   // ticket 5138: once (off, or no such unit: the log as before)
+		say("units: fog: a unit a running fight names or whose walk is open is listed on a plot the active team does not "
+		    "see (ticket 5138; counted fog_fight_kept in the totals)");
+	m_fogKeptTotal += r.kept;
 }
 
 // Issue 4460 (TEST ONLY, render_test_units_table=FILE): the unit table as the scene holds it (after the last batch), each
@@ -1272,6 +1376,7 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 		r->setType2FootEndAfterDying(m_opt.type2FootEndAfterDying);   // ticket 0849 (rule A)
 		r->setRushDefenderMakesWay(m_opt.rushDefenderMakesWay);       // ticket 5073 (rule A)
 		r->setRiderStandByShuffle(m_opt.riderStandByShuffle);         // ticket 5077 (rule A)
+		r->setHitlessCityStrike(m_opt.hitlessCityStrike);             // ticket 5159 (rule A)
 		r->useCore(&m_core);                                // ticket 5062: the city owner's era
 		r->setAttackerStep(m_opt.attackerStep);             // ticket 5068 (rule A)
 		r->setAttackerStepHold(m_opt.attackerStepHold);     // ticket 0883 (rule A)
@@ -1289,6 +1394,11 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 			r->setQuickCombat(c5r::unitanim::QuickCombatV2());
 			say("units: quick combat (0796): V2");
 		}
+		// ticket 4988: the air fights' cap (0: none, the clock as before; a value outside 0..20: none)
+		const int airCap = m_opt.airAnimMax >= 1 && m_opt.airAnimMax <= 20 ? m_opt.airAnimMax : 0;
+		m_animFeed.setAirCap((double)airCap);
+		if(airCap)
+			say("units: air fight cap (4988): " + std::to_string(airCap) + " s");
 		m_trig.reset();   // ticket 4722: the trigger stream on this database (a new generation: the shell ends the old owners)
 		if(!m_opt.triggerSection.empty() || !m_opt.triggerLog.empty())
 		{
@@ -1305,6 +1415,8 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 			tc.strikerMelee = m_opt.triggerStrikerMelee;     // ticket 5055 (rule A): in effect only with strikerWeapon
 			tc.cityEra = m_opt.triggerCityEra;               // ticket 5058 (rule A)
 			tc.routes.projectilePose = m_opt.triggerProjectilePose;   // ticket 5064 (rule A)
+			tc.routes.projectileChildScale = m_opt.triggerProjectileChildScale;   // ticket 5095 (rule A)
+			tc.routes.projectileEndOne = m_opt.triggerProjectileEndOne;   // ticket 5106 (rule A)
 			tc.routes.cityVolley = m_opt.triggerCityVolley;           // ticket 0742 (rule A)
 			tc.props = m_opt.props;                                   // ticket 0795 (fallback B)
 			m_trig.reset(new srveffects::TriggerStream());
@@ -1495,6 +1607,8 @@ bool UnitsHost::openDraw()
 			fail("the unit module did not open on the render device: " + s.str());
 			return false;
 		}
+		if(m_draw->models())
+			m_draw->models()->setReleaseAfterUpload(m_releaseAfterUpload);   // ticket 5105 (the worker's open sets it there)
 	}
 	m_draw->setPoseSource(m_anim ? m_anim->pose() : nullptr);   // issue 4456: the controller's programs (null: the module's)
 	cu::PlacementSource* place = m_anim ? m_anim->fightPlacement(m_env->gf, m_env->install) : nullptr;   // issue 4724: a fight's figure motion over the module's placement (null: the module's own)
@@ -1552,6 +1666,8 @@ bool UnitsHost::startOpen()
 		run->warm.emplace_back(ui, pa.in);
 	}
 	run->env = std::move(m_preEnv);   // the passed pre-check's (null after a device change: the worker opens one)
+	run->hostFiles = m_drawOwnEnv ? nullptr : &m_env->gf;   // ticket 5105: m_env outlives the run (joined before a new one)
+	run->releaseAfterUpload = m_releaseAfterUpload;          // ticket 5105
 	run->startQpc = srvrender::Qpc();
 	OpenRun* p = run.get();
 	EnvOpener op = m_open;
@@ -1616,13 +1732,19 @@ bool UnitsHost::takeOpen()
 	if(!run->uploadSt.ok())   // not fatal: the scene pass's draw uploads what is not uploaded, and fails the frame as before
 		say("LOUD: units: the worker's upload of the loaded art rows failed (the scene pass uploads them): " + run->uploadSt.str());
 	m_draw = std::move(run->r);
-	char line[512];
+	const bool envFreed = run->hostFiles != nullptr;
+	if(envFreed)
+		run->env.reset();   // ticket 5105: freed by the worker after open() already (the renderer reads the host's files)
+	const cu::ModelCache::CpuBytes cb = m_draw->models() ? m_draw->models()->cpuBytes() : cu::ModelCache::CpuBytes();
+	char line[640];
 	snprintf(line, sizeof(line),
 	         "units: the drawing renderer was opened on a worker thread (ticket 0704): environment %s%.0f ms, open %.0f ms, %zu art "
 	         "keys loaded (%zu failed, %zu skipped) in %.0f ms, upload %.0f ms; worker %.0f ms, taken %.0f ms after its start, %lld "
-	         "frames not drawn meanwhile; %zu art rows cached",
+	         "frames not drawn meanwhile; %zu art rows cached; %s; CPU copies kept %.1f MB (ticket 5105)",
 	         run->envReused ? "the pre-check's " : "", run->envMs, run->openMs, run->rowsOk, run->rowsFailed, run->rowsSkipped, run->rowsMs, run->uploadMs, run->ms, sinceStart,
-	         (long long)m_openWaitFrames, m_draw->cachedRows());
+	         (long long)m_openWaitFrames, m_draw->cachedRows(),
+	         envFreed ? "on the host's files, the worker's environment freed" : "on the worker's environment, kept (TEST: own env)",
+	         (cb.vertexBytes + cb.indexBytes + cb.textureFileBytes + cb.texturePayloadBytes) / 1048576.0);
 	say(line);
 	m_drawRun = std::move(run);
 	return true;

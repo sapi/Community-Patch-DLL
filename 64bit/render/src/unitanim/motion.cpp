@@ -229,6 +229,20 @@ bool FightMotion::pose(double t, int32_t player, int32_t id, uint16_t figure, Fi
         out.yaw = yawFacing(dx, dy);   // a moving figure faces its way [I: the turn rate is not modelled]
         return true;
     }
+    // 0987 (FigureMove::keep_yaw): standing after a kept turn (a ship's broadside), it keeps that heading until its next
+    // move
+    {
+        const FigureMove* kept = nullptr;
+        for (size_t li : f->legs) {
+            const FigureMove& m = moves_[li];
+            if (m.t0 > tt) break;
+            kept = m.turn && m.keep_yaw ? &m : nullptr;
+        }
+        if (kept) {
+            out.yaw = kept->yaw1;
+            return true;
+        }
+    }
     // standing: it faces its last target (a figure, else the opponent's centre) [I: turned at once]
     std::tuple<int32_t, int32_t, int32_t> tg(-2, -2, -2);
     for (auto& s : f->targets) {

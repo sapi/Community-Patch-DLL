@@ -850,12 +850,289 @@ static void TestRoadLayoutChoice()
 	}
 }
 
+// ---- ticket 5146: [Extras] RoadConnectionAnyOwner (research/05 extras.md X3.16) ----
+// The owner's case (Carthage - Hippo Regius, 0.1b6) in unowned_bands.py's shape (server/evidence/5082): a connection whose
+// plots inside the owner's borders have route state 6 / 7 and whose plots on land nobody owns, or another player owns,
+// have the plain state 0 / 1, because the DLL asks the plot's owner only. The feed marks those plots with flags bit 5
+// while the extra is in effect (srv_remote_feed.cpp); the producer then draws them in the connection band. Off: no bit,
+// the bands of today.
+namespace
+{
+const uint32_t kAW = 12, kAH = 10;
+struct AnyOwnerPlot
+{
+	int x, y, owner, route, state;   // route: 0 road, 1 railroad; state: the DLL's eRoadTypes
+	bool onConnection;               // a plain plot on some player's connection (the feed's bit when the extra is on)
+};
+// row 4: player 0's road connection, its middle three plots nobody's, then one plot of player 1 (another
+// civilization) on it; row 6: player 2's railroad connection across one unowned plot; row 8: a plain road on nobody's
+// land on no connection, and a pillaged plot (state 2) the feed never marks (the producer must not change it either)
+const AnyOwnerPlot kAnyOwnerPlots[] = {
+	{2, 4, 0, 0, 6, false}, {3, 4, -1, 0, 0, true}, {4, 4, -1, 0, 0, true}, {5, 4, -1, 0, 0, true}, {6, 4, 0, 0, 6, false},
+	{7, 4, 1, 0, 0, true},  {8, 4, 0, 0, 6, false},
+	{2, 6, 2, 1, 7, false}, {3, 6, -1, 1, 1, true}, {4, 6, 2, 1, 7, false},
+	{2, 8, -1, 0, 0, false}, {3, 8, -1, 0, 0, false}, {5, 8, -1, 0, 2, false},
+};
+// mode 0: the extra off (no bit); 1: on (the bit on the plain plots of a connection); 2: the reference, those plots with
+// the DLL's connection state itself (6 road, 7 railroad), what the base game's owner-blind rule would have handed the EXE
+std::vector<SrvFeed::PlotRecord> AnyOwnerTable(int mode)
+{
+	std::vector<SrvFeed::PlotRecord> t(kAW * kAH);
+	for(SrvFeed::PlotRecord& r : t)
+	{
+		memset(&r, 0, sizeof(r));
+		r.terrain = r.feature = r.route = r.owner = -1;
+		r.resource = r.improvement = -1;
+		r.improvementState = r.routeState = -1;
+		r.fow = 3;
+	}
+	for(const AnyOwnerPlot& p : kAnyOwnerPlots)
+	{
+		SrvFeed::PlotRecord& r = t[(size_t)(p.y * (int)kAW + p.x)];
+		r.route = (int8_t)p.route;
+		r.owner = (int8_t)p.owner;
+		r.routeState = (int8_t)p.state;
+		r.flags = (uint8_t)(p.state == 2 || p.state == 3 ? 4 : 0);
+		if(p.onConnection && mode == 1)
+			r.flags = (uint8_t)(r.flags | SrvFeed::kPlotFlagConnectionAnyOwner);
+		if(p.onConnection && mode == 2)
+			r.routeState = (int8_t)(p.route == 0 ? 6 : 7);
+	}
+	// the robustness case: a bit on a pillaged plot (the feed sets it only on states 0 / 1) keeps the pillaged band
+	if(mode == 1)
+		t[8 * kAW + 5].flags = (uint8_t)(t[8 * kAW + 5].flags | SrvFeed::kPlotFlagConnectionAnyOwner);
+	return t;
+}
+bool SameRoadDecals(const roadsx::RoadDecals& a, const roadsx::RoadDecals& b)
+{
+	if(a.decals.size() != b.decals.size() || a.vertices.size() != b.vertices.size() || a.owner != b.owner ||
+	   a.textures != b.textures)
+		return false;
+	if(!a.vertices.empty() && memcmp(a.vertices.data(), b.vertices.data(), a.vertices.size() * sizeof(a.vertices[0])) != 0)
+		return false;
+	for(size_t i = 0; i < a.decals.size(); ++i)
+	{
+		const c5r::decal::Decal &p = a.decals[i], &q = b.decals[i];
+		if(memcmp(p.rect, q.rect, sizeof(p.rect)) != 0 || p.priority != q.priority || p.pass != q.pass ||
+		   memcmp(p.texture, q.texture, sizeof(p.texture)) != 0 || p.firstVertex != q.firstVertex ||
+		   p.vertexCount != q.vertexCount || p.listOrder != q.listOrder || p.hash != q.hash)
+			return false;
+	}
+	return true;
+}
+}  // namespace
+
+static void TestConnectionAnyOwner()
+{
+	namespace rx = c5r::extras::roads;
+	CHECK(SrvFeed::kPlotFlagConnectionAnyOwner == 32);   // flags bit 5: bits 0-4 are taken (srv_feed.h)
+	rx::MapIn off, on, ref;
+	CHECK(RoadMapFromTable(AnyOwnerTable(0), kAW, kAH, false, off));
+	CHECK(RoadMapFromTable(AnyOwnerTable(1), kAW, kAH, false, on));
+	CHECK(RoadMapFromTable(AnyOwnerTable(2), kAW, kAH, false, ref));
+	// unowned_bands.py's table: (owner, state) -> the band each plot gets, off and on
+	int offPlain = 0, onConn = 0, unchanged = 0, wrong = 0;
+	for(const AnyOwnerPlot& p : kAnyOwnerPlots)
+	{
+		const size_t i = (size_t)(p.y * (int)kAW + p.x);
+		const rx::Band plain = p.route == 0 ? rx::kBandRoad : rx::kBandRail;
+		const rx::Band conn = p.route == 0 ? rx::kBandRoadTrade : rx::kBandRailTrade;
+		const rx::Band asRead = rx::bandFromFeed(p.route, p.state, (p.state == 2 || p.state == 3) ? 4u : 0u);
+		if(off.plots[i].band != asRead)   // off: today's band, byte for byte
+			wrong++;
+		if(p.onConnection)
+		{
+			offPlain += off.plots[i].band == plain ? 1 : 0;
+			onConn += on.plots[i].band == conn ? 1 : 0;
+			if(on.plots[i].band != conn)
+				printf("  RoadConnectionAnyOwner: plot (%d,%d) owner %d state %d: band %u on, want %u\n", p.x, p.y, p.owner,
+				       p.state, (unsigned)on.plots[i].band, (unsigned)conn);
+		}
+		else
+			unchanged += on.plots[i].band == off.plots[i].band ? 1 : 0;
+	}
+	const int nConn = 5, nOther = (int)(sizeof(kAnyOwnerPlots) / sizeof(kAnyOwnerPlots[0])) - nConn;
+	CHECK(wrong == 0 && offPlain == nConn);   // off: the connection's unowned and foreign plots plain, as stock
+	CHECK(onConn == nConn);                    // on: every one of them in the connection band
+	CHECK(unchanged == nOther);                // on: the rest as off (state 6 / 7, the plain road nobody uses, pillaged)
+	CHECK(on.plots[8 * kAW + 5].band == rx::kBandRoadPillaged);
+	// the whole map: on = the reference (as if the DLL had handed state 6 / 7), off = the reference nowhere on those plots
+	bool sameRef = on.plots.size() == ref.plots.size();
+	for(size_t i = 0; sameRef && i < on.plots.size(); ++i)
+		sameRef = on.plots[i].band == ref.plots[i].band;
+	CHECK(sameRef);
+	// the drawn decals, with the stock connection look (0) and a chosen one (road 5, railroad 4): on is byte for byte the
+	// reference's production, off differs from it (the negative), off is today's (the table without any bit)
+	for(int look = 0; look < 2; ++look)
+	{
+		RoadLayoutChoice c;
+		c.roadConn = look ? 5 : 0;
+		c.railConn = look ? 4 : 0;
+		const rx::LayoutOptions o = RoadStyleFor(c);
+		rx::Network n0, n1, n2;
+		rx::RoadDecals d0, d1, d2;
+		CHECK(rx::produce(off, o, n0, d0).ok() && rx::produce(on, o, n1, d1).ok() && rx::produce(ref, o, n2, d2).ok());
+		CHECK(!d0.empty() && SameRoadDecals(d1, d2));
+		CHECK(!SameRoadDecals(d0, d1));
+		uint32_t moved = 0;   // decals on the connection's plain plots that changed
+		for(size_t k = 0; k < d0.decals.size() && k < d1.decals.size(); ++k)
+			moved += d0.decals[k].hash != d1.decals[k].hash ? 1 : 0;
+		if(!moved)
+			printf("  RoadConnectionAnyOwner look %d: no decal changed\n", look);
+		CHECK(moved > 0);
+	}
+}
+
+// ---- ticket 5169: a branch off a city connection drawn plain (fork #41's second report, research/05 extras.md X3.18) ----
+// A road connection on row 4 of a 14 x 12 table: (2,4) .. (9,4), player 0's, with (4,4) and (5,4) on nobody's land (state
+// 0, the feed's bit 5 when RoadConnectionAnyOwner is on); plain branches (state 0, on no connection) of two plots off (5,4)
+// to the north-east and off (8,4) to the north-west. Under every connection look 1-6 (srv_extra_roads.cpp RoadStyleFor) a
+// connection plot's piece that ends only on an edge leaving the connection is drawn plain; with the key on the unowned
+// plots are connection plots like the owned ones (the production byte for byte that of the table with state 6 there).
+namespace
+{
+const uint32_t kBW = 14, kBH = 12;
+float HalfPos(uint16_t h)   // a non-negative half float (the decal vertices' positions in their rectangle)
+{
+	const int e = (h >> 10) & 31, man = h & 1023;
+	return e ? ldexpf(1.0f + man / 1024.0f, e - 15) : ldexpf(man / 1024.0f, -14);
+}
+// decal k's vertices: the largest and smallest distance (iso) from its own centre line
+void PieceSpread(const c5r::extras::roads::RoadDecals& r, size_t k, float& lo, float& hi)
+{
+	std::vector<float> p;
+	for(uint32_t j = r.lineStart[k]; j < r.lineStart[k + 1]; ++j)
+		if(r.lines[2 * j] == r.lines[2 * j])   // not the NaN pair
+		{
+			p.push_back(r.lines[2 * j]);
+			p.push_back(r.lines[2 * j + 1]);
+		}
+	const c5r::decal::Decal& d = r.decals[k];
+	lo = 1e9f;
+	hi = 0;
+	for(uint32_t v = d.firstVertex; v < d.firstVertex + d.vertexCount; ++v)
+	{
+		const float x = d.rect[0] + HalfPos(r.vertices[v].px) * (d.rect[2] - d.rect[0]);
+		const float y = (d.rect[1] + HalfPos(r.vertices[v].py) * (d.rect[3] - d.rect[1])) * c5r::extras::roads::kIsoY;
+		float best = 1e9f;
+		for(size_t i = 0; i + 3 < p.size(); i += 2)
+		{
+			const float ex = p[i + 2] - p[i], ey = p[i + 3] - p[i + 1], l2 = ex * ex + ey * ey;
+			float t = l2 > 1e-12f ? ((x - p[i]) * ex + (y - p[i + 1]) * ey) / l2 : 0.0f;
+			t = t < 0 ? 0 : t > 1 ? 1 : t;
+			const float dx = x - (p[i] + ex * t), dy = y - (p[i + 1] + ey * t);
+			best = fminf(best, sqrtf(dx * dx + dy * dy));
+		}
+		lo = fminf(lo, best);
+		hi = fmaxf(hi, best);
+	}
+}
+// mode 0: the key off; 1: on (bit 5 on the unowned connection plots); 2: the reference (state 6 on them)
+std::vector<SrvFeed::PlotRecord> BranchTable(int mode)
+{
+	namespace rx = c5r::extras::roads;
+	std::vector<SrvFeed::PlotRecord> t(kBW * kBH);
+	for(SrvFeed::PlotRecord& r : t)
+	{
+		memset(&r, 0, sizeof(r));
+		r.terrain = r.feature = r.route = r.owner = -1;
+		r.resource = r.improvement = -1;
+		r.improvementState = r.routeState = -1;
+		r.fow = 3;
+	}
+	auto set = [&](int x, int y, int owner, int state, bool bit) {
+		SrvFeed::PlotRecord& r = t[(size_t)(y * (int)kBW + x)];
+		r.route = 0;
+		r.owner = (int8_t)owner;
+		r.routeState = (int8_t)state;
+		if(bit)
+			r.flags = (uint8_t)(r.flags | SrvFeed::kPlotFlagConnectionAnyOwner);
+	};
+	for(int x = 2; x <= 9; ++x)
+	{
+		const bool unowned = x == 4 || x == 5;
+		set(x, 4, unowned ? -1 : 0, unowned && mode != 2 ? 0 : 6, unowned && mode == 1);
+	}
+	rx::MapIn shape;   // for the neighbours
+	shape.width = kBW;
+	shape.height = kBH;
+	shape.plots.resize(kBW * kBH);
+	const int from[2][3] = {{5, 4, 1}, {8, 4, 2}};   // x, y, direction (1 north-east, 2 north-west)
+	for(const auto& b : from)
+	{
+		int x = b[0], y = b[1];
+		for(int s = 0; s < 2; ++s)
+		{
+			int nx, ny;
+			rx::neighbour(shape, x, y, b[2], nx, ny);
+			x = nx;
+			y = ny;
+			set(x, y, 0, 0, false);
+		}
+	}
+	return t;
+}
+}  // namespace
+
+static void TestConnectionBranch()
+{
+	namespace rx = c5r::extras::roads;
+	rx::MapIn off, on, ref;
+	CHECK(RoadMapFromTable(BranchTable(0), kBW, kBH, false, off));
+	CHECK(RoadMapFromTable(BranchTable(1), kBW, kBH, false, on));
+	CHECK(RoadMapFromTable(BranchTable(2), kBW, kBH, false, ref));
+	for(int look = 0; look <= 6; ++look)
+	{
+		RoadLayoutChoice c;
+		c.roadConn = look;
+		const rx::LayoutOptions o = RoadStyleFor(c);
+		const float w = rx::drawnHalfWidth(rx::kBandRoadTrade, o), plainW = rx::bandLook(rx::kBandRoad).halfWidth;
+		const bool lanes = rx::drawnLanes(rx::kBandRoadTrade, o);
+		for(int mode = 0; mode < 2; ++mode)
+		{
+			const rx::MapIn& m = mode ? on : off;
+			rx::Network n;
+			rx::RoadDecals d, dr;
+			CHECK(rx::produce(m, o, n, d).ok());
+			if(mode)
+			{   // on: the unowned plots drawn as the owned ones, the branch rule included
+				rx::Network nr;
+				CHECK(rx::produce(ref, o, nr, dr).ok() && SameRoadDecals(d, dr));
+			}
+			if(!look)
+				continue;   // the stock connection band: one width, nothing to tell apart by geometry
+			// the connection plots' pieces: the ones ending on a branch's edge plain, the rest in the look
+			int plainPieces = 0, lookPieces = 0;
+			for(size_t k = 0; k < d.decals.size(); ++k)
+			{
+				const uint32_t i = d.owner[k];
+				if(m.plots[i].band != rx::kBandRoadTrade)
+					continue;
+				float lo, hi;
+				PieceSpread(d, k, lo, hi);
+				const bool inLook = lanes ? lo > 0.5f * (rx::kLaneCentre - rx::kLaneHalf) * w : hi > 0.5f * (w + plainW);
+				(inLook ? lookPieces : plainPieces)++;
+			}
+			// off: (4,4) and (5,4) are plain plots, so (3,4) and (6,4) end the connection there (their pieces stay in the
+			// look up to the edge's middle) and the branch off (5,4) leaves a plain plot: one plain piece, off (8,4); on:
+			// both branches leave a connection plot: two plain pieces
+			const int want = mode ? 2 : 1;
+			if(plainPieces != want)
+				printf("  connection branch: look %d key %s: %d plain pieces on connection plots (want %d), %d in the look\n", look,
+				       mode ? "on" : "off", plainPieces, want, lookPieces);
+			CHECK(plainPieces == want && lookPieces > 0);
+		}
+	}
+}
+
 int main()
 {
 	TestBuild();
 	TestOutlineGpu();
 	TestModule();
 	TestRoadLayoutChoice();
+	TestConnectionAnyOwner();
+	TestConnectionBranch();
 #if defined(EXTRAS_TEST_INJECT_FAIL)
 	CHECK(false);   // the runner's negative: this build must fail
 #endif

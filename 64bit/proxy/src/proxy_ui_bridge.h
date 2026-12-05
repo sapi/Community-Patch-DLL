@@ -258,6 +258,109 @@ struct FogStats
 };
 FogStats GetFogStats();
 
+// ---- ticket 5200 (epic 0377, R2): the minimap texture broadcast (kKindMinimapTexture) to a hook ----------------------
+// on: the bridge installs, into the InGame context, a listener of Events.MinimapTextureBroadcastEvent (handle, width,
+// height[, paddingX]; the EXE raises it at the load and on UI.RequestMinimapBroadcast()). Each call on the main thread posts
+// one kind-3 record (as the generic listener does; with the whole bridge, the generic MinimapTextureBroadcastEvent listener
+// is then left out, so one record per broadcast) and hands the four values with the install generation to the minimap hook
+// (SetMinimapHook; the proxy's glue writes them into the main section's VPShellMinimap block for the compositor). With
+// Configure's enabled = false this is the "minimap only" install. Turning it on after an install installs a new generation
+// into the same InGame environment at the next check.
+struct MinimapBroadcast
+{
+	int32_t handle, width, height, paddingX;   // the record's a[0..3]
+	uint32_t flags;                            // the record's flags (kFlag*)
+	uint32_t gen;                              // the install generation (a new InGame context = a new load)
+	uint32_t seq;                              // the record's seq
+};
+// Called on the main thread inside the listener (plain C, no Lua call). NULL = none (the record is still posted).
+typedef void (*MinimapFn)(const MinimapBroadcast& m);
+void SetMinimapHook(MinimapFn fn);
+void ConfigureMinimap(bool on);
+bool MinimapOn();
+struct MinimapStats
+{
+	uint32_t broadcasts;           // listener calls on the main thread (each posted one record)
+	uint32_t hooked;               // ... of them handed to the hook
+	uint32_t badArgs;              // ... of them whose first three arguments were not whole numbers (handed on with the flags)
+	uint32_t staleCalls;           // calls of an older generation's listener
+	uint32_t wrongThread;          // calls on another thread (no record)
+};
+MinimapStats GetMinimapStats();
+
+// ---- ticket 5203: the broadcast into the main section (the proxy's VPShellMinimap block, shell_shared.h) -------------
+// Writes m into the block at VPSHELL_MINIMAP_OFFSET of the mapped main section under its seqlock (odd while writing).
+// The readiness rule (shell_shared.h, after VPShellMinimap): the section is open (mainSection not null); the header's
+// magic is NOT required, because the product's ring hand-over never writes it (5200 #25405). False only for a null
+// section. Main thread (the one producer).
+bool WriteMinimapBlock(void* mainSection, const MinimapBroadcast& m, uint32_t writerPid, uint32_t broadcasts, int64_t qpc);
+
+// ---- ticket 5203 (epic 0377, route (a), MC #25231): when the EXE's minimap view bit 0x80000 is cleared ---------------
+// A pure decision, one Step per EXE frame on the main thread (the bridge's frame hook; the glue in proxy_ui_bridge_rt.cpp
+// reads the inputs from the EXE's box and the main section and hands the answer to the view mask in proxy_shell.cpp).
+// The EXE's click maps through the rectangle its own render's view step writes (minimap-server.md 1.2, 2.8), so the bit
+// may stay cleared only while that rectangle was made from the current box:
+//   - not live (the option off, the box not readable, or the compositor not LIVE for this load): the bit is kept (the EXE
+//     draws as today); the EXE renders whenever its redraw word is set, so the box it renders is the box of that frame;
+//   - live: the bit is cleared, except for ONE frame (a pulse) whenever the box the EXE rendered last differs from the
+//     current box (a box change, a new GameViewState, the switch from kept to cleared after a change in the same frame);
+//     the pulse waits until the server's newest picture is drawn for the current box (picBoxGen), at most kPulseWaitFrames,
+//     so the panel never shows a picture of another box than the clicks use; a box that changes again inside the pulse
+//     frame gets another pulse at once (rePulses), never a second render in one frame;
+//   - ticket 5206 (b): the server's picture lagging: while live, the server's newest picture may be of an older box for
+//     at most kPulseWaitFrames Steps in a row (the pulse's wait); beyond that the route is not live (picLags, also a live
+//     loss), and from not live it goes live only once the server's picture of the current box's values is there (a change
+//     of only the slot or "none" keeps the picture current: the server's draw key holds the four values). The bit is then
+//     kept and the EXE draws its own picture of the current box instead of the panel showing the server's older one.
+struct MinimapRouteIn
+{
+	bool option;          // [Renderer] ServerMinimap in effect for this boot
+	bool boxOk;           // the EXE's box of the active slot was read this frame
+	int32_t box[4];       // low col, low row, high col, high row
+	int32_t slot, none;   // the active slot, "no explored plot yet"
+	bool compositorLive;  // the compositor's copy state LIVE for the proxy's load generation, fresh
+	bool picValid;        // the server's newest picture is of the proxy's load generation
+	uint32_t picBoxGen;   // ... and the boxGen its box came from
+	uint32_t viewGen;     // the view mask's GameViewState count (a new one has rendered nothing yet)
+};
+struct MinimapRouteOut
+{
+	bool clearBit;        // keep view bit 0x80000 cleared this frame
+	bool pulse;           // this frame is a pulse (the bit set for the EXE's render)
+	bool boxChanged;      // the box (or slot) changed at this Step
+	uint32_t boxGen;      // + 1 at every change
+};
+struct MinimapRouteStats
+{
+	uint32_t steps, liveSteps, boxGen, boxChanges, pulses, pulseWaits, rePulses, liveLosses, wentLive;
+	uint32_t picLags;   // ticket 5206 (b): live losses because the server's picture lagged the box (also in liveLosses)
+};
+enum { kPulseWaitFrames = 30 };
+// Ticket 5206 (a): the loaded map's plots from the camera block's grid constants (shell_shared.h VPShellCamera, written by
+// the composite into the same main section): samplesX = 64 W, samplesY = 64 (H + 4) (the grid has two margin rows north
+// and south, minimap-server.md 4.11), so W x H is the plot table's size, the size of the human's block at the load (87 x
+// 59, 66 x 42 live), never the grid's with its margins. False with 0 x 0 when the grid is not valid (no map) or not of
+// that form (not multiples of 64, more than 256 plots, fewer than 5 rows).
+bool MapSizeFromGrid(uint32_t gridValid, uint32_t samplesX, uint32_t samplesY, int* w, int* h);
+class MinimapRoute
+{
+public:
+	MinimapRoute();
+	MinimapRouteOut Step(const MinimapRouteIn& in);
+	const MinimapRouteStats& Stats() const { return m_st; }
+	bool Cleared() const { return m_cleared; }
+	void Reset();
+private:
+	MinimapRouteStats m_st;
+	bool m_haveKey, m_cleared, m_inPulse;
+	int32_t m_key[6];
+	uint32_t m_boxGen, m_renderedGen, m_pulseGen, m_waited, m_viewGen;
+	bool m_renderedKnown;
+	uint32_t m_boxValGen;   // ticket 5206 (b): the boxGen at which the box's four values last changed (a change of only the
+	                        // slot or "none" gives the server no new picture: its picture of the same values is current)
+	uint32_t m_lag;         // ticket 5206 (b): Steps in a row at which the server's newest picture was not of that box
+};
+
 // Ticket 0487: a frame hook, called by the drain once per frame on the main thread after the queued raises (the
 // growth of the EXE's UI draw buffers, proxy_uidraw.h). Set before the first OnLuaEntry; NULL = none. With a hook and
 // the bridge off (ui_bridge=0, the product), the bridge installs the drain alone ("drain only": no event listener, no

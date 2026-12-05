@@ -154,7 +154,7 @@ rectangle; why the rectangle is smaller in that arm is [I]); 9 answered [L] (7: 
 
 ### 6.1 Set-up [L]
 
-- Instance c5h-c (C:, Goldberg, CP/VP/EUI 5.4.8), 32-bit DLL pin `i0ship-26234371-ia` (3C2F47DA...) in the CP slot,
+- Instance c5h-c (C:, CP/VP/EUI 5.4.8), 32-bit DLL pin `i0ship-26234371-ia` (3C2F47DA...) in the CP slot,
   no proxy, no server: the stock arm. Graphics settings are the instance's copy of the owner's (`GraphicsSettingsDX11.ini`),
   2554 x 1411, cloaked. RenderDoc 1.47 preloaded by the harness (`launch --preload`, `renderdoc-capture.md` 1).
   Asset set: VT present, folder hash `70402AD78740961507F2C806DDD3CC95817AA6D7F44AD846D76E974C78F68BA4` (55 files,
@@ -317,7 +317,7 @@ members against the Water fields one by one (3604).
 
 Written 2026-11-13 23:32 to 2026-11-14 00:30 EST by W2 of team-3600 (issue 3602, branch `task-3602-water-sets`). Method: headless
 Ghidra 12.1.4 (`-readOnly -noanalysis`) on the 2903 project copy of the EXE (build 4390913, SHA-256 b2ce96ae...), the
-`llvm-objdump` listing of 2903, the 2902 D3DDisassemble dump of the blobs, the `.lean` files of the Goldberg install
+`llvm-objdump` listing of 2903, the 2902 D3DDisassemble dump of the blobs, the `.lean` files of the test install
 copy (`%USERPROFILE%\Desktop\pure_vp\Sid Meier's Civilization V`, read-only); no game ran. Code: `render/src/terrainsets/
 sets.cpp` (layouts), `c5r/terrainsets/lean.h` (`.lean` loader), `c5r/water/currents.h` (currents map); tests
 `render/tests/terrainsets/` (`game_terrainsets_water_sets`, `lean_test.cpp`) and `render/tests/water/currents_test.cpp`. Scratch scripts kept
@@ -388,7 +388,7 @@ do not declare cb0). `sets.cpp` keeps the block sizes.
 
 ### 8.3 The `.lean` bump textures (question 7) [C]
 
-Files (Goldberg install copy, 2026-11-13): `Resource/Common/TerrainModels.fpk`: `waterbumps16.lean` 3,495,286 B,
+Files (test install copy, 2026-11-13): `Resource/Common/TerrainModels.fpk`: `waterbumps16.lean` 3,495,286 B,
 `riverrough16.lean` and `riversmooth16.lean` 218,506 B each, `ice_bump.lean` and `ice_bump_sides.lean` 1,747,661 B each;
 `Resource/Common/Upgrade1Models.fpk`: `riverrough_new16.lean` 218,506 B. The EXE loads them by name through its file
 system (`0x404790` + the reader `0x8f3820`).
@@ -482,7 +482,7 @@ buffer of 24,576 B; Water+0x5C = 2,048 quads [L] (section 7 has the read).
 ### 8.6 Test results (2026-11-14, workstation GPU, EXE build 4390913 at `C5R_EXE` = the Ghidra copy)
 
 `python render/build.py --build-dir C:/c5-64bit-work/3602/build --test` (clang-cl /W4 /WX), 2026-11-14 00:13 EST: 18 of
-18 test executables pass, 0 skipped (`C5R_GAME_DIR` = the Goldberg install copy, `C5R_EXE` = the Ghidra copy). The
+18 test executables pass, 0 skipped (`C5R_GAME_DIR` = the test install copy, `C5R_EXE` = the Ghidra copy). The
 numbers below come from running the two test executables directly:
 
 - `c5r_terrainsets_test`: 20 tests, 0 failed, 0 skipped; 18 sets, 342 blob references validate; the three water sets

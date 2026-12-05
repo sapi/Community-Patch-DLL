@@ -86,7 +86,7 @@ C++ callers are untouched.
 
 ### 1.4 Live check: the Lua-level test on both routes
 
-Method. Instance c5h-b (C:, Goldberg copy, claimed by impl-B-0421), save `C5H-0421-TINY_0008` (a copy of the Tiny save
+Method. Instance c5h-b (C:, test copy, claimed by impl-B-0421), save `C5H-0421-TINY_0008` (a copy of the Tiny save
 `b2ceb663...` that 0392's `HI4510-TINY_0008` was copied from; turn 8), `frontend.py prepare --mods cp,vp --load
 C5H-0421-TINY_0008`, `cli.py launch` (cloaked, frame cap 30), `frontend.ensure_in_game`, then one Lua chunk through the
 Lua channel (state Main): `C:/c5-64bit-work/0421/guard_test.lua`, checked by `guard_test.py` (exit non-zero on any

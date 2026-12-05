@@ -65,7 +65,7 @@ or the pool must be filled (item 1).
 - **The Unit key** is set only in the instance's `config.ini` by the driver (a test copy of the key list).
   `darkred.py` and `proxy/src/proxy_session_keys.h` are unchanged: the shipped default stays without it. The proxy's
   session rule still classifies the session as D33 (its rule keys are all still off) [C, `proxy_session.cpp`].
-- **Instance and save.** Goldberg instance c5h-e (F:), the huge save copy `C5H-0317-HUGE_0350` of the instance's own
+- **Instance and save.** Test instance c5h-e (F:), the huge save copy `C5H-0317-HUGE_0350` of the instance's own
   `C5H-VP8P-HUGE_0350` (SHA-256 C499D3C6..., turn 350, the human is player 0, capital at 101,25); Vibrant Textures
   installed (D94). The save has **quick movement and quick combat on** (`PreGame.GetQuickMovement()`,
   `GetQuickCombat()`). The instance's four audio volumes were all 0. Never the owner's saves.
@@ -94,9 +94,9 @@ or the pool must be filled (item 1).
 
 ## 2. The boot crash with Unit off and MovementPath on [L]
 
-Arm unit, 2026-11-15 00:55:46 launch: the EXE was gone at 00:56:17 (`wait_game` state gone). The Goldberg emulator's
-crash printer (`<instance>/run/gbe/crashes.txt`; Goldberg replaces Steam's `SteamAPI_WriteMiniDump`, so no `.mdmp`
-appears in the game root on a Goldberg instance) logged `05:56:14 UTC, code 0xc0000005, @address 0x01593CF7`. At the
+Arm unit, 2026-11-15 00:55:46 launch: the EXE was gone at 00:56:17 (`wait_game` state gone). The test copy's crash
+log (the test copy's own steam_api.dll writes it instead of a minidump, so no `.mdmp`
+appears in the game root on a test instance) logged `05:56:14 UTC, code 0xc0000005, @address 0x01593CF7`. At the
 load base 0xFF0000 of that launch this is VA 0x9A3CF7, the faulting `mov eax,[eax]` of crash A (0x9A3CE0,
 `granny_world_pose.cpp`). `stopwatch.log` ends after the boot `SetActiveDLCandMods` (13.2 s, no mods) and
 `system_init.log` was not written: the EXE died in the app's system startups, where MovementPath (bit 23) starts after

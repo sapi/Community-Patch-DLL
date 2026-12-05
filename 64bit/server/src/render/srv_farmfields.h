@@ -99,6 +99,50 @@ bool FarmPlotsFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t wi
 // value on every load; a later save of the same game may differ (its features) [I].
 uint32_t StaticPlotSeed(const std::vector<SrvFeed::PlotRecord>& rec);
 
+// ---- ticket 5175 (fork #45, [Extras] FixFieldsOverRoads; research/05 extras.md X3.20) ----
+// Decals draw in ascending priority. The route curves (roads, railroads: decal_filenames.xml Main_Road) are at 0.7, the
+// farm tracks at 0.6, the farm fields at their farm_types.xml variant's own priority (0891): 0.5 in the game's file and in
+// VP's, except VP's Crops_Asia (the rice paddies, crops_rice_d.dds) at 0.8 and Crops_Damage at 0.51. So a road across a
+// rice farm disappears under its fields, in stock VP as in the patch (5174 [L]). With the key on, every farm field
+// (c5r::farmfields::tapClass kField: pass 0, an @farm_types.xml albedo) whose priority is at or above kRoutePriority is
+// drawn at kFieldUnderRoutePriority: still over the tracks and the other fields (and over a pillaged farm's 0.51 damage
+// copies, as before), under every road and railroad. It works on the composed set the residency bakes from, so it covers
+// both ServerFarmFields paths (the EXE's tapped fields at 0, the server's own at 1) and any RoadLayout.
+const float kRoutePriority = 0.7f;            // the route curves' priority (Main_Road)
+const float kFieldUnderRoutePriority = 0.65f;  // a capped field's: above kTrackPriority (0.6), below the routes
+
+struct FieldCapStats
+{
+	uint32_t fields = 0;    // farm-field decals at or above kRoutePriority in the input
+	uint32_t capped = 0;    // of them, moved to kFieldUnderRoutePriority (equal to fields; kept apart for the log line)
+};
+
+// `set` with every such field at kFieldUnderRoutePriority: a copy when any decal changes, else `set` itself. Null: null.
+// The copy's grid is built again (c5r::decal::buildIndex: its cells list the decals in draw order, so by priority); the
+// walk's cell, rank and point and the area block are carried as they are (a priority moves no decal between cells).
+std::shared_ptr<const c5r::decal::DecalSet> CapFieldPriorities(const std::shared_ptr<const c5r::decal::DecalSet>& set,
+                                                               FieldCapStats* stats = nullptr);
+
+// CapFieldPriorities with a one-entry cache: the same input set gives the same output object (the forest's compose after it
+// and the residency see one set per tap set, as with the roads' and the farms' composes). Off: the input as is.
+class FieldPriorityCap
+{
+public:
+	void setOn(bool on) { m_on = on; m_in.reset(); m_out.reset(); }
+	bool on() const { return m_on; }
+	std::shared_ptr<const c5r::decal::DecalSet> apply(const std::shared_ptr<const c5r::decal::DecalSet>& set);
+	const FieldCapStats& last() const { return m_last; }   // the last new input's
+	int64_t sets() const { return m_sets; }                 // new inputs seen while on
+	int64_t setsCapped() const { return m_setsCapped; }     // of them, sets in which a field was capped
+	uint64_t fieldsCapped() const { return m_fieldsCapped; }   // over every new input
+private:
+	bool m_on = false;
+	std::shared_ptr<const c5r::decal::DecalSet> m_in, m_out;
+	FieldCapStats m_last;
+	int64_t m_sets = 0, m_setsCapped = 0;
+	uint64_t m_fieldsCapped = 0;
+};
+
 struct FarmFieldsOptions
 {
 	bool removeTapFarm = true;   // drop the tap's farm records (the EXE's builder still running); false: a tap set with farm

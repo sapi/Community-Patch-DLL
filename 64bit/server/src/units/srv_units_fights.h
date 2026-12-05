@@ -21,6 +21,10 @@
 // A fight the player refuses (since 4777 the choreography plays the city, air, nuclear and area fights; it refuses bad
 // input, a unit side without figures and an unknown kind) ends in the frame it starts, with its OwnerEnd, counted
 // and LOUD through the caller (D118: named, never a default). Nothing throws. One thread (the render thread).
+// Ticket 4988 ([Extras] AirAnimationMaxSeconds, epic 0455 X7): with an air cap set (setAirCap, seconds > 0) a fight whose
+// plan names an air figure (the 20 s limit's test: a strike, an interception, a nuke) ends at the cap's real seconds
+// (Fight::wall) if it has not ended before: FightEnd::Limit, as the 20 s limit ends it, so the shell drops the EXE's hold
+// the same way and the DLL's result is untouched; Fight::capped tells the caller it was the cap. 0 (default): no cap.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -77,6 +81,10 @@ struct Fight
 	// real seconds since the start frame. elapsed is the fight's own time: it grows by dt x rate (= dt at rate 1)
 	double rate = 1.0;
 	double wall = 0;
+	// ticket 4988: the plan named an air figure (FightPlan::air), and the fight was ended by the air cap (FightClock::
+	// setAirCap; its end is FightEnd::Limit)
+	bool air = false;
+	bool capped = false;
 };
 
 // What the clock asks of the choreography (the 4775 core through the controller, or a test double).
@@ -140,6 +148,7 @@ struct FightCounters
 	uint64_t refusedRecords = 0; // add() refusals (seq order, kind)
 	uint64_t resumedBelow = 0;   // ticket 0742: resumed records taken below the last seq (they waited behind a walk)
 	uint64_t badFrames = 0;      // frame() refusals (dt, frame order)
+	uint64_t airCapped = 0;      // ticket 4988: of the limit ends, those of the air cap (AirAnimationMaxSeconds)
 	uint32_t maxQueued = 0, maxPlaying = 0;
 };
 
@@ -185,6 +194,13 @@ public:
 	size_t playing() const;
 	// True while a fight names this unit (playing or queued): the unit is held in a fight (4981's flag, set by 4774).
 	bool inFight(int32_t owner, int32_t unit) const;
+	// Ticket 4988 ([Extras] AirAnimationMaxSeconds): an air fight (FightPlan::air) that is still playing when its real
+	// seconds since its start frame (Fight::wall) reach `seconds` ends then (FightEnd::Limit, Fight::capped, counted in
+	// airCapped), whatever its rate; 0 = no cap (the default, the clock as before 4988). The cap never lengthens a fight:
+	// the 20 s limit still holds on the fight's own time. False for a value that is not finite or is negative (nothing
+	// changes then). Taken by fights playing now from their next step.
+	bool setAirCap(double seconds);
+	double airCap() const { return airCap_; }
 	// Ticket 0796: the highest playback rate of a started fight naming the unit in the last frame (1 when none).
 	double unitRate(int32_t owner, int32_t unit) const;
 	const FightCounters& counters() const { return c_; }
@@ -202,6 +218,7 @@ private:
 	std::map<std::tuple<int32_t, int32_t, int32_t>, std::pair<uint32_t, uint64_t>> clips_;   // figure -> (seq, instance)
 	FightCounters c_;
 	std::vector<std::pair<std::pair<int32_t, int32_t>, double>> rated_;   // ticket 0796: the last frame's (unit, rate) != 1
+	double airCap_ = 0;   // ticket 4988: seconds; 0 = no cap
 };
 
 }  // namespace srvunits

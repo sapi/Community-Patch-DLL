@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>   // 5105: atof
 #include <cstring>
 #include <functional>   // 5066: the walkopen_* cases' scripts; 0685
 #include <map>
@@ -1541,6 +1542,49 @@ bool CaseOpenAsync()
 		EXPECT(h.probe->passDraws() == 3 && h.u->ready() && TargetBytes(t) == ref);
 		EXPECT(LogCount("units: the drawing renderer was opened on a worker thread (ticket 0704): ") == 2);
 		EXPECT(LogCount("(ticket 0704): environment the pre-check's ") == 1);   // the second opened its own
+		// ticket 5105: both renderers on the host's files, the worker's environment freed; the CPU copies freed after the upload
+		EXPECT(LogCount("; on the host's files, the worker's environment freed; CPU copies kept ") == 2);
+		EXPECT(LogCount("(TEST: own env)") == 0 && LogCount("C5_RENDER_UNITS_KEEP_CPU_COPIES") == 0);
+	}
+	{
+		// ticket 5105: the TEST switches (the before arm of one build): the worker's environment kept, the CPU copies kept; the
+		// picture is the same; the copies kept are more than with the release (the warrior's textures and vertices)
+		auto keptMb = []() {
+			double mb = -1;
+			for(const std::string& l : g_log)
+			{
+				const size_t at = l.find("CPU copies kept ");
+				if(at != std::string::npos)
+					mb = atof(l.c_str() + at + 16);
+			}
+			return mb;
+		};
+		const double releasedMb = keptMb();
+		EXPECT(releasedMb >= 0);
+		SetEnvironmentVariableA("C5_RENDER_UNITS_KEEP_CPU_COPIES", "1");
+		SetEnvironmentVariableA("C5_RENDER_UNITS_DRAW_OWN_ENV", "1");
+		{
+			Host h(TestEnv(false), o);
+			SetEnvironmentVariableA("C5_RENDER_UNITS_KEEP_CPU_COPIES", nullptr);
+			SetEnvironmentVariableA("C5_RENDER_UNITS_DRAW_OWN_ENV", nullptr);
+			EXPECT(LogCount("LOUD: units: TEST ENV C5_RENDER_UNITS_KEEP_CPU_COPIES=1") == 1);
+			EXPECT(LogCount("LOUD: units: TEST ENV C5_RENDER_UNITS_DRAW_OWN_ENV=1") == 1);
+			h.u->poll();
+			h.probe->waitPrecheck();
+			FeedWarrior(h);
+			h.u->setDevice(g_dev);
+			Target t;
+			DrawUntilDrawn(h, t, cam, g, 0);
+			EXPECT(h.probe->passDraws() == 1 && h.u->ready() && TargetBytes(t) == ref);
+			EXPECT(LogCount("; on the worker's environment, kept (TEST: own env); CPU copies kept ") == 1);
+			EXPECT(keptMb() > releasedMb + 0.05);
+		}
+		SetEnvironmentVariableA("C5_RENDER_UNITS_KEEP_CPU_COPIES", "0");   // not "1": the default
+		{
+			Host h(TestEnv(false), o);
+			SetEnvironmentVariableA("C5_RENDER_UNITS_KEEP_CPU_COPIES", nullptr);
+			EXPECT(LogCount("LOUD: units: TEST ENV C5_RENDER_UNITS_KEEP_CPU_COPIES=1") == 1);   // no second
+		}
 	}
 	{
 		// a device change while the worker opens: its result is dropped (cancelled: its rows skipped), the open starts again
@@ -3302,6 +3346,30 @@ bool CaseFogFunction()
 	c.listed = 2;
 	r = FilterByFog(c, rows, 3, s.data(), s.size(), 3, 2);
 	EXPECT(r.hidden == 1 && ids(c.copies[1]) == "1:1 ");
+
+	// ticket 5138: keep (the units a running fight names) stays listed on an unseen plot, counted kept once over the copies;
+	// a kept unit's player input stays; an empty keep set and null filter alike (the filter before 5138); keep does not
+	// list a unit the build did not list, and a unit of the active team or on a visible plot is not counted kept
+	st.assign(4 * 3, 0);
+	st[1 * 4 + 2] = 1;
+	st[0] = 2;
+	b = frame();
+	std::set<int64_t> keep = {UnitKeyOf(1, 1101), UnitKeyOf(0, 1001), UnitKeyOf(1, 1102), UnitKeyOf(1, 9999)};
+	r = FilterByFog(b, rows, 4, st.data(), st.size(), 4, 3, &keep);
+	EXPECT(!strcmp(r.state, "on") && r.hidden == 1 && r.kept == 1 && b.listed == 3);   // hidden 2:1201; kept 1:1101
+	EXPECT(ids(b.copies[0]) == "0:1001 1:1101 " && ids(b.copies[1]) == "0:1001 1:1101 1:1102 " && ids(b.copies[2]) == "0:1001 1:1101 ");
+	EXPECT(b.copies[0].players.size() == 2 && b.copies[1].players.size() == 2);
+	std::set<int64_t> none;
+	BuiltFrame b0 = frame(), b1 = frame();
+	const FogFilterResult r0 = FilterByFog(b0, rows, 4, st.data(), st.size(), 4, 3, &none);
+	const FogFilterResult r1 = FilterByFog(b1, rows, 4, st.data(), st.size(), 4, 3, nullptr);
+	EXPECT(r0.hidden == r1.hidden && r0.kept == 0 && r1.kept == 0 && b0.listed == b1.listed);
+	for(int k = 0; k < 3; ++k)
+		EXPECT(ids(b0.copies[k]) == ids(b1.copies[k]) && b0.copies[k].players.size() == b1.copies[k].players.size());
+	// no filter (no states): keep changes nothing and counts nothing
+	b = frame();
+	r = FilterByFog(b, rows, 4, nullptr, 0, 4, 3, &keep);
+	EXPECT(!strcmp(r.state, "none") && r.kept == 0 && b.copies[1].units.size() == 4);
 	return true;
 }
 
@@ -3475,6 +3543,7 @@ bool CasePositionsWalk()
 	UnitsCore core(port, Log);
 	core.setDatabase(TestLookups(), nullptr);
 	AnimFeed af;
+	af.setMoveWaitsFirstPos(false);   // ticket 5176: this case tests its rules at main's move timing
 	core.setPositionsExe(true);
 	core.setAnimFeed(&af);
 	EXPECT(af.positionsExe());
@@ -3562,6 +3631,7 @@ bool CasePositionsQuietRule()
 	UnitsCore core(port, Log);
 	core.setDatabase(TestLookups(), nullptr);
 	AnimFeed af;
+	af.setMoveWaitsFirstPos(false);   // ticket 5176: this case tests its rules at main's move timing
 	core.setPositionsExe(true);
 	core.setAnimFeed(&af);
 	core.setLedger(true);
@@ -3817,6 +3887,7 @@ bool CaseHoldVisuals()
 	UnitsCore core(port, Log);
 	core.setDatabase(TestLookups(), nullptr);
 	AnimFeed af;
+	af.setMoveWaitsFirstPos(false);   // ticket 5176: this case tests its rules at main's move timing
 	core.setPositionsExe(true);
 	core.setAnimFeed(&af);
 	EXPECT(core.holdVisuals());
@@ -4049,6 +4120,7 @@ bool CasePositionsWalkStartTurnBound()
 	UnitsCore core(port, Log);
 	core.setDatabase(TestLookups(), nullptr);
 	AnimFeed af;
+	af.setMoveWaitsFirstPos(false);   // ticket 5176: this case tests its rules at main's move timing
 	core.setPositionsExe(true);
 	core.setAnimFeed(&af);
 	core.setLedger(true);
@@ -4328,13 +4400,14 @@ struct WalkRig
 	double t = 1000;
 	uint32_t seq = 1;
 	std::vector<ca::TimelineFrame> frames;
-	explicit WalkRig(int facing, bool exe = true) : core(port, Log)
+	explicit WalkRig(int facing, bool exe = true, bool moveWaits = false) : core(port, Log)
 	{
 		port.units = {Rec(0, 1001, 7, 23, facing, cu::kFlagVisible, 0, 100, seq)};
 		port.players = {Player(0, 3, 5, 0)};
 		core.setDatabase(TestLookups(), nullptr);
 		core.setPositionsExe(exe);
 		core.setAnimFeed(&af);
+		af.setMoveWaitsFirstPos(moveWaits);   // ticket 5176: off by default here (the walk_heading_* cases: main's timing)
 		core.onBatch(BatchOf({Ev(seq++, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 23)}), t);
 		core.build(nullptr, nullptr, t, bf, frame);
 		af.start();
@@ -4350,6 +4423,9 @@ struct WalkRig
 		core.build(nullptr, nullptr, t, bf, frame);
 		af.close(core, t, frame, f, pl);
 		wf.follow(f);
+		std::vector<int64_t> held;   // ticket 5176: as AnimRunner::apply (a walk whose move waits keeps its facing)
+		af.heldWalkUnits(held);
+		wf.holdWalks(held);
 		for(cu::UnitScene& sc : bf.copies)
 			wf.apply(sc);
 		frames.push_back(f);
@@ -4990,6 +5066,8 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_motion.inc"   // ticket 4724: the fights' figure motion (the motion_* cases)
 #include "test_scene_units_walkopen.inc" // ticket 5066: the walk home when the attacker's walk is open (walkopen_* cases)
 #include "test_scene_units_afterwalk.inc"   // ticket 5065: the hold behind an open walk (the afterwalk_* cases)
+#include "test_scene_units_moveend.inc"     // ticket 5165: a plain move whose arrive is dropped (the moveend_* cases)
+#include "test_scene_units_fogattack.inc"   // ticket 5129: an attack out of the fog (the fogattack_* cases)
 
 struct Case
 {
@@ -5072,7 +5150,9 @@ const Case kCases[] = {
     {"walk_curve", CaseWalkCurve, false},   // 0783 (epic 0673)
     // issue 4774 (epic 0042): the per-unit hold and the fight player (test_scene_units_fights.inc)
     {"fight_hold", CaseFightHold, false},
+    {"fight_advance_dest", CaseFightAdvanceDest, false},   // ticket 0987: the advance's plot behind its combat
     {"fight_quick_combat", CaseFightQuickCombat, false},
+    {"fight_air_cap", CaseFightAirCap, false},   // ticket 4988 (AirAnimationMaxSeconds)
     {"fight_no_player", CaseFightNoPlayer, false},
     {"fight_two_on_one_unit", CaseFightTwoOnOneUnit, false},
     {"fight_load", CaseFightLoad, false},
@@ -5117,6 +5197,37 @@ const Case kCases[] = {
     {"walkopen_later_combat_first_off", CaseWalkOpenLaterCombatFirstOff, false},   // ticket 0742: fight after walk off
     {"afterwalk_feed", CaseAfterWalkFeed, false},               // ticket 5065: work / fortify wait behind an open walk
     {"afterwalk_worker_host", CaseAfterWalkWorkerHost, true},   // ticket 5065: the worker runs, then digs (product path)
+    // ticket 5165 (fork #34's update): a plain move's arrive dropped for a held unit with no facing still ends its run
+    {"moveend_arrive_no_facing", CaseMoveEndArriveNoFacing, false},
+    {"moveend_arrive_no_facing_off", CaseMoveEndArriveNoFacingOff, false},   // setMoveEndStands(false): main's rule
+    {"moveend_arrive_no_face_left", CaseMoveEndArriveNoFaceLeft, false},
+    {"moveend_arrive_gone", CaseMoveEndArriveGone, false},
+    {"moveend_arrive", CaseMoveEndArrive, false},
+    // ticket 5176 (fork #34): in mode exe a walk's move waits for the walk's first EXE position
+    {"moveheld_first_pos", CaseMoveHeldFirstPos, false},
+    {"moveheld_turn_bound", CaseMoveHeldTurnBound, false},
+    {"moveheld_ends", CaseMoveHeldEnds, false},
+    {"moveheld_fortify", CaseMoveHeldFortify, false},
+    {"moveheld_two_moves", CaseMoveHeldTwoMoves, false},
+    {"moveheld_mode_own", CaseMoveHeldModeOwn, false},
+    {"moveheld_off", CaseMoveHeldOff, false},           // setMoveWaitsFirstPos(false): main's rule
+    {"moveheld_embark", CaseMoveHeldEmbark, false},     // with 5171's walk-embark hold
+    {"moveheld_fight", CaseMoveHeldFight, false},       // a fight names the unit whose move waits
+    {"moveheld_facing", CaseMoveHeldFacing, false},     // the drawn facing while the move waits
+    {"moveheld_order", CaseMoveHeldOrder, false},       // a later event of the unit gives the move first
+    // ticket 5129 (fork #36): an attacker the active team does not see moves, attacks, kills and advances in one drain;
+    // ticket 5138: it is drawn in its fight (the fog filter keeps a unit a running fight names; root_s rows: ticket 5137)
+    {"fogattack_nopos", CaseFogAttackNoPos, true},
+    {"fogattack_telepos", CaseFogAttackTelePos, true},
+    {"fogattack_walk_from_s", CaseFogAttackWalkFromS, true},
+    {"fogattack_seen_telepos", CaseFogAttackSeenTelePos, true},
+    {"fogattack_seen_nopos", CaseFogAttackSeenNoPos, true},
+    {"fogattack_off", CaseFogAttackOff, true},   // ticket 5138: fightKeepsFogged off = main's picture
+    // ticket 5138 (5139's live fog3 / fog4 shapes): the walk out of the fog is drawn from its start; a fog-to-fog hop stays hidden
+    {"fogwalk_out", CaseFogWalkOut, true},
+    {"fogwalk_out_late", CaseFogWalkOutLate, true},
+    {"fogwalk_off", CaseFogWalkOff, true},
+    {"foghop_hidden", CaseFogHopHidden, true},
 };
 
 // ------------------------------------------------------------------------------------- issue 4460: the pre-check mode

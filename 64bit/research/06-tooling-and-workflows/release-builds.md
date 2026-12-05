@@ -710,7 +710,7 @@ faults are found on Saturday and not at Sunday's candidate (0601).
   it lands must add it.
 - Command: `take_release.py Release-5.4.8 --tier validated --carry pins --for-art --descriptor <it> --fork <clone> --work
   C:/c5-64bit-work/0626/std/run --who impl-0626`, with `C5_RELEASE_INSTANCE` and `C5_RELEASE_HI_INSTANCE` = c5h-new-a
-  (Goldberg, build 26577625, mods form) and `C5_RELEASE_TESTBEDS=local`.
+  (build 26577625, mods form) and `C5_RELEASE_TESTBEDS=local`.
 - Work folders are on C: (MC #8752: not on F:, the USB disk the instances use). A start needs 65 GB free, and the disk
   guard stops the take below 50 GB (MC #8754).
 - The driver builds its own x64 source and deps from git archives of the pins. It has no option to reuse
@@ -1501,7 +1501,7 @@ changes only through the MC's release process); the check itself never pushes, u
 **The checks** (one `PASS`/`FAIL` line each, then `RESULT`; exit 0 all pass, 1 a failure, 2 usage) `[C: code; L: 32
 hermetic tests (tools/release/tests/test_publish_check.py, about 60 s), 2026-11-30]`: `record`, `installer-asset` (the
 attached installer is the file given), `tag-on-fork` (`git ls-remote`), `pin-on-fork`, `tag-tree` (64bit/ with server,
-proxy, ipc, shell, tools/x64-dll and both lock files; the DLL source folder; outside 64bit/ the pin's tree; dll.lock pins
+proxy, ipc, shell, tools/x64-dll (and tools/installer since 0993, 2026-12-01, below) and both lock files; the DLL source folder; outside 64bit/ the pin's tree; dll.lock pins
 the pin), `tag-on-branch` (the record's branch, or `--branch master` after 0991, contains the tag's commit), `profile`
 (pgo.lock at the tag is for the pin; its profile is an asset with the lock's SHA-256 and size and has that line in
 SHA256SUMS.txt; dll.lock's profile line agrees), `sums` (a line per other asset with its SHA-256; no line for a file
@@ -1523,7 +1523,8 @@ script `run.sh`]:**
 | 0.1b5h3 offline on 0944's own fork clone, which never had the tag: the state before the MC's push (`h3-before-push.txt`) | **FAIL 4**: tag-on-fork, tag-tree, tag-on-branch, profile (the fault of the collaborator's report, caught) |
 | 0.1b5h2 online (`h2-online.txt`) | FAIL 1: `body` (h2's release text never names its tag `export/x64-c44bba5`); everything else PASS, its profile `vp64-8459e414d.profdata` included |
 
-**Finding: no export carries `64bit/tools/installer/` [C: 2026-11-30].** The installer's notice
+**Finding: no export before ticket 0993 carries `64bit/tools/installer/` [C: 2026-11-30; corrected 2026-12-01 by 0993,
+see the next paragraph: from 0993 on the export carries it and the check requires it].** The installer's notice
 (`tools/installer/notices.py` `source_text`) says the patch's source is the tag's folder 64bit/ "(server/, proxy/, ipc/,
 shell/, tools/x64-dll/, tools/installer/)", but `tools/export/allowlist.txt` has no `tools/installer/` line, and the
 exports of h2 (c44bba5) and h3 (76216dd) hold `64bit/tools/` = d10, exebuild, export, harness, release, x64-dll only.
@@ -1535,3 +1536,533 @@ own-fixes paragraph now says each changed Lua file is its own source); the expor
 the allow-list (9 findings in 6 files: the owner's first name, two third-party e-mail addresses in `install.iss`), so
 ticket 0993 scrubs and exports the folder after the cut and names it in the notice again. Releases with the new
 notice still print the WARN until 0993 changes the check.
+**Ticket 0993 (2026-12-01) [C: code, check runs and tests on the branch `task-0993-export-installer`].**
+- `tools/export/allowlist.txt` [product] has `tools/installer/`; `tools/export/check.py --rev HEAD --since 33c3fcb44`
+  PASSES. The 9 findings of 2026-11-30 were 7 of the owner's first name (now "the owner", "the owner's" or "the
+  workstation's") and 2 FALSE e-mail findings: `install.iss`'s Inno Setup imports `external
+  '<function>@<dll>.dll stdcall'` for `MoveFileExW` and `SetFileAttributesW` of `kernel32.dll` (no address, no
+  third party). They carry the check's same-line pragma `// export-check: allow=e-mail` (the compiled installer is
+  unchanged: a Pascal Script comment). The test files that need the test farm's harness are left out as [unclear]
+  (rule B of 0856; upstream-export.md section 27); `tests/evidence/` stays private by `**/evidence/`.
+- The notice names the folder again: `tools/installer/notices.py` `NOTICE_PATHS` = server, proxy, ipc, shell,
+  tools/x64-dll, tools/installer builds the folder list, and the own-fixes paragraph names
+  `tools/installer/vp_own_fixes.py` again (the text before e56aea906). `build_installer.py` writes the list into
+  `build-record.json` as `notice_paths` (an empty list for a test build, which names no source).
+- `publish_check.py`: `REQUIRED_IN_PART` holds `tools/installer` (the `NOTICE_ONLY_IN_PART` WARN is gone). A record
+  WITH `notice_paths` (every build from 0993 on) needs `REQUIRED_IN_PART` plus every listed folder at the tag, else
+  `FAIL tag-tree: 64bit/ lacks ...`; a malformed list fails `record`. A record WITHOUT it (0.1b5h2 to 0.1b6h1, built
+  before 0993) does not need `tools/installer` (`LEGACY_NOTICE_ONLY`): the check reads `notice.txt` beside the record
+  (taken only when its SHA-256 is the record's `notice_sha256`) and prints `WARN notice-paths` when the tag lacks the
+  folder and that notice names it (h2, h3) or cannot be read; beta 6's notice does not name it, so no WARN. Tests:
+  `tools/release/tests/test_publish_check.py` 40 passed (8 new, class `NoticePaths`), 2026-12-01.
+- So the first release that names `tools/installer/` again needs an export made after 0993 merges (its allow-list),
+  or `publish_check.py` fails it on `tag-tree`.
+- Found on the way [L: run on the 0993 branch, 2026-12-01, workstation, under the quiet lock; the cause [C] from the
+  failure text and 4b06fc092's file list, not from a run on main]: `tools/harness/tests/test_installer.py` is RED on
+  main since 0984 step 2 (4b06fc092, the installer's `terrain-cap` helper call): 67 run, 6 failures, all in
+  `InstallerRealTests` (`test_i3_*` three, `test_stale_i2_record_runs_the_new_helper_off_first`,
+  `test_thin_install_and_removal_restore_by_hash`, `test_thin_stale_record_without_side_file_runs_no_helper`), each
+  because the helper call list now holds `terrain-cap` (`['on', 'terrain-cap'] != ['on']`). 0984 updated
+  `tools/installer/tests/` but not this file. Not caused by 0993 (its `install.iss` change is two comments and one
+  comment's wording); left for a ticket that holds `tools/harness/tests/`.
+
+## 16. A hotfix built with the previous pin's PGO profile: the commit-check override for 0.1b6h1 (ticket 0996, 2026-11-30)
+
+**The ruling [L: the MC, #24930/#24935 on queue thread 0996, relayed by MC-B, 2026-11-30 23:4x EST].** For 0.1b6h1 the
+x64 pin moves from `126d6de1a` to ticket 0996's `d351d20b3` (the barbarian leader screen fix, upstream #13742; K41),
+and the release-pgo DLL is built with the **locked profile of the old pin, `vp64-126d6de1a.profdata` `a74ed8f7...`,
+without a retrain**: the retrain rule's commit check (x64-dll-build-configurations.md 4b) is overridden for this hotfix.
+The profile is retrained at the next pin change (ticket 0960). The release attaches the profile actually used.
+
+**The measurement [C: build.py's PGO diagnostics, 2026-11-30 23:2x].** `build.py --config release-pgo` of d351d20b3
+with that profile: hash_mismatch 7, missing_function 1, malformed 0, **8 of 47,436 functions unmatched (0.017 %,
+threshold 1 %)**: the functions the fix changed (six Lua bindings, one new helper, `DoBeginDiploWithHuman`), all cold.
+The rule says RETRAIN only for the commit ("the profile was trained on 126d6de1a, the source is d351d20b3"). DLL
+`989308ca...` 19,140,608 B; identity G/L/S against beta 6's release-pgo `c67b360e...` IDENTICAL
+(`../03-dll-engine-boundary/upstream13742-sacked-city-state-click.md` 5).
+
+**Where the override shows [C: source read, 2026-11-30].** Each of these compares the profile's pin with the pin built
+and so stops or fails with this profile; the MC's rule is that the record is adjusted (it names the override and the
+count), not the check:
+- the release take: `pgo_retrain.needed` true is a stop, and the stage's plan stops when the locked profile was trained
+  on another commit than the take builds (x64-dll-build-configurations.md 4b);
+- `tools/release/publish_check.py` `check_profile`: `pgo.lock is for <126d6de1a>, the release's pin is <d351d20b3>`
+  (the lock's `pin` against the record's x64 pin), a FAIL line of the `profile` check; the asset, SHA256SUMS and dll.lock
+  agreement checks still apply to `vp64-126d6de1a.profdata`.
+
+## 17. Beta 6 (0.1b6): a candidate handed over after the 1 h hotfix suite, then the intermediate tier on the same build (ticket 0905, D324, D349, 2026-11-30/12-01) [L]
+
+Beta 6's take (impl-0905, account B, workstation). Scripts and evidence: `tools/release/evidence/0905/` (`acceptance.txt`
+holds every number; `known-crash-list.txt`; the notes inputs `PATCH-NOTES.md`, `patch-notes-inputs.txt`,
+`notes-commits.txt`, `live-checks.md`; scripts `env.sh`, `mkfork.sh`, `setup.sh`, `cut.sh`, `mkdesc.py`, `light.sh`,
+`stages.sh`, `tier.sh`, `hot.sh`, `hotseq.sh`, `hotm43.sh`, `installer.sh`, `upgrade.sh`, `barrier.sh`, `bootstrap.sh`,
+`inter.sh`, `flashrun.sh`, `steamstate0905.py`, `crashgrep.sh`, `krows.py`, `kcheck.sh`, `dllstate.py`, `soften.py`).
+
+**The cut [C].** origin/main as fetched at 22:00:09 EST: ce806d321 (SOURCE_DATE_EPOCH 1796092340), one detached clean
+checkout; the pins x64 126d6de1a / i0 77812123a (0981). Set up before the cut on the then main 19d505634 (harness natives
+and dupcap are git-ignored and survive the checkout move; `cut.sh` printed that no native source changed). Export
+preflight `check.py --rev ce806d321 --since 76216dd32` PASS. **Trap [L]:** on Windows a file named `CUT` cannot sit beside
+the checkout folder `cut` (case-insensitive names: "CUT: Is a directory"); the cut is kept in `CUTREV`.
+
+**D349 changed the order mid-take [L].** The owner (22:2x): beta 6 goes to the owner after the 1 h hotfix suite alone
+(D221), the intermediate tier and both D162 sets run afterwards on the same build, a fault becomes 0.1b6h1. The form that
+works, as the first beta's D232 gate: take the INTERMEDIATE tier's light stages first (survey..pack: the pins moved, so the
+x64 and both 32-bit DLLs are built fresh), then a HOTFIX tier over that same work folder (`hot.sh`: `--tier hotfix
+--base-take <own inter> --base-unaccepted --require-adoption`). Same commit and pins, so `tierraise` passes and the build is
+adopted WHOLE; the hotfix build stage still RELINKS the x64 release-pgo DLL to prove it byte-equal (std 21adcfbd...,
+m43 8d2c5e60...: equal), so each variant costs one more LTO link (name it to MC-B as a link: four links, not two).
+Std hotfix stages, one by one (`hotseq.sh`): light (adopted or carried) 22:30-22:45, hi_journey 22:45-23:31, offline,
+suites, wholegames tc, then savetest only after the m43 journeys (0868's front-end trap), GATE PASS 00:26. The suites stage
+on a same-cut base selects only the always-suites (safety-static 55, export-gate 0 new; 148 s): the full selection is the
+intermediate barrier's. m43 (HOTFIX_M43): light, hi_journey after std's 23:31-00:18, suites, GATE PASS 00:27. **Trap
+[L]:** the 43-civ intermediate plan has no `census` stage (`take_tier: error: --only census: not a stage`, exit 2) but the
+43-civ HOTFIX plan has one: a stage list copied between them stops one or leaves the other's report at "census pending".
+Wall clock cut to installer: 2 h 18 min (22:00-00:18), the first hour the intermediate light stages (x64 builds 689 s std,
+1,275 s m43 with the links queued, i0 1,048 s).
+
+**D162 and K24 [L].** On c5h-55-c (installer-laid, mods form): std product basic 645 s, large 426 s, stock 615 / 400 s;
+m43 product 580 / 441 s, stock 528 / 422 s; owner-check yes on both. K24 at both STOCK basic quits (pid 48796 23:21:58,
+pid 27088 00:07:33; 0xC0000005, no box, no proxy run folder because the patch is off on the stock route, the -ia DLL's own
+instance names in `crashlogs/instruments.log`); dialogwatch reports each one; the stage logs "the earlier game crashed
+without a box ... going on".
+
+**The installer and the upgrade [L].** `installer.sh` with `WS/WM` = the HOTFIX work folders, 00:18-00:19:
+`VP64-Patch-0.1b6-for-VP5.5.exe` 19,960,048 B, SHA-256 845a18ed...; `--source-tag export/x64-ce806d3` needs no local
+tag (build_installer checks only its form; under D349 the MC makes the export and tag at the release). Upgrade over
+0.1b5h3 on c5h-55-mpk (`upgrade.sh`, installers only): the update path, VP64Options.ini kept, removal leaves My Games and
+the CP folder identical. **Trap [L]:** on c5h-55-mpk `provision.py set-dll --original` restores `run/dll-original`
+(63e997c1, an -ia DLL an earlier take left as the "original") and `--previous` the -ia DLL the instance held, neither
+equal to instance.json's `dll.original_sha256` (fd2fc01f, VP 5.5's modpack DLL); MC-B's rule is the latter, so set it by
+`--dll <keep/vp-release/modpack55 ... DLL>` and check with `dllstate.py`.
+
+**The 0096 question (JD #22556) [C].** `[fixchecks] 0096: exit 1` inside an ok fixchecks stage is by design:
+`stages/fixchecks.py` runs `0096_run.py` with the same new build as pin and fix arm and judges only the line `fix: rc 0:
+... 0096-RESULT PASS`; the script's own verdict wants its pin arm to fail, so it exits 1 ("VERDICT FAIL") whenever the pin
+carries the fix. Identical in h2 (2026-11-29 05:43) and h3 (22:33). A regression shows `0096-RESULT FAIL` on the fix line.
+
+**D223 [C].** `known-crash-list.txt`: K1-K40 at the cut, each fix placed by its commit; open crash tickets 0956 (stock
+route only) and 0508 (a determinism defect). Then D350 (the owner, 23:3x): beta 6 ships as cut with ONE known open crash
+cause, 0996 (without EUI, a barbarian-held city's banner click ends the game; fix in 0.1b6h1), a known-issue line verbatim.
+
+**The intermediate tier on the same build (2026-12-01 00:45-06:48) [L].** The barrier in MC-B's quiet hour (`barrier.sh`):
+the base's scenes bootstrap first (`scenes.py bootstrap --base-take 0944/std/inter`, 25 min, 17 bundles, 146 shots: the
+base's scenes stage had failed, so it left no set), the std suites beside it (3,153 s on a shared workstation: 35 passed;
+queue timed out at 900 s as in h3; harness red on one test because 0944's evidence script `profscan.py` reads the machine
+name, fixed on main 81d55edb6). **Trap [L]:** a stage list split into `--only` lanes cannot hold flash (the work folder's
+one driver) and would take about 5 h serially; the std game stages ran as ONE side-by-side driver (`take_tier --from
+offline`, `inter2.sh`), the m43 lane (wholegames l30, journeys) by `--only` in its own folder. Results: offline, instance
+(0894's VP 5.5 fix holds: PASS in 323 s), modpack, savetest, fixchecks, wholegames (four games) PASS; m43 l30 x64 = x86 and
+its D162 journeys PASS. **Scenes against the last release's set [L]:** 8 shots of one bundle (`C5H-0742-OVERTAKE_0009`,
+re-recorded on main 2026-11-30 06:43, its fight frames 1388-1738) differ from 0.1b5h3's player while P1 (offline = the live
+server's dump) holds: a release cut from an older hotfix lacks the route S fight changes merged since, so the base draws
+those frames otherwise. The check the MC asked before accepting (no GPU, `diffmask.py`): a per-pixel mask of base against
+candidate for two frames; the changed pixels (1.5-1.6 % of the frame) lie only on the four fighting units' figures. The
+release owner's accept file `<work>/scenes/accept.json` (`{"accept": [{"bundle", "shot", "reason", "who", "date"}]}`, shot
+as a string) then lets the stage pass on a rejudge without the GPU. **Sweep and flash are the long poles:** the
+product sweep ran 10,711 s (01:44-04:43; verdict PASS, the tier's clauses 3-4 off), and each flash laptop job's frame
+fetch took 25-86 min over the network (the whole flash stage 01:38-05:36). Flash FAILED one case, rest0790 zoom3x4_r1
+f28-f30 (9.45 > stock's top 8.85, while t1 and t3 stayed below stock's): by eye the product zooms one step per frame
+where stock repeats frames, the known scorer case of 0.1b5h2 (0868 #22059); the MC counted flash as PASS on that ruling.
+**Trap [L]:** a scenes STOP inside the side-by-side driver keeps it from starting any later stage, so the std journeys
+ran by `--only` after it, on c5h-55-a, an F: copy: the product route passed (1,676 s and 792 s, against 645 s and 426 s
+on the C: copy) but both STOCK launches sat 10 min in "mod activation in progress ... this rebuilds the game database"
+until the front-end wait ran out ("route stock not played", verdict incomplete): on an F: instance the stock database
+rebuild after an i0 pin move does not fit the 600 s front-end wait; play the journeys on a C: instance. The tier reports:
+std GATE FAIL at suites (the two tools cases) with hi_journey incomplete and flash ruled PASS, every other stage PASS;
+m43 GATE PASS. No product fault for 0.1b6h1 came out of the tier.
+
+**Live checks of each new fix on the real installer [L]** (two helper agents; `acceptance-A.txt`, `acceptance-B.txt`):
+all PASS on c5h-55-mpk2 (0809 MSAA 4, 0870 FOWLevel 0, 0955's "Which Vox Populi" on VP 5.5) and c5h-55-c (0981's batch on
+a huge save 39,816 tests 0 differences, the helper report lines of 0950/0942/0903/0953/0875, 0980/0959/0896/0951/0891 log
+lines, the 0970-0974 observer counters with nothing ended by a bound, 0891 at its default, 0879's Modpack Maker run).
+**Trap [L]:** an upgrade from 0.1b5h3 keeps the player's VP64Options.ini as it was (h3's 12 shipped keys); keys new in the
+release are not written there and take their table defaults, so check their values in the logs, not the file. `vp64helper
+status` exit 3 means "on". An observer autoplay span writes AutoSave files into the instance's ModdedSaves: list first,
+remove only the new names.
+
+## 18. Hotfix 0.1b6h1: beta 6's cut plus four fixes, a pin move made in the take, and the PGO commit override (ticket 5087, D350, 2026-12-01) [L]
+
+impl-5087 (account B, workstation, other teams' work running), 2026-12-01 06:57-. Scripts and evidence:
+`tools/release/evidence/5087/` (`acceptance.txt` holds every number; `known-crash-list.txt`, `patch-notes-inputs.txt`;
+scripts `env.sh`, `mkfork.sh`, `part.sh`, `mksrc.sh`, `purityrow.py`, `purity.sh`, `model.sh`, `layi0.sh`, `natives.sh`,
+`cut.sh`, `mkdesc.py`, `light.sh`, `stages.sh`, `tier.sh`, `hot.sh`, `hotseq.sh`, `hotm43.sh`, `export.sh`,
+`installer.sh`, `live.sh`, `check0998.py`, `probe0996.lua`, `modinfo5080.py`, `newgame5080.py`).
+
+**The cut [C].** Branch `task-5087-h1-cut` (pushed) starts AT beta 6's cut ce806d321: three code parts in the form of
+sections 10 and 13 (`part.sh`: `git diff <merge>^1 <merge> -- <code paths>`, `git apply --index -3`): 0997 cb6be41df
+(shell/composite + the rt_test; every file equal to 46bfc7e28's), 0998 da3075aea (proxy/helper; differs from a684d649f
+only by 0984 step 2, merged after the cut and left out), 5080 c0eeca1bc (server/src/units, render/src/units/art.cpp,
+server/tests/units; equal to 3f46db8f3's). 0996's merge has no code in this repository (fork commits only), so its part
+is a PIN MOVE that main did not have (0996 left "the locks, regen_model, the purity re-audit" to the MC): 23ebf4073, made
+as 0981 did (section 14): `deps/dll.lock` x64 d351d20b3 (`Release-5.5-45-gd351d20b35`, fingerprint v1 6835f3fc...0f7d
+493 files, as 0996), `deps/i0.lock` fa720bb48 (`Release-5.5-32-gfa720bb489`, v1 8c5ae653...dcc7 485 files) whose
+`release` line names 0996's own 32-bit build `8AD03B11...` (13,477,376 B, laid out at
+`F:/c5-64bit-work/5087/layouts/i0ship-fa720bb4/` for the MC); `proxy/model` regenerated (`regen_model.py --src <plain
+copy> --lock deps/dll.lock --out <dir> --write`, 134 s: interfaces, slot proof, policy table, generated runtime EQUAL;
+lua.json/model.json only the commit and moved lines; `--out` is required, a run without it is exit 2); the -ia patch
+`tools/release/ia/ia-fa720bb48.patch` = `ia-77812123a.patch`'s bytes (`iapatch.py --commit fa720bb48 --patch ...`: 1 of
+1). The pin branches keep their names in the locks (`x64-vp55-defer-render-events`, `i0-vp55`), as 0981 did; the commits
+are on 0996's branches `x64-/i0-0996-barbarian-leader-screen`, and the MC fast-forwards the pin branches. Last, one
+tools commit da8c35854 (below). The MC's rulings #25525: the cut branch is pushed beside the task branch, and main takes
+the pin move and the tools commit through 5087's merge.
+
+**The purity re-audit found one row [L: derive at d351d20b3, 2026-12-01 07:1x].** `derive_purity.py --src <copy> --dll
+<any x64 DLL> --out <dir> --commit d351d20b3`: 168 kept, ONE dropped, `Player.IsMinorCivDisplayedQuestForPlayer`
+("Lua/CvLuaPlayer.cpp:9088-9111 ... the cited text changed"). 0939's citation of that row (section 14 has the history)
+covers `CvLuaIsMajorCivIndex` AND the static wrapper `IsLuaMajorCivIndex` as one range; 0996 put its sibling guard
+`IsLuaCivPlayerIndex` between the two, inside the range. Both cited functions and the binding are unchanged: re-audited
+by hand (`purityrow.py`), the row now cites `[cited at d351d20b3] Lua/CvLuaPlayer.cpp:9390-9404` (the binding),
+`9138-9141` (the wrapper) and `9099-9118` (the helper) as three citations; `AUDITED_AT` = d351d20b3;
+`--make-baseline --fork <clone>` 169 entries, 0 unresolved; `cmp_baselines.py`: 168 identical (5 with moved lines), the
+re-audited row's citations only; derive again 169 kept, 0 dropped; `test_purity_drops.py` 19 passed once its 0939 case
+(`test_the_guarded_quest_row_is_cited_at_the_guard_pin`) names the new commit (5.4.8: 18 + 1 skipped). Lesson: a citation
+that spans two functions drops the row whenever anything is inserted between them; cite each function apart.
+
+**The PGO commit override, as a descriptor key [C: code; L: 6 new hermetic tests, the take].** The take had two hard
+stops for the MC's ruling #24930 and no option (section 16): the build stage's `pgo_plan` and `pgo_check_built`. The MC's
+ruling #25525: one tools-only commit on the cut, reaching main with 5087. `tools/release/descriptor.py`: optional field
+`pgo_commit_override` `{"commit": <40 hex>, "ruling": <text>}` (`parse_pgo_override`); `stages/testdata.py` carries it into
+the candidate descriptor (as `purity_allowed_drops`); `stages/build.py`: a build input when set; `pgo_plan` turns exactly
+the stop "the locked profile was trained on <pin>, this take builds <commit>" into a logged note when the override names
+the commit built (any other commit still stops and names the override); `pgo_check_built` accepts the retrain verdict
+only when its sole reason is the commit and the unmatched share is known and at or under the threshold
+(`override_accepts`), and the x64 record, the layout README and the stage outputs carry `pgo_commit_override` (ruling,
+profile pin, commit, unmatched, functions, share). Tests: `test_take_release_pgo.py` (`PgoCommitOverride` 4,
+`DescriptorOverride` 2) and `test_descriptor.py`'s field list; with `test_take_release_stages.py` 102 passed (489 s).
+In the take [L]: `[build] release-pgo: PGO COMMIT OVERRIDE (MC #24930 and #25525 ...): the profile trained on 126d6de1a
+built d351d20b3; 8 of 47436 functions unmatched (0.017 %, threshold 1 %)`, the same count as 0996's own build.
+`publish_check.py` is unchanged (the MC's rule: the record is adjusted, not the check): its `profile` check reports the
+lock's pin 126d6de1a against the release's pin d351d20b3 as a FAIL line, which this record explains.
+
+**The tier.** A pin move raises a hotfix (D221), so the form is 0905's D349 one (section 17), as the MC ruled (#25525):
+the INTERMEDIATE tier's light stages only (survey..pack) over beta 6's intermediate takes `0905/std/inter` and
+`0905/m43/inter` (x64 release-pgo, i0 and -ia built fresh: six LTO links), then the HOTFIX tier over those own folders
+as the 1 h suite (whole adoption, one x64 relink each). The work folders are on F: (MC-B #25565: C: at 60 GB).
+**Traps [L].** (a) On a loaded workstation F: (the USB SSD) is slow for a take's work folder: the std build stage spent
+8 min preparing its three source copies (`git archive` + tar) before any compile, the m43 one about 40 min while a
+second take's testdata stage copied the game to F: at the same time; prefer C: when it has room. (b) A wait on
+"STAGES OK" in a log that holds two `stages.sh` runs is released by the first: `light.sh` ran m43's survey..tierraise
+and build..pack as two runs into one log, and `hotseq.sh`'s m43 part started the m43 hotfix tier at once; its build
+stage would only stop (`--require-adoption`: the base has no build yet, nothing built), and `hotm43.sh` reruns the m43
+part after the second "STAGES OK". Count the marker, or give each run its own log. (c) Two drivers that touch one
+take's `state.json` at the same moment: the m43 hi_journey reads the std take's state (`C5_RELEASE_HI_STD_WORK`) and
+failed in 23 s with `PermissionError` while std's tierreport stage wrote it; nothing had launched. Run them one after
+the other. (d) The std offline stage's verify leg failed once under load ("nothing under .../verify/proxy changed for
+120 s" right after the headless host copied the localization database, host exit 57005) and passed alone 2 h later (50
+turns in 34 s): rerun it alone before calling it a product fault.
+
+**First pass results (cut da8c35854, the four fixes) [L].** Intermediate light 07:26-09:31 (std x64 release-pgo
+`250D5509...` 19,140,608 B, link 288 s; m43 x64 `95DEE819...`; the PGO override logged std 8 of 47,436 unmatched, m43 28:
+beta 6's own m43 build already had 20, from the 43 define). Hotfix tier: WHOLE adoption from the own intermediate (the
+x64 relink equal), std GATE PASS (suites, wholegames tc x64 = x86 Science turn 476, savetest 1,282 s, D162 on c5h-55-c
+product 741/526 s, stock 712/479 s), m43 GATE PASS (suites, D162 product 800/693 s, stock 631/489 s). K24 at both stock
+basic quits (the -ia TEST DLL; the MC accepted the classification, #26046). The fork #22 lock arm on the laptop with this
+payload survived (`tools/release/evidence/5087/laptop-0997.txt`).
+
+**The second pass: two server fixes join after the tiers (MC #26082, #26155) [L].** 5093 (the fog sized to the EXE's
+grid on a map that does not wrap) and 5100 (a World Builder map's relative name rebased on the game folder) are
+server-only, so they went in as two more cut commits (b093ceeb5) and a HOTFIX tier into new folders over the same
+intermediate takes WITHOUT `--require-adoption`: "ADOPTION: DLLs only; server, proxy and compositor built here
+(repository commit changed)", no LTO link; `SOURCE_DATE_EPOCH` and the descriptor kept as the first pass's so that the
+DLLs stay adopted by hash. The code parts' own tests on the cut by hand: `run_wbpath_test.py` 34/34 and `--asan` 72/72,
+`test_fow_scene.py` 3/3 (with `C5_FOW_SCENE_BUILD` from `test_fow_build.py`, `C5R_EXE`, `C5R_GAME_DIR`). A second
+export package of the new head (export commit b0977e54f on de35a9a98, 38 paths, sync-check PASS). Trap: a hotfix that
+gains a fix after its tiers costs a new tier pass of every server-touched stage (about 2 h here), so name the fixes
+before the cut when they are known. **Trap [L]:** the hotfix tier's build stage without whole adoption REBUILDS the x64
+release-pgo DLL (build_all with its LTO link, then checks the server's DLL equal to the adopted one): the original stage's
+resume rule counts an x64 record as finished only with the same repository commit. So "DLLs adopted, server rebuilt"
+still costs one LTO link per variant (name it); both relinks here were byte-equal (std 250d5509, m43 95dee819,
+repeatability check OK). Second pass results: std GATE PASS (offline, suites, savetest PASS, wholegames CARRIED by the
+tool's input rule, D162 product 855/666 s, stock 1,081/480 s), m43 GATE PASS (D162 product 1,156/571 s, stock 926/498
+s; slower than the morning on a busy machine); K24 at both stock basic quits (the MC accepted, #26456). Installer
+`VP64-Patch-0.1b6h1-for-VP5.5.exe` 19,977,503 B, SHA-256 `434ccf16...6e7a`, `--source-tag export/x64-b093cee`, 43 s.
+
+**Live checks on the installed 0.1b6h1 (c5h-55-c, mods form) [L]** (`acceptance.txt` (4)): the in-place upgrade over
+0.1b6 takes the update path and keeps VP64Options.ini; 0998: the INSTALLED helper's `failed` verb (an ended `--pid`,
+`--no-ui --no-ui-choice close`, on a report folder the `report` verb just wrote) changes no file and its helper.log reads
+`%USERPROFILE%\...` with no user or computer name (`check0998.py`; match names as whole words: a short user name is
+inside English words); 0996: on a cp,vp (non-EUI) Tiny load the six bindings answer index 63 with their no-record
+values and `Players[63]:DoBeginDiploWithHuman()` returns with no leader screen; 5080: the art-less UNIT_AMAZONAS is a
+Spearman formation with one LOUD pre-check line. **Traps [L].** (a) A cp,vp-only load on VP 5.5 raises 5091's 'Texture
+Load Error' box (DC45_WorkerPlanner.dds) at every load; the launch's owner may press its OK with the coordinator's
+word (`cli.py dismiss --button OK --requested-by ... --coordinator-override "<entry>"`; without the override the dismiss
+is refused, "Lua channel silent ... not a front end"). (b) On this mods-form copy the DLC map `BeringStrait.Civ5Map`
+(in the DLC_SP_Maps folder of the install) is NOT among `Modding.GetMapFiles()` (70 files), so a World Builder new game
+on it cannot start from the menu there; stock `Americas.Civ5Map` (Assets/Maps) is. (c) `server/evidence/5080/drv_5080.sh`
+on main names the test mod's folder wrongly (a name scrub replaced a word of the folder name), so its `laymod` fails;
+`live.sh` uses the folder's own name. (d) A take checkout cut from an older commit lacks later tickets' evidence folders
+(`server/evidence/5080`, `5093`): drive live checks with main's copies (`git show origin/main:<path>`).
+
+**The third pass: three more fixes join while the second pass ends (MC #26517, MC-B #26631, #26662) [L].** 5094 (fork
+PR #28: every result of an engine Lua call kept; proxy only) as the contributor's two commits picked whole (`git
+cherry-pick`, their authorship kept, the MC's rule), 5108 (modpack + extra mod: the engine handles survive a second
+SetDLLIFace; proxy only) and 5107 (units with an unknown formation drawn; server render) as code parts: cut 274298635.
+Their own tests on the cut: `test_luamultret.py` 9/9 (ASan 24/24), `render/build.py --test -R placement` 4/4. To add a
+fix while the tier's build stage runs: create `<work>/STOP` in each take folder (the stage stops at its next command;
+a running link finishes on its own; nothing killed), add the commits, remove the STOP files, run the stage again (the
+tier restarts at survey on the new commit). **Trap [L]: a fork clone made with `git clone --local` from another take's
+clone inherits that clone's `objects/info/alternates`.** 0905's fork clone pointed at 0926's, which the C: cleanup
+removed, so this take's clone lost every object that lived only there: the survey stopped with "base commit b0bce8c2f
+... is not in the fork clone". Repair: point `alternates` at a full local DLL repository (the local Community-Patch-DLL
+checkout's `.git/objects`), fetch the pin branches, `git fsck --connectivity-only`. Make take clones with `--shared`
+from that full repository (runbook's purity-re-audit step 1), never from another take's clone. **The export after the
+fork's history rewrite (D356) [L]:** the package parents on the new public tip (`--last-export 3cecd3cd3`); export commit
+a2ae9b202 over one DLL commit 4a84d425e, 200 paths under 64bit/ (the rewrite changed the notes the tip holds),
+sync-check PASS. The fork PR's contributor commits (5094) are re-applied on x64 under their name in the MC's release
+push (MC #26701), not by the package.
+
+**Third pass results = the 0.1b6h1 build (cut 274298635) [L].** x64 relinked byte-equal a third time; std GATE PASS
+(offline, suites, savetest, D162 with the basic product journey passing on its one rerun for the known city-screen flake,
+human-input-testing.md 8.5), m43 GATE PASS; K24 at both stock basic quits. Installer `VP64-Patch-0.1b6h1-for-VP5.5.exe`
+19,984,101 B, SHA-256 `9059d4a2...cecf6`, `--source-tag export/x64-2742986`. Live on it: the upgrade over 0.1b6 again,
+and Europe.lua Huge 85x68 wrap false (5094) with the fog installed (5093), 2 turns. Wall clock of the whole ticket: 06:57
+to 01:25 (18.5 h), of which the three tier passes 07:26-12:59, 13:25-18:05 and 20:41-01:16, the first-pass laptop
+check, and three instance sessions; most of the rest was waiting on a loaded workstation and F:. **D223 at the end:**
+K46 (5091: an EXE modal box during a load ends the game inside the server's install waits) got its fix (5109) on main
+at 23:47, after the third pass's cut: it is the one open cause with a known fix in this build, for the MC to rule on.
+(Settled 2026-12-02: the fourth pass below carries 5109.)
+
+**The fourth pass: a known crash fix joins, and the INTERMEDIATE tier over the last hotfix tier's takes (D223; the
+owner's word via the MC #27090, 2026-12-02 02:2x) [L].** impl-5087b, 02:25-, MC-B GO #27130. Scripts and numbers:
+`tools/release/evidence/5087/acceptance.txt`, block "PASS 4". Cut 37be55edc = 274298635 + 5109's code part.
+- **A code part whose context on main follows later work [C].** `git apply --index -3` of 5109's diff stopped in
+  `shell/common/shell_shared.h`: on main 5109's block sits after the minimap blocks (5200/5203, not in h1), and the
+  three-way merge pulled them into the conflict. Keep only the part's own block, then check the part by hunk content,
+  not by file equality: in each file the lines the cut's diff adds and removes must equal the merge's
+  (`check5109.sh`); a file may still differ from main's by later work not in the hotfix. The file is CRLF on disk
+  (`core.autocrlf`): Git Bash `grep -c $'\r'` reports 0 while Python sees `\r\n`.
+- **An intermediate tier over a hotfix tier take of the same pins works [L].** Base `<work>/{std,m43}/hot3` (pass 3,
+  GATE PASS): the DLLs were adopted by hash, server/proxy/compositor built, and the x64 release-pgo still relinked
+  once per variant (byte-equal: std 250d5509, m43 95dee819; about 13 min compile + 5 min link each), so name two LTO
+  links. A hotfix tier leaves no scene set, so bootstrap the base's set first (`scenes.py bootstrap --base-take
+  <hot3>`, 38 min beside the build on a shared GPU); the scenes stage then compared 146 of 146 shots equal.
+- **A failed suites barrier ends the side-by-side driver [L].** The std barrier (3,601 s on a loaded workstation)
+  failed on tools cases only (the harness test that reads 0944's `profscan.py`, fixed on main 81d55edb6 after the cut;
+  export-tests past 1,800 s and queue past 900 s), and the driver started nothing more. Resume with `take_tier ...
+  --from narrowing` at once; an m43 lane that waits on the std driver's process for std's pack must be restarted too
+  (`run4b.sh`). Wall clock: GO 02:51, both D162 answers 05:26, installers 05:28.
+- **oldexe is skipped while the pool has no EXE 4390913 instance [L]:** "instance c5h-new-a runs EXE build 26577625".
+- **The flash stage can fill the laptop's disk [L].** Four laptop capture jobs (stock and product, zoom0736 and
+  rest0790) in one morning left the laptop with 0 bytes free (`tb.py --host laptop info`: `free_bytes 0`, runner
+  down); the fourth died in its stop step ("No space left on device") and left its game running, closed afterwards by
+  an in-game exit as a headed job (`g0626.py exit tb1-55`). The MC freed the jobs' big files and ruled flash out of the
+  pass (not a gate). Before a flash stage, read `free_bytes` on the laptop; each capture job keeps its frames there.
+- **A long-held box lets an AI deal screen come up before the in-game check [L].** In L1 on the installed build the
+  0844 save's turn reached an AI request (open borders) after the box; the leader screen holds the Lua channel, so
+  `frontend.py ingame` read "channel silent" for 15 min. It is a game screen, not a box: a click on REFUSE (`cli.py
+  click 0.458 0.977`, located from a diagnostic shot) closed it and the arm went on (L1 and L2 PASS).
+- **Trap in a shell wrapper [L]:** `W=$W/sub C5_HARNESS_BIN=$W/cut/...` in one command expands the second `$W` AFTER
+  the first assignment (bash assigns left to right), so the harness bin pointed into the new folder and the launch
+  failed at once ("bg_helper32.exe is missing"). Use a literal path or a second variable.
+- **Instance for 5109's arms:** c5h-55-c (C:, mods form, EUI's UI_bc1 present, the (3a) mod not ticked) raises the
+  WorkerPlanner box on a cp,vp load as c5h-55-a does; the fog installed 3.1 s of own wait after 328 s of box.
+- **The std sweep, twice, and how a timed-out sweep blocks the next one [L] (impl-5087c, 2026-12-02).** Run 1
+  (04:37-07:40, stage bound 10,800 s) was killed at the bound (exit -9) with 2 of 5 screens done (top_panel,
+  unit_panel; city_screen scanned 2,166 s against beta 6's 1,651 s, about 1.3x slower on a loaded workstation).
+  The kill leaves the HI session OPEN (`<run>/hi/session.json` `"ended": null`): the stage's stock comparison then
+  refused at once (`sweep.py run`: "an HI session is active on <inst>: end it first", exit 2), and so would a rerun.
+  Before a rerun: `python -I tools/hi/hi.py -i <inst> --by <who>-sweep session end` (no claim needed, only the owner
+  address), and move `<work>/sweep/runs/product` aside (a run without `--resume` writes s01.. into the same folder).
+  Run 2 (MC: bound 14,400 s, `C5_RELEASE_SWEEP_TIMEOUT_MIN=240`; 12:47-15:34) ended by itself, exit 0 in 10,026 s,
+  findings 0, but city_screen, tech_tree and game_menu FAILED "the judge stopped answering" (the Lua channel silent
+  for the 240 s budget at 15:14 and 15:19, after about 40 shorter silences on a box running three games), and the
+  sweeper's reload never reached play in 609 s; verdict clause 1 FAIL again (MC-B: recorded as FAIL twice, 0
+  findings, not a gate). The game then sat at the load screen ("Loading...", then "Continue Your Journey" at about
+  15:56): the stage's `cli.py stop` with `stop_readiness` refused twice (exit 6 "Lua channel silent ... cannot prove
+  a stop safe", exit 4 after 900 s) and the stage left the game and the claim for a coordinator (COMMON 22).
+  The way out that worked (MC-B's yes): `frontend.py dismiss` cannot act with the channel silent, so one posted click
+  on the Continue button (`cli.py -i <inst> click 0.8677 0.6889` at a 2554 x 1411 client), in game a minute later;
+  `cli.py stop` again timed out (the channel silent most of 15 min), then
+  `python -I -X utf8 tools/release/evidence/0626/g0626.py exit <inst>` retried every ~15 s until stop_readiness held
+  (4th try: turn active, save settled; `UI.ExitGame()`, the EXE ended by itself in 38 s), `frontend.py restore`,
+  `cli.py leftovers`, then the stage's removal by hand (`run_installer.py ... --action remove`, `treehash.py list`,
+  the stage's `tree_diff`: 0 outside the run outputs, `provision.py set-dll` back, `provision.py verify --quick`,
+  `pool.py release`). The F: tree listing after the removal took 40 min on the loaded box.
+- **A claim address goes stale over a long pass [L].** The pass's `env.sh` named `impl-5087` as the claim/box address
+  (`C5_RELEASE_HI_ADDRESS`); 11 h later `pool.py claim` refused "impl-5087 is not a live address ... over the 8 h
+  limit" and the stage retried "no free instance" every 120 s. A successor makes env.sh take an override
+  (`${C5_RELEASE_HI_ADDRESS:-...}`) and exports its own live address; stop a stage waiting in its claim loop with the
+  take's STOP file (nothing is claimed yet), then remove STOP and rerun.
+
+## 19. Hotfix 0.1b6h2: 0.1b6h1's cut plus three fixes and a pin move of picked fork commits, in one night (ticket 5148, 2026-12-02/03) [L]
+
+impl-5148 (account B, workstation, EXE 26577625), 2026-12-02 20:45-, the owner's word via the MC on 5148 (release at
+noon Thu 2026-12-03), MC-B GO #28231. Every number: `tools/release/evidence/5148/acceptance.txt`; scripts beside it;
+`known-crash-list.txt`, `patch-notes-inputs.txt`. Work folder `C:/c5-64bit-work/5148` (scripts, cut, fork, takes on C:).
+
+**The cut [C].** Branch `task-5148-h2-cut` (pushed) at 0.1b6h1's cut 37be55edc plus three code parts in section 18's
+form (`parts.sh`: `git diff <merge>^1 <merge> -- <code paths>`, `git apply --index -3`, then `hunkcheck.py`: per file the
+added and removed lines equal the merge's): 5140 ea8c40dfe (`shell/composite/shell_composite.cpp`,
+`shell/tests/test_lockstep.py`), 5134 0a77bff75 (`server/src/remote/srv_rt.cpp` = 277240e9c's, and hutest's three files),
+5142 cac2d87ad (`proxy/src/proxy_crash_filter.{h,cpp}`, `crash_filter_standin.cpp`, `test_crash_filter.py`, and
+`provoke_fault.py` as main has it in `proxy/tests` after b22274bdd/57ad7491f; the .h and the stand-in differ from main
+by comment lines only). Then the pin move af65c9663 (below). All applied cleanly.
+**5124's two installer Lua rows were left out [C].** #13723 (ProductionPopup) and #13706 (DiploCorner) do not apply to
+0.1b6h1's `tools/installer/vp_lua_fixes.py`/`.tsv` (three-way conflicts in both) and need machinery that 5113 added
+after 0.1b6h1's cut (`PR_WORDS`, `PR_AUTHORS`, the notice's credit text), besides 5131's `apply_chain`; they stay for
+beta 7 (MC-B #28231).
+
+**The pins: fork commits picked onto the last release's pins [C].** In the take's own `--shared` clone (runbook's
+purity step 1; never a clone of another take's clone, section 18's alternates trap), `mkpins.sh`: plain
+`git cherry-pick` of each fix branch's commits in order (authors kept, no `-x` line, D329; committer the fork's
+public no-reply identity) onto 0.1b6h1's pins: **x64 `x64-vp55-0.1b6h2` = 691d75577** (d351d20b3 + 5119 c42d71f03, 5120
+f791d2c7f, 5124's eight 46182facc..79d1593d7, 5132 83a7804be; `Release-5.5-56-g691d75577b`, fingerprint v1
+d34ed3ab...8d11 493 files) and **i0 `i0-vp55-0.1b6h2` = d501a19a0** (fa720bb48 + 5119's x64 commit c42d71f03, picked
+cleanly because no i0-5119 branch exists, + 5120 4f14282a5, #13754 37f0e25af (i0 only), 5124's eight
+c1ae0ec18..b60a44aa0, 5132 c59d7c541; `Release-5.5-44-gd501a19a06`, v1 40fe74f6...890e 485 files). Every pick clean; per
+fix branch, the files it changes are byte-equal to the branch's in the result (`git diff origin/<branch> <result> --
+<its files>` empty). 5119's x64 branch sat on 126d6de1a (one behind d351d20b3), so it was picked, not merged. Both
+branches were pushed as new branches (the MC fast-forwards the pin branches at the release).
+**The rest of the pin move [C/L].** `lockedit.py` (locks, AUDITED_AT), `pinmove2.sh`: `regen_model.py --write` DIFFERENT
+(82) = only the commit, moved lines and AST counts (interfaces, slot proof, policy table, generated runtime EQUAL; 142
+s); `derive_purity.py` at 691d75577: **169 kept, 0 dropped** (no picked commit touches a cited range), so no re-audit;
+`--make-baseline` 169 / 0 unresolved; `cmp_baselines.py` 169 identical (42 with moved lines); `test_purity_drops.py` 19
+passed (5.4.8: 18 + 1 skipped); `ia-d501a19a0.patch` = `ia-fa720bb48.patch`'s bytes (`3b267270...`), `iapatch.py` 1 of 1
+(7 of 7 for every pin file). i0.lock's `release` line names the take's own i0ship build (no separate 32-bit build of the
+pin was made). The descriptor `Release-5.5-beta6h2.json` = 0.1b6h1's with `pgo_commit_override.commit` = 691d75577
+(`mkdesc.py`).
+
+**PGO under the override, the count [L].** The take's release-pgo builds with 126d6de1a's locked profile (section 16):
+std **41 of 47,436 functions unmatched (0.086 %)**, m43 **61 (0.129 %)**, threshold 1 %; 0.1b6h1 had 8 / 28.
+
+**The tier [L].** 0.1b6h1's pass-1 form (D221/D349): the INTERMEDIATE tier's light stages (survey..pack) over 0.1b6h1
+pass 3's GATE PASS hotfix takes `F:/c5-64bit-work/5087/{std,m43}/hot3` (pass 4's own takes had been removed for C:
+space), then the HOTFIX tier over those own folders (`--require-adoption`). Light: std 21:04-21:38 (build 20 min side
+by side: x64 release-pgo compile 916 s + link 237 s, i0 603 s, -ia 372 s, shell 211 s), m43's build after std's
+(21:26-21:47), m43 pack 21:50. The hotfix tier's build adopted WHOLE and relinked the x64 release-pgo once per variant,
+byte-equal (std fd4472c3). **Trap (b) of section 18 happened again [L]:** `hotseq.sh` waited on "STAGES OK" in
+`light-m43.log`, which `light.sh` writes twice (survey..tierraise, then build..pack); the m43 hotfix part started at
+21:07 and its build stopped at once (exit 10, `--require-adoption`, nothing built). Recovered with `hotm43.sh` (5087's
+form) waiting for the second marker. Prevention: give `light.sh`'s two m43 runs two logs, or count markers in
+`waitlight`.
+
+**Side checks on the take's build [L].**
+- 5134's open arms (MC-B #28240: **no ASan server.exe exists**; no builder has a sanitizer option, so the closest ASan
+  coverage is `test_dll_fatal_report.py --asan`): hutest `readthrow`, `readthrow-unknown`, `streamread` on the take's
+  own release server.exe and proxy (`hutest5134.sh`, `--b` = the take's `build/x64-691d7557`): PASS each (the server
+  ends on purpose: `save-read: the DLL threw a C++ exception while reading the save in ICvGame1::Read(FDataStream &)
+  ...`, host exit 3); `test_dll_fatal_report.py --asan` 93/93 (the ReportAndExit path the catch ends in);
+  `run_rt_ring_test.py` 10/10 on the cut's srv_rt.cpp.
+- 5142: `test_crash_filter.py` 195/195 with its ASan arm (2.5 min).
+- The 20-turn headless smoke on the new pins (`smoke20.sh`, 5132's form): a copy of HUGE_0350-B 350 -> 370 on x64
+  fd4472c3 / server e8a424d8: passed, 141 s, 0 crashes (CvAssert.log 375 B). **Trap [L]:** a new game from a spec
+  (`continents-large-30majors-fixed-seed.json`, or a 22-major copy) is no smoke on VP 5.5: turn 0 never advances ("turn
+  does not advance (max_updates_per_turn)"), on 0.1b6h1's build as on this one; and the 30-major spec stops at pregame
+  on a 22-civ DLL (issue 4253). Use a save (`run_server.py --load` with the descriptor's game and localization dbs).
+- The local export package (`export.sh`): export commit ba718cb5e on the public tip dacbb5167 (= export/x64-37be55e,
+  0.1b6h1 as released) over ONE DLL commit with x64-vp55-0.1b6h2's tree, 15 paths under 64bit/, sync-check PASS
+  (`F:/c5-64bit-work/5148/package`; nothing pushed). The public line squashes the DLL; the picked commits' authors
+  (Tekamthi's PR, JohnsterID) are on the fork branches for the MC's release push, as 5094's were in 0.1b6h1.
+
+**Results [L].** std hotfix tier GATE PASS 23:07 (offline, suites = safety-static 55 + export-gate, savetest run_d10
+371 s, wholegames tc x64 = x86 Science turn 476, D162 yes), m43 GATE PASS 23:51 (suites, D162 yes). D162 on the
+installer-laid layout (c5h-55-c): std product 606 / 421 s, stock 585 / 392 s; m43 product 524 / 424 s, stock 529 / 394
+s; K24 at both stock basic quits (the -ia TEST DLL), as 0.1b6h1. Installer `VP64-Patch-0.1b6h2-for-VP5.5.exe`
+20,067,640 B, SHA-256 `d74e1412...b90d`, 23:54, `--source-tag export/x64-af65c96`. Wall clock: start 20:45, tier
+21:04-23:51, installer 23:54, live checks 23:55-01:06.
+
+**Live checks on the installed 0.1b6h2 (c5h-55-d, mods form + EUI) [L]** (`acceptance.txt` (4)): the in-place
+upgrade over 0.1b6h1 takes the update path and keeps VP64Options.ini; 5140: a stock leader with UseScreenShots = 1
+(Isabella) and 5128's static test mod both show their picture (nouv 291 / 333, nopub 0), a 3D leader unchanged (noins
+281, nouv 0); 5134: a VP save from the plain menu's LOAD GAME ends with `save-read` and the save-mods popup, not a
+server death; 5142: a provoked fault writes `exe-crash.txt` with its stack, return and frame lines.
+**A new crash on K52's route, before the patch loads [L, I for the cause; D185 open].** A first try reached LOAD GAME
+through a mis-click on SET UP GAME and Back; the Load Game click then ended the EXE with 0xC0000005 and no box in the
+middle of the mod change (stopwatch.log `BeforeDeactivateMods - Unload DLL`, then `LoadCoreDatabase`), with no VP64
+run folder and no composite log for that process: no patch code was loaded. A stock-route crash around the DLL unload
+is the likely class (open ticket 0956: a stock AV in a `CvGameCore_Expansion2.dll_unloaded` module, 2026-11-30); not
+repeated, the module not identified (no WER event for the test copy). The second try (SINGLE PLAYER > LOAD GAME
+directly) behaved as 5134 says.
+**Traps [L].** (a) On c5h-55-d the menu is letterboxed inside the 2554 x 1410 client: drv_5134.sh's `loadgame`
+position (0.4383) hits SET UP GAME in the single-player menu; LOAD GAME is at 0.4709 there (take a picture first).
+(b) Every `tools/harness/cli.py` call (move, click, shot) took 60-110 s on the loaded workstation (the action itself
+logs at once in `run/harness.log`; the time is before it): budget about 1.5 min per click. (c) A provoked fault
+(`provoke_fault.py`) can leave the game running: the first try at 00:49 did, the second at 00:57 ended it; check
+`status` before `record`. (d) The remover refuses while the patch's crash popup is open: exit 21, "cannot delete
+vp64helper.exe"; close the popup (`cli.py dismiss --button Close --patch-popup`) and run the removal again. (e) The
+runs' new games rotate every earlier autosave out of `ModdedSaves/single/auto`: restore from a full COPY of the folder,
+not only its hash list (`lv/restore_saves.py`).
+
+**The re-take (MC #28534 under D223, 2026-12-03 02:05-06:3x; impl-5148r, then impl-5148r2) [L].** After take 1 went to
+the owner, 5158 root-caused a stock crash on a player route (K53: EUI's `PopulateUniques.lua` leaves a query open;
+SET UP GAME, Back, LOAD GAME crashes the EXE's database reload) with a one-line fix, and 5153 fixed the black ice skirt
+at MSAA > 1 (server.exe only). D223 binds, so 0.1b6h2 was taken again. Every number:
+`tools/release/evidence/5148/acceptance.txt` RE-TAKE block; scripts in `tools/release/evidence/5148/retake/`.
+- **The cut [C]:** `task-5148-h2-cut` 3918ea8e5 = take 1's af65c9663 + 5153's code part (from its squash merge,
+  hunk-checked) + 5158's installer row in three steps (v1 the Lua row in h1's `vp_lua_fixes` form, v2 the game-folder
+  placement under MC #28561, v3 `test_vp55.py`'s expectations). EPOCH and descriptor kept, so the DLLs were adopted by
+  hash and the x64 release-pgo relinked byte-equal (std fd4472c3, m43 2a28a84f); server, proxy and composite rebuilt.
+- **Two cut moves cost two partial tiers [L].** The v1 cut was made before 5158's FIX READY (its v2 changed the
+  placement): a new commit means a new take from survey (the build record counts only for the same commit). The v2
+  cut broke three `test_vp55.py` expectations nobody had run (the suites stage found them after 13 min). Rule: take a
+  fix's row only at its FIX READY, and run the whole `run_suites --suites installer` on the cut before the tier.
+- **The tier [L]:** hotfix tier over the c493c477f take's own folders (`hot3.sh`, base `{std,m43}/hot2`,
+  `--base-unaccepted`). std GATE PASS 04:59 (offline, suites, savetest run_d10 404 s, wholegames carried, D162 yes on
+  c5h-55-c: product basic 606 s, large 410 s, stock journeys CARRIED from the hot2 run's own, which had ended at 04:24);
+  m43 GATE PASS 05:50 (product 523 / 420 s, stock 553 / 409 s, fresh). **Trap: a hermetic installer test fails under load [L].** The first std suites run failed one
+  test (`test_install_removal ... test_i2_with_existing_options_file`: the remover's "cannot delete vp64helper.exe" 4
+  ms after "helper off exit code 0") and ran the export gate out of the 900 s budget, both while m43's LTO link ran;
+  run alone 13 min later it passed (194/194). `install.iss` `P64DeleteOwn` has no retry: ticket 5162 (beta 7). Running
+  m43's suites beside std's D162 journeys (not beside a link) passed and saved 12 min of the critical path.
+- **The provisional installer [L].** To run the live checks beside the journeys (MC-B #28618, #28626),
+  `build_installer.py --test-build` was built from the same takes before the owner-check. A test build cannot equal
+  the release's SHA-256 (`build_installer.py` runs the D162 owner-check itself unless `--test-build`, and the test
+  build's `P64TestBuild` defines change the name mark and add a dev switch, and its two `VP64-NOTICE.txt` files carry
+  one added line "THIS IS A TEST BUILD. ..."), but every other payload file is the same bytes (33 of 35 here): the
+  deliverable is accepted on that compare plus a re-check on it (upgrade, one fixed-route try, and here also the ice
+  view and the smoke, about 25 min). Live on the provisional (c5h-55-d): upgrade over 0.1b6h1 (record, options
+  kept, the one DLC file 2fd31481 -> 21096d55), the fixed route 3 of 3 with 290 s dwells and cdb (no access violation;
+  each ends in K52's save-mods popup, the expected end of the plain menu's LOAD GAME), 5153's ice at MSAA 4 as 5153's
+  fixed arm, a two-turn smoke; removal restores the DLC file by hash.
+- **Result:** installer `VP64-Patch-0.1b6h2-for-VP5.5.exe` 20,063,510 B, SHA-256 `bf6fa791...aab3f8` (05:50,
+  after both owner-checks; the provisional `ec76a035...840c`); its re-check passed (upgrade, route try D1, 4 of 4 clean
+  in all, the ice view, the smoke; c5h-55-d restored by hash). Take 1's installer (d74e1412...) moved to
+  `F:/c5-64bit-work/5148/superseded/0.1b6h2-take1` at the swap, 06:16. A no-box access violation at the m43 stock
+  journey's quit (05:40) is K24 (the `-ia` test DLL; the harness's report names it), as in take 1.
+- **Traps of the live tools [L].** (a) Drivers run from the 5148 work folder need `C5_HARNESS_BIN` (the cut's
+  `tools/harness/native/bin`): without it the launch fails at once and the front end is restored. (b) `cdbw_5158.py`
+  finds `shell/evidence/0164/cdb_watch.py` from its own path (`parents[3]`); a copy outside the repository needs the
+  `REPO5158` override (added in the copy). (c) Never edit a bash script while a process runs it, not even a wrapper:
+  bash reads on after the running command and executed a fragment of the edited `r2.sh` (a harmless syntax error).
+
+**Re-take 2 (MC #28792, #28826 under D223; the owner chose to wait for it, MC #28841; 2026-12-03 10:46-12:57 to
+RETAKE2-LIVE-PASS; impl-5148r3) [L].** 5163 (fork #39, K54: the server-fatal `render-decals` after a second game in one EXE session on a
+smaller map) merged at 6f544c074 with a two-half fix (the composite's decal tap drops a diff base of another load; the
+server drops changed rectangles outside the world). 0.1b6h2 was taken a third time. Every number:
+`tools/release/evidence/5148/acceptance.txt` RE-TAKE 2 block; scripts in `tools/release/evidence/5148/retake2/`.
+- **Prepared before the merge, run from its precheck [C].** `retake2.sh precheck <merge>` lists the merge's code paths
+  (everything outside research, tracker, docs, ops, evidence and `.md`), checks each path's blob at the merge's first
+  parent against the cut's, and dry-applies the diff on the cut; on 5163's branch two hours earlier it already said
+  CLEAN, so the cut took 3 min at the merge. Cut `task-5148-h2-cut` bffaf9bd4 = 3918ea8e5 + 5163's six code files
+  (hunk-checked); EPOCH and descriptor kept; the x64 release-pgo relinked byte-equal again (fd4472c3, 2a28a84f).
+- **A new cut changes every commit-stamped payload file [C].** With their source unchanged, the x86 proxy
+  `CvGameCore_Expansion2.dll`, `vp64helper.exe`, `server.exe`, `shell_composite.dll`/`.sha256`, `manifest.json` and
+  `VP64-NOTICE.txt` differ at every cut (take 1 -> re-take 1 shows it for the proxy and the helper, whose source did not
+  change). The byte-equality check of a re-take is therefore: the eight adopted x64 DLLs and every unstamped file
+  (`retake2/lv/delta2.sh`: 21 of 35 equal, 8 of 8 DLLs).
+- **The tier [L]:** hotfix over re-take 1's GATE PASS takes (`{std,m43}/hot3` as base, work `hot4`), with std's suites
+  after m43's link (re-take 1's flake) and m43's suites after std's: std GATE PASS 11:50, m43 12:12, both stock journey
+  sets CARRIED (std's chain back to `std/hot2`; keep a base take's results until every take carried from it is done).
+  The suites stage on a shell+server diff ran shell-tables, the safety scan and the export gate; 5163's own tests need
+  builds, so `retake2.sh unit` built the shell and the decal reader on the cut: server 14/14, shell 50/51 under the
+  std LTO link (the huge-spread case's whole-run CPU budget, 8.8 ms against 3.5; the in-tap wall budget held), 1/1 alone.
+  From the merge to both GATE PASS: 1 h 26 min.
+- **Trap: an instance's client size can change between sessions [L].** c5h-55-d's `GraphicsSettingsDX11.ini` said
+  WindowResX/Y 2560 x 1440 at 10:52 (client 2554 x 1410, the size every c5h click table was read at) and 1920 x 1080
+  after the first launch (client 1914 x 1051): the game rewrote the file; which launch or why was not found. Every
+  posted click then missed (5163's `menu` hit nothing, 5158's route opened MULTIPLAYER, the ice save's popup stayed).
+  The front end's controls keep their pixel size and stay centred, so a fraction maps as
+  `0.5 + (f - 0.5) * 2554 / W` (same for H with 1410) [L: NEXT measured at 0.6625 0.7733 on 1914 x 1051]; the driver
+  copies take `POS_CLIENT "W H"`. Check `cli.py -i <inst> status --json`'s `client` before a click route. The ini is
+  put back by its SHA-256 backup at the end.
+- **Trap: `cli.py status | grep -q` under `set -o pipefail` [L].** `grep -q` ends at its first match and the writer's
+  broken pipe becomes the pipeline's status: "the EXE is gone" twice while the game ran (5163's driver `running()`, a
+  wrapper's poll). Capture the text first (`s=$(cli.py ...); echo "$s" | grep -q ...`).
+- **Trap: an in-game load leaves its load screen waiting [L].** After `Events.PlayerChoseToLoadGame` in game,
+  `frontend.py ingame` keeps answering non-zero with `load_screen_ready` until the screen's button is pressed; poll for
+  that word too (drv_0860's `launch` does), then `frontend.py dismiss`.
+- **Result:** installer `VP64-Patch-0.1b6h2-for-VP5.5.exe` 20,069,660 B, SHA-256 `51d83a66...0384315f` in
+  `deliverables/0.1b6h2-retake2` (12:14; provisional `00df5856...`); live on both (c5h-55-d): upgrade over 0.1b6h1,
+  5163's two forms (in-game load; Exit to Main Menu + mod re-activation + a smaller save) with the tap's new-load line
+  and 0 refusals, the ice view, the smoke, and 5158's route with cdb on the deliverable: all PASS; no new crash or
+  fatal box. From the merge to RETAKE2-LIVE-PASS: 2 h 11 min. The swap waits for the MC's word.

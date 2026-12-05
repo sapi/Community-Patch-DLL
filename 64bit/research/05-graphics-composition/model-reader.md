@@ -306,7 +306,8 @@ returned as (x, y, z, w) (L `D4Constant32f.cs` 23-26, OpenTK order; N `gr2.cpp` 
 | 18 | `D3I1K8uC8u` | as 11 (L `D3I1K8uC8u.cs` 8-16) | **n = len/2** (L 18-21) | **one byte per knot**: `P[i][c] = KC[n + i] * ControlScales[c] + ControlOffsets[c]`, the same byte for all three components (L 34-49), i.e. a point moving on a line | positions (upper arms, pelvis), deg 2; values within 0.4 units of the rest translation [C]. **N does not handle it** (no case in `GR2_curve_view`, `gr2.cpp` 541-605) |
 
 Not met in any file here, decoders exist in L only: 0 `DaKeyframes32f`, 3 `DaConstant32f`, 6/7 `DaK16uC16u` /
-`DaK8uC8u`, 12-15 `D9I1/D9I3` (scale/shear), 16/17 `D3I1K32fC32f` / `D3I1K16uC16u`.
+`DaK8uC8u`, 12-15 `D9I1/D9I3` (scale/shear), 16/17 `D3I1K32fC32f` / `D3I1K16uC16u`. (2026-12-04, ticket 5211: all of
+them now decode in `models/src/anim_curves.cpp`; their layouts are in 6.2.1. Mods meet 6 and 7: Beyond Earth art.)
 **Full-sweep counts by format and degree** (all 12,760 readable files, 58,819 track groups; C++ and Python sweeps
 identical, `evidence/3100/sweep/cpp_counts.txt`, 2026-11-11) [C]. Key = curve slot (P position, O orientation, S
 scale/shear) : format : number : degree.
@@ -329,6 +330,44 @@ So 16 formats occur, not 8: besides the table above, `DaConstant32f` (3), `D3I1K
 and the four scale/shear formats `D9I1K8uC8u` (14), `D9I1K16uC16u` (12), `D9I3K16uC16u` (13), `D9I3K8uC8u` (15),
 whose decoders exist in LSLib only; and **degree 3** occurs (orientation curves of formats 1, 8, 9: 202,644 curves),
 so the evaluator must handle degree 3 as well as 2. Formats 0, 6, 7 do not occur.
+
+#### 6.2.1 The formats a mod can bring: 0, 6, 7, 12-16 (ticket 5211, 2026-12-04)
+
+**Why it matters.** A player's new game with '(6) Future Age for VP' v13 (Civilization: Beyond Earth art) ended at load:
+the units pre-check refused `rangedmarine04p_attack_city.gr2` (track `Base HumanSpine2`, curve format 7 `DaK8uC8u`),
+and the pre-check ends the game on any refused clip (D118). Known crash cause K57 (`../06-tooling-and-workflows/known-crash-causes.md`).
+Since 5211 the sampler decodes every Granny format 0-18 and refuses only a number above 18 (`AnimErr::UnsupportedFormat`).
+
+Layouts (L, commit above; `CurveDataHeader` first as for every format; the decoders in `anim_curves.cpp` are translated
+from L with its MIT notice kept) [C for L's source; reader only for 0, 6, 7: no game file holds them]:
+
+| # | Format | Members after the header | Knots | Controls |
+|---|---|---|---|---|
+| 0 | `DaKeyframes32f` | `Int16 Dimension; ReferenceToArray Real32 Controls` (L `DaKeyframes32f.cs` 8-12) | n = len/Dimension; **knot i = i** (L `GetKnots`) [I: how Granny itself times keyframe curves is not known] | `Controls[i*dim + c]` |
+| 6 | `DaK16uC16u` | `UInt16 OneOverKnotScaleTrunc; ReferenceToArray Real32 ControlScaleOffsets; ReferenceToArray UInt16 KnotsControls` (L `DaK16uC16u.cs` 9-15) | dim = len(ControlScaleOffsets)/2 (any dimension: 3, 4 or 9 by the slot); **n = len(KC)/(dim+1)**; `knot[i] = KC[i] / f(Trunc)` as format 10 | `P[i][c] = KC[n + dim*i + c] * CSO[c] + CSO[dim + c]` (dim scales, then dim offsets); quaternions are decoded component by component and not normalised per control (the evaluator normalises its result) |
+| 7 | `DaK8uC8u` | as 6 with a `UInt8` array (L `DaK8uC8u.cs`) | as 6 | as 6 |
+| 12 / 14 | `D9I1K16uC16u` / `D9I1K8uC8u` | `UInt16 OneOverKnotScaleTrunc; Real32 ControlScale; Real32 ControlOffset; ReferenceToArray UInt16 / UInt8 KnotsControls` | n = len/2, Trunc rule | one value per knot, `s = KC[n+i] * ControlScale + ControlOffset`, the 3x3 `diag(s, s, s)` |
+| 13 / 15 | `D9I3K16uC16u` / `D9I3K8uC8u` | `UInt16 OneOverKnotScaleTrunc; Real32 ControlScales[3]; Real32 ControlOffsets[3]; ReferenceToArray UInt16 / UInt8 KnotsControls` | n = len/4, Trunc rule | three values per knot, `diag(KC[n+3i+c] * ControlScales[c] + ControlOffsets[c])` |
+| 16 | `D3I1K32fC32f` | `UInt16 Padding; Real32 ControlScales[3]; Real32 ControlOffsets[3]; ReferenceToArray Real32 KnotsControls` | n = len/2, knots are float seconds (no scale) | `P[i][c] = KC[n+i] * ControlScales[c] + ControlOffsets[c]` (as 17, 18) |
+
+The decoders check what L leaves to its asserts: the element type of each array, `ControlScaleOffsets` even and equal to
+twice the slot's dimension (else `DimensionMismatch`), the KnotsControls length a multiple of (dim + 1), 2 or 4
+(`ArrayMismatch`), the knot scale above 0 and finite, controls finite, knots monotonic. Tests on synthetic curves with
+known controls, degrees 0-3: `models/tests/test_anim.cpp` `test_every_format_known_values` [C, 2026-12-04: 52 failures
+on main 158b71d30, 0 with the fix, 1641 checks].
+
+**Census with the decoder itself** (`models/tools/curvecensus/` C++ tool `curvecensus --manifest`, 2026-12-04; every
+`.gr2` of the install of the test copy `c5h-55-mpk` (VP 5.5 modpack form, Vibrant Textures) extracted at run time to
+F:, nothing from the files committed; output `server/evidence/5211/curvecensus_c5h-55-mpk.out.tsv`) [C]: 12,761 files,
+1 unreadable (the big-endian file, 2.3), 11,047 with transform tracks, **4,417,713 curves, 16 formats (1-5, 8-18), every
+format decodes**. 27 curves fail on their data: `D3Constant32f` positions holding NaN on the tracks `contact`,
+`forceArrow`, `prevAccel` of the Gustavus leader scene files (`Expansion1LeaderModels.fpk/sweden_gustavus_*`), a leader
+scene, not a unit file. (The 2026-11-11 sweep above read another copy, with VP in the MODS folder; the counts differ
+slightly, e.g. S:DaIdentity 1,460,343 here against 1,456,761 there.)
+
+**Not verified.** The mod's own art was not available (nothing downloaded without the owner's word), so the decoders of
+6 and 7 are checked against L's description and synthetic data only, not against a Beyond Earth file; the second
+failed art row of the player's report is not named.
 
 **The D4n quaternion encoding** (identical in L `D4nK16uC15u.cs` 45-115 / `D4nK8uC7u.cs` 44-115 and N `gr2.cpp`
 25-134) [C]:
@@ -575,7 +614,7 @@ Work -> 1910-1960 is refused by the bridge as `BadEvent` (no source table for wh
 
 | Part | Needed | Source of truth |
 |---|---|---|
-| curve decoders | 9 formats met (1, 2, 4, 5, 8, 9, 10, 11, 18) + reject the rest | 6.2, `curves.py` as reference |
+| curve decoders | 9 formats met (1, 2, 4, 5, 8, 9, 10, 11, 18) + reject the rest (2026-12-04, 5211: all 19 formats 0-18 decode now, 6.2.1) | 6.2, `curves.py` as reference |
 | sampler | de Boor degree 0-2, quaternion hemisphere + normalise, clamp / loop | 6.3 |
 | pose pipeline | local pose per bone (track bound by bone name) -> world pose by `ParentIndex` -> skinning matrix = world x `InverseWorldTransform` -> per-mesh `BoneBindings` palette, <= 32 per draw | 9012 4.7; section 2 here |
 | GPU skinning | 4 weights (`NormalUInt8`) + 4 indices (`UInt8`) per vertex, 68-byte stride; palette of <= 32 bones | 9012 4.7 |

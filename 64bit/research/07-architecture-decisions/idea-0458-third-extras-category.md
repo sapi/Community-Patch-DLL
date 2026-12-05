@@ -95,7 +95,7 @@ change and no new save field.**
 
 Not checked [I]: that the EXE's save path writes the pregame the server's DLL holds at the moment of the save (it calls
 `ICvPreGame1::write` through the proxy; the 0681 and 0354 work read the body and the header, not the pregame's
-options). One live save on a Goldberg instance confirms it (step ticket S3).
+options). One live save on a test instance confirms it (step ticket S3).
 
 ### 4.2 The proposed marker
 
@@ -236,7 +236,7 @@ setting shows the mark read back. The mark is generic over every `kCatGameplay` 
 without a change of its own.
 
 **S3. Live: the mark survives the EXE's save and loads everywhere** (state: blocked, blocker: S2 merged;
-size 2-4 h; trust any; needs a Goldberg game instance, never the Steam install or the owner's saves).
+size 2-4 h; trust any; needs a test game instance, never the Steam install or the owner's saves).
 Acceptance: on the product, a new game with `DeferAIDiplomacy = 1`, saved by the game's own Save; the save's pregame
 holds `VP64GC_DeferAIDiplomacy` (read back by the server's load line in a second session with the key 0: mark listed,
 change off); the same save loads in a patch build without the change (its unknown-mark line) and headless in the

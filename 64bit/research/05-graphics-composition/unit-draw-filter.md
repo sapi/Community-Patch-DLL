@@ -200,7 +200,8 @@ host `shell/tests/unit_filter_host.cpp`, tests `shell/tests/test_unit_filter.py`
   `latchedPresent` (the camera block's presentCount), `droppedTotal`, `passedSetTotal`. The control thread clears a
   latch older than 1 s (no Present meanwhile: the Present hook switched off, the target gone).
 - **Failures**: an exception in any detour body (draw, set, create, Present, state reset) turns the filter off for the
-  process (every draw passes), one LOUD line; the composite goes on. Path 2's refusal turns it off too (3.2), logged at
+  process (every draw passes), one LOUD line; the composite goes on. (Since ticket 5221, 2026-12-04, the line also names
+  the faulting module + offset, the address of an access violation and the thread: section 7.3.) Path 2's refusal turns it off too (3.2), logged at
   once as a plain line, and **LOUD at the first Present whose latch asks for drops** (the server's `VPMODE_UNITS`, or
   `unit_filter=on`) while the filter is off or recognises no DROP program: `unit_filter: LOUD: the latch asks for drops
   (...) but the unit filter cannot drop ...: <why>`, once per process, and `frames_unable` counts every such Present.
@@ -513,7 +514,7 @@ pair-<tag>/` (`pair-prep.json`, `arms/u1|u0/` with `arm.json`, `pair-arm.json`, 
 ### 4.3 Results
 
 **Part (2), the parity pair r1: IDENTICAL; F10 holds for this game [L] (2026-11-17 10:50-11:04 EST, pool
-instance c5h-c, workstation, Goldberg, Vibrant Textures present; claim W-4756, released 11:06).** Run as
+instance c5h-c, workstation, Vibrant Textures present; claim W-4756, released 11:06).** Run as
 `D177=in C5_POOL_OWNER=W-4756 sh shell/evidence/0040/6/run_pair_4756.sh c5h-c r1`, once D177 was in (lead-0040, 10:47).
 - **Build:** `build_4756.sh` at 1d4ac518f (the team branch before 4752: the compositor has no filter yet, which the pair
   does not need, 4.2): server.exe `417B0240...`, proxy `A40A150C...`, composite `BE8C0751...`, x64 DLL `29F58E17...`
@@ -677,7 +678,7 @@ Breakdown 6 item 2 and part of 4 (O6), premises S2 and F4. Written 2026-11-17 11
 
 ### 5.1 Method
 
-**Where.** One Goldberg pool instance on the workstation (Vibrant Textures present, D94), claimed by `W-4757` (ticket
+**Where.** One pool instance on the workstation (Vibrant Textures present, D94), claimed by `W-4757` (ticket
 0040, address lead-0040, `--length long`), the import-time wrapper installed (0473) after the native build; the product
 path of 3308's prep (the composite and its manifest beside the proxy, `[Renderer] ServerRenderer = 1`, config.ini =
 `darkred.py`'s D33 list with Overlay kept on, no viewmask marker, no `server_config=`); the composite ini is the
@@ -719,7 +720,7 @@ Every log of the run folder, the composite's log and the instance's own logs are
 | (2) events | each probe step's count deltas (0317's table, `unit-state-ii.md` 3) | every event equal per stimulus; the walk's per-frame events (`LocalMachineUnitPositionChanged`, `UnitHexHighlight` in the walk) within 25 % and both non-zero (they count frames, and the frame rate differs between arms); the five that stopped with the Unit key listed apart |
 | (3) sounds | the EXE's audio session peak per step (`tools/harness/audio.py`) | each step within 25 % (or 0.02) of base; the walk's peak >= 0.1 (0317: 0.158-0.160, 0.011 with the Unit key) |
 | (4) path display | the DIAGNOSTIC picture pair (base, filter) in Visual Checks, issue 4757 | discs and chevrons visible in both (judged on the pictures) |
-| (5) 30 turns | the turn records, the run folder's logs, new dumps, Goldberg's `crashes.txt` | 30 turns played; no dump, no crash line, no `server-death` / `NO PLAY` / `boot FAILED` / `vp64helper failed`, no server-report; LOUD lines by signature, none that base lacks; `units 1s:` `refused=0` or each refusal line named |
+| (5) 30 turns | the turn records, the run folder's logs, new dumps, the test copy's crash log | 30 turns played; no dump, no crash line, no `server-death` / `NO PLAY` / `boot FAILED` / `vp64helper failed`, no server-report; LOUD lines by signature, none that base lacks; `units 1s:` `refused=0` or each refusal line named |
 | (6) combat | the attack records and the combat turns | Quick Combat on and off: the melee and the ranged attack resolved, the turn after them ended; the hidden fight under the filter recorded (O1 (a)) |
 | (7) O6 | render.log's `units mode: start-up transition N ended: unit bit 1 after X ms since the load's kLoadBegin (Y ms and Z not-ready frames since the first drawn frame)` (4753) | measured on each huge load: Y is the transition from the first drawn map frame to the first ready frame |
 
@@ -752,7 +753,7 @@ huge load (the scene is ready at the first drawn frame) and 18-19 s on the Tiny 
 Present at r2's load end (the EXE's units for one frame), one `cut_tap` LOUD line at r2's load. Before the fix the filter
 never latched in the product (first bullet below).
 
-**The Tiny smoke run (2026-11-17 11:46-11:57 EST, pool instance c5h-a, workstation, Goldberg, Vibrant Textures present;
+**The Tiny smoke run (2026-11-17 11:46-11:57 EST, pool instance c5h-a, workstation, Vibrant Textures present;
 claim W-4757).** Build `build_4757.sh all` at the merge of 4752 (team branch f2f194e40; server source 0cbaef875 clean):
 server.exe `d6b6c308...`, proxy `ae1b8b9f...`, composite `0d187c96...`, x64 DLL `29F58E17...` (pin 04b1211b8), release.
 Save copy `C5H-4757-TINY_0018` (E337244C, turn 18); base t1 and filter t1, the probes and the two combat turns each.
@@ -858,7 +859,7 @@ composite `93f6bee8...` (built from 432006e10; `shell/` is the same at a43d163fd
 **Item (1), units drawn once and by the server, at 0375's DoD E cameras** (`cams_4758.py`, over 4309's camera driver
 `shell/evidence/0169/4309/run_4309.py`: its prep / run / restore of the product path and its stock arm unchanged; this
 file sets the owner W-4758, the data root `F:/c5-64bit-work/0040/4758/`, the save copies, the plans and the camera
-function). Pool instance c5h-c (workstation, Goldberg). Saves: `C5H-4758-TINY_0008` (copy of c5h-c's
+function). Pool instance c5h-c (workstation). Saves: `C5H-4758-TINY_0008` (copy of c5h-c's
 `C5H-3600-TINY_0008`, B2CEB663: 0375's catalogue save `REL548-TINY_0008` / CAT_0009) and `C5H-4758-HUGE_0350` (copy of
 `C5H-VP8P-HUGE_0350`, C499D3C6). Cameras: Tiny 4458's load camera (51, 14) (the capital, the P1 scene's place), 4465's
 water camera (51, 11) and the capital 4 wheel ticks in; huge 4461 / 0442's (85, 31), (110, 28), (92, 35). The Tiny seam
@@ -931,7 +932,7 @@ From the worktree root:
 
 ### 6.3 Results
 
-**Item (1) on the Tiny copy [L; DIAGNOSTIC] (2026-11-17 13:18-13:43 EST, c5h-c, workstation, Goldberg, Vibrant Textures
+**Item (1) on the Tiny copy [L; DIAGNOSTIC] (2026-11-17 13:18-13:43 EST, c5h-c, workstation, Vibrant Textures
 present; claim W-4758).** `chain_cams_4758.sh c5h-c tiny_0008`: stock1 13:18-13:24, stock2 13:24-13:29, u1 13:29-13:37, u0
 13:37-13:43, every arm exit 0, restored by SHA-256 (`backup_restore_ok` true, every entry equal); no box, no camera move.
 Pictures and logs `F:/c5-64bit-work/0040/4758/captures/tiny_0008/<arm>/`, compare `F:/c5-64bit-work/0040/4758/compare/`.
@@ -1140,7 +1141,7 @@ build that has both.
 composite ini is the repository's (`unit_filter=auto`, `hook_units=1`); vpproxy.ini has no `ui_bridge` key (0).
 
 **Method** (`shell/evidence/0512/run_0512.py`, 4757's prep / arm / launch / stop / restore with its own sequence;
-`chain_0512.sh`): c5h-a (workstation, Goldberg, Vibrant Textures present, D94), the product path of 3308's prep, a copy
+`chain_0512.sh`): c5h-a (workstation, Vibrant Textures present, D94), the product path of 3308's prep, a copy
 `C5H-0512-TINY_0018` of `C5H-3000-TINY-T0018` (E337244C, turn 18). Two launches: **u1** `VP64Options.ini [Renderer]
 ServerRenderer = 1, ServerUnits = 1, UiDrawListGrowth = 1`, then **u0** the same with `ServerUnits = 0`. In each: the
 load, a 15 s settle, the units asleep, popups closed (D114), a DIAGNOSTIC picture at the load camera, a warrior created by
@@ -1212,3 +1213,104 @@ in all four launches; 5 AI turns played in each (turns 18 -> 23, 3-7 s each).
 - **Not verified:** the arrival record (Quick Movement on in the save); a second stats line in one launch (the count
   growing between two lines); a huge save; the ACCEPTANCE form of the pictures (ServerUnits = 1 is not the release's
   default, D112).
+
+## 7. Fork #50: an access violation in the draw detour from a stale copy (ticket 5221, 2026-12-04)
+
+### 7.1 The reports [L, the players' logs]
+
+Two VP64 reports from one player (fork #50; 0.1b6h2, proxy stamp bffaf9bd4, EXE build 26577625, VP 5.5 with EUI, More
+Great Artists and Capture+; RTSS and the Steam overlay in the EXE; AMD RX 9070 XT, 3840 x 2160). Both: ServerUnits,
+ServerCities, ServerLandmarks = 1; the composite's line `unit_filter: LOUD: EXCEPTION 0xC0000005 in the draw detour`
+on a thread that is NOT the render thread, then at the next Present `filterState 0x302` and `filterState2 0x3020302`
+(an exception in a detour: the unit filter and the model filter both off), and the server's D125 step: exit 5, code
+`render-units` (section 3.3's route).
+
+| Report | Exception thread / render thread | Present | When | Model filter just before |
+|---|---|---|---|---|
+| 20261204-181046 | 8168 / 21400 | 7814 | at the turn 16 -> 17 change of a new game | drop_bits 0x6, set_gen 2, 5,541 keys; `seen_skinned` 81,222; `place_n` 320,729 |
+| 20261204-183726 | 8456 / 7860 | 671 | about 11 s after loading a save from before turn 17 | drop_bits 0, tap_bits 0x6 (the server's want bits, set_gen 0); `seen_skinned` 3,247 |
+
+The player also played the same map without the two mods: it ended the same way at a later turn, so the mods are not the
+cause (fork #50 thread, relayed by the MC #30500). The raw report files stay outside git
+(`C:/c5-64bit-work/5221/report*/`, D308).
+
+### 7.2 The root cause [C, code at bffaf9bd4; I, the trigger]
+
+- **Which detour and thread.** "draw" names `SafeDrawSlow` (`UnitFilter_Draw*` detours); the model publication worker
+  would be named "model publication (worker)". The thread is not the render thread, so the draw was on a **deferred
+  context recorded by an EXE worker thread** (the EXE records on nine deferred contexts, 3.1; the unit counters show
+  `ctx=9`). The unit pass-0 path reads only static tables and its own context's track, so the fault is in the model path
+  (`ModelDraw`, reached through `DrawSlow` for a model program).
+- **What it read.** A deferred draw reads the copy of a buffer (the Unmap copy, `city-renderer.md` 10.5) of its own
+  context when that context mapped it, else the **immediate context's** copy; that one is "pending": its rows are taken
+  at the list's `ExecuteCommandList` on the render thread (`PutRows` / `MRef`), never at the draw. One read broke the
+  rule: the **skinned** class (animated landmark and city models) read its instance ids (vertex slot 1, stride 4) at
+  draw time, from whichever copy `Source` returned, to bound the palette rows (`palEnd`, the palette's high-water mark)
+  and for the record's diagnostic `skinId0`.
+- **Why it faults.** The immediate context's copy belongs to the render thread: its `Unmap` hook reallocates the copy
+  when the draws' high-water mark has grown (`OnUnmap`, `realloc(sh->data, m.bytes)`; the mark grows when more instances
+  or later offsets are drawn: a new turn, a load). `realloc` moves the block and frees the old one; a block above the CRT
+  heap's virtual-memory threshold (about 508 KB on x86, `../04-memory-investigation/myths-and-measurements.md`) is
+  released with its pages, and a smaller freed block can be decommitted. A worker thread that took the old pointer
+  reads released memory: `0xC0000005` in the draw detour, both filters off for the process (one `g_exc`), and with
+  ServerUnits = 1 the server must end the game (D118). Both reports fit: report 2 came early in a load, when the marks
+  grow fastest; report 1 at a turn change. Not seen in the stand-in tests before 5221: the stand-in records its deferred
+  context on the render thread itself, so the read and the realloc never overlapped.
+- **Ruled out [C]:** the identity set (retired tables are freed only after 8 changes in 8 Presents; `set_gen` 2 and 0),
+  the COM calls (each on its own context), the slot and track tables (static), the publication worker (named otherwise),
+  the mods (the player's replay without them).
+- `[I]`: which buffer's copy moved at the fault (the report has no address); the exception lines from 5221 on name it
+  (7.3).
+
+### 7.3 The fix (ticket 5221, `shell/composite/unit_filter.cpp`)
+
+- **The copy lock** `g_copyLock` (SRW): `CopyResize`, the only place a copy's memory is freed, holds it exclusive (rare:
+  only when the mark grew); `PendingIds` reads the ids of a PENDING copy at a deferred draw under it shared, with the
+  copy's memory and size taken again inside it and a bounds check there, and releases it in a `__finally` (an exception
+  unwinding to the detour's handler never leaves it held). The draw's own context's copy is read without the lock (only
+  its own thread writes it). The ids, the palette mark, the drop rule and the records are as before; `skinId0` is read
+  with the ids. No EXE byte is touched (D228).
+- **The exception line names the site** (every `__except` of the file keeps the record per thread, `UfExcFilter`):
+  `unit_filter: LOUD: EXCEPTION 0x... in the <detour> detour at <module>+0x<offset> (<read|write|execute> of 0x<address>),
+  thread <id> - ...`.
+- **TEST ONLY keys** (logged at the first Present; counters in a `modelfilter race totals:` line only while one is set):
+  `model_test_copy_move=1` (every Unmap copy moves to a fresh `VirtualAlloc` block and releases the old one) and
+  `model_test_read_spin=<n>` (n spins between taking a pending copy and reading it).
+- **The stand-in** `unit_filter_host --race N` (with `--models`): from frame 1 a worker thread records the two skinned
+  cells N times per frame on a second deferred context of its own (never mapping the ids, so it reads the immediate
+  context's copy) while the main thread maps the ids at least 2N times on the immediate context; the list is finished and
+  released unexecuted. Tests: `test_model_filter.py::test_race_deferred_skinned_draws_and_immediate_maps` (N 1500,
+  copy_move, spin 300: no exception, at least 1,000 pending reads and copy moves, the frame's drops and records as
+  without the race, filterState2 can drop) and `test_race_keys_unset_log_nothing`; `test_unit_filter.py::
+  test_fault_turns_the_filter_off` also checks the site in the LOUD line.
+- **Since bffaf9bd4:** main and beta 7's cut (`task-5083-beta7-take`) carry the same `unit_filter.cpp` apart from
+  fd1231bf1 (0997's stale clocks, not on this path) [C, `git log bffaf9bd4..`]: both had the bug.
+
+### 7.4 Results (2026-12-04, workstation, account B; record `server/evidence/5221/acceptance.txt`) [L stand-in]
+
+- **Failing-first [C]:** the race test on the shell built with the pre-fix `unit_filter.cpp` (4f99db59b) and the final
+  stand-in failed in 2.5 s with fork #50's signature: `unit_filter: LOUD: EXCEPTION 0xC0000005 in the draw detour at
+  shell_composite.dll+0x58868 (read of 0x11310000), thread 25756` (the worker thread; a read of the released copy).
+  Twice in two runs (the first: read of 0x11B40004).
+- **With the fix:** plain build, `test_model_filter.py` + `test_unit_filter.py` 133 passed (465.8 s), the race test with
+  them (no exception, at least 1,000 pending reads and 1,000 copy moves, the frame's drops and records exact);
+  `test_fow_models.py` 33 passed (426.1 s, its own fow producer build). ASan shell build: the same two files 133 passed
+  (363.6 s), no sanitizer report.
+- **Not verified:** a live run on the product path (EFFECTIVENESS item 14: none tonight by MC-B #30486, a later
+  START-REQUEST); the players' save (not downloaded); which buffer's copy moved in the players' faults (their lines have
+  no address; from 5221 on the line names it). Not changed (noted, not a crash): with `model_map_cache=verify` (TEST
+  ONLY) `VerifyRead` scans every copy from any thread without the lock; and a deferred skinned draw whose ids are its
+  own context's copy but whose palette is the immediate context's resolves the ids at placement from the immediate
+  context's copy (a possibly wrong record, never a fault) [I].
+- **A stand-in trap (run 1):** the race's records, never placed, still take the per-Present record budget (`Reserve`, half
+  the tap slot); recorded before the frame's own cells they left none, and the frame's cells passed (`DPPPPPPPP` where
+  `DDDDDPPPP` was expected). The race now runs after the frame's lists are placed.
+
+### 7.5 Commands
+
+The chain `C:/c5-64bit-work/5221/chain.sh` (outside git; run from the worktree root, each step through
+`quietlock.py run --who impl-5221`): (1) shell build of the failing-first commit's `unit_filter.cpp` into
+`shell-build-pre`; (2) `pytest shell/tests/test_model_filter.py -k race_deferred` on it (expected to fail); (3) plain
+shell build of the fix; (4) `test_model_filter.py` and `test_unit_filter.py`; (5)-(6) the fow producer
+(`server/tests/render/fow/test_fow_build.py`) and `test_fow_models.py`; (7)-(8) the ASan shell build and steps (4)'s
+two files on it. Environment: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `C5_SHELL_BUILD` per step, `C5_FOWMASK_PRODUCER`.

@@ -5,6 +5,7 @@
 // Negative: Quick Combat, the limit (a missing clip, 4770's rule), and every refusal status with its text.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1285,6 +1286,7 @@ C5R_TEST(a_rush_rider_lands_at_its_arrival_and_rides_through) {
     CombatParams p;
     CHECK(p.rush_ride_through);   // the default (MC #11162)
     p.ride_strikes_while_held = false;   // 5057's rule alone (5071's strikes from the run: the next test)
+    p.rider_line_slots = false;          // 5088 F4 rides to its slots, not on to the next target in line
     size_t landings = 0, rideOns = 0, rideOnLandings = 0;
     for (uint64_t seed = 1; seed <= 8; ++seed) {
         p.seed = seed;
@@ -1365,6 +1367,10 @@ C5R_TEST(riders_strike_from_the_run_after_the_ride) {
         CombatParams on, off;
         on.seed = off.seed = seed;
         off.ride_strikes_while_held = false;
+        // 0989 F1 (rush_phase3_to_lines) holds every rider strike until the last rider stands, and its riders then strike
+        // 1100 from combat ready as stock's do [L 18.64]: this test pins 5071's rule as built (1140s from the run during
+        // the ride), so it runs with F1 off (0989's own case covers F1)
+        on.rush_phase3_to_lines = off.rush_phase3_to_lines = false;
         Clips c1, c2;
         CombatResult r = choreograph(melee(10, 60), riders(), spearmen(soldier("S", 8)), c1, on);
         CombatResult q = choreograph(melee(10, 60), riders(), spearmen(soldier("S", 8)), c2, off);
@@ -1575,6 +1581,232 @@ C5R_TEST(riders_stand_through_the_shuffle) {
     CombatResult g = choreograph(melee(40, 60), foot, spearmen(soldier("S", 8)), c6, off);
     CHECK(e.status.ok() && g.status.ok());
     CHECK_EQ(dump(e), dump(g));
+}
+
+namespace {
+// 5122 (unit-combat-server.md, "5122" [C: the omni mounted machine traced in trigger_scene]): a feedback double with the
+// mounted machine's shape around 5077's stand. Run loop (17) takes 1450 into the shuffle state (23), 1600 into the stop
+// (26, then combat ready 12 after 0.15 s), 1100 / 1140 into the attack (14, 1.0 s, then 12), 1000 into idle; the shuffle
+// state reads only 1450, 1120, 1400 and 1200 and goes back to the run loop (the shuffle selected) at its clip's end only
+// while path 4 still holds 1450; a stand written there takes that exit away. Path 4 is a level (a frame's requests are
+// written before the machine steps); the machine steps once per frame by min(dt, 0.2 s) (K6).
+class MountedMachine : public CombatFeedback {
+public:
+    enum St { kIdle, kRun, kShuffle, kStop, kReady, kAttack, kDead };
+    struct F {
+        St st = kIdle;
+        double t = 0;
+        int32_t p4 = 0;
+        int32_t attack = 0;
+        bool sel = false;   // in the run loop with the shuffle selected (after the shuffle state)
+    };
+    std::map<std::pair<int32_t, uint16_t>, F> figs;   // (player, figure)
+    std::map<int32_t, uint16_t> counts;
+    double shuffle = 0.15;        // the shuffle clip's length
+    bool shuffle_exits = true;    // false: a shuffle state that never ends (the hold's bound)
+    std::vector<double> strands;  // per request written over 1450 in the shuffle state before the end: its time there
+    static bool reads(St s, int32_t c) {
+        switch (s) {
+        case kRun: return c == 1000 || c == 1100 || c == 1120 || c == 1140 || c == 1200 || c == 1400 || c == 1450 || c == 1600;
+        case kShuffle: return c == 1450 || c == 1120 || c == 1400 || c == 1200;
+        case kStop: return c == 1200;
+        case kReady: return c == 1000 || c == 1100 || c == 1120 || c == 1400 || c == 1450 || c == 1200;
+        case kIdle: return c == 1100 || c == 1120 || c == 1400 || c == 1450 || c == 1600 || c == 1200;
+        case kAttack: return c == 1120 || c == 1400 || c == 1450 || c == 1200;
+        default: return false;
+        }
+    }
+    bool accepts(int32_t player, int32_t, uint16_t figure, int32_t code) override {
+        return reads(figs[std::make_pair(player, figure)].st, code);
+    }
+    bool playing(int32_t player, int32_t, uint16_t figure, int32_t code) override {
+        const F& f = figs[std::make_pair(player, figure)];
+        if (code == 1450) return f.st == kShuffle || (f.st == kRun && f.sel);
+        return f.st == kAttack && f.attack == code;
+    }
+    static int32_t codeOf(ActionKind a) {
+        switch (a) {
+        case ActionKind::Charge: return 1120;
+        case ActionKind::AttackCharge: return 1140;
+        case ActionKind::Attack: return 1100;
+        case ActionKind::CombatReady: return 1600;
+        case ActionKind::Run: return 1400;
+        case ActionKind::Walk: return 1450;
+        case ActionKind::Idle: return 1000;
+        default: return 0;
+        }
+    }
+    void frame(const std::vector<TimedEvent>& evs, double dt, bool ended) {
+        for (auto& e : evs) {
+            std::vector<uint16_t> who = e.ev.figures.figures;
+            if (e.ev.figures.all)
+                for (uint16_t i = 0; i < counts[e.ev.player]; ++i) who.push_back(i);
+            if (e.ev.kind == EventKind::Kill) {
+                for (uint16_t x : who) figs[std::make_pair(e.ev.player, x)].st = kDead;
+                continue;
+            }
+            if (e.ev.kind != EventKind::Action) continue;
+            const int32_t c = codeOf(e.ev.action);
+            if (c == 0) continue;
+            for (uint16_t x : who) {
+                F& f = figs[std::make_pair(e.ev.player, x)];
+                if (f.st == kDead) continue;
+                if (!ended && f.st == kShuffle && f.p4 == 1450 && !reads(kShuffle, c)) strands.push_back(f.t);
+                f.p4 = c;
+            }
+        }
+        const double h = std::min(dt, 0.2);
+        for (auto& kv : figs) {
+            F& f = kv.second;
+            if (f.st == kDead) continue;
+            f.t += h;
+            const int32_t c = f.p4;
+            auto go = [&f](St s, bool consume) {
+                f.st = s;
+                f.t = 0;
+                if (consume) f.p4 = 0;
+            };
+            switch (f.st) {
+            case kIdle:
+            case kReady:
+                if (c == 1120 || c == 1400) {
+                    go(kRun, true);
+                    f.sel = false;
+                } else if (c == 1100 || c == 1140) {
+                    f.attack = c;
+                    go(kAttack, true);
+                } else if (c == 1450) {
+                    go(kShuffle, false);
+                } else if (c == 1600 && f.st == kIdle) {
+                    go(kStop, true);
+                } else if (c == 1000 && f.st == kReady) {
+                    go(kIdle, true);
+                }
+                break;
+            case kRun:
+                if (c == 1450 && !f.sel) {
+                    go(kShuffle, false);
+                } else if (c == 1600) {
+                    go(kStop, true);
+                } else if (c == 1100 || c == 1140) {
+                    f.attack = c;
+                    go(kAttack, true);
+                } else if (c == 1000) {
+                    go(kIdle, true);
+                } else if (c == 1120 || c == 1400) {
+                    f.sel = false;
+                    f.p4 = 0;
+                }
+                break;
+            case kShuffle:
+                if (c == 1120 || c == 1400) {
+                    go(kRun, true);
+                    f.sel = false;
+                } else if (c == 1450 && shuffle_exits && f.t + 1e-9 >= shuffle) {
+                    go(kRun, true);
+                    f.sel = true;
+                }
+                break;
+            case kStop:
+                if (f.t + 1e-9 >= 0.15) go(kReady, false);
+                break;
+            case kAttack:
+                if (f.t + 1e-9 >= 1.0) go(kReady, false);
+                break;
+            default:
+                break;
+            }
+        }
+    }
+};
+
+// 5077's rider fight (three riders on eight spearmen, a kill of riders 10 / spearmen 60) live against the double, every
+// frame 1/30 s except frame `hitch` (none for -1) of `len` seconds
+CombatResult mountedFight(const CombatParams& p, MountedMachine& fb, int hitch, double len) {
+    Clips clips;
+    clips.t[1450] = Clips::timing(static_cast<float>(fb.shuffle), {});
+    clips.t[1440] = Clips::timing(1.0f, {});
+    fb.counts[0] = 3;
+    fb.counts[63] = 8;
+    CombatRun run;
+    CHECK(run.start(melee(10, 60), riders(), spearmen(soldier("S", 8)), clips, p, &fb).ok());
+    std::vector<TimedEvent> evs;
+    for (int k = 0; k < 3000; ++k) {
+        evs.clear();
+        const double dt = k == hitch ? len : kH;
+        const bool done = run.advance(dt, evs);
+        fb.frame(evs, dt, done);
+        if (done) break;
+    }
+    return run.result();
+}
+}  // namespace
+
+// 5122 (CombatParams::stand_waits_shuffle, the comment there; unit-combat-server.md, "5122"): 5077's held stand request
+// goes out at its deadline (rider_stand_wait_s past the switch) on the fight clock; after one long frame the machine may
+// still play the shuffle in its shuffle state, and the stand written there takes the state's only exit away: the rider
+// never strikes and the fight holds to the limit (kn_kill_b in trigger_scene: 24 of 51 with 5088's rule off, 1 of 51
+// on). For main's rider path (rider_line_slots and rider_advance_stay off) and 5088's: steady frames, on equals off byte
+// for byte and no stand is written into the shuffle state; one 0.7 s frame at frames 30-150 (every other one), seeds
+// 1-4: off holds some fights to the limit with a stand written over the shuffle, on holds none and writes none. The
+// bound: with a shuffle state that never ends, on writes the stand only after the shuffle's length plus
+// stand_shuffle_slack_s of the figures' clock in that state, and never later than the deadline in steady frames.
+C5R_TEST(a_stand_held_behind_the_shuffle_waits_for_the_machine_after_a_long_frame) {
+    CHECK(CombatParams().stand_waits_shuffle);   // the default (a fault fix, D255)
+    for (bool slots : {false, true}) {
+        size_t offLimit = 0, offStrand = 0, onLimit = 0, onStrand = 0, runs = 0;
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.rider_line_slots = off.rider_line_slots = slots;
+            on.rider_advance_stay = off.rider_advance_stay = slots;
+            off.stand_waits_shuffle = false;
+            MountedMachine a, b;
+            const CombatResult x = mountedFight(on, a, -1, 0), y = mountedFight(off, b, -1, 0);
+            CHECK(x.status.ok() && y.status.ok() && !x.at_limit && !y.at_limit);
+            CHECK_EQ(dump(x), dump(y));
+            CHECK(a.strands.empty() && b.strands.empty());
+            for (int f = 30; f <= 150; f += 2) {
+                MountedMachine c, d;
+                const CombatResult u = mountedFight(on, c, f, 0.7), v = mountedFight(off, d, f, 0.7);
+                CHECK(u.status.ok() && v.status.ok());
+                ++runs;
+                onLimit += u.at_limit ? 1 : 0;
+                offLimit += v.at_limit ? 1 : 0;
+                onStrand += c.strands.empty() ? 0 : 1;
+                offStrand += d.strands.empty() ? 0 : 1;
+                if (u.at_limit)
+                    c5r::test::fail(__FILE__, __LINE__, std::string(slots ? "5088 path" : "main path") + " seed " +
+                                                            std::to_string(seed) + " hitch frame " + std::to_string(f) +
+                                                            ": at the limit with the rule on\n" + dump(u));
+            }
+        }
+        CHECK(runs > 0);
+        CHECK(offLimit > 0);    // the rule before 5122: a stand written into the shuffle state holds the fight
+        CHECK(offStrand > 0);
+        CHECK_EQ(onLimit, 0u);
+        CHECK_EQ(onStrand, 0u);
+    }
+    // the bound: a shuffle state that never ends
+    const double cap = 0.15 + CombatParams().stand_shuffle_slack_s;
+    size_t early = 0, held = 0;
+    for (int f = 30; f <= 150; f += 4) {
+        CombatParams on, off;
+        off.stand_waits_shuffle = false;
+        MountedMachine c, d;
+        c.shuffle_exits = d.shuffle_exits = false;
+        mountedFight(on, c, f, 0.7);
+        mountedFight(off, d, f, 0.7);
+        for (double t : c.strands) {
+            CHECK(t + 1e-9 >= cap);   // it waited in the shuffle state for the clip and the slack (figures' clock)
+            CHECK(t <= CombatParams().rider_stand_switch_s + CombatParams().rider_stand_wait_s + 2 * kH + 1e-9);
+            ++held;
+        }
+        for (double t : d.strands)
+            if (t + 1e-9 < cap) ++early;   // the rule before 5122 wrote it sooner
+    }
+    CHECK(held > 0);
+    CHECK(early > 0);
 }
 
 // 0849 (CombatParams::type2_foot_end_after_dying, the comment there; unit-combat-server.md 18.29.3 (1)): stock releases
@@ -1935,6 +2167,7 @@ C5R_TEST(a_mounted_attacks_defender_makes_way_in_phase_3) {
     CHECK_EQ(on.rush_defender_makes_way_same_side, 1);
     CHECK_NEAR(on.rush_defender_makes_way_ahead, -1.0, 1e-6);
     CHECK_NEAR(on.rush_defender_makes_way_max, 19.5, 1e-6);
+    on.rider_line_slots = false;   // 5073 (b)'s marks by LastFirst order (5088 F4 marks by path: its own test)
     CombatParams off = on;
     off.rush_defender_makes_way = false;
     size_t runners = 0, marked = 0;
@@ -2050,6 +2283,7 @@ std::set<uint16_t> liveFacingRunners(const CombatParams& p, bool checkEach) {
 
 C5R_TEST(a_mounted_attacks_defender_makes_way_on_the_live_facings) {
     CombatParams on;
+    on.rider_line_slots = false;   // 5073's calibration on LastFirst's marks (5088 F4's runners: its own test)
     CombatParams off = on;
     off.rush_defender_makes_way = false;
     for (uint64_t seed = 1; seed <= 4; ++seed) {
@@ -2239,6 +2473,546 @@ C5R_TEST(a_type_2_attacker_keeps_its_rank_when_it_closes_in) {
     }
 }
 
+// 0989 (CombatParams::rush_phase3_to_lines, F1; unit-combat-server.md 18.64): stock's phase 3 of a rider fight ends when its
+// last rider stands at its line [L 16 / 16 stock Knight fights]: no figure of either side strikes while a rider is still
+// on its first ride. The shapes: three riders on eight spearmen (10 / 60), five riders on twelve (40 / 60, a kill 20 / 100,
+// the live facings 20 / 36), each with and without a 1450 clip (5077's stand) and with 5067's phase 2 on and off, seeds
+// 1-8. On (the default): no Strike step of either side begins while a rider move begun before it is still under way, no
+// fight at the limit, every planned death paid and each side's deaths equal to the rule off. Off (the rule before 0989):
+// some fight strikes while a rider still charges (the defender at the first landing, 5071's 1140). A foot type 2 fight is
+// the same on and off.
+namespace {
+struct RiderShape {
+    const char* name;
+    CombatUnitFigures a, d;
+    int32_t af, df;
+};
+std::vector<RiderShape> riderShapes() {
+    return {{"kn3", riders(), spearmen(soldier("S", 8)), 10, 60},
+            {"kn5", fiveRiders(), twelveSpearmen(), 40, 60},
+            {"kn5-kill", fiveRiders(), twelveSpearmen(), 20, 100},
+            {"kn5-live", fiveRiders(), liveFacingSpearmen(), 20, 36}};
+}
+// the end of the riders' first ride (phase 3): per rider (player 0) its first 1120 move and the ride-ons that follow it
+// within a step of its arrival; the latest end of those chains (-1: no ride)
+double firstRideEnd(const CombatResult& r, int& rider) {
+    double end = -1;
+    std::map<uint16_t, std::vector<const FigureMove*>> per;
+    for (auto& m : r.moves)
+        if (m.player == 0 && m.code == 1120 && !m.turn) per[m.figure].push_back(&m);
+    for (auto& kv : per) {
+        std::vector<const FigureMove*>& v = kv.second;
+        std::stable_sort(v.begin(), v.end(), [](const FigureMove* a, const FigureMove* b) { return a->t0 < b->t0; });
+        double t = v[0]->t1;
+        for (size_t i = 1; i < v.size() && v[i]->t0 <= t + kH + 1e-6; ++i) t = std::max(t, v[i]->t1);
+        if (t > end) {
+            end = t;
+            rider = kv.first;
+        }
+    }
+    return end;
+}
+// Strike steps (either side) that begin before the riders' first ride has ended
+size_t strikesWhileRiding(const CombatResult& r, std::string& where) {
+    int rider = -1;
+    const double end = firstRideEnd(r, rider);
+    size_t n = 0;
+    for (auto& s : r.steps)
+        if (s.state == FigState::Strike && s.time < end - 1e-9) {
+            ++n;
+            where += " p" + std::to_string(s.player) + "f" + std::to_string(s.figure) + "@" + std::to_string(s.time) + "(" +
+                     std::to_string(s.code) + ")";
+        }
+    if (n) where += "; rider " + std::to_string(rider) + "'s ride ends " + std::to_string(end);
+    return n;
+}
+}  // namespace
+
+C5R_TEST(a_rider_fight_strikes_after_every_rider_stands) {
+    CHECK(CombatParams().rush_phase3_to_lines);   // on by default (D255: a parity fix)
+    size_t offRiding = 0, fights = 0;
+    for (const RiderShape& sh : riderShapes())
+        for (int shuffle = 0; shuffle < 2; ++shuffle)
+            for (int phase2 = 0; phase2 < 2; ++phase2)
+                for (uint64_t seed = 1; seed <= 8; ++seed) {
+                    CombatParams on, off;
+                    on.seed = off.seed = seed;
+                    on.type2_phase2 = off.type2_phase2 = phase2 != 0;
+                    off.rush_phase3_to_lines = false;
+                    // the test clips (1 s entries, a 2.5 s death) and kn3's rides from x 140 put a three-rider walk home
+                    // at 11.9-12.0 s (kn3 phase2 seed 2: the last landing 4.1 s, the gate 4.2, the riders home at the
+                    // limit, 2026-11-30); the test is about the order, not the limit (5072's test does the same)
+                    on.limit = off.limit = 15.0;
+                    Clips c1, c2;
+                    if (shuffle) c1.t[1450] = c2.t[1450] = Clips::timing(0.5f, {});
+                    CombatResult r = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c1, on);
+                    CombatResult q = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c2, off);
+                    const std::string tag = std::string(sh.name) + " shuffle " + std::to_string(shuffle) + " phase2 " +
+                                            std::to_string(phase2) + " seed " + std::to_string(seed);
+                    CHECK(r.status.ok() && q.status.ok());
+                    if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit\n" + dump(r));
+                    CHECK_EQ(r.defender.died, r.defender.planned);
+                    CHECK_EQ(r.attacker.died, r.attacker.planned);
+                    CHECK_EQ(r.defender.died, q.defender.died);
+                    CHECK_EQ(r.attacker.died, q.attacker.died);
+                    std::string w, wq;
+                    if (strikesWhileRiding(r, w) != 0) c5r::test::fail(__FILE__, __LINE__, tag + ": strikes while riding:" + w);
+                    if (strikesWhileRiding(q, wq) != 0) ++offRiding;
+                    ++fights;
+                }
+    CHECK_EQ(fights, static_cast<size_t>(128));
+    CHECK(offRiding > 0);   // the rule before 0989 strikes while riders still charge
+    // a foot type 2 fight is the same on and off
+    CombatParams on, off;
+    off.rush_phase3_to_lines = false;
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+        on.seed = off.seed = seed;
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c1, on)),
+                 dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c2, off)));
+    }
+}
+
+// 0989 (CombatParams::rider_run_stand, F2; unit-combat-server.md 18.64; server/evidence/0989/stand-riders.txt): stock's rider
+// stands before it runs: its charge move 0.634 s after its 1120 [L n 74], its walk-home move after max(0.30 s, the turn
+// home at the member's mid TurnRate) [L n 55]. On (the default): in every shape and seed each rider's first 1120 move
+// starts rider_run_stand_charge_s after its first 1120 request, and each rider's walk-home move (the move begun with its
+// Done 1400) starts max(rider_run_stand_walk_min_s, angle / (360 x mid TurnRate)) after that request (the angle between
+// its move before and the walk), some of them by the turn; no fight at the limit and the deaths equal to the rule off. Off
+// (the rule before 0989): both moves start with their requests, and the stand times are not read. A foot fight is the
+// same on and off.
+C5R_TEST(riders_stand_before_their_runs) {
+    const CombatParams dflt;
+    CHECK(dflt.rider_run_stand);   // on by default (D255)
+    CHECK_NEAR(dflt.rider_run_stand_charge_s, 0.634, 1e-9);
+    CHECK_NEAR(dflt.rider_run_stand_walk_min_s, 0.30, 1e-9);
+    const CombatMemberArt k = rider("K", 1);
+    const double rate = k.motion.turn_rate_min + 0.5 * (k.motion.turn_rate_max - k.motion.turn_rate_min);
+    size_t charges = 0, walks = 0, turned = 0, offStands = 0;
+    for (const RiderShape& sh : riderShapes())
+        for (uint64_t seed = 1; seed <= 8; ++seed)
+            for (int arm = 0; arm < 2; ++arm) {
+                CombatParams p;
+                p.seed = seed;
+                p.type2_phase2 = true;   // the live host's setting (render_units_type2_phase2 1)
+                if (arm) p.rider_run_stand = false;
+                Clips c;
+                c.t[1450] = Clips::timing(0.5f, {});
+                CombatResult r = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c, p);
+                const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed) + (arm ? " off" : " on");
+                CHECK(r.status.ok());
+                if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+                for (uint16_t fig = 0; fig < sh.a.standing.size(); ++fig) {
+                    double req = -1;   // its first 1120 request
+                    for (auto& s : r.steps)
+                        if (s.player == 0 && s.figure == fig && s.code == 1120) {
+                            req = s.time;
+                            break;
+                        }
+                    if (req >= 0) {
+                        double t0 = -1;
+                        for (auto& m : r.moves)
+                            if (m.player == 0 && m.figure == fig && m.code == 1120 && m.t0 + 1e-9 >= req) {
+                                t0 = m.t0;
+                                break;
+                            }
+                        CHECK(t0 >= 0);
+                        const double want = arm ? 0.0 : dflt.rider_run_stand_charge_s;
+                        if (std::fabs(t0 - req - want) > 1e-6) {
+                            if (arm) ++offStands;
+                            c5r::test::fail(__FILE__, __LINE__, tag + ": rider " + std::to_string(fig) + " 1120 at " +
+                                                                    std::to_string(req) + ", its move at " + std::to_string(t0));
+                        }
+                        if (!arm) ++charges;
+                    }
+                    // its walk home: the Done 1400 step and the move begun with it or after it (the first)
+                    for (auto& s : r.steps) {
+                        if (s.player != 0 || s.figure != fig || s.state != FigState::Done || s.code != 1400) continue;
+                        int walk = -1, before = -1;
+                        for (size_t i = 0; i < r.moves.size(); ++i) {
+                            const FigureMove& m = r.moves[i];
+                            if (m.player != 0 || m.figure != fig || m.turn) continue;
+                            if (m.t0 + 1e-9 >= s.time && (m.code == 1400 || m.code == 1450)) {
+                                walk = static_cast<int>(i);
+                                break;
+                            }
+                            before = static_cast<int>(i);
+                        }
+                        CHECK(walk >= 0);
+                        if (walk < 0) break;
+                        const FigureMove& w = r.moves[walk];
+                        double want = dflt.rider_run_stand_walk_min_s;
+                        if (before >= 0 && std::hypot(static_cast<double>(r.moves[before].x1) - r.moves[before].x0,
+                                                      static_cast<double>(r.moves[before].y1) - r.moves[before].y0) > 1e-6) {
+                            const FigureMove& b = r.moves[before];
+                            const double a0 = std::atan2(static_cast<double>(b.y1) - b.y0, static_cast<double>(b.x1) - b.x0);
+                            const double a1 = std::atan2(static_cast<double>(w.y1) - w.y0, static_cast<double>(w.x1) - w.x0);
+                            const double deg = std::fabs(std::remainder(a1 - a0, 6.283185307179586)) * 180.0 / 3.14159265358979;
+                            const double byTurn = deg / (360.0 * rate);
+                            if (byTurn > want) {
+                                want = byTurn;
+                                if (!arm) ++turned;
+                            }
+                        }
+                        if (arm) want = 0.0;
+                        if (std::fabs(w.t0 - s.time - want) > 1e-4) {
+                            if (arm) ++offStands;
+                            c5r::test::fail(__FILE__, __LINE__, tag + ": rider " + std::to_string(fig) + " walk at " +
+                                                                    std::to_string(s.time) + ", its move at " +
+                                                                    std::to_string(w.t0) + ", want +" + std::to_string(want));
+                        }
+                        if (!arm) ++walks;
+                        break;
+                    }
+                }
+            }
+    CHECK(charges >= 64);
+    CHECK(walks > 0);
+    CHECK(turned > 0);
+    CHECK_EQ(offStands, static_cast<size_t>(0));
+    // off: the stand times are not read; a foot fight is the same on and off
+    {
+        CombatParams off, off2, on, foot;
+        off.rider_run_stand = off2.rider_run_stand = foot.rider_run_stand = false;
+        off2.rider_run_stand_charge_s = 3.0;
+        off2.rider_run_stand_walk_min_s = 2.0;
+        Clips c1, c2, c3, c4;
+        CHECK_EQ(dump(choreograph(melee(40, 60), fiveRiders(), twelveSpearmen(), c1, off)),
+                 dump(choreograph(melee(40, 60), fiveRiders(), twelveSpearmen(), c2, off2)));
+        CHECK_EQ(dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c3, on)),
+                 dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c4, foot)));
+    }
+}
+
+// 0989 (CombatParams::rider_strike_in_reach, F3; unit-combat-server.md 18.64; server/evidence/0989/p4moves989.py): stock's
+// riders strike phase 4 from where they stand: 61 of 74 do not move before their release, none sends 1140, the first
+// rider 1100 one or two frames into phase 4 [L]. On (the default): over the four shapes (phase 2 on, a 1450 clip, seeds
+// 1-8) the first rider strike after the riders' first ride comes within 5077's switch and stop-shuffle (0.20 + 0.15 s)
+// plus two steps of its end in at least half of the fights where one comes, fewer rider re-charges (1120 moves begun
+// after that end) than with F3 off, no fight at the limit and the deaths equal to F3 off. Off: F1 / F2's fight; with F1
+// off the knob is not read.
+C5R_TEST(riders_strike_from_where_they_stand_after_the_gate) {
+    CHECK(CombatParams().rider_strike_in_reach);   // on by default (D255)
+    size_t fights = 0, prompt = 0, rechOn = 0, rechOff = 0, struck = 0;
+    std::string slow;
+    for (const RiderShape& sh : riderShapes())
+        for (uint64_t seed = 1; seed <= 8; ++seed) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.type2_phase2 = off.type2_phase2 = true;
+            off.rider_strike_in_reach = false;
+            // 5088 F4's slots put the riders among the defender's figures, so both arms re-charge alike there (24 / 24
+            // in these shapes, 2026-12-02); F3's comparison is made on the ride-on lines it was written for
+            on.rider_line_slots = off.rider_line_slots = false;
+            Clips c1, c2;
+            c1.t[1450] = c2.t[1450] = Clips::timing(0.5f, {});
+            CombatResult r = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c1, on);
+            CombatResult q = choreograph(melee(sh.af, sh.df), sh.a, sh.d, c2, off);
+            const std::string tag = std::string(sh.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit\n" + dump(r));
+            CHECK_EQ(r.defender.died, q.defender.died);
+            CHECK_EQ(r.attacker.died, q.attacker.died);
+            ++fights;
+            for (int arm = 0; arm < 2; ++arm) {
+                const CombatResult& x = arm ? q : r;
+                int rider = -1;
+                const double end = firstRideEnd(x, rider);
+                size_t rech = 0;
+                for (auto& m : x.moves)
+                    if (m.player == 0 && m.code == 1120 && !m.turn && m.t0 > end + 1e-9) ++rech;
+                (arm ? rechOff : rechOn) += rech;
+                if (arm) continue;
+                double first = -1;
+                for (auto& s : x.steps)
+                    if (s.player == 0 && s.state == FigState::Strike && s.time + 1e-9 >= end) {
+                        first = s.time;
+                        break;
+                    }
+                if (first < 0) continue;
+                ++struck;
+                // a rider stopping at its line looks again after 5077's switch and stop-shuffle
+                if (first <= end + on.rider_stand_switch_s + on.attack_ready_s + 2 * kH + 1e-6) ++prompt;
+                else slow += " " + tag + "(+" + std::to_string(first - end) + ")";
+            }
+        }
+    CHECK_EQ(fights, static_cast<size_t>(32));
+    if (!(struck > 0 && 2 * prompt >= struck))
+        c5r::test::fail(__FILE__, __LINE__, "prompt rider strikes after the ride " + std::to_string(prompt) + " of " +
+                                                std::to_string(struck) + ":" + slow);
+    if (!(rechOn < rechOff))
+        c5r::test::fail(__FILE__, __LINE__, "re-charges on " + std::to_string(rechOn) + ", off " + std::to_string(rechOff));
+    // with F1 off the knob is not read (the fight before 0989's F1 and F3)
+    {
+        CombatParams a, b;
+        a.rush_phase3_to_lines = b.rush_phase3_to_lines = false;
+        b.rider_strike_in_reach = false;
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(melee(40, 60), fiveRiders(), twelveSpearmen(), c1, a)),
+                 dump(choreograph(melee(40, 60), fiveRiders(), twelveSpearmen(), c2, b)));
+    }
+}
+
+// 5088 F4 (CombatParams::rider_line_slots; ticket 5088, server/evidence/5088/): stock's riders ride straight to fixed line
+// slots on the defender's start centroid (attack frame: forward from the attacker's start centroid to the defender's,
+// left of forward; A (+7.9, -12.3), B (-15.5, -5.8), C (+10.3, -1.5), D (-15.3, +6.4), E (+8.0, +11.5); five riders
+// A B C D E, four A C E B in figure order) and the defender figures they mark at phase 3 (1280) are the ride's deaths
+// [L W220: 20 stock Knight fight records, 91 riders, 74 / 74 marks]. Route S (before 5088) rode to doomed figures by
+// index and rode on in line, so its rides crossed the lane and ended away from the slots. On (the default): each
+// rider's phase-3 ride is straight (its path within 0.5 units of the straight distance) and ends within 2 units of its
+// slot, the figures that take 1280 before phase 4 are exactly the figures that die in the ride, and every planned death
+// is paid, in the shapes below (five riders on the live facings and on twelve in ranks, four riders, a kill), seeds 1-4.
+namespace {
+CombatUnitFigures fourRiders() { return placed(0, 1, rider("K", 4), {{0, 0}, {0, 12}, {0, 24}, {0, 36}}); }
+struct SlotCheck {
+    size_t riders = 0, straight = 0, atSlot = 0, fights = 0, marksAreRideDeaths = 0;
+    std::string why;
+};
+void checkSlots(const char* name, const CombatInput& in, const CombatUnitFigures& a, const CombatUnitFigures& d,
+                const CombatParams& p, SlotCheck& c) {
+    static const double kSlot[5][2] = {{7.9, -12.3}, {-15.5, -5.8}, {10.3, -1.5}, {-15.3, 6.4}, {8.0, 11.5}};
+    static const int kOrder5[5] = {0, 1, 2, 3, 4}, kOrder4[4] = {0, 2, 4, 1};
+    Clips clips;
+    CombatResult r = choreograph(in, a, d, clips, p);
+    const std::string tag = std::string(name) + " seed " + std::to_string(p.seed);
+    CHECK(r.status.ok());
+    if (r.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+    CHECK_EQ(r.defender.died, r.defender.planned);
+    CHECK_EQ(r.attacker.died, r.attacker.planned);
+    ++c.fights;
+    int last = -1;
+    const double end = firstRideEnd(r, last);
+    CHECK(end > 0);
+    // the frame on the start centroids
+    double ax = 0, ay = 0, cx = 0, cy = 0;
+    for (size_t i = 0; i < a.x.size(); ++i) {
+        ax += a.x[i];
+        ay += a.y[i];
+    }
+    for (size_t i = 0; i < d.x.size(); ++i) {
+        cx += d.x[i];
+        cy += d.y[i];
+    }
+    ax /= a.x.size();
+    ay /= a.x.size();
+    cx /= d.x.size();
+    cy /= d.x.size();
+    double fx = cx - ax, fy = cy - ay;
+    const double fl = std::hypot(fx, fy);
+    fx /= fl;
+    fy /= fl;
+    const double lx = -fy, ly = fx;
+    const size_t n = a.x.size();
+    for (uint16_t k = 0; k < n; ++k) {
+        std::vector<const FigureMove*> ride;   // its 1120 moves of phase 3
+        for (auto& m : r.moves)
+            if (m.player == 0 && m.figure == k && m.code == 1120 && !m.turn && m.t0 < end + 1e-9) ride.push_back(&m);
+        std::stable_sort(ride.begin(), ride.end(), [](const FigureMove* x, const FigureMove* y) { return x->t0 < y->t0; });
+        if (ride.empty()) {
+            c.why += " " + tag + " rider " + std::to_string(k) + ": no ride;";
+            continue;
+        }
+        ++c.riders;
+        double path = 0;
+        for (auto* m : ride) path += std::hypot(m->x1 - m->x0, m->y1 - m->y0);
+        const double sx = ride.front()->x0, sy = ride.front()->y0, ex = ride.back()->x1, ey = ride.back()->y1;
+        const double straight = std::hypot(ex - sx, ey - sy);
+        if (path <= straight + 0.5) ++c.straight;
+        else c.why += " " + tag + " rider " + std::to_string(k) + ": path " + std::to_string(path) + " straight " +
+                      std::to_string(straight) + ";";
+        const double* s = kSlot[n == 5 ? kOrder5[k] : kOrder4[k]];
+        const double tx = cx + fx * s[0] + lx * s[1], ty = cy + fy * s[0] + ly * s[1];
+        const double off = std::hypot(ex - tx, ey - ty);
+        if (off <= 2.0) ++c.atSlot;
+        else c.why += " " + tag + " rider " + std::to_string(k) + ": ends " + std::to_string(off) + " from its slot;";
+    }
+    std::set<uint16_t> marked, rideDeaths;
+    for (auto& s : r.steps) {
+        // a landing at the end of the last leg comes in the first step at or after its arrival
+        if (s.player != 63 || s.time > end + kH + 1e-9) continue;
+        if (s.state == FigState::Defend && s.code == 1280) marked.insert(s.figure);
+        if (s.state == FigState::Dying) rideDeaths.insert(s.figure);
+    }
+    if (marked == rideDeaths) ++c.marksAreRideDeaths;
+    else {
+        std::string m, k;
+        for (uint16_t f : marked) m += " " + std::to_string(f);
+        for (uint16_t f : rideDeaths) k += " " + std::to_string(f);
+        c.why += " " + tag + ": marked" + m + ", ride deaths" + k + ";";
+    }
+}
+std::vector<RiderShape> slotShapes() {
+    std::vector<RiderShape> v = riderShapes();
+    v.erase(v.begin());   // kn3: three riders in a column (no stock record of three riders)
+    v.push_back({"kn4-live", fourRiders(), liveFacingSpearmen(), 20, 36});
+    v.push_back({"kn4-kill", fourRiders(), twelveSpearmen(), 20, 100});
+    return v;
+}
+}  // namespace
+
+C5R_TEST(riders_ride_straight_to_stock_s_line_slots) {
+    SlotCheck c;
+    for (const RiderShape& sh : slotShapes())
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams p;
+            p.seed = seed;
+            p.limit = 15.0;
+            checkSlots(sh.name, melee(sh.af, sh.df), sh.a, sh.d, p, c);
+        }
+    CHECK_EQ(c.fights, static_cast<size_t>(20));
+    // off (the rule before 5088): the riders ride on as before (some ride is not straight or ends off its slot), and the
+    // knobs are not read (byte for byte the same fight)
+    SlotCheck o;
+    for (const RiderShape& sh : slotShapes())
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatParams p;
+            p.seed = seed;
+            p.limit = 15.0;
+            p.rider_line_slots = false;
+            checkSlots(sh.name, melee(sh.af, sh.df), sh.a, sh.d, p, o);
+        }
+    CHECK(o.atSlot < o.riders);
+    for (const RiderShape& sh : slotShapes()) {
+        CombatParams a, b;
+        a.rider_line_slots = b.rider_line_slots = false;
+        b.rider_line_slots_path = 50.0f;
+        b.rider_line_slots_pass = 0.0f;
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(melee(sh.af, sh.df), sh.a, sh.d, c1, a)),
+                 dump(choreograph(melee(sh.af, sh.df), sh.a, sh.d, c2, b)));
+    }
+    // a foot type 2 fight is the same on and off
+    {
+        CombatParams on, off;
+        off.rider_line_slots = false;
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c1, on)),
+                 dump(choreograph(melee(30, 60), footAttackers(), footDefenders(soldier("D", 9)), c2, off)));
+    }
+    if (!(c.riders > 0 && c.straight == c.riders && c.atSlot == c.riders && c.marksAreRideDeaths == c.fights))
+        c5r::test::fail(__FILE__, __LINE__, "riders " + std::to_string(c.riders) + ", straight " +
+                                                std::to_string(c.straight) + ", at the slot " + std::to_string(c.atSlot) +
+                                                ", fights with marks = ride deaths " +
+                                                std::to_string(c.marksAreRideDeaths) + " of " + std::to_string(c.fights) +
+                                                ":" + c.why);
+}
+
+// 5088 F5 (CombatParams::rider_advance_stay; W220's cause (5) (b)): after a kill stock's riders stay at their slots in the
+// plot of the attacker's advance [L: 6 stock kill records]; route S (before 5088) walked them home. On (the default), a
+// kill with CombatInput's end home: no rider ends at its start; each standing rider ends within 2 units of a slot of
+// the first m entries of the slot order (m riders standing), no two at one slot; deaths as the off arm. Off: the riders
+// walk home (each ends within 1 unit of its start or a start place). Without the end home the fight is the same on and
+// off (byte for byte), as is a fight without a kill.
+C5R_TEST(riders_stay_at_their_slots_after_a_kill) {
+    CHECK(CombatParams().rider_advance_stay);   // on by default (D255)
+    static const double kSlot[5][2] = {{7.9, -12.3}, {-15.5, -5.8}, {10.3, -1.5}, {-15.3, 6.4}, {8.0, 11.5}};
+    static const int kOrder5[5] = {0, 1, 2, 3, 4}, kOrder4[4] = {0, 2, 4, 1};
+    struct Kill {
+        const char* name;
+        CombatUnitFigures a, d;
+        int32_t af;
+    };
+    const std::vector<Kill> kills = {{"kn5-kill", fiveRiders(), twelveSpearmen(), 20},
+                                     {"kn4-kill", fourRiders(), twelveSpearmen(), 20},
+                                     {"kn5-kill-loss", fiveRiders(), twelveSpearmen(), 60}};
+    size_t stayed = 0, walkedOff = 0, riders = 0;
+    std::string why;
+    for (const Kill& k : kills)
+        for (uint64_t seed = 1; seed <= 4; ++seed) {
+            CombatInput in = melee(k.af, 100);
+            in.has_attacker_end_home = true;
+            in.attacker_end_x = 110;
+            in.attacker_end_y = 20;
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            on.limit = off.limit = 15.0;
+            off.rider_advance_stay = false;
+            Clips c1, c2;
+            CombatResult r = choreograph(in, k.a, k.d, c1, on);
+            CombatResult q = choreograph(in, k.a, k.d, c2, off);
+            const std::string tag = std::string(k.name) + " seed " + std::to_string(seed);
+            CHECK(r.status.ok() && q.status.ok());
+            if (r.at_limit || q.at_limit) c5r::test::fail(__FILE__, __LINE__, tag + ": at the limit");
+            CHECK(r.defender.died == r.defender.planned && r.defender.planned > 0);
+            CHECK_EQ(r.defender.died, q.defender.died);
+            CHECK_EQ(r.attacker.died, q.attacker.died);
+            // the frame of rider_line_slots (no roots in these fixtures: the standing figures' centroids)
+            double ax = 0, ay = 0, cx = 0, cy = 0;
+            for (size_t i = 0; i < k.a.x.size(); ++i) {
+                ax += k.a.x[i] / k.a.x.size();
+                ay += k.a.y[i] / k.a.x.size();
+            }
+            for (size_t i = 0; i < k.d.x.size(); ++i) {
+                cx += k.d.x[i] / k.d.x.size();
+                cy += k.d.y[i] / k.d.x.size();
+            }
+            double fx = cx - ax, fy = cy - ay;
+            const double fl = std::hypot(fx, fy);
+            fx /= fl;
+            fy /= fl;
+            const size_t n = k.a.x.size();
+            std::set<uint16_t> dead;
+            for (auto& s : r.steps)
+                if (s.player == 0 && s.state == FigState::Dying) dead.insert(s.figure);
+            const size_t m = n - dead.size();
+            std::set<size_t> used;
+            for (int arm = 0; arm < 2; ++arm) {
+                const CombatResult& x = arm ? q : r;
+                for (uint16_t f = 0; f < n; ++f) {
+                    if (dead.count(f)) continue;
+                    double ex = k.a.x[f], ey = k.a.y[f];   // where it ends: its last move's end
+                    double last = -1;
+                    for (auto& mv : x.moves)
+                        if (mv.player == 0 && mv.figure == f && mv.t1 > last) {
+                            last = mv.t1;
+                            ex = mv.x1;
+                            ey = mv.y1;
+                        }
+                    double home = 1e9;   // the nearest start place
+                    for (size_t i = 0; i < n; ++i) home = std::min(home, std::hypot(ex - k.a.x[i], ey - k.a.y[i]));
+                    if (arm) {
+                        if (home <= 1.0) ++walkedOff;
+                        continue;
+                    }
+                    ++riders;
+                    int at = -1;
+                    for (size_t j = 0; j < m; ++j) {
+                        const double* s = kSlot[n == 5 ? kOrder5[j] : kOrder4[j]];
+                        if (std::hypot(ex - (cx + fx * s[0] - fy * s[1]), ey - (cy + fy * s[0] + fx * s[1])) <= 2.0)
+                            at = static_cast<int>(j);
+                    }
+                    if (at >= 0 && !used.count(static_cast<size_t>(at)) && home > 1.0) {
+                        used.insert(static_cast<size_t>(at));
+                        ++stayed;
+                    } else {
+                        why += " " + tag + " rider " + std::to_string(f) + " ends (" + std::to_string(ex) + ", " +
+                               std::to_string(ey) + "), slot " + std::to_string(at) + ", home " + std::to_string(home) + ";";
+                    }
+                }
+            }
+            // without the end home: the same fight on and off
+            CombatInput noHome = melee(k.af, 100);
+            Clips c3, c4;
+            CHECK_EQ(dump(choreograph(noHome, k.a, k.d, c3, on)), dump(choreograph(noHome, k.a, k.d, c4, off)));
+        }
+    if (!(riders > 0 && stayed == riders))
+        c5r::test::fail(__FILE__, __LINE__, "riders " + std::to_string(riders) + ", stayed at a slot " +
+                                                std::to_string(stayed) + ":" + why);
+    CHECK_EQ(walkedOff, riders);   // off: every rider walks home
+    // no kill: the same on and off
+    {
+        CombatParams on, off;
+        off.rider_advance_stay = false;
+        CombatInput in = melee(20, 36);
+        in.has_attacker_end_home = true;
+        in.attacker_end_x = 110;
+        in.attacker_end_y = 20;
+        Clips c1, c2;
+        CHECK_EQ(dump(choreograph(in, fiveRiders(), liveFacingSpearmen(), c1, on)),
+                 dump(choreograph(in, fiveRiders(), liveFacingSpearmen(), c2, off)));
+    }
+}
+
 C5R_TEST(frames_round_trip_through_the_file_and_replay_through_the_controller) {
     Clips clips;
     CombatParams p;
@@ -2295,6 +3069,547 @@ C5R_TEST(frames_round_trip_through_the_file_and_replay_through_the_controller) {
     }
     CHECK(rig.prog(0, 1, 0) != nullptr);
     CHECK(rig.prog(63, 2, 4) != nullptr);   // a killed figure keeps its program (the death clip) until remove
+}
+
+// 5121 (unit-combat-server.md, "5121"): a strike whose clip has no hit trigger (no Action, no Transfer under its code:
+// VP's Scout's 1140, the Mobile SAM's 1160) never landed, and the fight held to its 12 s limit. With
+// CombatParams::hitless_strike_lands (on by default) such a strike lands at the member's 1100 hit moments, clamped into
+// its own clip, with no trigger id; its code and clip stay. Off: the rule before 5121 (the fight at the limit).
+namespace {
+bool noteHas(const CombatResult& r, const std::string& s) {
+    for (auto& n : r.notes)
+        if (n.text.find(s) != std::string::npos) return true;
+    return false;
+}
+}  // namespace
+
+C5R_TEST(a_city_attack_whose_1160_has_no_hit_trigger_lands_at_the_1100_moments) {
+    CHECK(CombatParams().hitless_strike_lands);
+    CombatInput in = melee(12, 70);
+    in.kind = kCombatKindCity;
+    in.defender.unit = -1;
+    in.defender.city = 7;
+    in.defender.max_hp = 258;
+    // the Mobile SAM's shape: the 1160 clip (here 1.2 s) has no Action and no Transfer; 1100 has two Action triggers
+    Clips off;
+    off.t[1160] = Clips::timing(1.2f, {});
+    off.t[1100] = Clips::timing(1.0f, {0.3111f, 0.6667f});
+    CombatParams p0;
+    p0.hitless_strike_lands = false;
+    CombatResult q = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), off, p0);
+    CHECK(q.status.ok());
+    CHECK(q.at_limit);   // the rule before 5121: the city's owed hit is never paid
+    CHECK(q.hits.empty());
+    CHECK(noteHas(q, "NoHitTrigger M code 1160"));
+    CHECK(!noteHas(q, "lands at"));
+    Clips on = off;
+    CombatResult r = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), on, CombatParams());
+    CHECK(r.status.ok());
+    CHECK(!r.at_limit);
+    CHECK_EQ(r.defender.paid, 1u);
+    CHECK(noteHas(r, "NoHitTrigger M code 1160: lands at 1100's 0.3111 0.6667 s"));
+    CHECK(!r.hits.empty());
+    for (auto& h : r.hits) {
+        CHECK_EQ(h.code, 1160);    // the strike keeps its code (and clip)
+        CHECK_EQ(h.trigger, -1);   // no trigger id: the moment is lent
+        CHECK(!h.projectile);      // an Action moment, not a Transfer: no flight
+        double start = -1;
+        for (auto& s : r.steps)
+            if (s.player == 0 && s.figure == h.figure && s.state == FigState::Strike && s.time <= h.launch + 1e-9)
+                start = s.time;
+        CHECK(start >= 0);
+        const double d = h.launch - start;
+        CHECK((d + 1e-6 >= 0.3111 && d < 0.3111 + kH + 1e-6) || (d + 1e-6 >= 0.6667 && d < 0.6667 + kH + 1e-6));
+    }
+    for (auto& s : r.steps)
+        if (s.player == 0 && s.state == FigState::Strike) CHECK_EQ(s.code, 1160);
+    // a 1100 clip without a hit either: the rule before 5121
+    Clips none = off;
+    none.t[1100] = Clips::timing(1.0f, {});
+    CombatResult n = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), none, CombatParams());
+    CHECK(n.at_limit);
+    CHECK(n.hits.empty());
+    // a hit moment past the strike's own clip is clamped to its end
+    Clips longer = off;
+    longer.t[1160] = Clips::timing(0.5f, {});
+    CombatResult c = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), longer, CombatParams());
+    CHECK(!c.at_limit);
+    CHECK(noteHas(c, "lands at 1100's 0.3111 0.5 s"));
+    // a fight whose clips all have hit triggers is the same on and off
+    Clips a, b;
+    CombatResult x = choreograph(in, unit(0, 1, {soldier("W", 4)}), CombatUnitFigures(), a, p0);
+    CombatResult y = choreograph(in, unit(0, 1, {soldier("W", 4)}), CombatUnitFigures(), b, CombatParams());
+    CHECK_EQ(dump(x), dump(y));
+}
+
+C5R_TEST(a_charge_attack_whose_1140_has_no_hit_trigger_lands_at_the_1100_moment) {
+    // the Scout's shape: RunCharge and AttackCharge, a 1140 clip (1.0 s) with sounds only; 1100's Action at 0.4889 s;
+    // placed figures facing the defenders (the 4780 soak's fight, seq 175995, has six against eleven)
+    Clips off;
+    off.t[1140] = Clips::timing(1.0f, {});
+    CombatParams p0;
+    p0.hitless_strike_lands = false;
+    const CombatUnitFigures att = placed(0, 1, soldier("S", 6), {{0, 0}, {0, 12}, {0, 24}, {-12, 0}, {-12, 12}, {-12, 24}});
+    const CombatUnitFigures def = spearmen(soldier("W", 8));
+    CombatResult q = choreograph(melee(20, 25), att, def, off, p0);
+    CHECK(q.status.ok());
+    CHECK(noteHas(q, "NoHitTrigger S code 1140"));
+    for (auto& h : q.hits) CHECK(!(h.player == 0 && h.code == 1140));   // before 5121: a 1140 never lands
+    // (here the off arm ends by its 1100 strikes: the soak fight's hold to the limit needs its figures' zero-length
+    // re-charges, a float tie at another figure's reach, server/evidence/5121/main-failing-case.txt; trigger_scene shows it)
+    Clips on = off;
+    CombatResult r = choreograph(melee(20, 25), att, def, on, CombatParams());
+    CHECK(r.status.ok());
+    CHECK(!r.at_limit);
+    CHECK(noteHas(r, "NoHitTrigger S code 1140: lands at 1100's 0.4889 s"));
+    size_t h1140 = 0;
+    for (auto& h : r.hits)
+        if (h.player == 0 && h.code == 1140) {
+            ++h1140;
+            CHECK_EQ(h.trigger, -1);
+        }
+    CHECK(h1140 > 0);
+    CHECK_EQ(r.attacker.died, r.attacker.planned);
+    CHECK_EQ(r.defender.died, r.defender.planned);
+    CHECK(r.end <= q.end + 1e-9);
+}
+
+// 5159 (CombatParams::hitless_city_strike_lands, the player's [Extras] FixHitlessCityStrike; unit-combat-server.md
+// 18.79, "5159"): stock holds the Mobile SAM's hitless 1160 on a city to its limit (5156 [L]), so 5121's landing there is
+// keyed. Off: the 1160 holds to the limit as before 5121 (stock's); on (the default): as 5121. The Scout's 1140 lands
+// with the key off too (parity per 5156), and a fight whose clips all have hits is the same either way.
+C5R_TEST(a_hitless_city_strike_holds_to_the_limit_with_its_key_off_and_lands_with_it_on) {
+    CHECK(CombatParams().hitless_city_strike_lands);   // D169/D170: a bugfix, on by default
+    CombatInput in = melee(12, 70);
+    in.kind = kCombatKindCity;
+    in.defender.unit = -1;
+    in.defender.city = 7;
+    in.defender.max_hp = 258;
+    Clips sam;
+    sam.t[1160] = Clips::timing(1.2f, {});
+    sam.t[1100] = Clips::timing(1.0f, {0.3111f, 0.6667f});
+    CombatParams k0;
+    k0.hitless_city_strike_lands = false;
+    CombatResult q = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), sam, k0);
+    CHECK(q.status.ok());
+    CHECK(q.at_limit);   // stock's hold: the city's owed hit is never paid
+    CHECK(q.hits.empty());
+    CHECK_EQ(q.defender.paid, 0u);
+    CHECK(noteHas(q, "NoHitTrigger M code 1160"));
+    CHECK(!noteHas(q, "lands at"));
+    // key 0 is byte for byte 5121's own off for this fight
+    CombatParams off5121;
+    off5121.hitless_strike_lands = false;
+    Clips sam2 = sam;
+    CHECK_EQ(dump(q), dump(choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), sam2, off5121)));
+    Clips sam3 = sam;
+    CombatResult r = choreograph(in, unit(0, 1, {soldier("M", 3)}), CombatUnitFigures(), sam3, CombatParams());
+    CHECK(r.status.ok());
+    CHECK(!r.at_limit);
+    CHECK_EQ(r.defender.paid, 1u);
+    CHECK(noteHas(r, "NoHitTrigger M code 1160: lands at 1100's 0.3111 0.6667 s"));
+    CHECK(r.end < q.end);
+    // the Scout's hitless 1140 lands with the key off as with it on (5156: parity)
+    const CombatUnitFigures att = placed(0, 1, soldier("S", 6), {{0, 0}, {0, 12}, {0, 24}, {-12, 0}, {-12, 12}, {-12, 24}});
+    const CombatUnitFigures def = spearmen(soldier("W", 8));
+    Clips sc0, sc1;
+    sc0.t[1140] = Clips::timing(1.0f, {});
+    sc1.t[1140] = Clips::timing(1.0f, {});
+    CombatResult s0 = choreograph(melee(20, 25), att, def, sc0, k0);
+    CombatResult s1 = choreograph(melee(20, 25), att, def, sc1, CombatParams());
+    CHECK(noteHas(s0, "NoHitTrigger S code 1140: lands at 1100's 0.4889 s"));
+    size_t h1140 = 0;
+    for (auto& h : s0.hits)
+        if (h.player == 0 && h.code == 1140) ++h1140;
+    CHECK(h1140 > 0);
+    CHECK_EQ(dump(s0), dump(s1));
+    // a fight whose clips all have hit triggers is the same with the key on and off
+    Clips a, b;
+    CHECK_EQ(dump(choreograph(in, unit(0, 1, {soldier("W", 4)}), CombatUnitFigures(), a, k0)),
+             dump(choreograph(in, unit(0, 1, {soldier("W", 4)}), CombatUnitFigures(), b, CombatParams())));
+}
+
+// ---- 5136 (CombatParams::limit_cut_walker_refaces, the comment there; unit-combat-server.md, "5136"): the limit cuts a
+// returning figure (Done with 1400) where it stands; before 5136 nothing after it replaced its run request, so its
+// machine looped the run in place after the fight (fork #34's symptom, 18.76)
+namespace {
+using FigKey = std::pair<int32_t, uint16_t>;   // (player, figure)
+// each figure's last request: its last step with a code (server/evidence/0042/5127/lastreq5127.py's reading)
+std::map<FigKey, FigureStep> lastRequests(const CombatResult& r) {
+    std::map<FigKey, FigureStep> last;
+    for (auto& s : r.steps)
+        if (s.code != 0) last[std::make_pair(s.player, s.figure)] = s;
+    return last;
+}
+// the figures whose last request is a movement (1400 run, 1450 shuffle): a controller keeps looping it after the fight
+std::set<FigKey> leftMoving(const CombatResult& r) {
+    std::set<FigKey> k;
+    for (auto& kv : lastRequests(r))
+        if (kv.second.code == 1400 || kv.second.code == 1450) k.insert(kv.first);
+    return k;
+}
+// `r` without the last step of each figure in `figs`
+CombatResult withoutLast(CombatResult r, const std::set<FigKey>& figs) {
+    for (const FigKey& k : figs)
+        for (size_t i = r.steps.size(); i-- > 0;)
+            if (r.steps[i].player == k.first && r.steps[i].figure == k.second) {
+                r.steps.erase(r.steps.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+    return r;
+}
+// the stub: member X's strike clip (1100, and 1140 from the charge) lasts 1000 s with no hit, so its strike never
+// completes and holds the fight to its limit; the other members' strikes land `hit` seconds in and end 0.2 s later, so
+// the planned deaths, and with them the survivors' finish and walk home, come late
+class StubStrike : public Clips {
+public:
+    float hit = 10.0f;
+    ActionTiming timing(int32_t player, int32_t id, const CombatMemberArt& m, int32_t code) override {
+        if (code == 1100 || code == 1140)
+            return m.member == "X" ? Clips::timing(1000.0f, {}) : Clips::timing(hit + 0.2f, {hit});
+        return Clips::timing(player, id, m, code);
+    }
+};
+// the stub X (figure 0) and three soldiers S, placed at x 0, on four soldiers W (x 100); the defender's 75 % damage
+// plans three deaths, one for each S
+CombatUnitFigures stubAttacker() {
+    CombatUnitFigures u = unit(0, 1, {soldier("X", 1), soldier("S", 3)});
+    for (int y : {0, 12, 24, 36}) {
+        u.x.push_back(0.f);
+        u.y.push_back(static_cast<float>(y));
+    }
+    return u;
+}
+// checks one pair of arms with a cut: off (main's rule) leaves `cut` on 1400, on leaves none, each of them refaces (7,
+// 1000) at the limit as its last step, and on without those steps is off byte for byte
+void checkCut(const std::string& tag, const CombatResult& on, const CombatResult& off, size_t& cutWalkers) {
+    std::set<FigKey> cut;
+    for (const FigKey& k : leftMoving(off)) {
+        const FigureStep s = lastRequests(off)[k];
+        if (off.at_limit && s.state == FigState::Done && s.code == 1400) cut.insert(k);
+    }
+    cutWalkers += cut.size();
+    if (!leftMoving(on).empty()) c5r::test::fail(__FILE__, __LINE__, tag + ": a figure left moving with the rule on");
+    for (const FigKey& k : cut) {
+        const FigureStep* last = nullptr;
+        for (auto& s : on.steps)
+            if (s.player == k.first && s.figure == k.second) last = &s;
+        if (!(last && last->state == FigState::Reface && last->code == 1000 && std::fabs(last->time - on.end) < 1e-9))
+            c5r::test::fail(__FILE__, __LINE__, tag + ": cut walker " + std::to_string(k.second) + " not refaced at the limit");
+    }
+    CHECK_EQ(on.steps.size(), off.steps.size() + cut.size());
+    if (dump(withoutLast(on, cut)) != dump(off))
+        c5r::test::fail(__FILE__, __LINE__, tag + ": on without the limit refaces is not off");
+}
+}  // namespace
+
+// (1) The failing case of 5136 (fails on main: its cut walkers' last step is Done 1400). A placed foot fight held to the
+// 12 s limit by a stub member whose strike never completes; the other attackers' strikes land 6.0-9.6 s into their clips
+// (from 1.7 s), so the survivors finish after the last death clip (2.5 s) and walk home from 10.2-11.9 s: the later ones
+// inside their walk's length of the limit. Seeds 1-4. Off (main's rule): some fight at the limit leaves a walker on its
+// run request. On (the default): none; each cut walker refaces (Reface, 1000) at the limit as its last step, and that
+// step is the only difference from off.
+C5R_TEST(a_limit_cut_walk_home_ends_with_the_reface) {
+    CHECK(CombatParams().limit_cut_walker_refaces);   // the default (a fault fix, D255)
+    size_t atLimit = 0, cutWalkers = 0, runs = 0;
+    const CombatUnitFigures A = stubAttacker();
+    const CombatUnitFigures D = placed(63, 2, soldier("W", 4), {{100, 0}, {100, 12}, {100, 24}, {100, 36}});
+    for (uint64_t seed = 1; seed <= 4; ++seed)
+        for (int h = 60; h <= 96; ++h) {
+            CombatParams on, off;
+            on.seed = off.seed = seed;
+            off.limit_cut_walker_refaces = false;
+            StubStrike c1, c2;
+            c1.hit = c2.hit = static_cast<float>(h) / 10.0f;
+            const CombatResult r = choreograph(melee(0, 75), A, D, c1, on);
+            const CombatResult q = choreograph(melee(0, 75), A, D, c2, off);
+            CHECK(r.status.ok() && q.status.ok());
+            CHECK_EQ(r.at_limit, q.at_limit);
+            ++runs;
+            if (!q.at_limit) {
+                CHECK_EQ(dump(r), dump(q));
+                continue;
+            }
+            ++atLimit;
+            checkCut("stub seed " + std::to_string(seed) + " hit " + std::to_string(h / 10.0), r, q, cutWalkers);
+        }
+    CHECK(runs > 0);
+    CHECK(atLimit > 0);
+    CHECK(cutWalkers > 0);   // main's rule leaves a cut walker on 1400 (the failing case)
+}
+
+// (1) The other returning walkers by the same limit branch: 5088 F5's riders running to their slots after a kill
+// (rider_advance_stay, CombatInput's end home) with the limit set inside the riders' runs (the steps before it are the
+// fight's own). Off leaves riders on 1400; on refaces each at the limit. (0987's ship run: test_combat_special.cpp.)
+C5R_TEST(a_limit_cut_run_to_a_slot_ends_with_the_reface) {
+    size_t cutWalkers = 0, runs = 0;
+    for (uint64_t seed = 1; seed <= 4; ++seed) {
+        CombatInput in = melee(20, 100);
+        in.has_attacker_end_home = true;
+        in.attacker_end_x = 110;
+        in.attacker_end_y = 20;
+        CombatParams full;
+        full.seed = seed;
+        full.limit = 15.0;
+        Clips c0;
+        const CombatResult f = choreograph(in, fiveRiders(), twelveSpearmen(), c0, full);
+        CHECK(f.status.ok() && !f.at_limit);
+        double ts = -1;   // the first rider's run (Done with 1400)
+        for (auto& s : f.steps)
+            if (s.player == 0 && s.state == FigState::Done && s.code == 1400) {
+                ts = s.time;
+                break;
+            }
+        CHECK(ts > 0);
+        if (ts < 0) continue;
+        for (double into : {0.1, 0.3}) {
+            CombatParams on = full, off = full;
+            on.limit = off.limit = ts + into;
+            off.limit_cut_walker_refaces = false;
+            Clips c1, c2;
+            const CombatResult r = choreograph(in, fiveRiders(), twelveSpearmen(), c1, on);
+            const CombatResult q = choreograph(in, fiveRiders(), twelveSpearmen(), c2, off);
+            CHECK(r.status.ok() && q.status.ok() && r.at_limit && q.at_limit);
+            ++runs;
+            checkCut("slots seed " + std::to_string(seed) + " +" + std::to_string(into), r, q, cutWalkers);
+        }
+    }
+    CHECK(runs > 0);
+    CHECK(cutWalkers > 0);
+}
+
+// (1) Live, against 5122's MountedMachine: a rider's walk home cut by the limit in steady frames meets its reface in the
+// run loop, which reads 1000: on, the rider is idle after the fight's end frame; off (main's rule), it is still in its
+// run loop with nothing left to read (it runs on). And 5160's family, the residual named in the research: when the walk's
+// 1400 and the cut fall into one frame while the rider's machine is still in its shuffle state (forced here: a rider
+// that stood at its line with the shuffle), path 4 keeps the last request of the frame; the shuffle state reads 1400
+// (off: it runs on) but not 1000 (on: it stays in the shuffle). Both stay stuck; 5160 owns that case.
+C5R_TEST(a_limit_cut_walk_home_live_meets_the_run_loop) {
+    for (uint64_t seed = 1; seed <= 3; ++seed) {
+        CombatParams full;
+        full.seed = seed;
+        MountedMachine m0;
+        const CombatResult f = mountedFight(full, m0, -1, 0);
+        CHECK(f.status.ok() && !f.at_limit);
+        double ts = -1, t1 = -1;   // the first walk home and its arrival
+        uint16_t walker = 0;
+        for (auto& s : f.steps)
+            if (s.player == 0 && s.state == FigState::Done && s.code == 1400) {
+                ts = s.time;
+                walker = s.figure;
+                break;
+            }
+        for (auto& mv : f.moves)
+            if (mv.player == 0 && mv.figure == walker && std::fabs(mv.t0 - ts) < 1.0 && mv.t0 + 1e-9 >= ts) t1 = mv.t1;
+        if (!(ts > 0 && t1 > ts + 0.4)) {
+            c5r::test::fail(__FILE__, __LINE__, "seed " + std::to_string(seed) + ": no walk home long enough to cut");
+            continue;
+        }
+        for (int arm = 0; arm < 2; ++arm)
+            for (int force = 0; force < 2; ++force) {
+                CombatParams p = full;
+                p.limit = ts + 0.3;
+                p.limit_cut_walker_refaces = arm == 0;
+                Clips clips;
+                clips.t[1450] = Clips::timing(0.15f, {});
+                clips.t[1440] = Clips::timing(1.0f, {});
+                MountedMachine fb;
+                fb.counts[0] = 3;
+                fb.counts[63] = 8;
+                CombatRun run;
+                CHECK(run.start(melee(10, 60), riders(), spearmen(soldier("S", 8)), clips, p, &fb).ok());
+                std::vector<TimedEvent> evs;
+                double clock = 0;
+                MountedMachine::St before = MountedMachine::kDead;
+                for (int k = 0; k < 3000; ++k) {
+                    evs.clear();
+                    double dt = kH;
+                    if (force && clock + kH + 1e-9 >= ts - kH) {
+                        // one frame from just before the walk's start past the cut, the rider still in its shuffle
+                        MountedMachine::F& w = fb.figs[std::make_pair(0, walker)];
+                        w.st = MountedMachine::kShuffle;
+                        w.t = 0;
+                        w.p4 = 1450;
+                        dt = 0.5;
+                    }
+                    const bool done = run.advance(dt, evs);
+                    clock += dt;
+                    if (done) before = fb.figs[std::make_pair(0, walker)].st;
+                    fb.frame(evs, dt, done);
+                    if (done) break;
+                }
+                const CombatResult& r = run.result();
+                const MountedMachine::St after = fb.figs[std::make_pair(0, walker)].st;
+                const std::string tag =
+                    "seed " + std::to_string(seed) + (arm == 0 ? " on" : " off") + (force ? " forced" : "");
+                CHECK(r.status.ok() && r.at_limit);
+                if (!force) {
+                    if (before != MountedMachine::kRun)
+                        c5r::test::fail(__FILE__, __LINE__, tag + ": the cut walker is not in its run loop at the cut");
+                    if (after != (arm == 0 ? MountedMachine::kIdle : MountedMachine::kRun))
+                        c5r::test::fail(__FILE__, __LINE__, tag + ": after the end frame " + std::to_string(after));
+                } else if (after != (arm == 0 ? MountedMachine::kShuffle : MountedMachine::kRun)) {
+                    // 5160's family: stuck in the shuffle (on) or in the run loop (off); a change here is 5160's
+                    // 5160's product test (the controller): test_held_request's the_end_batch_run_then_stand_in_one_frame_ends_idle
+                    c5r::test::fail(__FILE__, __LINE__, tag + ": 5160's residual changed, after the end frame " +
+                                                            std::to_string(after));
+                }
+            }
+    }
+}
+
+// ---- 5157 (CombatParams::charge_tie_in_reach, the comment there; unit-combat-server.md, "5157"): moveTo cuts a run where
+// it first comes within the two AttackRadius values of a standing opponent figure (0743), and the figure's position is
+// kept as float. When it looks again after its strike, the reach test can come out a hair outside (a float tie), against
+// the figure it was cut at or against its own target, and before 5157 moveTo sent a run charge of no length (1120,
+// t0 = t1): its last request was 1120 again, so its next strike was a charge attack (1140) instead of 1100. The Scout's
+// shape (RunCharge, AttackCharge; the default clips, whose 1140 has a hit), placed, over a fixed scan of sub-unit offsets
+// of the attacking figures, in two layouts: (A) the two columns of spearmen(), where a runner aims at a doomed figure of
+// the rear column (LastFirst) and is cut at the reach of a front one; (B) one column whose figures all die, where it aims
+// at the nearest figure and is cut at its own target's reach.
+namespace {
+const double kTie5157 = 0.01;   // world units: kReachTie in combat.cpp
+CombatUnitFigures placedAt(int32_t player, int32_t id, CombatMemberArt m, const std::vector<std::pair<float, float>>& at) {
+    m.count = static_cast<int>(at.size());
+    CombatUnitFigures u = unit(player, id, {m});
+    for (auto& p : at) {
+        u.x.push_back(p.first);
+        u.y.push_back(p.second);
+    }
+    return u;
+}
+double moveLength(const FigureMove& m) {
+    const double dx = static_cast<double>(m.x1) - m.x0, dy = static_cast<double>(m.y1) - m.y0;
+    return std::sqrt(dx * dx + dy * dy);
+}
+// where figure `fig` of `player` stands at `t` (its moves, else its placed position)
+void standsAt(const CombatResult& r, const CombatUnitFigures& u, uint16_t fig, double t, double& x, double& y) {
+    x = u.x[fig];
+    y = u.y[fig];
+    for (auto& m : r.moves) {
+        if (m.player != u.player || m.figure != fig || m.turn || m.t0 > t + 1e-9) continue;
+        const double k = (m.t1 > m.t0 && t < m.t1) ? (t - m.t0) / (m.t1 - m.t0) : 1.0;
+        x = m.x0 + (m.x1 - m.x0) * k;
+        y = m.y0 + (m.y1 - m.y0) * k;
+    }
+}
+struct Ties {
+    size_t at_target = 0, at_other = 0;   // the attacker's run charges under the tie, by the figure it stands at the reach of
+    size_t recharged = 0;                 // its 1140 strikes with no run charge of at least the tie since its last strike
+    double longest = 0;                   // the longest of those charges (world units)
+    double shortest_real = 1e9;           // the shortest of its other run charges
+};
+// the run charges of side `own`'s figures, `opp` the other side (its figures' targets)
+Ties ties(const CombatResult& r, const CombatUnitFigures& own, const CombatUnitFigures& opp) {
+    Ties k;
+    const int32_t pl = own.player;
+    for (auto& m : r.moves) {
+        if (m.player != pl || m.code != 1120 || m.turn) continue;
+        const double len = moveLength(m);
+        if (len >= kTie5157) {
+            k.shortest_real = std::min(k.shortest_real, len);
+            continue;
+        }
+        k.longest = std::max(k.longest, len);
+        int target = -1;
+        for (auto& s : r.steps)
+            if (s.player == pl && s.figure == m.figure && s.state == FigState::Charge && std::fabs(s.time - m.t0) < 1e-9)
+                target = s.target_figure;
+        double tx = 0, ty = 0;
+        if (target >= 0) standsAt(r, opp, static_cast<uint16_t>(target), m.t0, tx, ty);
+        const double d = std::sqrt((tx - m.x0) * (tx - m.x0) + (ty - m.y0) * (ty - m.y0));
+        if (target >= 0 && std::fabs(d - 16.0) < 1e-3) ++k.at_target;
+        else ++k.at_other;
+    }
+    std::map<uint16_t, double> last;   // figure -> its previous strike's start
+    for (auto& s : r.steps) {
+        if (s.player != pl || s.state != FigState::Strike) continue;
+        if (s.code == 1140) {
+            const double since = last.count(s.figure) ? last[s.figure] : -1.0;   // its previous strike, or the start
+            bool real = false;
+            for (auto& m : r.moves)
+                real = real || (m.player == pl && m.figure == s.figure && m.code == 1120 && !m.turn &&
+                                m.t0 + 1e-9 >= since && m.t0 <= s.time + 1e-9 && moveLength(m) >= kTie5157);
+            if (!real) ++k.recharged;
+        }
+        last[s.figure] = s.time;
+    }
+    return k;
+}
+}  // namespace
+
+C5R_TEST(a_charge_cut_at_a_reach_sends_no_zero_length_recharge) {
+    CHECK(CombatParams().charge_tie_in_reach);   // a fault fix (D255), on by default
+    Ties off_sum[2], on_sum[2];
+    size_t same = 0, runs = 0;
+    for (int layout = 0; layout < 2; ++layout)
+        for (int k = 0; k < 48; ++k) {
+            const float o = 0.137f * static_cast<float>(k);
+            const float q = 0.071f * static_cast<float>(k % 7);
+            const CombatUnitFigures att =
+                placedAt(0, 1, soldier("S", 6),
+                         {{q, o}, {q, 12 + o}, {q, 24 + o}, {-12 + q, o}, {-12 + q, 12 + o}, {-12 + q, 24 + o}});
+            const CombatUnitFigures def =
+                layout == 0 ? spearmen(soldier("W", 8))
+                            : placedAt(63, 2, soldier("W", 4), {{100.0f, 0.0f}, {100.0f, 8.0f}, {100.0f, 16.0f}, {100.0f, 24.0f}});
+            const CombatInput in = layout == 0 ? melee(30, k % 2 ? 40 : 60) : melee(30, 100);
+            CombatParams off;
+            off.charge_tie_in_reach = false;
+            Clips c0, c1;
+            const CombatResult q0 = choreograph(in, att, def, c0, off);
+            const CombatResult q1 = choreograph(in, att, def, c1, CombatParams());
+            CHECK(q0.status.ok());
+            CHECK(q1.status.ok());
+            for (int side = 0; side < 2; ++side) {   // the attacker's runs, then the defender's (5061's phase 4)
+                const CombatUnitFigures& own = side == 0 ? att : def;
+                const CombatUnitFigures& opp = side == 0 ? def : att;
+                const Ties t0 = ties(q0, own, opp), t1 = ties(q1, own, opp);
+                Ties& s0 = off_sum[layout];
+                s0.at_target += t0.at_target;
+                s0.at_other += t0.at_other;
+                s0.recharged += t0.recharged;
+                s0.longest = std::max(s0.longest, t0.longest);
+                s0.shortest_real = std::min(s0.shortest_real, t0.shortest_real);
+                Ties& s1 = on_sum[layout];
+                s1.at_target += t1.at_target;
+                s1.at_other += t1.at_other;
+                s1.recharged += t1.recharged;
+            }
+            const Ties a0 = ties(q0, att, def), d0 = ties(q0, def, att);
+            const Ties t0{a0.at_target + d0.at_target, a0.at_other + d0.at_other, 0, 0, 0};
+            // on: the fight still ends by itself with its deaths
+            CHECK(!q1.at_limit);
+            CHECK_EQ(q1.attacker.died, q1.attacker.planned);
+            CHECK_EQ(q1.defender.died, q1.defender.planned);
+            // a run without a tie is the same on and off (off is the rule before 5157)
+            ++runs;
+            if (t0.at_target + t0.at_other == 0) {
+                ++same;
+                CHECK_EQ(dump(q0), dump(q1));
+            }
+        }
+    const std::string sums = "off A: target " + std::to_string(off_sum[0].at_target) + " other " +
+                             std::to_string(off_sum[0].at_other) + " re-1140 " + std::to_string(off_sum[0].recharged) +
+                             " longest " + std::to_string(off_sum[0].longest) + " shortest real " +
+                             std::to_string(off_sum[0].shortest_real) + "; off B: target " +
+                             std::to_string(off_sum[1].at_target) + " other " + std::to_string(off_sum[1].at_other) +
+                             " re-1140 " + std::to_string(off_sum[1].recharged) + " longest " +
+                             std::to_string(off_sum[1].longest) + " shortest real " +
+                             std::to_string(off_sum[1].shortest_real) + "; untied runs " + std::to_string(same) + " of " +
+                             std::to_string(runs);
+    std::printf("5157 scan: %s\n", sums.c_str());   // the numbers unit-combat-server.md "5157" quotes
+    // off (the rule before 5157, failing first): both ties happen, each is far under the tie and far under any real
+    // charge, and its re-charges are followed by a charge attack
+    if (!(off_sum[0].at_other + off_sum[1].at_other > 0 && off_sum[0].at_target + off_sum[1].at_target > 0 &&
+          off_sum[0].recharged + off_sum[1].recharged > 0))
+        c5r::test::fail(__FILE__, __LINE__, "the scan did not show both ties off: " + sums);
+    for (int l = 0; l < 2; ++l) {
+        if (!(off_sum[l].longest < 1e-3 && off_sum[l].shortest_real > 10 * kTie5157))
+            c5r::test::fail(__FILE__, __LINE__, "the tie's size: " + sums);
+        // on: no run charge under the tie, and every charge attack follows a real charge
+        CHECK_EQ(on_sum[l].at_target + on_sum[l].at_other, 0u);
+        CHECK_EQ(on_sum[l].recharged, 0u);
+    }
 }
 
 C5R_TEST_MAIN

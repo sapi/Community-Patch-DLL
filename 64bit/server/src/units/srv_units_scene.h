@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <map>        // issue 4986 (H1): UnitExtrasFrame::airInterceptRange
 #include <memory>
+#include <set>        // ticket 5138: FilterByFog's keep set
 #include <string>
 #include <vector>
 
@@ -141,6 +142,13 @@ struct UnitsOptions
 	                                     // faces its target; render_units_projectile_pose, default 1; sceneshot: the
 	                                     // bundle's key, absent = false: the projectiles are the EXE's effects, no pixel
 	                                     // of the server's)
+	bool triggerProjectileChildScale = true;   // ticket 5095 (rule A): RouteParams::projectileChildScale (a NULL
+	                                           // ProjectileChildEffectScale gives the ProjectileEnd children the EXE's 0.14,
+	                                           // not 1.0); render_units_projectile_child_scale, default 1
+	bool triggerProjectileEndOne = true;   // ticket 5106 (rule A): RouteParams::projectileEndOne (a landing starts ONE
+	                                       // entry of its ProjectileEnd event at the identity rotation, as the EXE;
+	                                       // not every entry at the last frame); render_units_projectile_end_one,
+	                                       // default 1
 	bool triggerCityVolley = true;       // ticket 0742 (rule A): RouteParams::cityVolley (a city's volley flies from each
 	                                     // shot's launch at the city volley's scale; render_units_city_volley, default 1;
 	                                     // sceneshot: the bundle's key, absent = false: the EXE's effects, no server pixel)
@@ -174,6 +182,15 @@ struct UnitsOptions
 	bool riderStandByShuffle = true;     // ticket 5077 (rule A): CombatParams::rider_stand_by_shuffle (AnimRunner::
 	                                     // setRiderStandByShuffle; render_units_rider_stand_by_shuffle; sceneshot:
 	                                     // absent = false)
+	bool hitlessCityStrike = true;       // ticket 5159 (rule A): CombatParams::hitless_city_strike_lands (AnimRunner::
+	                                     // setHitlessCityStrike; [Extras] FixHitlessCityStrike in effect, render_units_
+	                                     // hitless_city_strike; sceneshot: absent = true, every bundle since 5121 landed)
+	bool fightKeepsFogged = true;        // ticket 5138 (TEST field, no configuration key; a parity fix, D255): the fog filter
+	                                     // keeps a unit a queued or playing fight names or whose walk is open (FightKeysOf,
+	                                     // FilterByFog's keep) on a plot the active team does not see, so a fogged attacker
+	                                     // is drawn on its walk out of the fog and in its fight.
+	                                     // false: the filter as before 5138, byte for byte. The TEST environment variable
+	                                     // C5_RENDER_UNITS_FIGHT_FOG=0 sets it false in UnitsHost (server.exe and sceneshot)
 
 	bool openAsync = false;             // ticket 0704: the drawing renderer opened, and the art rows of the table's units loaded
 	                                     // and uploaded, on a worker thread after the pre-check passed (server.exe's factory
@@ -191,6 +208,10 @@ struct UnitsOptions
 	                                     // faster, the first strike at 1x, the rest at 3x). render_test_units_quick_combat
 	                                     // (TEST ONLY; sceneshot: the bundle's key, absent = 0); T2 0797 sets it from
 	                                     // [Extras] QuickCombatAnimations; other values: off
+	int airAnimMax = 0;                  // ticket 4988 ([Extras] AirAnimationMaxSeconds, epic 0455 X7): 0 off (every air fight
+	                                     // at its stock length) | 1..20 the air fights' cap in real seconds (AnimFeed::
+	                                     // setAirCap -> FightClock::setAirCap); render_units_air_anim_max in render_config
+	                                     // (sceneshot: the bundle's key, absent = 0); other values: off
 };
 
 // The camera of one draw (the terrain scene's SceneFrame, copied so that this header needs no shell header).
@@ -321,6 +342,7 @@ struct FogFilterResult
 	const char* state = "none";   // "on" (filtered), "none" (no states), "no-team" (no active team), "grid" (not the feed's grid)
 	const char* why = nullptr;    // not "on": the line said once per reason ("units: ..."); the caller counts the frame
 	size_t hidden = 0;            // "on": units removed (unique keys over the three wrap copies)
+	size_t kept = 0;              // "on", ticket 5138: units the fog would have removed that `keep` named (unique keys)
 };
 // A unit whose owner's team is not the active team stays in a wrap copy only when its plot's state is 0 (visible). The
 // active team is the first player row's activeTeam (the same in every row); the owner's team its row's team (a unit with
@@ -328,8 +350,23 @@ struct FogFilterResult
 // unexplored), n = width x height, of the feed's grid (width == feedWidth); null or n 0: nothing filtered ("none"), as
 // with no active team or another grid. A scene's player inputs with no listed unit left are dropped; `listed` loses the
 // hidden units (units already culled stay counted as culled).
+// Ticket 5138: keep = unit keys (UnitKeyOf) that stay listed whatever their plot's state (FightKeysOf: the units a running
+// fight names or whose walk is open; stock draws a fogged attacker on its walk out of the fog, in its fight and on its
+// advance, 5139 [L]); counted in `kept`. Null: the filter as before 5138, byte for byte.
 FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::PlayerRecord>& players, uint32_t feedWidth,
-                            const uint8_t* states, size_t n, uint32_t width, uint32_t height);
+                            const uint8_t* states, size_t n, uint32_t width, uint32_t height,
+                            const std::set<int64_t>* keep = nullptr);
+// Ticket 5138: the units listed in built's wrap copies that a queued or playing fight names (UnitsCore::heldInFight, set by
+// AnimRunner::apply from the fight hold's named units after each frame's filter, so the filter sees them from the frame
+// after the combat's drain through the frame its fight ends in) or whose walk is open (UnitsCore::walking, mode exe: from
+// the kind 12 to its arrival or F9's end; the DLL publishes a kind-12 step only when the human sees its old or new plot,
+// a step between two unseen plots is a teleport), as UnitKeyOf keys into `out` (cleared first). A walk counts from the
+// frame after the one its kind 12 came in (`walking`: in and out, the units walking at the last call; the caller keeps
+// one set per scene), as a fight does: in the drain's frame a winner's advance (a kind 12 the fight holds) would list a
+// teleport-held attacker at its unseen held plot and the fight's view would freeze there (5129's fogattack arms).
+// UnitsHost::filterByFog and unitfeed pass `out` to FilterByFog as keep.
+class UnitsCore;   // srv_units_core.h
+void FightKeysOf(const UnitsCore& core, const BuiltFrame& built, std::set<int64_t>& out, std::set<int64_t>& walking);
 
 // The fog scene's plot states from one of its table reads (srv_fow_scene.cpp FowScene::readTable's rule: each plot's
 // c5r::fow::stateFromFowBits(PlotRecord::fow), bits above 1 ignored). False (states unchanged) for an empty table or one

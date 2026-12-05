@@ -9,6 +9,7 @@
 #include "srv_remote.h"
 #include "srv_remote_feed.h"   // issue 3303: the renderer's event feed
 #include "feed/srv_feed.h"
+#include "render/srv_minimap.h"   // ticket 5207: the minimap's dot calls
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include <map>
@@ -227,6 +228,19 @@ namespace
 		{
 			SrvRemoteFeed::OnPlotOnly(SrvFeed::kWallCreated, pThisPlot);
 			RemoteGen_ICvEngineUtility4::GameplayWallCreated(pThisPlot);
+		}
+		// Ticket 5207: the minimap's dots (policy rows 407 / 408, consumer both): the server's minimap pass keeps the
+		// EXE's dot clock from them (srv_minimap.h MinimapDotCall: a lock and a push, nothing while the pass is off); the
+		// call then crosses unchanged.
+		void GameplayMinimapUnitSelect(int iX, int iY) override
+		{
+			srvrender::MinimapDotCall(srvrender::kMinimapDotUnitSelect, iX, iY, 0);
+			RemoteGen_ICvEngineUtility4::GameplayMinimapUnitSelect(iX, iY);
+		}
+		void GameplayMinimapNotification(int iX, int iY, int iID) override
+		{
+			srvrender::MinimapDotCall(srvrender::kMinimapDotPing, iX, iY, iID);
+			RemoteGen_ICvEngineUtility4::GameplayMinimapNotification(iX, iY, iID);
 		}
 		void GameplayYieldMightHaveChanged(ICvPlot1* pThisPlot) override
 		{

@@ -4,7 +4,7 @@ Community report, unconfirmed (the owner, 2026-11-18, decision D187 [reworded fo
 Lake Victoria's thick river does not handle standard river tributaries flowing into it (it turns into a normal
 river), and it also turns into a normal river when it is too short.
 
-Timebox: about 1 h of reproduction on Goldberg instances, stock route first, then the product route of the current
+Timebox: about 1 h of reproduction on test instances, stock route first, then the product route of the current
 pins (batch 4). Work 2026-11-18 from 15:38 EST, workstation, pool instance `c5h-c` (profile mods548, mods cp, vp, eui).
 
 ## 1. What the data says (before any run)
@@ -26,7 +26,7 @@ pins (batch 4). Work 2026-11-18 from 15:38 EST, workstation, pool instance `c5h-
 
 ## 2. Set-up
 
-- Instance `c5h-c` (C:), the Steam DX11 EXE of the instance, Goldberg wrapper route, frame cap on, dialog watcher on
+- Instance `c5h-c` (C:), the Steam DX11 EXE of the instance, harness wrapper route, frame cap on, dialog watcher on
   (`hold`). **Stock route:** the 32-bit pin `i0ship-e96457fd-ia` (DLL `3EAA3290...`, batch 4) put in with
   `provision.py set-dll`, no proxy layout. Mods cp, vp, eui.
 - Save: a copy `C5H-0556-TINY_0008` of `REL548-TINY_0008` (SHA-256 `b2ceb663...`, Polynesia, Tiny 56 x 36, turn 9).

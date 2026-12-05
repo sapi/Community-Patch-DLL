@@ -402,7 +402,7 @@ before the first read.
 
 ## 8. Live in the game with the tagged insertion and the camera (issue 3008 first half, 2026-11-11 03:58-04:39 EST) [L]
 
-Setup: c5h-b (Goldberg instance, cloaked, no Steam overlay), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...8CC83B4),
+Setup: c5h-b (test instance, cloaked, no Steam overlay), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...8CC83B4),
 CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350, D33 configuration (run 3: D33 + Overlay on, one switch), 2554x1411
 blit back buffer; `shell_composite.dll` of this branch (SHA-256 775181A0...6A41206) from `D:/c5-64bit-work/3000/live/w5/dll`
 via `crashlogs\shell.helper`; `shell_server.exe` on a hidden desktop (`shell/tools/server_keeper.py`), `--scene test`
@@ -451,7 +451,7 @@ quiet-machine lock): section 9 (2026-11-11, W7).
 
 Setup as section 8: c5h-b, DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...8CC83B4, rule 18 build of the team's DLL
 branch), CP/VP/EUI, huge save `C5H-VP8P-HUGE_0350` t350, D33 (`darkred.py config --arm d33`, marker `clear=0x1`),
-2554x1411 blit back buffer, windowed, cloaked (Goldberg, no overlay); `shell_composite.dll` built from this branch at
+2554x1411 blit back buffer, windowed, cloaked (no overlay); `shell_composite.dll` built from this branch at
 06:03 (SHA-256 E5899A19...BD5B67A4) from `D:/c5-64bit-work/3000/live/w7/dll`, ini `mode=composite insert=tagged
 tag_rule=after tag_match=clear_bb blend=alpha camera=1`; `shell_server.exe --scene test --rate 60` on a hidden desktop
 (`server_keeper.py`). One launch, 06:05:15 (pid 41160). Drivers: `shell/tools/turns_soak.py` (turns, soak),
@@ -670,7 +670,7 @@ never OK on a valid grid before, and not OK when the new grid became valid) the 
 until 30 scene-clear frames after the player's click (0404: an empty map for 6-12 s). The rule, why the camera is a safe
 signal there, and the live numbers are in `terrain-surface-verification.md` 14.1. Replaced: the gate on every load.*
 
-**Live (2026-11-11 13:52-14:17 EST) [L].** c5h-d (Goldberg), DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...8CC83B4),
+**Live (2026-11-11 13:52-14:17 EST) [L].** c5h-d, DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...8CC83B4),
 CP/VP/EUI, D33 (`[DisableSystems]` of darkred.py, marker `clear=0x1`), 2554x1411; composite DLL of branch team-3200-w2
 (SHA-256 104D31D5...CBB895, `mode=passthrough tap=1 section=Local\VPShellSection_3200w2`), no server: the consumer
 `tap_live.py consumer` created the main section and took every tap. Saves: `C5H-3200-HUGE_0350` (copy of
@@ -815,7 +815,7 @@ texture.
 
 ## 14. Live terrain in the frame (issue 3206, epic 3200, 2026-11-11 15:00-16:50 EST, W5) [L]
 
-Setup of every [L] here: Goldberg instance c5h-d, DX11 EXE (TimeDateStamp 0x546CD0A8), game DLL `i2-shell-test`
+Setup of every [L] here: test instance c5h-d, DX11 EXE (TimeDateStamp 0x546CD0A8), game DLL `i2-shell-test`
 b92373aeb (SHA-256 638B5E21..., the Community Patch mod's DLL), D33 (`shell/tools/darkred.py` set via `shell/tests/tap_live.py
 config --arm d33`, marker `viewmask.enabled` `clear=0x1`), composite DLL of branch team-3200-w5 (SHA-256
 739CA1AB9C5ACC33D06DD75A087BE5648DB87C8A6DF265F6A8D01B6FCA7EF9AA, folder `D:/c5-64bit-work/3200/w5/live/dll/`) with
@@ -1196,7 +1196,7 @@ N = 1").*
 
 ### 16.3 Live on the workstation: the beta 4 installer layout at MSAASamples = 8 (2026-11-26 13:09-13:31) [L]
 
-Instance c5h-new-b (Goldberg, EXE build 26577625, VP 5.4.8 mods form, player DLL VP 5.4.8's own), the 0.1b4h1 installer
+Instance c5h-new-b (EXE build 26577625, VP 5.4.8 mods form, player DLL VP 5.4.8's own), the 0.1b4h1 installer
 (`VP64-Patch-0.1b4h1-std-only-for-VP5.4.8.exe`, SHA-256 99a406bd...) laid by `shell/evidence/0804/drv_0804.sh install`,
 the copy's `GraphicsSettingsDX11.ini` (SHA-256 f1d9cf01...) set to `MSAASamples = 8`, windowed 2560x1440 (back buffer
 2554x1411), Tiny save C5H-0167-TINY_0008, RTX 4080 (16 GB), the frame cap's 30 fps. Arm `A8-b4h1` (`arm_0804.sh`, 120 s
@@ -1266,7 +1266,7 @@ texture ...`. A single-sampled game pays only the RTV `GetDesc` it already made.
 
 ### 16.6 The path forced live, and fix 2 on it (c5h-a, 2026-11-26 14:24-14:5x) [L]
 
-Instance c5h-a (Goldberg, EXE build 4390913, VP 5.4.8 mods form), the 0.1b4h1 installer layout, Tiny save
+Instance c5h-a (EXE build 4390913, VP 5.4.8 mods form), the 0.1b4h1 installer layout, Tiny save
 C5H-0167-TINY_0008, windowed 2560x1440 (back buffer 2554x1411), RTX 4080; the copy's GraphicsSettingsDX11.ini backed up
 by SHA-256 (f1d9cf01...) and set per arm (`drv_0804.sh msaa 8`, `LEADERAA=1`):
 - **R8** (`MSAASamples = 8`, `AllowLeaderAA = 0`, beta 4 composite, 14:24-14:29): swap chain 8-sampled, the game plays
@@ -1333,7 +1333,7 @@ removed, `provision.py verify --quick` ok) and released (16:27).
 
 ### 16.9 Acceptance arms on VP 5.5 with fix 2b (c5h-55-c, 2026-11-26 16:46-18:0x) [L]
 
-Instance c5h-55-c (Goldberg, EXE build 26577625, VP 5.5 mods form), the branch's VP 5.5 layout by `lay.py` (server
+Instance c5h-55-c (EXE build 26577625, VP 5.5 mods form), the branch's VP 5.5 layout by `lay.py` (server
 72eb3551..., proxy ac86b69c..., composite 91fb3e0e... of fix 2b) with the 0.1b4h1 installer's option set, a copy of
 REL55-TINY_0008 under its own name, windowed 2560x1440, RTX 4080; `shell/evidence/0804/accept_0804.sh` (the ini backed
 up by SHA-256 once, set per arm, put back by hash at the end); 600 s per arm of key pans, wheel-ins and wheel-outs (no
@@ -1399,7 +1399,7 @@ Stand-in and unit results (2026-11-26, branch task-0813-no-insertion-text, build
 - `server/tests/remote/test_exe_crash_report.py --out <dir>`: 108/108, the new cases: `scene insertion: ...` ->
   `render-insertion` with its words; `scene insertions: x` -> `render` (the prefix is exact).
 
-The forced run live (c5h-55-c: Goldberg, EXE build 26577625, VP 5.5 mods form; 2026-11-26 21:47-22:18; the branch's
+The forced run live (c5h-55-c: EXE build 26577625, VP 5.5 mods form; 2026-11-26 21:47-22:18; the branch's
 server and proxy built on the 5.5 pin `keep/pins-5.5`, server.exe 97b0ab1c..., proxy d5c69d8b..., composite 1d8b6cec...;
 the harness's 30 fps cap; save REL55-TINY_0008 through `frontend.py prepare --load`; the instance's own GraphicsSettingsDX11.ini,
 not touched) [L]:
@@ -1498,7 +1498,7 @@ insertion is the composite's; the store only fills the inserted frame.
 the MSAA 8 arm likewise 16:26-16:27), against `pub_uv` = frames in map frames, back on the first map frame after the
 screen closed (16:21:13 `pub_uv=7 pub_present=24`, then `pub_uv=31`).
 
-**Live arms [L]** (c5h-55-a: Goldberg, EXE build 26577625, VP 5.5 mods form, cp + vp as the save lists; the 0.1b5 release
+**Live arms [L]** (c5h-55-a: EXE build 26577625, VP 5.5 mods form, cp + vp as the save lists; the 0.1b5 release
 installer laid by `server/evidence/0844/drv_0844.sh install`, SHA-256 34f0a9c9...; the owner's save copy as
 `C5H-0844-CATHERINE`, SHA-256 46b0d2f4...; RTX 4080, windowed, back buffer 2554x1411, the harness's 30 fps cap; pictures
 in Visual Checks issue 0844, diagnostic; outputs `C:/c5-64bit-work/0844/inst-c5h-55-a-run1/`):
@@ -1511,7 +1511,9 @@ in Visual Checks issue 0844, diagnostic; outputs `C:/c5-64bit-work/0844/inst-c5h
 After REFUSE the map on the owner's turn looked right in p2. The instance's mod set raises a `Texture Load Error`
 (`DC45_WorkerPlanner.dds`, carried only by the EUI compatibility mod (3a), asked for by CP 5.5's WorkerPlanner.lua) at every
 load of this save with cp + vp: not part of 0844's picture. While it is open the EXE presents nothing, and after 120 s the
-fog's slow-load bound ends the game (the first launch, 16:13:50); lead-0673 allowed pressing its OK (#19552).
+fog's slow-load bound ends the game (the first launch, 16:13:50); lead-0673 allowed pressing its OK (#19552). (Narrowed
+2026-12-01 by ticket 5091: only a box that opens before the fog's install does this; one opened after it was held 201 s
+without an end. Which installs raise it and the fix: `terrain-bake-slow-first-use.md` 7.8.)
 
 **Fix (ticket 0844, `shell/composite/shell_composite.cpp`) [C].** (1) The single-sampled rule is removed (`SsSceneAtFinish`,
 `IsSsScene`, the remembered texture, the candidate tag): no map frame of any setting used it (16.7, 16.9), its only live
@@ -1623,7 +1625,9 @@ parity fix back to stock, with no option key (D255).
   `shown`: exact, older and nopub only).
 - **Not chosen:** the wider form (0844's `SceneTargetGuard` for the back buffer's scene clear in every frame without
   UpdateViews). It would also stop the insertion in mode-1 frames without UpdateViews, which the stock check below did not
-  need.
+  need. (Correction 2026-12-02, ticket 5140: mode-1 frames without UpdateViews do occur, in static-picture leader screens
+  (16.16); the composite now draws no world in them while the UpdateViews hook counts, kind `nouv`, 16.17. The notmap
+  rule above is unchanged and still decides first.)
 
 #### 16.13.2 Stand-in tests [L stand-in]
 
@@ -1645,7 +1649,7 @@ parity fix back to stock, with no option key (D255).
 
 #### 16.13.3 Live: the views the rule reaches, against stock [L]
 
-The live check ran 2026-11-28 16:37-17:01 on c5h-55-a (Goldberg, F:, EXE 26577625, VP 5.5 mods form, mods cp,vp,eui,
+The live check ran 2026-11-28 16:37-17:01 on c5h-55-a (F:, EXE 26577625, VP 5.5 mods form, mods cp,vp,eui,
 MSAASamples 1 / AllowLeaderAA 0, windowed 2560x1440). It has the same form as step 1's c5h-55-c, on another instance. Each arm
 was one load of a copy of HI-KIT-MEDIEVAL-LARGE-55-T200 (SHA-256 699e9bde...) as C5H-0866-MEDIEVAL, with the steps of
 `server/evidence/0866/seq_0866fix.sh`:
@@ -1841,7 +1845,13 @@ anti-aliasing while stock's had.
   colour weighted by each sample's alpha (rgb = sum(c a) / sum(a), a = mean(a)), so the composite's straight-alpha
   draw of the texel equals the mean of drawing each sample on its own (a plain mean darkens the world's transparent
   edges); depth = the nearest sample (the EXE's later draws lose to a server edge covering any part of the pixel; the
-  EXE's depth gets one value per pixel, as at 1x). The pass saves and restores the pipeline state it touches. Its GPU
+  EXE's depth gets one value per pixel, as at 1x). *Gap found 2026-12-02 (ticket 5153, fork #37) [C]: a pixel whose
+  samples all have alpha 0 but a colour (the polar ice's underwater skirt: IceShader returns alpha 0 there and its blend
+  copies it, `polar-ice.md` 14) resolves to black, and the shipped composite draws `blend=opaque`, so the player sees
+  black bands under the floes at MSAA > 1; the weighting is right only for `blend=alpha`. **Corrected 2026-12-02 by
+  5153: the resolve takes the plain mean of the samples (rgb and alpha)**; the alpha-weighted sentence above describes
+  0809's form (beta 6, 0.1b6h1). Tests and reasons: `polar-ice.md` 14.*
+  The pass saves and restores the pipeline state it touches. Its GPU
   time is timed with timestamp queries read without waiting; the host writes `msaa 1s: samples=N resolve_timed=n
   resolve_gpu_ms=x` while N > 1. Failures are LOUD and fall back to single-sampled: `LOUD: ring sink: the multisample
   resolve program was not made ...` / `LOUD: ring sink: N-sample targets WxH not made ...`. Line per answer:
@@ -1873,7 +1883,7 @@ passed, run_all `--only render-host --only scenebundle-py` (298 + 41 passed). Bu
 server + proxy (build_server.py at the pin 79e4e8100), render tests: all OK.
 
 **16.15.2 Live: stock against product at 1x, 4x and 8x (c5h-55-mpk, 2026-11-30 02:34-03:24) [L, DIAGNOSTIC pictures].**
-Goldberg instance c5h-55-mpk (EXE build 26577625, VP 5.5 modpack form), a copy of MPK55-STD-T0019 (SHA-256 fefe04b7...)
+Test instance c5h-55-mpk (EXE build 26577625, VP 5.5 modpack form), a copy of MPK55-STD-T0019 (SHA-256 fefe04b7...)
 as M0809-STD-T0019, windowed 2560x1440 (back buffer 2554x1411), RTX 4080, the harness's 30 fps cap; the ini set per arm
 from its SHA-256 backup (f1d9cf01...) and put back by hash. Stock = no layout; product = this branch's server, proxy and
 composite laid by `server/evidence/0865/laympk.py` (composite 1d5caa79..., server 2b2766b0...), so the pictures are
@@ -1920,6 +1930,152 @@ wheel zooms, the harness stop. Pictures and logs outside git: `C:/c5-64bit-work/
   So at 8x, 2554x1411, RTX 4080: about +0.5 ms terrain, +0.4 ms fog and +0.3 ms resolve at the median; the passes
   without a GPU timer (water, trees, units, models) are not in it. A quiet measurement (oldpc or the laptop, ABBA) is a
   follow-up.
+
+### 16.16 Static-picture leader screens show the server's world: the back buffer's scene clear in mode-1 frames without UpdateViews (ticket 5128, fork issue #35, 2026-12-02) [L, C]
+
+**The report.** Fork issue #35 (VP 5.5 + EUI, many custom civilizations): a major whose leader has static art (a `.dds`)
+shows a "transparent" diplomacy screen with the patch; no crash, music and diplomacy work.
+
+**How static leaders are made [C, the install's files].** The leader's `ArtDefineTag` names a LeaderScene XML whose only
+content is a fallback picture: `<LeaderScene FallbackImage="X.dds"></LeaderScene>`. The game's own scenario leaders use
+this form (`Assets/DLC/DLC_04/Scenarios/1066Scenario/*_Scenario_Scene.xml`, the Steampunk and Civil War scenarios). Every
+stock 3D scene also carries a `FallbackImage` (for example `Celts_Boudicca_Scene.xml`: `FallbackImage="Boudicca.dds"`
+beside its models), and `GraphicsSettingsDX11.ini` `UseScreenShots = 1` ("use static screenshots of leaders, the default
+for min-spec machines") makes the EXE show that picture for every leader. So the fault is not limited to custom
+civilizations: **every leader screen of a player with UseScreenShots = 1 has it too** [L, below]. This is a different
+path from VP's Lua fallback for players above 21 (`../03-dll-engine-boundary/player-limits.md` 3.2), which covers the
+screen with a UI texture.
+
+**Live [L]** (c5h-55-mpk, modpack form of VP 5.5, EXE build 26577625, MSAA 1, AllowLeaderAA 0, LeaderQuality 3,
+windowed; MC-B GO #27590, 14:04-14:46 EST; new Tiny games with 1 AI, the AI met by Lua and its screen opened by
+`DoBeginDiploWithHuman`; commands in `server/evidence/5128/README.md`; pictures DIAGNOSTIC in Visual Checks issue 5128).
+The test mod "(9) 5128 Static Leader Test" is our own: one SQL statement pointing every civilization's leader at a scene
+XML with only `FallbackImage="alexander.dds"` (a texture the Community Patch ships); no file of any third-party mod was
+used.
+
+| Arm | Build | Leader art | What the screen showed | Composite per second while it was up |
+|---|---|---|---|---|
+| A | patch off (instance-aware VP 5.5 DLL) | stock, UseScreenShots = 1 | Kamehameha's static picture, the interface over it | (no composite) |
+| A | patch off | test mod (FallbackImage only) | Catherine's screen with the alexander.dds picture | (no composite) |
+| B | 0.1b6h1 installed (ServerRenderer 1) | stock, UseScreenShots = 1 | the server's world (fog, the AI's capital) under the diplomacy text and buttons | `nopub` = presents (about 30/s) in both windows (14 s, 122 s) |
+| B | 0.1b6h1 | test mod | the same: Oda's screen over the world | `nopub` = presents, 129 s |
+| B control | 0.1b6h1 | stock 3D scene (UseScreenShots = 0) | Catherine's 3D room, correct | `noins` = presents, `miss_nomatch` = frames, `comp_n` 0, 109 s |
+
+Noted only: arm B's first picture (9 s after the first opening, 14:20:09) shows the static picture without the
+interface, while that second's counters already say `nopub` with an insertion in every frame; a harness picture is not
+necessarily a presented frame (runbook 4.10) [I]. Every later picture of a static screen shows the world, as the
+reporter's does.
+
+**Cause [C, `shell/composite/shell_composite.cpp` at main 03659f034; L counters].** A static-picture leader screen's
+frames have no world UpdateViews (`pub_uv` 0) and keep view mode 1 (`notmap` 0), but unlike the 3D leader room (which
+draws into its own target and never clears the back buffer: `noins`, 16.12) they clear the back buffer with a depth, so
+the shipped rule (`tag_rule=after`, match `clear_bb`) matches in every frame. `CompositeSource` then has `want = 0` and
+stops only when the mode is not 1 (0866's rule, 16.13.1); in mode 1 it draws the server's newest frame (kind `nopub`)
+over the back buffer and writes its depth (`depth_write=1`). 0844's guard (16.12) does not apply: it turns away only the
+multisampled scene target's clear (`t.clearScene`), never the back buffer's. The EXE's picture is lost under the world
+[L]; whether it is drawn in the same list before the insertion, or after it and refused by the server's depth, is not
+traced [I] (with no insertion it stays as stock has it either way). The server draws the camera that the EXE moved to the
+AI's capital when the screen opened (stock moves it too, 16.13), hence "the map around that leader's capital".
+
+**Fix proposal (not made by 5128, a repro-and-proposal ticket).** A parity fix back to stock, no options key (D255):
+- **R1 (recommended): no world in a frame without UpdateViews while the UpdateViews hook is on and counting, whatever
+  the view mode** (0866's "wider form", left out there only because its stock check did not need it). In
+  `CompositeSource`, when `want == 0` and `g_lsOn && g_lsOnAtPrev && g_lsUvCount == g_lsUvAtPrev` (the conditions of
+  0844's `SceneTargetGuard`), draw nothing (kind notmap, or a new kind with its own counter and run lines). Basis: the
+  game's map frames all have UpdateViews (16.13.3 [L]; `nopub` 0 over every recorded turn series, e.g.
+  `overlay-system.md`, `fog-of-war.md`, `arrows-and-path-line.md`), so in a real game the rule reaches only frames that
+  show no 3D world in stock: the strategic view (already covered), leader screens, and their first frame. With the hook
+  off or refused every frame is published at Present and is still drawn (no change). One stand-in test encodes the
+  current choice and changes with it: `shell/tests/test_lockstep.py::test_frames_without_updateviews_do_not_wait`
+  (`--fake-uv-every 2`: map-mode frames without UpdateViews expected `nopub`, no `notmap`). New stand-in case: a mode-1
+  back-buffer clear without UpdateViews draws no world. Live acceptance: the arms B above (UseScreenShots = 1, the test
+  mod) show the picture; the 3D control, 0866's strategic steps and map frames unchanged (`exact`, no `notmap` in map
+  stretches).
+- **R2 (narrower, more parts):** no world while the EXE's leader-head object has a current scene (`+0x680C`,
+  `../02-exe-internals/leader-scene-player-limit.md` 2; non-zero for 3D screens [L], for a FallbackImage scene [I], not
+  read here). It needs the address in the build table for both EXE builds and a validated read like the camera's; it
+  keeps the synthetic map-mode `nopub` frames drawn.
+- Not a route: a run-length rule (stop after N frames without UpdateViews): the first N frames of every static screen
+  would still show the world.
+
+**Player workaround [I, not run]:** none that keeps the world renderer; `UseScreenShots = 0` helps stock leaders only,
+not civilizations whose art is a picture only. (2026-12-02: R1 made by ticket 5140, section 16.17.)
+
+### 16.17 The fix: no world in a frame without UpdateViews while the UpdateViews hook counts (ticket 5140, fork issue #35, 2026-12-02) [C, L stand-in, L]
+
+R1 of 16.16, a parity fix back to stock with no options key (D255), branch `task-5140-no-world-without-uv`.
+
+**Rule [C, `shell/composite/shell_composite.cpp` `CompositeSource`].** In a frame with no lockstep publish at UpdateViews
+(`want == 0`), after 0866's notmap check (view mode known and not 1: kind `notmap`, unchanged), the composite draws no
+world when the UpdateViews hook is on and counting: `g_lsOn && g_lsOnAtPrev && g_lsUvCount == g_lsUvAtPrev`, the
+conditions of 0844's `SceneTargetGuard` (the hook enabled since the last Present, and its count not moved since then).
+Such a frame is the new kind `nouv` = 7: nothing taken, no wait, not shown in the pacing numbers (0688's `shown` is
+exact, older and nopub). Unchanged:
+- every frame with UpdateViews, published or not: a frame whose UpdateViews ran but was not published at it (the
+  lockstep source not open yet in the first frames, UpdateViews on another thread, the camera read refused) has a
+  moved count and is drawn as before (nopub);
+- every frame with the hook off or refused (the camera off, lockstep and the probe off, a refused call site): all frames
+  are published at Present and drawn as before (`test_no_hook_publishes_at_present`);
+- the frame in which the hook is enabled (`g_lsOnAtPrev` 0): drawn as before;
+- the version-3 path (`Composite` without a frame source).
+**Outputs.** `shell_composite.lockstep.csv` kind 7, its header `... 6 notmap,7 nouv`; `nouv=` in the `lockstep 1s:`
+line after `notmap=`; the lines `insertion: frame N: no world drawn: a frame without the world's UpdateViews while the
+UpdateViews hook counts (view mode M: a leader screen, a static-picture one included; ticket 5140 ...)` at the start of
+each run and `insertion: frame N: the server's world is inserted again (...) after K frames without UpdateViews (ticket
+5140)` at its end, 20 lines at most per process (view mode -1 = not read).
+**Why this reaches only frames without a 3D world in stock.** Every map frame of the game has UpdateViews (16.12's F1/F2
+steps, 16.13.3 [L]); the frames without it are the strategic view's (notmap, decided first), the 3D leader room's (no
+insertion at all, `noins`: the back buffer is not cleared with a depth) and the static-picture leader screens' (16.16).
+
+**Stand-in [L stand-in, workstation, 2026-12-02].** Shell builds of this branch (`C:/c5-64bit-work/5140/shell-build`)
+and of main cf1422156's composite (`shell-build-before`, the same tree with `shell_composite.cpp` from main), each
+through `quietlock.py run`.
+- Failing first: `test_lockstep.py::test_frames_without_updateviews_do_not_wait` (now expecting kind nouv for every
+  frame published at Present from row 300, nothing taken, no nopub or notmap, `nouv=` summing to those frames, the run
+  line) **fails on main's composite**: the frames without UpdateViews are kind 3 (nopub) (15:4x, 8.5 s).
+- With the fix: that case, `test_leader_scene.py` and the lockstep cases selected by `-k "frames_without_updateviews or
+  no_hook or another_thread or held_run or held_frames_are_not or unreported_hold or stuck_hold"`: **12 passed** in
+  218 s (15:4x). Then the whole `test_lockstep.py`, `test_leader_scene.py` and `test_pacing.py`: **69 passed** in 743 s
+  (15:58-16:10, beside other owners' games and a render build). `test_msaa.py` (with `C5_RENDER_TEST_BUILD` from
+  `build_render_tests.py`): **18 passed** in 267 s (17:0x). Rule A: below.
+- The proxy (`proxy/build_proxy.py` at the lock d351d20b3, a plain source copy) built OK in 51 s (purity test cached);
+  it does not compile the composite. `tools/harness/tests/test_safety_static.py` 55 passed.
+
+**Live [L, 2026-12-02 16:10-16:30, MC-B GO #27784].** c5h-55-mpk (EXE build 26577625, VP 5.5 modpack form, MSAA 1,
+AllowLeaderAA 0, LeaderQuality 3, windowed 2560x1440, the harness's 30 fps cap), the 0.1b6h1 installer laid
+(`drv_5128.sh install`, its composite 23d27d8f... kept by hash), the composite swapped by hash per arm with the
+manifest rewritten (`server/evidence/5140/drv_5140.sh composite`): **P** main cf1422156's composite (9564ccad...), **F**
+this branch's (260458fc...). New Tiny games with one AI (5128's `new`), per arm: 11 key pans and 6 wheel steps on the
+map with a picture, then the AI's screen opened by Lua (`leader_5140.py`) and closed by Goodbye; F3 also the strategic
+view by Lua for 8 s. Pictures DIAGNOSTIC (Visual Checks, issue 5140; outside git:
+`C:/c5-64bit-work/5140/run/inst-c5h-55-mpk/`). Counters per window from the composite's per-second lines
+(`counts_5140.py`; text in `server/evidence/5140/live-counts.tsv`, `live-run-lines.txt`):
+
+| Arm | Leader art | Picture of the leader screen | While the screen was up (frames) | Map pans |
+|---|---|---|---|---|
+| P (main) | stock, UseScreenShots = 1 | the server's world under the diplomacy UI (Casimir) | nopub 306, pub_uv 60 (the seconds around opening) | exact 734 = pub_uv, nopub 0 |
+| F1 (fix) | stock, UseScreenShots = 1 | Harald's static picture, as stock | **nouv 349**, nopub 0 | exact 934 = pub_uv, nouv 0 |
+| F2 (fix) | 5128's test mod (FallbackImage only) | the mod's picture (alexander.dds), as stock | **nouv 350**, nopub 0 | exact 915 = pub_uv, nouv 0 |
+| F3 (fix) | stock 3D scene (UseScreenShots = 0) | Maria's 3D room, correct | noins 299, miss_nomatch 299, nouv 0 (as 16.12) | exact 699 = pub_uv, nouv 0 |
+| F3 (fix) | the strategic view, 12 s | (DIAGNOSTIC picture) | notmap 293 + 3, nouv 0 (0866's rule decides first) | the map after it exact 149 |
+
+The composite's lines: F1 `insertion: frame 2064: no world drawn: ... (view mode 1: a leader screen ...)` and `frame
+2413: the server's world is inserted again (a frame with UpdateViews) after 349 frames`; F2 the same at 2413 / 2765 (352
+frames). The windows are per-second lines, so the second in which a screen closed is counted in the next window (P's 27
+nopub and F2's 2 nouv after "leader-closed").
+**The load.** Every fix arm has one more nouv run at the load: frames 1 to about 27, 5 to 9 frames with the view mode not
+read yet (-1), before the first UpdateViews. In arm P (and 5128's logs) the same frames are kind `none` (no server frame
+to take: 3 + 1 + 1), so they drew no world before either; no world frame is lost.
+**Restored:** composite and manifest back by hash, the installer removed, the release DLL back (fd2fc01f), the ini back
+by hash (f1d9cf01), the test mod out by hash, `ModdedSaves/single/auto` and `auto/prev` back to the snapshot exactly
+(the runs' autosaves moved to the evidence folder), `provision.py verify --quick` ok, `leftovers` clean. Trap [L]: on a
+modpack instance a game without mods autosaves to `Saves/single/auto`, not `ModdedSaves`; that folder was not in the
+snapshot, and its two earlier test autosaves (6aef1b3a..., 715dde52...) were overwritten by arms P, F1 and F3. Snapshot
+both folders before a new game on a modpack copy.
+
+**Not verified.** MSAA > 1 settings live (by code the rule is the same; 0844's guard already turns the multisampled
+scene target's clear away in these frames); custom civilizations' own art (only our test mod's form); the reporter's
+EUI and AMD setup; the AI-initiated trade route (the screens here were opened by Lua, as the diplomacy list opens them).
 
 ## 17. Linux and Proton: textures by handle, CPU sync, depth slots as render targets (2026-11-28)
 
@@ -2010,8 +2166,7 @@ committed):
 | Rule A, `run_all.py --only offline-equals-live --sb-timeout-scale 2` (C: library checked, `mods548-vt`) | 18 passed, 0 failed, 0 skipped, 885 s (12:27-12:48, MC-B's grant #20613) |
 | Every other builder `tools/exebuild/compiled_by.py` names for the changed sources (`allb_0862.sh`): units, units extras, farm fields, forest, sceneshot, unitfeed, scene bundle, cities, cut tap, decal, ice, logwriter, unit shadow, water, liveterrain, liveterrain derived, extras (run), the proxy's effect_player, route_s and sound_exec tests (VS 2008 toolchain), plus render's `bakecompare` | `SUMMARY 20 linked, 0 failed`; bakecompare linked. The partner-only entries not run (the feed, trigger-emitter and combat-hold tests, the exe_field and pages liveterrain builders) compile none of the changed files |
 
-**Live product game (2026-11-28 13:02-13:22 EST, c5h-55-c, MC-B's grant #20726) [L].** Instance c5h-55-c (Goldberg,
-VP 5.5 in the mods form, EXE build 26577625), the branch's server build (proxy, server.exe) and shell build (composite)
+**Live product game (2026-11-28 13:02-13:22 EST, c5h-55-c, MC-B's grant #20726) [L].** Instance c5h-55-c (VP 5.5 in the mods form, EXE build 26577625), the branch's server build (proxy, server.exe) and shell build (composite)
 laid by `research/02-exe-internals/evidence/4967/lay.py` with the helper on (`VP64Options.ini`: `ServerRenderer = 1`, the
 other keys at the patch's defaults), `GraphicsSettingsDX11.ini` backed up by SHA-256 and only `OverlayLevel` changed
 (ShadowLevel 3, TextureQuality 1), the saves snapped by hash (`saves_snap.py`), save `REL55-TINY_0008`, hidden launch
@@ -2152,3 +2307,98 @@ generation (that process has ended)`, no LOUD line, no count. Checked by `test_k
 - `VPShell_RingSync` called by a real proxy in a game (the proxy's line is tested only in its no-compositor form; the
   composite's values behind it are the ones `pacing totals:` shows in the stand-in runs).
 - The ASan variants, a game run (no game was started: MC-B's grant was builds and suites only).
+
+### 18.7 A CPU-sync frame past the 2 s GPU wait is drawn again, not lost (ticket 5167, K55, fork #40, 2026-12-03)
+
+The cause (ticket 5166, [known-crash-causes.md](../06-tooling-and-workflows/known-crash-causes.md) K55) [C]: in CPU sync
+`RingSink::end` spun on the frame's `D3D11_QUERY_EVENT` and gave the frame up after `kCpuWaitLimitMs` = 2000 ms
+(`abandon()`, `SinkStatus::Error`); `DrawFrame` only counted the error, and `Scene::draw` had already set
+`m_lastDrawnStamp = N`, `m_dirty = false`, so `Scene::decide` never returned camera N again. Under exact lockstep the EXE
+holds still for frame N (no new camera), so the composite's no-progress rule ended the game at `lockstep_hung_ms` (30 s).
+The same code is in the C5 cut 7b58a8214 that 0.1b5h1 was taken from (`kCpuWaitLimitMs`, the `sinkErrors++` paths and
+`m_lastDrawnStamp = f.frameId` all present there) [C].
+
+**The fix** (branch `task-5167-cpu-sync-redraw`, 506e14064) [C]:
+1. Host (`server/src/render/srv_render_host.cpp` `NotPublished` / `PublishedAgain`): a frame `Scene::draw` drew that the
+   sink did not publish (an `end()` other than `Ok` / `DeviceLost`, or a failed scene draw with the device fine) marks the
+   scene dirty, so the next pass's `decide()` returns the same camera (`SkipRedraw` does not skip it: `lastDrawnFrameId`
+   is still the frame before). The first 3 attempts of an episode skip the 100 ms event wait (a 1 ms wait instead: no
+   camera comes while the composite waits for that frame). Lines: `host: frame N was not published (sink end: error): the
+   scene is marked dirty, its camera is drawn again (ticket 5167)` once per episode, and `host: frame M published after K
+   unpublished attempt(s) in X ms (the episode's first frame N; ticket 5167)` at its end; the summary line counts `not
+   published N`. Busy / NotReady before the draw need nothing: `m_lastDrawnStamp` is not set then.
+2. Sink (`shell/frame/ring_sink.cpp` `LockstepDeadline`): when the publish block says `lockstep = 1` for this frame id
+   (read under its seqlock), the CPU wait runs to the later of 2 s and the block's `deadlineQpc` (exact mode: publish +
+   `lockstep_hung_ms`). The bounded mode's deadline is publish + the bound (at most 10 ms), so it keeps 2 s. While the
+   wait spins the server's busy watch (0922) reports busy with a moving progress word, so the composite keeps waiting. Lines:
+   `ring sink: GPU wait for frame N passed 2 s; the composite waits for it under lockstep: waiting up to its deadline, X s
+   more (ticket 5167)`, then `ring sink: GPU of frame N done after T ms (...)`; the failure line gains `after T ms`.
+   A wait that reaches the deadline itself still ends the game (busy ends, no frame): a GPU 30 s behind is not covered.
+3. TEST ONLY keys (server.cfg; `RingSink::testCpuWait`): `render_test_cpu_wait_fail_at=N` (the sink's N-th CPU-sync wait
+   reports its timeout at once), `render_test_cpu_wait_slow_at=N` with `render_test_cpu_wait_slow_ms=MS` (default 2500:
+   that wait's GPU counts as busy for MS ms). One `LOUD: TEST SWITCH render_test_cpu_wait_...` line at the sink's creation
+   and `ring sink: TEST: render_test_cpu_wait at frame F (CPU wait N): ...` at the hit.
+
+**Tests** (`shell/tests/test_join_ring.py`: render_host_test.exe + the composite, `ring_sync=cpu`, key at wait 200;
+exact cases with `lockstep_hung_ms=3000`, `hung_sink_test=1`) [L stand-in, workstation, 2026-12-03, account B]:
+- Failing first at 75394c588 (keys and tests, no fix; rt build `C:/c5-64bit-work/5167/rt-main`): `test_cpu_wait_timeout_redraws_the_frame`
+  red with `LOUD: lockstep: the server is HUNG: no frame delivered for 3.0 s, heartbeat alive` (K55 on the stand-in);
+  `test_cpu_wait_slow_gpu_under_lockstep[exact]` red (frame 315 abandoned at 2000.2 ms of sink end), `[bounded]` red (no
+  redraw line).
+- With the fix (506e14064): the whole file 7/7 (160 s). Fail case: frame 339's wait failed after 0 ms, `published after 1
+  unpublished attempt in 14 ms`, the composite took 339 exactly, hung_ends 0. Slow exact: `passed 2 s ... 1.0 s more`,
+  `done after 2500 ms`, sink errors 0, the frame taken exactly (its wait asserted 2.3-3.0 s). Slow bounded: the wait failed
+  after 2000 ms, the camera drawn again (the next camera, 1545, published 1 ms later).
+- ASan (MSVC `/fsanitize=address` builds: `shell/frame/build.cmd asan`, `build_render_tests.py --asan`): test_ring 46/46 (144 s) and the 3 `cpu_wait` join cases (67 s), 0 ASan reports. The 13 other builders of the changed sources (R13 + `shell/frame/build.cmd`; `test_render_host.py` in rule A) linked: `server/evidence/5167/allb_5167.sh` 1, 2, asan/asant, 16:37-17:09. Rule A (phase 3, alone, 18:07-19:00): render-host 319, scenebundle-programs 5, scenebundle-py 42, offline-equals-live 18, 0 failed, 0 skipped.
+- `shell/frame/tests/test_ring.py` 46/46 (135 s, alone). A first run beside a render-test build had 2 red, the same two
+  load-sensitive fence-sync cases 18.5 names (`test_killed_consumer_then_new_consumer`, `test_wait_ends_at_its_deadline`).
+
+**Live smoke on the product path** (c5h-55-c, mods55, EXE 26577625, MC-B GO #29054; main's layout by lay.py with this
+branch's server.exe and proxy, main's composite with `ring_sync=cpu`, `vpproxy.ini server_cfg_extra`, a fresh Tiny game,
+hidden; 2026-12-03 16:48-16:56) [L]: the ring ran `sync cpu (CPU sync configured ...)` at 2554x1411.
+- `render_test_cpu_wait_fail_at=600`: `GPU wait for frame 625 failed (0x00000001) after 0 ms`, `host: frame 625 was not
+  published ...`, `host: frame 625 published after 1 unpublished attempt in 13 ms`; the composite: 0 HUNG lines,
+  `hung_ends=0`, game alive 60 s after.
+- `render_test_cpu_wait_slow_at=600 slow_ms=2500`: `GPU wait for frame 625 passed 2 s; ... 28.0 s more`, `GPU of frame
+  625 done after 2500 ms`, `busy watch: the render loop was away 2504.9 ms: 20 samples busy, the progress word moved in
+  19`; 0 HUNG lines; alive 60 s after.
+- Driver: `server/evidence/5167/drv_5167.sh` (README in its header); the instance came back by hash (lay.py restore,
+  `VP64` aside and back equal by hash, the auto and auto/prev autosaves made equal to their snapshot: 72 files).
+
+### 18.8 Not verified (5167)
+
+- A real refused fence with a slow GPU (VMware SVGA 3D): the slow frames are the test key's. Why the reporter's GPU took
+  1.3-2 s per frame for seconds at a time is not established [I]; see 18.9 for what changed since 0.1b5h1.
+- A GPU that stays behind past the whole deadline (30 s): ends the game as before (no change intended).
+
+### 18.9 Regression check against 0.1b5h1 (the reporter: "worked on 0.1b5h1"; ticket 5167 item 6, 2026-12-03)
+
+- **The wait and the lost redraw are not new** [C]: 0.1b5h1 = the C5 cut 7b58a8214 plus 0844, 0736, 9081 and 0850. At
+  7b58a8214 `ring_sink.cpp` has `kCpuWaitLimitMs = 2000.0` and the same abandon, `srv_render_host.cpp` the same
+  `sinkErrors++`-only paths, `srv_render_scene.cpp` the same `m_lastDrawnStamp = f.frameId` in `Scene::draw`, the proxy
+  the same `render_handover=ring` line, and exact lockstep (0691, 2026-11-23) was already the default. The sink commits
+  since (0862 Wine handles and bind flags under Wine only, 0875 LOUD reason, 0809 MSAA, 5153 resolve colour) do not touch
+  the CPU wait [C, `git log 7b58a8214..bffaf9bd4 -- shell/frame/ring_sink.cpp`]. So on 0.1b5h1 a frame past 2 s would
+  have ended the game the same way: what changed is how often a frame got there.
+- **0809 (MSAA) is not the reporter's cause, and MSAA off is no workaround** [C]: all three reports' own
+  `GraphicsSettingsDX11.ini` say `MSAASamples = 1`, and their render.log tails have no `msaa 1s:` line (written only
+  while the ring draws with more than one sample). At 1 sample 0809 draws into the slot directly, as before 0809.
+- **What 0809 adds on CPU sync, measured on the stand-in** (`server/evidence/5167/test_msaa_cpu_sync_5167.py`: the join
+  path, `ring_sync=cpu`, exact lockstep, 2560x1307 as the reporter, `test_host --scene-msaa 0` (the back buffer =
+  MSAASamples 1) against `--scene-msaa 4`, 3 runs each alternating, 10 s each, the server's `host 1s: submit_ms` = scene
+  draw to the end of the CPU wait; workstation GPU, 2026-12-03 17:09-17:13, quietlock hold taken with `--overlap`:
+  DISTURBED by two other owners' builds and from 17:11 by impl-5169's rule A; records
+  `server/evidence/5167/msaa_cpu_sync_2026-12-03.jsonl`) [L stand-in, indicative only]: MSAA off median of the per-second
+  means 0.646 / 0.639 / 0.631 ms (max 0.94-1.00 ms); 4x 0.687 / 14.875 / 0.690 ms with the resolve's GPU time 0.066 ms
+  (0.217 ms in the middle run, which ran beside the other rule A and is left out). So at 4x 0809 adds about 0.05 ms
+  (+7 %) a frame here, all published, all frames exact. The stand-in's world is the synthetic field in one colour; the
+  multisampled cost of a real scene grows with its content and is not measured. Not a workaround for the reporter in
+  any case (they already run 1 sample). `--scene-msaa 1` (a 1-sample offscreen scene) published nothing on the stand-in
+  (no insertion found), so the off arm is `--scene-msaa 0`.
+- **What else raised the server's GPU work per frame since C5** (renderer commits `7b58a8214..bffaf9bd4`, 54, read by
+  subject; none measured on an emulated GPU) [I]: the reporter's options draw units, cities, landmarks, farm fields and
+  combat on the server (`[Renderer]` of the reports' `VP64Options.ini`), and these grew between the cuts (0791 meshes kept,
+  0838 prop bones, 0845, 0870 fog cells at FOWLevel 0 only, 0892/0979 road rubble, route S fight work); the reports' terrain
+  draw was small (`terrain 1s: gpu_ms=0.034`). On CPU sync the sink's wait also covers the EXE's own GPU work queued on the
+  same (emulated) adapter, so a busy spell of the EXE's frames counts too [I]. Which of these made the reporter's frames
+  reach 1.3-2 s is not established; with 5167 it no longer matters for the game's survival below 30 s.

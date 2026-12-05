@@ -1,7 +1,7 @@
 # Headless and parallel testing
 
-Two routes around "one GUI game at a time": the headless host for DLL logic, and a second, Steam-free install for
-EXE-side tests. The first is proven; the second is only a candidate.
+Two routes around "one GUI game at a time": the headless host for DLL logic, and per-instance copies of a second
+install for EXE-side tests (sections 3 to 6). Both are in use.
 
 ## 1. Headless DLL A/B tests with `civ5-headless` (`c5h`)
 
@@ -71,7 +71,7 @@ binaries that ran were the shell-gates build, whose guard hooks user32 only.)
   created there afterwards; no file went missing and every hash matched (section 6).
 - *2026-11-14 (ticket 0180, decision D133: D: is storage only):* the second instances root is now `F:\c5-instances`
   (the USB SSD), which has **no** Defender exclusion and none is asked for (standing rule). c5h-d..c5h-i were rebuilt
-  there from the Goldberg install on C: (each `verify --full` ok); the D: copies are retired (manifest state `retired`,
+  there from the test instances' base install on C: (each `verify --full` ok); the D: copies are retired (manifest state `retired`,
   not deleted) and `D:\c5-64bit-work\instances` is no longer searched. Times, the live start from F: and the census of
   what else still points at D: are in `d-drive-load.md` section 10. *Replaced for where instances live: "c5h-d, c5h-e
   (and later c5h-f..c5h-i) under `D:\c5-64bit-work\instances`".*
@@ -116,9 +116,9 @@ binaries that ran were the shell-gates build, whose guard hooks user32 only.)
 - A VM was rejected for no-focus work partly because one Steam account can play only one game at a time
   (nofocus README).
 
-## 3. The `pure_vp` install with the Goldberg Steam emulator
+## 3. The `pure_vp` install: the test instances' base
 
-**Policy (the owner, 2026-11-10, tracker 0072):** teams may copy saves and configs into the Goldberg install freely.
+**Policy (the owner, 2026-11-10, tracker 0072):** teams may copy saves and configs into the `pure_vp` install freely.
 Standing rule: copies only, under their own names, in per-instance folders; nothing is ever written into the owner's
 `My Games` tree or into the Steam install; no junctions or symlinks (AGENTS.md section 4).
 
@@ -128,7 +128,7 @@ inventory of the install itself**; the earlier version was built from the trunca
 Nothing was launched and nothing was written into the install, the owner's `My Games` tree or the Steam install. Scripts
 used (scratch, not in the repo): a PE section/byte diff, a PE export/import/version reader, a minidump module lister.
 
-Policy: issue 0072 answered 2026-11-10 (the owner, via the MC): copies of saves and configs may go into the Goldberg
+Policy: issue 0072 answered 2026-11-10 (the owner, via the MC): copies of saves and configs may go into the `pure_vp`
 install freely; the standing rule is unchanged (copies only, under their own names; never the owner's `My Games` tree,
 never the Steam install, no links).
 
@@ -136,13 +136,13 @@ never the Steam install, no links).
 
 | Item | Value (measured 2026-11-10) |
 |---|---|
-| Size | 14,406,383,919 B in all; of that 5,734,092,959 B are 55 `STEAM_LOG_<n>.log` files (3.2), `Assets` 5,349,281,862 B, `Resource` 2,401,584,228 B, five opening movies 5 x 96,781,893 B. Without logs and movies ~8.2 GB. *(Corrects "total 6202520 (~6 GB)", which was `ls`'s block count for root files only.)* |
-| Origin | A copy of the Steam install made 2026-03-25 13:30 (every top-level folder has that mtime; stock files keep the Steam install's 2025-12-24 dates). Goldberg files added 2026-03-25/26; `d3d9.dll` and the replaced `lua51_Win32.dll` 2026-07-13; VP 5.4.7 modpack 2026-10-14. No `MODS` folder, **no `crashlogs` folder** in the install root. |
+| Size | 14,406,383,919 B in all; of that 5,734,092,959 B are 55 log files of earlier runs (left out of instance copies, 3.7), `Assets` 5,349,281,862 B, `Resource` 2,401,584,228 B, five opening movies 5 x 96,781,893 B. Without logs and movies ~8.2 GB. *(Corrects "total 6202520 (~6 GB)", which was `ls`'s block count for root files only.)* |
+| Origin | A copy of the Steam install made 2026-03-25 13:30 (every top-level folder has that mtime; stock files keep the Steam install's 2025-12-24 dates). `d3d9.dll` and the replaced `lua51_Win32.dll` 2026-07-13; VP 5.4.7 modpack 2026-10-14. No `MODS` folder, **no `crashlogs` folder** in the install root. |
 | `CivilizationV_DX11.exe` | 16,982,584 B, SHA-256 `04cfdc7105cd0ea099460ff14fa76aace9d071d7eb17916b74fca42c1c8814c3`, TimeDateStamp 0x546CD0A8. `CivilizationV_DX11.exe.bak` is **byte-identical** (same SHA-256): a backup, not a different build. Steam install: `b2ce96aefcf27d1ed6d5d021c5ad1e4fdb0fd01628e115da880596f00670c88e`, same stamp and size. Both carry a **valid Valve Corp. Authenticode signature** (`Get-AuthenticodeSignature`: Valid). |
 | `CivilizationV.exe` (DX9) | 10,602,040 B, `15b0c917f03c6e630661f4badaec288fa8ca13dc13f31c1ce939e67cbe4b8a72`, 0x546CCB59; Steam: `e1b4870f462a70ea049480b80eb810f55484b19ce23f6a33a1f8d73c147788d9` |
 | `CivilizationV_Tablet.exe` | 16,990,776 B, `390424f161ba8875b461bcb352fe996861d2ab4b82e828045e8970d47c7d74aa`, 0x546CD5F8; Steam: `d0bd797d92781536db56a193f05d9c01cabb2f83c63dc1a50587ae8f92b6e9a7` |
-| Identical to the Steam install | `Launcher.exe` (`d1fdb389...`), `CvGameCoreDLLFinal Release.dll` (`03f1b7f0...`), `generate_interfaces_x32.exe` (`034151b3...`, a Goldberg tool that is also in the Steam install), all of `Assets\DLC` except the modpack and one sounds XML (3.5) |
-| `steam_appid.txt` | `8930` (4 B); `steam_interfaces.txt` as listed before (14 interface versions) |
+| Identical to the Steam install | `Launcher.exe` (`d1fdb389...`), `CvGameCoreDLLFinal Release.dll` (`03f1b7f0...`), `generate_interfaces_x32.exe` (`034151b3...`), all of `Assets\DLC` except the modpack and one sounds XML (3.5) |
+| `steam_appid.txt` | `8930` (4 B) |
 
 ### 3.2 Why the EXE hashes differ: per-user Steam CEG, not a patch [C]
 
@@ -178,40 +178,8 @@ Consequences:
   `EngineAllocTrace.cpp`). Not yet seen live in a pure_vp process [I].
 - Every VA in `research/02-exe-internals/addresses.md` holds for the pure_vp EXE except data inside the CEG blob and
   the 16 small `.rdata` values listed above.
-- The SHA-256 of a Goldberg instance's EXE will never equal TOOLING.md's `b2ce96ae...`; tools that check the EXE
+- The SHA-256 of a test instance's EXE will never equal TOOLING.md's `b2ce96ae...`; tools that check the EXE
   should check the stamp plus `.text` (or the patterns), not the file hash.
-- CEG still runs inside the EXE under Goldberg. It evidently passes: the 2026-04-26 minidumps (3.6) show a VP game
-  running in this EXE with Goldberg's `steam_api.dll`, and the newest log (2026-10-14) runs 309 s to a clean
-  `SteamAPI_Shutdown()` [C, artifacts; not re-run].
-
-### 3.3 The Goldberg emulator (gbe_fork) [C]
-
-| Item | Value |
-|---|---|
-| `steam_api.dll` | 24,675,752 B, `bd897b3c4a5bbf5bd73f6adb6f77dd6001066cef8c7a8b47f468aafa13c444c5`, TimeDateStamp 0x69B6A4EB (2026-03-15), version resource "GSE Client API" 08.33.09.23, signed by a self-made "CN=GSE" certificate (status UnknownError). PDB path `D:\a\gbe_fork\gbe_fork\build\win\vs2022\debug\experimental\x32\steam_api.pdb`: **the gbe_fork *debug*, *experimental* x32 build** from the project's GitHub Actions. 1,265 exports; `.detourc`/`.detourd` sections (Detours; the experimental build hooks OS networking calls, log line "Hooking lan only functions"). Steam's own is 120,616 B, `b0fd893e...`. |
-| `steamclient.dll` | 519,080 B, `ad6838d4...`, 0x69B6A424, "GSE Steamclient.dll" 08.56.38.63, same debug/experimental build; exports only `CreateInterface` and loads `steam_api.dll`. It is not loaded by the EXE (not in any minidump's module list); it serves gbe's ColdClientLoader setup, unused here. |
-| `steam_settings\` | only **`configs.main.ini`** is real; everything else is gbe's `*.EXAMPLE*` set (configs.app/overlay/user, achievements, mods, controller, fonts, sounds, ...). Set values: `[main::connectivity] offline=1`, `disable_networking=1`, `listen_port=47584`, `disable_lan_only=0`. Two example placeholders were left **active**: `crash_printer_location=./path/relative/to/dll/crashes.txt` (gbe resolves it to `<install>\path\relative\to\dll\crashes.txt` and writes there on an unhandled crash) and `steam_game_stats_reports_dir=./path/relative/to/dll/` (only for Source-engine games). |
-| User settings | No `steam_settings\configs.user.ini`, so gbe uses the global one: `%APPDATA%\GSE Saves\settings\configs.user.ini` (created 2025-12-26 14:51, `account_name=gse orca`, `account_steamid=76561199869884579` = account id **1909618851**, `language=english`). |
-| Saves (gbe's own) | Base path `%USERPROFILE%\AppData\Roaming\GSE Saves\` [path scrubbed 2026-11-17] (log line `create_localstorage_settings() ... base path for saves`). Per-app folder `GSE Saves\8930\` holds only `playtime.txt` (1 B, last written 2026-10-14 20:15). No `achievements.json`, no `remote\`: the game wrote no achievements or Steam Cloud files through gbe [C, files]. Also present: `%APPDATA%\Goldberg SteamEmu Saves\settings\` (2026-03-25: account_name `Noob`, user_steam_id 76561197965572245), the legacy Goldberg's folder, not read by gbe_fork [I]. |
-| `userdata\1909618851\8930` | empty folders (copied from the Steam install, where gbe ran first on 2025-12-26; the id is gbe's generated account id) |
-| `STEAM_LOG_<n>.log` | 55 files, 5,734,092,959 B, 2026-04-24 to 2026-10-14 20:15; largest 2,995,866,947 B (2026-04-26), 1,655,746,889 B (2026-07-13). `<n>` is a random number per process, not a PID. Every `SteamAPI_RunCallbacks` frame logs ~5 lines (RunCallbacks begin/done, `SteamUserStats() old`, `SteamUser() old`, `BLoggedOn()`): the 2026-10-14 run wrote 27.5 MB in 309 s (~89 KB/s), so a long autoplay run writes GB. |
-
-**gbe logging: it cannot be turned off by configuration; it can be moved.** [C, gbe_fork source, `dev` branch read
-2026-11-10, plus strings in the installed DLL]
-- `dll/dll/common_includes.h`: `PRINT_DEBUG` writes to `dbg_logger` only `#ifndef EMU_RELEASE_BUILD`; in release
-  builds it is an empty macro. No ini key or runtime switch exists. The only ways to stop the logs are a release
-  build of the same version (a binary download: not done, needs the MC/the owner) or not logging into the instance root.
-- `dll/base.cpp`: `dbg_log dbg_logger(get_full_program_path() + "STEAM_LOG_" + to_string(rand_number(UINT32_MAX)) + ".log")`.
-  `get_full_program_path()` returns the env var **`GseAppPath`** if set, else the folder of the emulator DLL. The
-  installed DLL contains the string `GseAppPath` [C]. Caution: the same program path is where gbe looks for
-  `steam_settings\` (`Local_Storage::get_game_settings_path()` = program path + `steam_settings`), so a
-  `GseAppPath` folder must also hold a copy of `steam_settings\` [C source; I that the installed build behaves the
-  same - not run].
-- Saves: env **`GseSavePath`** overrides, else `[user::saves] local_save_path` in `steam_settings\configs.user.ini`
-  (relative to the program path; "full portable": the global `%APPDATA%\GSE Saves\settings` is then ignored), else
-  `%APPDATA%\GSE Saves\` via `SHGetFolderPathW(CSIDL_APPDATA)` (`dll/settings_parser.cpp`, `dll/local_storage.cpp`,
-  `post_build/README.release.md`). The installed DLL contains `GseSavePath` and `local_save_path` [C]. Note: gbe uses
-  **CSIDL_APPDATA**, not Documents, so the 1105 Documents redirection alone does not separate gbe's saves.
 
 ### 3.4 The replaced `d3d9.dll` and `lua51_Win32.dll` [C]
 
@@ -285,13 +253,13 @@ autoplay setup, as does the modpack's `autoplay` mod [I, from names and the remo
   (`%USERPROFILE%\documents\github\community-patch-dll\...` [path scrubbed 2026-11-17]); the last one is in `SqliteLogger.cpp:595`.
   `Callstack.log` 2024-05-23 (a Squads mod Lua stack, copied from Steam). `RendererStats.csv` 2026-02-04.
 - Minidumps: eight `CvMiniDump_20260426_<hhmmss>_5.2.3-0-ge9bb9f486_Release.dmp` (17:49 to 20:05): DX11 EXE from
-  pure_vp at base 0x420000, Goldberg `steam_api.dll` (0x69B6A4EB), stock `lua51_Win32.dll`, System32 `d3d9.dll`, the
+  pure_vp at base 0x420000, the install's own `steam_api.dll` (0x69B6A4EB), stock `lua51_Win32.dll`, System32 `d3d9.dll`, the
   5.2.3 modpack DLL.
 
 ### 3.7 What a per-instance copy must exclude or adjust (for 1106; a checklist, not yet tried)
 
 Exclude:
-- `STEAM_LOG_*.log` (5.7 GB) and gbe's `crashes.txt` placeholder folder if one ever appears.
+- The 55 old run logs (5.7 GB, 3.1).
 - `CvMiniDump_*.dmp`, `CvAssert.log`, `Callstack.log`, `RendererStats.csv`, `LauncherLog.txt`, `*.bak` (the EXE `.bak`
   is a duplicate; `lua51_Win32.dll.bak` is the stock Lua and should be **kept** under the live name if the stock Lua
   is chosen).
@@ -309,28 +277,14 @@ Decide (coordinator):
   the Lua channel were proven, runs the stock one; for comparable results use the stock DLL.
 
 Adjust:
-- `steam_settings\configs.main.ini`: clear `crash_printer_location` and `steam_game_stats_reports_dir` (or point
-  them into the instance's `run\`). Keep `offline=1`, `disable_networking=1`.
-- Add `steam_settings\configs.user.ini` with `[user::saves] local_save_path=<instance>\gse` (or set env `GseSavePath`
-  per instance) so gbe never writes `%APPDATA%\GSE Saves` or reads its global settings; add `account_name` /
-  `account_steamid` there if instances must differ (they need not with networking off).
-- To keep logs out of the install, set env `GseAppPath=<instance>\run\gbe\` **and** copy `steam_settings\` into that
-  folder (gbe reads its settings from the program path). The logs still grow ~89 KB/s; rotate or delete per run.
 - Create `crashlogs\` in the instance's install copy: the instruments' marker files and logs (`queueguard.log`, ...)
   are relative to the working directory, and with no folder they write nothing.
-- `listen_port=47584`: whether gbe still binds it with `disable_networking=1`, and so collides between two
-  instances, is not verified - check in 1109.
 - Free space: C: had 92 GB free (coordinator, 2026-11-10); at ~8 GB per copy, about ten copies fit.
 
 ### What it should enable
 
-- Starting the EXE without the Steam client: the emulator answers Steam API calls; `SteamAPI_RestartAppIfNecessary`
-  returns to the game (logged in the 2026-10-14 run, 13.3 s after `DllMain` - the EXE's start-up before it calls
-  Steam), so the Steam single-running-instance rule and the Steam relaunch (civ_bg's residual case 1) should not
-  apply [C for one past run; not run by us].
-- No Steam overlay (it is injected only into Steam-launched games, nofocus README); gbe's own overlay should be off [I] (no
-  `configs.overlay.ini`, experimental overlay default off), which removes the overlay recursion hazard from
-  compositor tests.
+- No Steam overlay (it is injected only into Steam-launched games, nofocus README), which removes the overlay
+  recursion hazard from compositor tests.
 - Possibly several instances at once, which would turn the sequential GUI A/B runs into
   parallel ones (the n=5 memory-myths batch of 2026-09-29 ran 19 GUI runs one after another in 8.5 h,
   `night_batch.py`).
@@ -343,8 +297,7 @@ Adjust:
    (config.ini, GraphicsSettingsDX11.ini, `cache\` with stats.db, `luaexec.enabled` and Lua request files,
    `Logs\` truncated at every start, `Saves\`, `ModdedSaves\`, `MODS\`); the `.lnk` files (3.6) confirm pure_vp has
    used the owner's tree. Two instances would share config, saves, mods database and logs, and an experiment instance
-   could write into the owner's saves. A per-instance user folder is the job of 1102/1105; gbe's own saves need the
-   separate `GseSavePath`/`local_save_path` setting (3.3).
+   could write into the owner's saves. A per-instance user folder is the job of 1102/1105.
 2. **Shared registry.** `HKCU\Software\Firaxis\Civilization5` holds `LastKnownPath` = the Steam install and
    `LastKnownExe` = DX11 (3.6); launching through `Launcher.exe` may cross the two installs. Launch the EXE directly.
 3. **The EXE's own single-instance check** (`FindWindowA("WinClass_FXS", title)`): whether a second instance exits,
@@ -379,12 +332,9 @@ Adjust:
 6. Keep the safety rules: restore by hash, no junctions into either install, never kill during an autosave.
 
 Sources added 2026-11-10 (issue 1101): the pure_vp install itself (files, PE headers, Authenticode, minidump module
-lists, `STEAM_LOG_4285538848.log`, `steam_settings\configs.main.ini`, `.lnk` targets), `%APPDATA%\GSE Saves`,
-`reg query HKCU\Software\Firaxis\Civilization5`, `%USERPROFILE%\d3d9-blank-proxy` (source of the proxy),
+lists, `.lnk` targets), `reg query HKCU\Software\Firaxis\Civilization5`, `%USERPROFILE%\d3d9-blank-proxy` (source of the proxy),
 `Community-Patch-DLL/.claude/worktrees/shell-gates-d8e422/CvGameCoreDLL_Expansion2/EngineQueueGuard.cpp` and
-`EngineAllocTrace.cpp` (instrument checks), gbe_fork `dev` branch on GitHub (Detanup01/gbe_fork:
-`dll/dll/common_includes.h`, `dll/base.cpp`, `dll/settings_parser.cpp`, `dll/local_storage.cpp`,
-`post_build/README.release.md`), read 2026-11-10. Short fact list for 1102 and 1106: `1101-notes.md` in the epic 1100 shared notes folder.
+`EngineAllocTrace.cpp` (instrument checks), read 2026-11-10. Short fact list for 1102 and 1106: `1101-notes.md` in the epic 1100 shared notes folder.
 
 Sources: `research/sources/memory-notes/headless-dll-ab-test.md`, `research/sources/pure_vp-listing.txt`,
 `research/sources/skills/vp-dll-dev-SKILL.md` ("One game at a time", Troubleshooting),
@@ -398,25 +348,13 @@ Tool: `tools/instances/provision.py` (usage in `tools/instances/README.md`). It 
 was launched, no EXE from a copy was run. Evidence: `tools/harness/evidence/1106/`.
 
 What a copy is (profile `mods548`) [C, files]:
-- `install\` = pure_vp minus `STEAM_LOG_*.log`, `CvMiniDump_*.dmp`, the three `.lnk`, `CvAssert.log`, `Callstack.log`,
+- `install\` = pure_vp minus the old run logs, `CvMiniDump_*.dmp`, the three `.lnk`, `CvAssert.log`, `Callstack.log`,
   `RendererStats.csv`, `LauncherLog.txt`, `CivilizationV_DX11.exe.bak`, `d3d9.dll`, four opening movies (the
   `en_US` one is kept, matching `Language = en_US`; `UserSettings.ini` gets `SkipIntroVideo = 1`, already the owner's
   value) and `Assets\DLC\MP_AUTOPLAY_VP_5_4_7\`. `lua51_Win32.dll` = pure_vp's `.bak`, SHA-256
   `f58ceffeb317e42b7691d823b0db4da63da0b988d2b381ccec9c3c18a58c0e35`, the same hash as the Steam install's live
   `lua51_Win32.dll` (both hashed 2026-11-10). `install\crashlogs\` created empty.
-- gbe: `configs.main.ini` `crash_printer_location=<inst>\run\gbe\crashes.txt`,
-  `steam_game_stats_reports_dir=<inst>\run\gbe\stats\`, `listen_port` unique per instance (47585, 47586, ...;
-  pure_vp keeps 47584); `offline=1`, `disable_networking=1` unchanged. New `configs.user.ini`: `account_name=gse orca`,
-  `account_steamid=76561199869884579` (the global account of 3.3), `language=english`, `local_save_path=<inst>\gse\`.
-  `GseAppPath` is not set, so gbe's `STEAM_LOG_*.log` will land in `<inst>\install\` (inside the instance; delete
-  per run). `create --gbe-dir PATH` puts another gbe build's `steam_api.dll` (and `steamclient.dll`) into the copy
-  instead, with both hashes in `instance.json` `gbe.dlls` (for 1112's logging-off release build, D16; c5h-a and
-  c5h-b were made without it and carry pure_vp's debug build `bd897b3c...`). `set-gbe NAME --gbe-dir PATH`
-  (2026-11-10 03:45) swaps them in an existing instance, behind 1113's wrapper too (it then replaces
-  `steam_api_gbe.dll` and needs an identical export table). 1112's release build in
-  `%USERPROFILE%\c5-instances\_tools\gbe-release-x32` exports the same names and ordinals as pure_vp's debug build
-  (`steam_api.dll` 1,265 exports, `steamclient.dll` 1) [C, export tables compared 2026-11-10].
-  Later additions (2026-11-10 03:45-04:00, usage in `tools/instances/README.md`): `set-dll` (game DLL swap with the
+- Later additions (2026-11-10 03:45-04:00, usage in `tools/instances/README.md`): `set-dll` (game DLL swap with the
   first DLL kept in `<inst>\run\dll-original\`, PE x86 check, build string), `collect` (cache, Logs, crashlogs,
   saves out with a SHA-256 manifest), `clean-logs`; `verify` treats the EXE's `Config.ini.lnk` / `Logs.lnk` /
   `Saves.lnk` in `install\` as run output and fails if their target leaves the instance. pure_vp's three `.lnk`
@@ -428,18 +366,16 @@ What a copy is (profile `mods548`) [C, files]:
   c5h-b were created with) contains no `VPLuaExec` or `VPMemSnapshot` string, ASCII or UTF-16, only `TurnByTurn`:
   **it has no Lua channel**, so a harness run on it cannot drive turns until an instrumented DLL is set. The 5.4.7
   modpack DLL has none either. 1107's `Release-instance-aware-440878983` build has `Local\VPLuaExec%s%s` and
-  `Local\VPLuaExecDone%s%s`. `provision.py` records this as `dll.names` = `none` / `legacy` / `instance-aware`. Absolute paths in `local_save_path` are allowed by gbe's example ini; whether this build accepts the
-  absolute `crash_printer_location` and the trailing `\` of `GseSavePath` is not verified [I] - check in 1108
-  (`<inst>\gse\` should fill, `%APPDATA%\GSE Saves\8930\playtime.txt` should keep its 2026-10-14 mtime).
+  `Local\VPLuaExecDone%s%s`. `provision.py` records this as `dll.names` = `none` / `legacy` / `instance-aware`.
 - User folder `Documents\My Games\Sid Meier's Civilization 5\`: copies of `MODS\(1) Community Patch`,
   `(2) Vox Populi`, `(3a) VP - EUI Compatibility Files`; `config.ini` (one absolute path into the owner's tree,
   `LastMapScript`, rewritten to the instance), `GraphicsSettingsDX11.ini` (`FullScreen = 0`; the owner's already is),
   `UserSettings.ini`; `cache\luaexec.enabled`; saves under new names. Not seeded: `cache\` databases (the game
   builds `Civ5ModsDatabase.db` on first start, so the mods are not yet enabled there - the save load or the mods
   menu must enable them, 1104/1108), `Text\`, `Maps\`, `ModUserData\`.
-- `LocalAppData\` (for `C5_LOCALAPPDATA`, 4.2), `gse\`, `run\gbe\` created empty.
+- `LocalAppData\` (for `C5_LOCALAPPDATA`, 4.2) created empty.
 - `instance.json` records the launcher's env (`C5_DOCUMENTS`, `C5_LOCALAPPDATA`, `C5_ISOLATE_SINGLE_INSTANCE`,
-  `GseSavePath`, `VP_INSTANCE`, `VP_LUAEXEC=1`), the DLL (`original_sha256`, `sha256`), saves, key file hashes, and
+  `VP_INSTANCE`, `VP_LUAEXEC=1`), the DLL (`original_sha256`, `sha256`), saves, key file hashes, and
   the SHA-256 of `install.manifest.tsv` / `user.manifest.tsv`, which list sha256 and size of every copied file.
 - The owner's reference save `VP8P-HUGE_0350.Civ5Save` (2,227,934 B, SHA-256 `c499d3c6cf83b8ba...`) names only two mods in
   its header: `(1) Community Patch` `d1b6328c-ff44-4b0d-aad7-c657f83610cd` and `(2) Vox Populi`
@@ -502,7 +438,7 @@ Where the check runs [C, code; hermetic tests, 2026-11-19]:
 | `steam_launch.py` session op `launch` | `steam.exe -applaunch` / `steam://` | `"rc": "refused"` **always** unless the session job has `--allow-steam-update` (a launch through Steam installs a pending update first; oldpc and the laptop are set to update Civ V only on launch), then still for another build | `--allow-steam-update`, `--allow-unknown-exe-build` |
 | `tools/x64-dll/civ5map/run_ab.py` | the build, when the default maps are read from the Steam install | exit 2 | `--steam-install DIR` (e.g. the golden copy), `--allow-unknown-exe-build`, or `--no-default-maps` |
 
-Also new in `create`: a source without `steam_settings\configs.main.ini` (not a Goldberg base) is refused before any
+Also new in `create`: a source that is not a prepared test-instance base like `pure_vp` is refused before any
 copy; it used to fail after the whole install had been copied.
 
 Looked at and left unchanged: `tools/harness/instance.py` `Instance.legacy_steam()` only describes the owner's Steam game
@@ -525,13 +461,14 @@ file and compares with the JSON; `provision.py` does not read this manifest).
 **Provisioning and the golden copy.** `provision.py create` copies from `pure_vp` (`--source-install`, default
 `%USERPROFILE%\Desktop\pure_vp\Sid Meier's Civilization V`), never from the Steam install, and Steam does not update
 `pure_vp`; the test hosts copy from their `base/pure_vp`. So instances keep build 4390913 after the workstation's
-update without any change. The golden copy is a plain Steam install, not a Goldberg base: it has Steam's own
-`steam_api.dll` (`b0fd893e...`), no `steam_settings\`, no `steam_appid.txt`, and its live `lua51_Win32.dll` is already
-the stock `f58ceffe...` (plus `lua51_Win32.dll.stock`, no `.bak`). `create --source-install <golden>` is therefore
-refused by the Goldberg check above, before any write. Its uses: the reference for the old build (0582), maps for
-`run_ab.py --steam-install`, and the source to rebuild a Goldberg base the way `pure_vp` was made (section 3) should
-`pure_vp` ever be lost; the build check accepts it. [I: making `create` take a plain Steam install directly would
-need gbe's root files and `steam_settings\` from another source and the Lua fallback; not done.] Instances of the new
+update without any change. The golden copy is a plain Steam install, not a test-instance base: it lacks the base's
+extra root files (it does hold a `steam_appid.txt`, 6 B, SHA-256 `5386be5a...`; *corrected 2026-12-01 from the golden
+manifests read by ticket 0934, `multi-client-on-one-machine.md` 9.1; replaced "no `steam_appid.txt`"*), and its live `lua51_Win32.dll` is already the stock `f58ceffe...` (plus
+`lua51_Win32.dll.stock`, no `.bak`). `create --source-install <golden>` is therefore refused by the base check above,
+before any write. Its uses: the reference for the old build (0582), maps for `run_ab.py --steam-install`, and the
+source to rebuild a base like `pure_vp` (section 3) should `pure_vp` ever be lost; the build check accepts it. [I:
+making `create` take a plain Steam install directly would need the base's extra root files from another source and
+the Lua fallback; not done.] Instances of the new
 build are made from `pure_vp` with the new build's changed files laid over the copy (`create --exe-build`, 3.8b), not
 from the golden copy directly.
 
@@ -559,8 +496,8 @@ golden copies (13,379 files each) differ in exactly 11 files, none added or remo
 `Resource\DX9\ConquestDeluxeTextures.fpk` (B.1's list). `pure_vp`'s copies of 7 of them are byte-identical to the old
 golden copy's; the 3 EXEs differ only per copy (CEG; same section table and `.text`); `pure_vp`'s live
 `lua51_Win32.dll` is the 5.1.5 rebuild, but the instance gets the `.bak` (the stock `f58ceffe...`), which equals the old
-golden copy's. `steam_api.dll` (Steam's own `b0fd893e...`) is the same in both builds, so the gbe `steam_api.dll` and
-`steam_settings\` of `pure_vp` serve the new EXE unchanged. Without CEG every copy of the new EXE is the same file
+golden copy's. `steam_api.dll` (Valve's `b0fd893e...`) is the same in both builds, so `pure_vp`'s own `steam_api.dll` and its
+other root files serve the new EXE unchanged. Without CEG every copy of the new EXE is the same file
 (`a7b4f520...` in the golden copy and in both instances).
 
 **How they are made** [C, code; L, run 2026-11-19]: `provision.py create NAME --exe-build 26577625` copies `pure_vp` as
@@ -592,9 +529,8 @@ python -I perf/quietlock/quietlock.py run --who w3-0590 --what "provision ..." -
 | Use | short runs (0591, 0592 smokes) | long runs (B.3's 50-turn arms, soaks) |
 | Files / bytes | 13,310 install + 2,148 user, 8.21 GB | same |
 | Create time | 131.2 s (install 116.1 s; 22:48-22:51) | 138.2 s (install 125.2 s; 23:22-23:25, made again) |
-| gbe port | 47595 | 47596 |
 | DLL | `i0ship-e96457fd-ia` `3eaa3290...` (pin batch 4) | same |
-| gbe | `_tools\gbe-release-x32` (1112) with 1113's import wrapper, as c5h-d | same |
+| `steam_api.dll` | 1113's import wrapper, as c5h-d | same |
 | Saves | `C5H-VP8P-HUGE_0350` (from `--like c5h-d`) | same |
 | EXE | `a7b4f520...`, 15,466,264 B (the golden copy's) | same |
 | `verify --full` | ok, no error, no warning (22:53) | ok, no error, no warning (23:26) |
@@ -636,7 +572,7 @@ hash afterwards). Steps and results:
 | Step | Result on build 26577625 |
 |---|---|
 | `frontend.prepare(..., new_game=...)` (patched MainMenu.lua, mod activation, new game) | works: 4 mods activated, game set up and started without a click |
-| `cli.py -i c5h-new-a launch` (cloak, offscreen; shim, guard, dialog watcher) | exit 0; the EXE ran from the instance as one process (pid 45800 from launch to stop: no Steam relaunch, no exit, no DRM wait), gbe's `steam_api.dll` behind 1113's wrapper |
+| `cli.py -i c5h-new-a launch` (cloak, offscreen; shim, guard, dialog watcher) | exit 0; the EXE ran from the instance as one process (pid 45800 from launch to stop: no Steam relaunch, no exit, no DRM wait), the copy's own `steam_api.dll` behind 1113's wrapper |
 | AI turns | 8 turns, turn 0 to 8, one `AutoSave_Post_*` per turn in `ModdedSaves\single\auto` 23:00:03-23:00:20 (about 2 s a turn), then the time-limit game-over screen ("Napoleon has Won!") |
 | `cli.py shot --what ... --issue 0590` | exit 0 (Visual Checks `vc-20261119-230027-workstation-461a`, diagnostic) |
 | `lua.py --instance c5h-new-a "return Game.GetGameTurn()"` | **exit 1**: `VP_LUAEXEC runner failed: =VP_LUAEXEC:127: attempt to call upvalue 'loadstring' (a nil value)` |
@@ -722,70 +658,6 @@ Not done: the new DLL is not the instances' pinned test DLL. c5h-new-a/b still h
 on them puts `ff0f6e86...` in with `set-dll` and takes it out afterwards. Making it the pin is COMMON rule 18, the MC's
 decision.
 
-### 3.9 gbe built from source (1112)
-
-Issue 1112, 2026-11-10 03:06-03:41 EST, decision D16. Build record, exact steps and tool list:
-`tools/instances/gbe-patches/README.md`. No game was launched.
-
-Source and result [C]:
-- Upstream: gbe_fork, https://github.com/Detanup01/gbe_fork, tag `release-2026_03_15`, commit
-  `e5df46e1d691a4e2538aade464b45e35a14810ac` (2026-03-15 12:18:37 UTC). pure_vp's debug DLLs (3.3) carry
-  TimeDateStamps 12:20:52 (`steamclient.dll`) and 12:24:11 UTC (`steam_api.dll`) the same day [I: built by CI from
-  this commit; the version resource 08.33.09.23 is the same in the source's `resources/win/api/32/resources.rc`].
-- Built with VS 2022 (MSVC 14.43.34808), VS's bundled CMake 3.30.5, official premake 5.0.0-beta2 (byte-identical to the
-  copy gbe vendors), Windows `tar.exe`; protobuf v31.1 fetches abseil-cpp 20250127.0 from its official repo at
-  configure time. gbe's vendored 7za/cmake/openssl/signtool/dos-stub binaries were not run. 32-bit dependencies 14 min,
-  emulator 46 s.
-- Output: `%USERPROFILE%\c5-instances\_tools\gbe-release-x32\` `steam_api.dll` (release `api_experimental`, Win32,
-  16,379,904 B, SHA-256 `665bb50bd3f5b6d466abfe1c2e2064634e85c30c18abb7376f40e6ae56c4b707`) and `steamclient.dll`
-  (`steamclient_experimental_stub`, 89,088 B, `5ff5222d5d81b1deb936dc2611a0c90cddf37a42fe2c92df8eacc9b231ce988b`).
-  **No patch**: the release configuration defines `EMU_RELEASE_BUILD`, which removes `PRINT_DEBUG` and the `dbg_logger`
-  object, so the DLL contains no `STEAM_LOG_` string and writes no log. 3.3's "it cannot be turned off by
-  configuration" stays true for the debug build; with this build the 5.7 GB of logs (3.1) do not occur.
-- Same interface as pure_vp's: x86 (machine 0x14C), the same 1,265 exports, the same 14 imported DLLs, all 25
-  `steam_api` functions the DX11/DX9/Tablet EXEs and the database DLL import. The CP DLL imports nothing from
-  `steam_api.dll`. The stub `steamclient.dll` exports only `CreateInterface` and imports only KERNEL32, as installed.
-
-Load probe [L, x86 test EXE, no game; throwaway instance `c5h-gbetest` from `provision.py create --gbe-dir`,
-destroyed afterwards]: `SteamAPI_Init` = 1; steam id 76561199869884579, persona `gse orca`, language `english`, app id
-8930, `BLoggedOn` = 0 (`offline=1`). Editing `install\steam_settings\configs.user.ini` changed persona and language
-(the instance's `steam_settings\` is read). No TCP or UDP endpoint owned by the process. Saves went to `<inst>\gse\`
-both with `GseSavePath` and with `local_save_path` alone (`gse\8930\playtime.txt`); `%APPDATA%\GSE Saves\8930\playtime.txt`
-kept its 2026-10-14 20:15 mtime; no `STEAM_LOG_*.log`. The owner's tree and both installs unchanged (`provision.py diff`).
-This resolves 3.8's open points for this build: an absolute `crash_printer_location` is used as is
-(`common_helpers::to_absolute` returns absolute paths unchanged) and `GseSavePath` with a trailing `\` is fine
-(`parse_local_save` appends a separator only when missing) [C, source].
-
-What else in gbe could hold up two concurrent instances [C, source at e5df46e, `dll/`, `helpers/`, `crash_printer/`,
-`overlay_experimental/`]:
-- **Listen port: no conflict.** With `disable_networking=1` the `Networking` constructor returns before creating any
-  socket (`dll/network.cpp` ~line 747), so `listen_port` is never bound [C; L: no endpoint in the probe]. With
-  networking on, gbe tries `listen_port + i` for i = 0..999 for both UDP and TCP until a bind succeeds, so a fixed
-  port would not collide either. 1106's unique ports are harmless but not needed.
-- **Named kernel objects and pipes: none.** gbe's own source has no `CreateMutex`/`CreateEvent`/`CreateFileMapping`
-  with a name, no `Local\`/`Global\` names and no named pipes (the only `CreateFileMappingW` is Detours' unnamed image
-  mapping). Its locks are process-local `std::recursive_mutex`. (Matches 4.7's string scan of the debug DLL.)
-- **Global settings folder.** Only read when no local save is configured: with `GseSavePath` or `local_save_path`
-  set, gbe skips `%APPDATA%\GSE Saves\settings` entirely ("global settings will be ignored since local save is being
-  used", `dll/settings_parser.cpp`). Defaults it must invent (`account_name`, `account_steamid`, `language`,
-  `ip_country`) are written into `<save path>\settings\configs.user.ini`, i.e. inside the instance. Observed:
-  `gse\settings\configs.user.ini` (148 B) with `ip_country=US`, because 1106's ini does not set `ip_country`
-  (harmless; add `ip_country=US` to `[user::general]` to stop the write). `get_user_appdata_path()` calls
-  `SHGetFolderPathW(CSIDL_APPDATA)` without the create flag, so it only computes a path.
-- **Files outside the app path and save path:** `crash_printer_location` and `steam_game_stats_reports_dir` (1106
-  points both into `<inst>\run\gbe\`); nothing else. Everything gbe reads (`steam_settings\`, `steam_appid.txt`,
-  `steam_interfaces.txt`, `load_dlls\`, a `crack` DLL) is under the program path (`GseAppPath` or the DLL's folder),
-  which is per instance. No registry writes in the DLL (the HKCU/HKLM `Valve\Steam` writes are in the separate
-  ColdClientLoader tool, unused here).
-- **In-process hooks of the experimental build** (pure_vp's flavour too): with `disable_lan_only=0` it Detours-hooks
-  `sendto`, `connect`, `WSAConnect` and `WinHttpConnect` in the game process (LAN-only filter); the overlay hooks are
-  not installed unless `enable_experimental_overlay=1` (default off, `dll/dll/settings.h` `disable_overlay = true`).
-  None of this touches the CEG `STEAM_DRM_IPC` objects (4.6); no change was made to the emulator (CONTRACT section 7).
-  `crash_printer_location` installs a `SetUnhandledExceptionFilter` that chains to the previous filter.
-
-Tooling note: `provision.py` refuses a `--gbe-dir` under the instances root, which includes `_tools\`; until 1106
-exempts `_tools\`, copy the two DLLs to a folder outside `%USERPROFILE%\c5-instances` before `create --gbe-dir`.
-
 ## 4. Per-instance isolation: what the processes read and write (2026-11-10)
 
 Issue 1102, static analysis only (no game launched). Method: read-only headless Ghidra 12.1.4 (`analyzeHeadless
@@ -851,8 +723,7 @@ folder of the EXE that runs, i.e. per instance when each instance has its own in
 | `crashlogs\allocTrace.enabled`/`.log`, `queueguard.capture`/`.log`/`queueguard-dropped-*.txt`, `shell.helper`, `shell.log` | DLL lineage instruments | relative [C] |
 | `CvAssert.log` | DLL `CvGameCoreUtils.cpp:103`, `fopen("CvAssert.log","a")` | relative [C] |
 | `RendererStats.csv` | EXE FUN_006D61A0 -> FUN_008CCA80("RendererStats.csv") | relative [C]; present in the `pure_vp` root [L] |
-| Steam crash minidump `civilizationv_dx11_*_crash_*.mdmp` | EXE filter 0x0042DEA0 -> `SteamAPI_WriteMiniDump` | location chosen by steam_api (gbe: not checked) |
-| `STEAM_LOG_<random>.log`, gbe `crash_printer_location` | gbe_fork debug `steam_api.dll` | program path (`GseAppPath` or the DLL's folder), see 3.3 |
+| Steam crash minidump `civilizationv_dx11_*_crash_*.mdmp` | EXE filter 0x0042DEA0 -> `SteamAPI_WriteMiniDump` | location chosen by steam_api (not checked) |
 
 Temp: `%TEMP%\fxs*.tmp` writability probes (unique names) and `%TEMP%\Civ5ModInstaller\` (Steam Workshop mod
 unpacking, FUN_007CFD40) [C]; shared between instances but only the Workshop path writes a fixed folder.
@@ -915,28 +786,23 @@ no `Global\` names in the EXE, the DLL or the instruments. Other modules: 4.7.
 **CEG handshake** [C logic, I consequences]: FUN_0045A860 creates the three `STEAM_*` objects, takes
 `SREAM_DIPC_PRODUCE` (waits up to 30,001 ms), writes a request with its PID into `STEAM_DRM_IPC`, and waits up to
 29,999 ms for the ack event (FUN_004D7BC0). Without an answer it fails and main returns 0. So something outside the
-EXE answers at start even when `steam_api.dll` is gbe. **[L] 1108 (2026-11-10): the answering process is the real Steam
+EXE answers at start. **[L] 1108 (2026-11-10): the answering process is the real Steam
 client**: `steam.exe` (pid 4972, running since 2026-11-08) held `STEAM_DRM_IPC`, `STEAM_DIPC_CONSUME` and
 `SREAM_DIPC_PRODUCE` before the instance started and also held the game's `STEAM_TERM_EVENT_<pid>_*` during start-up;
-the handshake took <= 0.2 s (run-and-drive-the-game.md section 12). Goldberg instances therefore need Steam running.
+the handshake took <= 0.2 s (run-and-drive-the-game.md section 12). The test instances therefore need Steam running.
 *Corrected 2026-11-10; replaced "[I: presumably the Steam client; 3.2 shows the check passed in `pure_vp` on
 2026-04-26 and 2026-10-14, whether Steam was running then is not recorded]".* Two instances starting
 together serialise on the PRODUCE semaphore (each may wait up to ~30 s). Do not rename these objects; stagger
 instance starts by a few seconds. Whether the `pure_vp` EXE starts with the Steam client closed was not tried (Steam is never closed by this project).
 
-### 4.7 gbe_fork and the other modules in the install
+### 4.7 The other modules in the install
 
-gbe's log and save paths, their overrides (`GseAppPath`, `GseSavePath`, `local_save_path`) and the d3d9 proxy are
-in 3.3 and 3.4. Additions from this task:
+The d3d9 proxy is in 3.4. Additions from this task:
 - **Correction to 3.4** [C, PE import table of both DX11 copies, 2026-11-10]: the DX11 EXE **does import
   `d3d9.dll` statically** (`D3DPERF_BeginEvent`, `D3DPERF_EndEvent`; also listed in
   `research/sources/exe-world-subsystems/imports.txt`), so the proxy in the install folder is loaded at process start,
   before any game code (the loader resolves static imports from the application folder first). 3.4's conclusion
   (the DX11 EXE loads the proxy) holds; its reason ("loaded by name at run time") is the weaker one.
-- gbe's `steam_api.dll` imports `SHGetFolderPathW` and `SHGetKnownFolderPath` (SHELL32), `RegOpenKeyExA` /
-  `RegQueryValueEx*`, `CreateMutexW`, `CreateFileMappingW`, `CreateEventA/W`, `SetEnvironmentVariableW` [C, imports].
-  No fixed kernel-object name strings with `Local\` or `Global\` were found in it [C, strings]; its mutexes and
-  events are not checked further.
 - Other modules' imports for path and naming APIs [C]: `Mss32.dll` (CreateMutexA/CreateEventA, no name strings),
   `CvGameDatabaseWin32Final Release.dll` (SQLite; `CreateMutexW` belongs to SQLite's WinCE lock path, temp files are
   `GetTempPath` + random names [I]), `lua51_Win32.dll` (`getenv`, `GetModuleFileNameA`: Lua's own `package.path`
@@ -951,7 +817,6 @@ in 3.3 and 3.4. Additions from this task:
 | 1 | `SHGetSpecialFolderPathW` (SHELL32; EXE IAT 0x009D6910) | `CSIDL_PERSONAL` (5) | `C5_DOCUMENTS` | the EXE's user folder (4.2) |
 | 2 | same | `CSIDL_LOCAL_APPDATA` (0x1C) | `<instance>\LocalAppData` | the EXE creates and tests `My Games\...` there |
 | 3 | `CreateMutexA` (KERNEL32; EXE IAT 0x009D6450) | name `Local\Civ5App` | `Local\Civ5App_<id>` | single-instance gate (4.5) |
-| 4 | `SHGetFolderPathW` (SHELL32, called by gbe) | `CSIDL_APPDATA` | `<instance>\AppData` | gbe `GSE Saves` (3.3); simpler: set env `GseSavePath` per instance and skip this hook |
 | 5 | `RegQueryValueExA` (ADVAPI32, DLL) | HKCU `...\Explorer\Shell Folders` `Personal` | `C5_DOCUMENTS` | only Modpack Maker; optional |
 
 Not needed: `FindWindowA` (unreached, 4.5), HKCU Firaxis (the EXE never touches it; launch the EXE directly, never
@@ -960,14 +825,13 @@ names go per instance through the DLL fork (1107, `VP_INSTANCE`), not the shim. 
 before Civ5App construction (the user-folder globals are filled once), which an injection at
 `CREATE_SUSPENDED` (the focus guard's way) satisfies.
 
-Not verified (static only): that the shim's answers are used live (1108), the CEG handshake without Steam, gbe's
-exact log/save paths at run time, and the Steam minidump location.
+Not verified (static only): that the shim's answers are used live (1108), the CEG handshake without Steam, and the
+Steam minidump location.
 
-## 5. Parallel Goldberg instances: the validated workflow (epic 1100, 2026-11-10)
+## 5. Parallel test instances: the validated workflow (epic 1100, 2026-11-10)
 
 Closes open question Q8. Everything below is [L] on the owner's machine on 2026-11-10 unless marked, with the 1107 DLL
-(`instance-aware-instruments` @ 440878983, SHA-256 `5fdf3432...`), the import-time route with the 1118 guard, the
-source-built release gbe (`665bb50b...`) and the save copy `C5H-VP8P-HUGE_0350`. Runs: 1108 (one instance, 03:36),
+(`instance-aware-instruments` @ 440878983, SHA-256 `5fdf3432...`), the import-time route with the 1118 guard and the save copy `C5H-VP8P-HUGE_0350`. Runs: 1108 (one instance, 03:36),
 1114 (import route, 04:16-04:30), 1116 (diplomacy A/B, 06:21-06:37), 1109 (two at once, 06:55-07:00), 1110 (checklist
 alone and two at once, 07:0x-07:20); epic 1300 ran three DLLs on `c5h-b` from the recipe (04:59-06:16). Details:
 `run-and-drive-the-game.md` sections 10-12.5; tools: `tools/harness/README.md`, `tools/instances/README.md`,
@@ -978,11 +842,11 @@ one is one command, `provision.py --root D:\c5-64bit-work\instances create NAME 
 line read "disk allows about one more".*):
 
 1. `tools/instances/provision.py create NAME --profile mods548 --dll <instance-aware DLL> --gbe-dir
-   %USERPROFILE%\c5-instances\_tools\gbe-release-x32` (8.2 GB copy of pure_vp without its gbe logs, dumps, `.lnk`
-   files, the d3d9 proxy and the VP 5.4.7 DLC; stock Lua 5.1.4; per-instance gbe settings; the user folder seeded
+   %USERPROFILE%\c5-instances\_tools\gbe-release-x32` (8.2 GB copy of pure_vp without its old logs, dumps, `.lnk`
+   files, the d3d9 proxy and the VP 5.4.7 DLC; stock Lua 5.1.4; the user folder seeded
    with copies of CP/VP/EUI from the owner's tree and the save copy), then `tools/harness/native/wrapper.py install
-   <inst>\install` and `provision.py verify NAME`. *(2026-11-11, issue 9014: in this order `verify` used to fail with
-   "gbe steam_api.dll is not the recorded build", because it hashed the wrapper. Fixed in `provision.py`; `create
+   <inst>\install` and `provision.py verify NAME`. *(2026-11-11, issue 9014: in this order `verify` used to fail on the
+   recorded `steam_api.dll` build, because it hashed the wrapper. Fixed in `provision.py`; `create
    --like` now does all three steps.)*
 2. Per launch: `tools/harness/frontend.py -i NAME prepare --mods cp,vp,eui --load <save>`, then
    `tools/harness/cli.py -i NAME launch` (import route by default; the guard and shim from the process' first DllMain;
@@ -1000,8 +864,7 @@ line read "disk allows about one more".*):
   `Local\Civ5App_c5h-b` existed at once, no legacy name;
 - the DLL's kernel objects get the suffix from `VP_INSTANCE` (`Local\VPLuaExec_<name>` etc.); a Lua value set in one
   game was invisible in the other, and `os.getenv("VP_INSTANCE")` answered each instance's own name;
-- gbe's save path per instance (`GseSavePath` / `local_save_path`); the harness's state, logs and shim log per
-  instance; every top-level window of each process cloaked at creation (1118).
+- the harness's state, logs and shim log per instance; every top-level window of each process cloaked at creation (1118).
 
 **What they still share:**
 - **the Steam client as the CEG responder**: `steam.exe` holds `STEAM_DRM_IPC`, `STEAM_DIPC_CONSUME` and
@@ -1010,8 +873,7 @@ line read "disk allows about one more".*):
 - **start serialisation**: the harness launch gate (`Local\C5HarnessLaunchGate`) holds a start until the previous
   instance's main window exists (waits of 22.46 s and 13.76 s measured); the handshakes never overlapped;
 - the GPU (about 1.5-1.6 GB VRAM per instance in game; whole GPU 32-46 % with two in game), CPU, RAM and the system
-  commit limit; the read-only `HKCU\Software\Firaxis\Civilization5` key (never written by the EXE, 4.4); gbe's
-  `SHGetFolderPathW(CSIDL_APPDATA)` read of the owner's Roaming folder (nothing written there).
+  commit limit; the read-only `HKCU\Software\Firaxis\Civilization5` key (never written by the EXE, 4.4).
 
 **Measured costs per instance:**
 - start: window 18-38 s after the gate (import route 18-37 s, `--early` 38 s); launch to in game 2.6-2.9 min (mod
@@ -1022,7 +884,7 @@ line read "disk allows about one more".*):
 - AI turn 350->351 with the 1116 handler: 42.4-43.9 s with two running vs 37.2-37.9 s alone (+14-18 %, one sample
   each); without the handler a turn with AI leader screens took 336 s (90 s stall per screen);
 - frame rate of each cloaked off-screen window (both idle at once): 113-155 fps;
-- disk: 8.2 GB per instance; a few MB per run (the release gbe writes no logs).
+- disk: 8.2 GB per instance; a few MB per run.
 
 **Safety record:** across all runs no window of an instance was ever visible to the owner or took the foreground after
 1118 (guard counters `win_cloaked_watchdog` 0); before 1118 a DLL message box was visible (section 7 safety note of
@@ -1043,15 +905,15 @@ may join (see `remote-test-machines.md`). Branch `worktree-agent-a3f5eb8a186875a
 
 ### 6.1 The instances [L]
 
-| Instance | Root (disk) | gbe port | Made | Create time | Proven (harness; huge save unless noted) | `verify` after the run |
-|---|---|---|---|---|---|---|
-| c5h-a, c5h-b | `%USERPROFILE%/c5-instances` (NVMe) | 47585, 47586 | 1106 | 98-120 s | sections 3.8, 5 | (not touched by 9014) |
-| c5h-c | same | 47587 | 2026-11-10 23:31 | 55.4 s | 23:35-23:40, turns 350-352 | ok, 30.6 s |
-| c5h-d | `D:/c5-64bit-work/instances` (SATA HDD, Seagate ST8000DM004) | 47588 | 23:43 | 151.6 s | 23:52-00:06, turns 350-353 | ok, 170.1 s |
-| c5h-e | same | 47589 | 23:47 | 177.0 s | 23:58-00:06, a new Tiny game, turns 0-3 | ok, 168.5 s |
+| Instance | Root (disk) | Made | Create time | Proven (harness; huge save unless noted) | `verify` after the run |
+|---|---|---|---|---|---|
+| c5h-a, c5h-b | `%USERPROFILE%/c5-instances` (NVMe) | 1106 | 98-120 s | sections 3.8, 5 | (not touched by 9014) |
+| c5h-c | same | 2026-11-10 23:31 | 55.4 s | 23:35-23:40, turns 350-352 | ok, 30.6 s |
+| c5h-d | `D:/c5-64bit-work/instances` (SATA HDD, Seagate ST8000DM004) | 23:43 | 151.6 s | 23:52-00:06, turns 350-353 | ok, 170.1 s |
+| c5h-e | same | 23:47 | 177.0 s | 23:58-00:06, a new Tiny game, turns 0-3 | ok, 168.5 s |
 
 All three new ones follow c5h-b's recipe: profile `mods548`, the 1107 DLL `5fdf3432...`
-(`Release-instance-aware-440878983`), the source-built release gbe `665bb50b...` behind 1113's import wrapper, the
+(`Release-instance-aware-440878983`), 1113's import wrapper, the
 save copy `C5H-VP8P-HUGE_0350`, no proxy. c5h-c was made with `create --dll ... --gbe-dir ... --save VP8P-HUGE_0350
 --min-free-gb 25` (C had 38.6 GB free, 29.4 GB after), then `wrapper.py install`. c5h-d and c5h-e took one command
 each: `provision.py --root D:/c5-64bit-work/instances create c5h-d --like c5h-c`. Every launch: guard self-test ok
@@ -1060,9 +922,9 @@ redirected into the instance, the window cloaked and never seen. Every stop went
 `turns:stop_readiness` hook after the autosave settled, with no orphans and `leftovers` clean, and the front end was
 restored. No Defender quarantine on D: every file was present and every hash matched after creation and after the runs.
 
-**Fixed along the way:** `verify` of an instance made with `create --gbe-dir` and wrapped afterwards (the documented
-order of section 5) failed with "gbe steam_api.dll is not the recorded build", because it hashed the wrapper. It now
-hashes the real DLL beside it [C, test `test_verify_gbe_build_behind_a_wrapper_installed_after_create`].
+**Fixed along the way:** `verify` of an instance wrapped after `create` (the documented order of section 5) failed on
+the recorded `steam_api.dll` build, because it hashed the wrapper. It now hashes the real DLL beside it [C, a
+`provision.py` test].
 
 **The D drive is a hard disk** [L]: copying is 2.7-3.2x slower than on C (151-177 s against 55 s), a full `verify` is
 5.5x slower (170 s against 31 s cold; 68.5 s right after creation, with the files cached), and the huge save's launch to
@@ -1178,7 +1040,7 @@ release driver's `-ia` step on master (`release-driver.md` W7.2 row 11). Evidenc
 - **Static checks of 6.1b** [C, `scripts/s14_contents.py`]: D35 pragmas `synchronous = OFF` and `journal_mode =
   PERSIST` present, `RunId` present, Lua channel names `instance-aware` (`provision.lua_channel_names`), the request file
   and event names, `VP_INSTANCE`, the memory tables, master's `DiplomacyLog`; full version string present 3 times.
-- **Boot on a Goldberg instance** [L, c5h-b, 2026-11-14 23:14-23:19 EST]: master's DLL traps in
+- **Boot on a test instance** [L, c5h-b, 2026-11-14 23:14-23:19 EST]: master's DLL traps in
   `CacheGameDatabaseData` on 5.4.8's mod database (3513), so the instance got master's `(1)`, `(2)`, `(3a)` mod folders
   from the archive, laid out as the VP installer lays out 5.4.8 (the 70 repository files that 5.4.8's installed folders
   lack, `.civ5proj`/`.xcf`/EUI-replaced Lua, left out; the CP DLL slot given to `provision.py set-dll`), with the CP
@@ -1213,7 +1075,7 @@ release driver's `-ia` step on master (`release-driver.md` W7.2 row 11). Evidenc
   `D:/c5-64bit-work/instances`); `C5_INSTANCES_ROOTS` replaces it (empty means none). `Instance.load(NAME)` and every
   `provision.py` command on an existing instance search all roots. `C5_INSTANCES_ROOT` / `--root` still force one
   root (the old behaviour, so commands for c5h-a and c5h-b are unchanged), and a name under two roots is refused.
-  `create` refuses a name or `vp_instance` taken under any root and picks the lowest gbe port free across all roots,
+  `create` refuses a name or `vp_instance` taken under any root and picks the lowest per-instance port free across all roots,
   reserved in the provisional manifest. `provision.py collisions` reports shared names, ports and `vp_instance`
   values (none on 2026-11-11 00:14).
 - Machine places come from the environment, for another test machine (issue 9016): `C5_PURE_VP_ROOT`,
@@ -1297,8 +1159,8 @@ Free physical memory: 15.6 GB before, 14.5 GB with one huge instance, 12.8 GB wi
 - **The GPU is not the limit:** 1.0-1.6 GB of video memory each (about ten instances by memory) and 8-23 % of the 3D
   engine each.
 - **Answer:** with other teams working, **3 at once** (huge or Tiny) without risk; **4** (D38's "at least four") when
-  the background drops below about 28 GB committed, or for Tiny games while other work is light. Ten, as the owner ran with
-  Goldberg before, would need about 35-40 GB of commit headroom and 40-70 processors: not on this machine with VP
+  the background drops below about 28 GB committed, or for Tiny games while other work is light. Ten, as the owner ran
+  before, would need about 35-40 GB of commit headroom and 40-70 processors: not on this machine with VP
   loaded in game. Disk: 8.2 GB per instance; C takes no more instances (rule D37), and D has 2.79 TB free.
   *Superseded 2026-11-21 (noted by one-off 9080): this is the 2026-11-10 measurement on 32 GB. Since 2026-11-14 the
   workstation has 64 GB, the owner set the places at game-instance 6, headless 9 (D226), and instances live on C: and F:

@@ -11,7 +11,7 @@ section 1).
 | | proxy route | stock route |
 |---|---|---|
 | run | `proxy-350`, 2026-11-13 02:01-03:00 EST | `stock-350` + `stock-350b` (the same game process, see 2.2), 2026-11-13 03:43-04:44 EST |
-| instance | c5h-b (Goldberg copy under `%USERPROFILE%\c5-instances`, workstation) | the same |
+| instance | c5h-b (test copy under `%USERPROFILE%\c5-instances`, workstation) | the same |
 | save | `C5H-VP8P-HUGE_0350` (Huge Continents 128x80, VP 5.4.8 mods form, turn 350, SHA-256 c499d3c6...88c3) | the same |
 | DLL side | the EXE with the x86 proxy 21C6492A (repo 1607d42b7) and server.exe C71268B0 + x64 DLL FA75F483 (pin 76992d235), layout `<pins_dir>/dlls/x64-76992d23-p1607d42` (`deps/dll.lock`), `local_answers=1`, `lua_mirror=0` | the EXE with the 32-bit pin DLL `i0ship-bbfacca1-ia` (e589306e, `deps/i0.lock`) |
 | driver | `tools/validation/proxy_long.py c5h-b <run> --load C5H-VP8P-HUGE_0350 --max-turns 105 --extend --wait-chunk 120 --checklist-every 0` (one AI turn per step: `turns.py end` + `wait`; no checklist, no dump) | the same with `--stock` |
@@ -126,7 +126,7 @@ Runs and logs in `D:/c5-64bit-work/9043/` (not committed): `runs/<run>/run.json`
 ## 4. The human game through the proxy (ticket 0322, 2026-11-15)
 
 The huge save under **scripted human play** through the proxy (`03-dll-engine-boundary/proxy-design.md` 26.5): run
-`huge80b`, c5h-h (Goldberg copy on F:, workstation), server and proxy from repository 2d59c2326 with the x64 DLL of the
+`huge80b`, c5h-h (test copy on F:, workstation), server and proxy from repository 2d59c2326 with the x64 DLL of the
 pin 04b1211b8 (DLL `74588135...`, server `7de634bc...`, proxy `e8345b78...`), thin client (`ServerRenderer = 0`),
 `local_answers=1 lua_mirror=0`, save `C5H-VP8P-HUGE_0350` (`c499d3c6...88c3`), turns 350-429 (80 human turns, Egypt
 alive at the end), 2026-11-15 02:49-03:51 EST. Every 10 turns the city screen, tech tree, a leader screen, the

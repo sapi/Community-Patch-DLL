@@ -54,11 +54,12 @@ const Def kDefs[kCount] = {
 	// byte checks).
 	// Reserved for ever (ids never renumber); a player's "UiDrawListGrowth = ..." line is an unknown key now.
 	{"Renderer", "", kTypeInt, 0, 0, 0, ""},
-	{"Renderer", "ServerUnits", kTypeInt, 0, 0, 1,
-	 "Whether the patch's 64-bit server draws the units too (experimental; needs ServerRenderer = 1).\n"
-	 "  0 = off (default): the game draws the units itself.\n"
-	 "  1 = on: the server draws the units. While a fight is shown, the fighters stand still.\n"
-	 "      Does nothing while ServerRenderer is 0.",
+	// ticket 4781 (D352): default 1 (was 0, epic 0040's O1 (a), until 2026-12-02); the installer has written 1 since beta 5
+	{"Renderer", "ServerUnits", kTypeInt, 1, 0, 1,
+	 "Whether the patch's 64-bit server draws the units too (needs ServerRenderer = 1).\n"
+	 "  0 = off: the game draws the units itself.\n"
+	 "  1 = on (default): the server draws the units, and with ServerCombat = 1 (its\n"
+	 "      default) it also plays the fights. Does nothing while ServerRenderer is 0.",
 	 kCatNone, NULL, "Server draws the units"},
 	{"Renderer", "ServerArc", kTypeInt, 0, 0, 1,
 	 "Whether the patch's 64-bit server draws the red arc of an aimed ranged attack\n"
@@ -177,10 +178,20 @@ const Def kDefs[kCount] = {
 	 "      Civilization III, laid out as 1. RoadJunction and RoadJitter shape it.",
 	 kCatVisual, NULL,
 	 "Road and railroad layout"},
-	// ids 19-21: reserved (MC #7273, K4) for FixRoadBridges, FixRoadClearance and ExperimentSharperTerrain; each
-	// feature's own ticket fills its row. An empty key is never matched, written or documented, and is no extra.
+	// ids 19 and 21: reserved (MC #7273, K4) for FixRoadBridges and ExperimentSharperTerrain; each feature's own ticket
+	// fills its row. An empty key is never matched, written or documented, and is no extra.
 	{"Extras", "", kTypeInt, 0, 0, 0, ""},
-	{"Extras", "", kTypeInt, 0, 0, 0, ""},
+	// id 20 (ticket 4936, MC C1 #25154/#25622): reserved as FixRoadClearance; a visual addition, so named without Fix (rule
+	// 1.6, as RoadLayout). Default 0 (a default is the owner's). No needsKey (as RoadJunction: RoadLayout has three values);
+	// the consumer reads it only while RoadLayout >= 1 is in effect (srv_render_host.cpp -> RoadLayoutChoice::clearance)
+	{"Extras", "RoadClearance", kTypeInt, 0, 0, 1,
+	 "Keeps roads and railroads off the improvements and resources standing on their tiles\n"
+	 "(farm buildings, mines, plantations, animals): each tile's road bends around them.\n"
+	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1), and only with\n"
+	 "ServerLandmarks = 1: the patch learns where the models stand from what the game draws.\n"
+	 "  0 = off (default). 1 = on.",
+	 kCatVisual, NULL,
+	 "Roads keep clear of improvements"},
 	{"Extras", "", kTypeInt, 0, 0, 0, ""},
 	// id 22 (ticket 4938, MC #7345): the contribution guide's worked example, a visual addition; default 0 (E4)
 	{"Extras", "VisibleAreaOutline", kTypeInt, 0, 0, 1,
@@ -456,6 +467,68 @@ const Def kDefs[kCount] = {
 	 "  0 = no limit (default): as the game.\n"
 	 "  1 to 1000 = at most this many pictures a second, for example 60 or 30.",
 	 kCatNone, NULL, "Frame rate limit (pictures a second)"},
+	// id 50 (ticket 4988, epic 0455 X7; the ticket's "next free id, 0 = stock length, default the owner's"): a visual
+	// addition, default 0 (D170: a default is the owner's approval); the consumer asks AirAnimationMaxSecondsState()
+	{"Extras", "AirAnimationMaxSeconds", kTypeInt, 0, 0, 20,
+	 "Shortens the fights of aircraft and missiles (air strikes, interceptions, nuclear attacks):\n"
+	 "each one ends at most this many seconds after it starts, as the game ends a fight that\n"
+	 "runs to its own 20-second limit (whatever is not shown by then is skipped; the aircraft\n"
+	 "are back at their base). The fight's result is the same; the AI players' turns wait less.\n"
+	 "Needs ServerUnits = 1 and ServerCombat = 1 (the server plays the fights).\n"
+	 "  0 = off (default): every air fight at its full length.\n"
+	 "  1 to 20 = at most this many seconds (also needs EnableVisualAdditions = 1).",
+	 kCatVisual, NULL,
+	 "Air fights at most (seconds)"},
+	// id 51 (ticket 5203, epic 0377, D255): the server's minimap; default 0 (a default of 1 is the MC's and the owner's
+	// call after the D112 pictures, epic brief 4.6)
+	{"Renderer", "ServerMinimap", kTypeInt, 0, 0, 1,
+	 "Whether the patch's 64-bit server draws the minimap (experimental; needs\n"
+	 "ServerRenderer = 1).\n"
+	 "  0 = off (default): the game draws the minimap itself.\n"
+	 "  1 = on: the server draws it and the game shows the server's picture; the game's own\n"
+	 "      drawing is switched off except for one frame whenever the explored area grows, so\n"
+	 "      clicks on the minimap move the camera as before. Does nothing while ServerRenderer\n"
+	 "      is 0; if the server's picture stops, the game draws its own again.",
+	 kCatNone, NULL, "Server draws the minimap"},
+	// id 52 (ticket 5146, D255, D169/D170: a visual addition, default 0; research/05 extras.md X3.16): the connection look
+	// on the plots of a connection that the game draws plain (nobody's plot, another player's). No needsKey (RoadLayout
+	// has three values, as for 44-45); the server's feed reads it (srv_options.cpp SrvRoadConnectionAnyOwner), the road
+	// producer draws the plots' bit only under RoadLayout 1 or 2
+	{"Extras", "RoadConnectionAnyOwner", kTypeInt, 0, 0, 1,
+	 "Draws a city connection's road or railroad in the city connection look over its whole\n"
+	 "length (see RoadConnectionLook and RailConnectionLook). The game draws that look only on\n"
+	 "the plots of the civilization whose connection it is: where a connection crosses land\n"
+	 "nobody owns, or the land of another civilization or a city-state, it is drawn as a plain\n"
+	 "road although it still counts for the connection.\n"
+	 "Used only with RoadLayout = 1 or 2 (also needs EnableVisualAdditions = 1).\n"
+	 "  0 = off (default): as the game draws it.\n"
+	 "  1 = on: the connection look wherever a connection runs.",
+	 kCatVisual, NULL,
+	 "City connection look on unowned land"},
+	// id 53 (ticket 5159, D255, D169/D170: a bugfix, default 1; research/05 unit-combat-server.md 18.79): a city attack
+	// whose animation has no hit moment (the Mobile SAM's) lands, as 5121 made it; 0 = stock's 12 s hold. No needsKey;
+	// the render host reads it (render_units_hitless_city_strike, CombatParams::hitless_city_strike_lands)
+	{"Extras", "FixHitlessCityStrike", kTypeInt, 1, 0, 1,
+	 "Ends a city attack whose animation has no hit moment (the Mobile SAM's) when its strike\n"
+	 "lands. The game never lands that strike: the fight's animation holds for its full 12 seconds\n"
+	 "before the game moves on. The patch lands it where the unit's normal attack lands.\n"
+	 "  1 = on (the default; also needs EnableBugfixes = 1): the fight ends after its strike.\n"
+	 "  0 = off: as the game; the fight's animation holds for 12 seconds.\n"
+	 "Used only while the server draws the fights (ServerCombat = 1).",
+	 kCatBugfix, NULL,
+	 "City attacks without a hit moment end"},
+	// id 54 (ticket 5175, fork #45, D255, D169: a bugfix, default 1; research/05 extras.md X3.20): farm fields at or above
+	// the routes' priority (VP's rice paddies, Crops_Asia 0.8) drawn at 0.65, under the roads; 0 = stock VP's look. No
+	// needsKey; the render host reads it (render_farm_fields_under_routes, srvrender::CapFieldPriorities)
+	{"Extras", "FixFieldsOverRoads", kTypeInt, 1, 0, 1,
+	 "Shows roads and railroads over the fields of rice farms, as over every other farm.\n"
+	 "Vox Populi draws the rice paddies on top of the roads, so a road that crosses a rice farm\n"
+	 "disappears under its fields and shows again beyond them.\n"
+	 "  1 = on (the default; also needs EnableBugfixes = 1): the road is drawn over the fields.\n"
+	 "  0 = off: as the game; the rice fields cover the road.\n"
+	 "Used only while the patch's server draws the world (ServerRenderer = 1).",
+	 kCatBugfix, NULL,
+	 "Roads over rice farm fields"},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -1074,34 +1147,47 @@ size_t DescribeSwitches(const Options& o, char* buf, size_t cap)
 	return a.len;
 }
 
-int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap)
+// Ticket 0797's rule, shared since ticket 4988: an extra that acts only where the server owns each fight's clock (route S):
+// its own state, then ServerRenderer, ServerUnits and ServerCombat = 1. Returns its value in force, 0 when off.
+static int RouteSExtraState(const Options& o, Id id, char* buf, size_t cap)
 {
-	const ExtraState s = Extra(o, kQuickCombatAnimations);
+	const ExtraState s = Extra(o, id);
 	char line[400];
 	int v = 0;
 	if (!s.on)
-		DescribeExtra(o, kQuickCombatAnimations, line, sizeof(line));
+		DescribeExtra(o, id, line, sizeof(line));
 	else if (o.value[kServerRenderer] == 0)
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = %d (%s): the game draws the map and the units",
-		            kDefs[kQuickCombatAnimations].key, kDefs[kServerRenderer].key, o.value[kServerRenderer],
+		            kDefs[id].key, kDefs[kServerRenderer].key, o.value[kServerRenderer],
 		            o.fromFile[kServerRenderer] ? "from the file" : "default");
 	else if (o.value[kServerUnits] == 0)
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = %d (%s): the game draws the units",
-		            kDefs[kQuickCombatAnimations].key, kDefs[kServerUnits].key, o.value[kServerUnits],
+		            kDefs[id].key, kDefs[kServerUnits].key, o.value[kServerUnits],
 		            o.fromFile[kServerUnits] ? "from the file" : "default");
 	else if (o.value[kServerCombat] == 0)
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = %d (%s): the game times the fights",
-		            kDefs[kQuickCombatAnimations].key, kDefs[kServerCombat].key, o.value[kServerCombat],
+		            kDefs[id].key, kDefs[kServerCombat].key, o.value[kServerCombat],
 		            o.fromFile[kServerCombat] ? "from the file" : "default");
 	else
 	{
-		DescribeExtra(o, kQuickCombatAnimations, line, sizeof(line));
+		DescribeExtra(o, id, line, sizeof(line));
 		v = s.value;
 	}
 	Appender a = {buf, cap, 0};
 	a.Put(line);
 	a.Finish();
 	return v;
+}
+
+int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap)
+{
+	return RouteSExtraState(o, kQuickCombatAnimations, buf, cap);
+}
+
+// Ticket 4988: the cap in seconds (0 = off)
+int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap)
+{
+	return RouteSExtraState(o, kAirAnimationMaxSeconds, buf, cap);
 }
 
 // ================================================================================================ files

@@ -11,6 +11,9 @@
 // list, the worker's step, the rows' LOUD lines, the height hook, a restored span input).
 // Ticket 0657: the points for the EXE's placer (vp_farm_points.h): PRODUCING at a load, DONE with one sorted entry per
 // record in the world frame, a removal, a new frame, a second load, no DONE without a frame, the named section.
+// Ticket 5175 ([Extras] FixFieldsOverRoads, fork #45): fields_under_routes, the fields' priority cap through Scene on the
+// tap's set (ServerFarmFields 0) and on the server's own fields (1): a Crops_Asia field at 0.8 draws after a 0.7 route
+// with the key off and before it with the key on; the other fields, the tracks, a pass-1 decal and other decals unchanged.
 // Output: one line per case, `CASE <name> PASS|FAIL <detail>`; exit code = the number of failed cases, 2 on usage.
 //
 //   test_farmfields_producer.exe [case ...]      (no argument: every case)
@@ -1230,6 +1233,139 @@ struct Case
 	const char* name;
 	bool (*fn)(std::string&);
 };
+// Ticket 5175: the position of decal `k` in the draw list of the tile at (ox, oy); -1 when it is not there.
+int DrawPos(const c5r::decal::DecalSet& s, int ox, int oy, uint32_t k)
+{
+	const c5r::decal::TileDecalList l = c5r::decal::decalsForTile(s, ox, oy);
+	for(size_t i = 0; i < l.indices.size(); ++i)
+		if(l.indices[i] == k)
+			return (int)i;
+	return -1;
+}
+
+// Ticket 5175 ([Extras] FixFieldsOverRoads, fork #45; research/05 extras.md X3.19). VP's farm_types.xml gives Crops_Asia
+// (the rice paddies) priority 0.8, above the route curves' 0.7, so a road across a rice farm draws under its fields (5174
+// [L], stock VP the same). With the cap on, every farm field at or above 0.7 is drawn at 0.65, on the composed set.
+bool CaseFieldsUnderRoutes(std::string& why)
+{
+	// (1) ServerFarmFields 0: the tap's own records, no producer
+	auto tap = std::make_shared<c5r::decal::DecalSet>();
+	tap->generation = 9;
+	tap->worldRect[2] = kWorld[2];
+	tap->worldRect[3] = kWorld[3];
+	tap->textures = {"route.dds", "@farm_types.xml/Crops_Asia/0/albedo", "@farm_types.xml/Crops_Europe/0/albedo",
+	                 "@farm_types.xml/Crops_Damage/0/albedo", "blank_texture.dds", "other.dds"};
+	auto add = [&](float prio, uint32_t pass, uint32_t t0, uint32_t t1) {
+		c5r::decal::Decal d;
+		d.rect[0] = 100;
+		d.rect[1] = 200;
+		d.rect[2] = 110;
+		d.rect[3] = 210;
+		d.priority = prio;
+		d.pass = pass;
+		d.texture[0] = t0;
+		d.texture[1] = t1;
+		d.texture[2] = 4;
+		d.firstVertex = (uint32_t)tap->vertices.size();
+		d.vertexCount = 3;
+		d.listOrder = (uint32_t)tap->decals.size();
+		tap->vertices.resize(tap->vertices.size() + 3, c5r::decal::DecalVertex{0, 0, 0, 0});
+		tap->decals.push_back(d);
+	};
+	add(0.7f, 0, 0, 0);                                                // 0 a road (Main_Road's 0.7)
+	add(0.8f, 0, 1, 1);                                                // 1 a rice field (VP's Crops_Asia 0.8)
+	add(0.5f, 0, 2, 2);                                                // 2 a Europe field
+	add(0.51f, 0, 3, 3);                                               // 3 a pillaged farm's damage copy
+	add(0.6f, 0, c5r::decal::kNoTexture, c5r::decal::kNoTexture);     // 4 a farm track
+	add(0.8f, 1, 1, 1);                                                // 5 pass 1: no field (tapClass kOther)
+	add(0.9f, 0, 5, 5);                                                // 6 another decal above the roads
+	add(0.7f, 0, 1, 1);                                                // 7 a field exactly at the routes' priority
+	c5r::decal::buildIndex(*tap);
+	const int ox = 64, oy = 192;   // the tile holding them
+	CHECK(DrawPos(*tap, ox, oy, 0) >= 0 && DrawPos(*tap, ox, oy, 1) > DrawPos(*tap, ox, oy, 0),
+	      "the tap set: the rice field does not draw after the road (the fault the key fixes)");
+	{
+		Scene off;   // the key off: the tap's set as it is (byte for byte: the same object)
+		CHECK(!off.fieldCap().on() && off.decalsFor(tap) == tap, "key off: not the tap's set itself");
+	}
+	Scene scene;
+	scene.setFieldsUnderRoutes(true);
+	const std::shared_ptr<const c5r::decal::DecalSet> out = scene.decalsFor(tap);
+	CHECK(out && out != tap && out->decals.size() == tap->decals.size(), "key on: no capped copy");
+	CHECK(out->decals[1].priority == kFieldUnderRoutePriority && out->decals[7].priority == kFieldUnderRoutePriority,
+	      "key on: the fields at or above 0.7 are at " + std::to_string(out->decals[1].priority) + " and " +
+	          std::to_string(out->decals[7].priority) + ", not 0.65");
+	const float keep[] = {0.7f, -1, 0.5f, 0.51f, 0.6f, 0.8f, 0.9f};
+	for(uint32_t k = 0; k < 7; ++k)
+		if(k != 1)
+			CHECK(out->decals[k].priority == keep[k], "key on: decal " + std::to_string(k) + " moved to " +
+			                                              std::to_string(out->decals[k].priority));
+	CHECK(DrawPos(*out, ox, oy, 1) < DrawPos(*out, ox, oy, 0) && DrawPos(*out, ox, oy, 7) < DrawPos(*out, ox, oy, 0),
+	      "key on: a rice field still draws after the road");
+	CHECK(DrawPos(*out, ox, oy, 1) > DrawPos(*out, ox, oy, 4) && DrawPos(*out, ox, oy, 1) > DrawPos(*out, ox, oy, 3),
+	      "key on: the rice field no longer draws over the track and the damage copy");
+	CHECK(scene.decalsFor(tap) == out, "key on: the capped set is not cached per tap set");
+	CHECK(scene.fieldCap().sets() == 1 && scene.fieldCap().fieldsCapped() == 2 && scene.fieldCap().last().capped == 2,
+	      "key on: the cap's counters (sets " + std::to_string(scene.fieldCap().sets()) + ", fields " +
+	          std::to_string(scene.fieldCap().fieldsCapped()) + ")");
+	CHECK(tap->decals[1].priority == 0.8f, "key on: the tap's own set was changed");
+	auto plain = std::make_shared<c5r::decal::DecalSet>(*tap);   // no field at or above 0.7: the input itself
+	plain->decals[1].priority = 0.5f;
+	plain->decals[7].priority = 0.5f;
+	CHECK(scene.decalsFor(plain) == plain && scene.fieldCap().setsCapped() == 1, "key on: a set with nothing to cap was copied");
+	CHECK(scene.decalsFor(nullptr) == nullptr, "key on: a null tap set");
+
+	// (2) ServerFarmFields 1: the server's own fields of Asian-art farms at VP's 0.8
+	std::vector<SrvFeed::PlotRecord> rec = Farmland();
+	for(SrvFeed::PlotRecord& r : rec)
+		if(r.improvement == kFarm)
+			r.artType = 2;   // Asia (VP's rice farms)
+	uint32_t asia = 0;
+	CHECK(cff::categoryOf("Crops_Asia", asia), "no Crops_Asia category");
+	cff::FarmTypes vt = VpTypes();
+	vt.priority[asia].assign(vt.hasSpec[asia].size(), 0.8f);
+	int asiaOff = 0, asiaOn = 0, other = 0;
+	for(int on = 0; on < 2; ++on)
+	{
+		FakeTable* t = nullptr;
+		auto p = Make(&t, false, rec);
+		p->setFarmTypes(vt);
+		p->setGameSeed(7);
+		p->setWorld(kWorld, 1);
+		p->refresh();
+		CHECK(!p->producer().decals().decals.empty(), "no farm decals");
+		for(const c5r::decal::Decal& d : p->producer().decals().decals)
+			CHECK(d.priority != kFieldUnderRoutePriority, "the producer's own decals were capped (checkDecals keeps the file's)");
+		Scene s2;
+		s2.setFieldsUnderRoutes(on != 0);
+		s2.setFarm(std::move(p));
+		auto t2 = std::make_shared<c5r::decal::DecalSet>(*TapWithFarms());
+		const std::shared_ptr<const c5r::decal::DecalSet> o2 = s2.decalsFor(t2);
+		CHECK(o2, "no composed set");
+		for(size_t k = 0; k < o2->decals.size(); ++k)
+		{
+			const c5r::decal::Decal& d = o2->decals[k];
+			uint32_t c = 0, child = 0;
+			std::string attr;
+			if(d.texture[0] < o2->textures.size() && cff::parseFarmTypesRef(o2->textures[d.texture[0]], c, child, attr) &&
+			   c == asia && d.pass == cff::kFarmPass)
+			{
+				const float want = on ? kFieldUnderRoutePriority : 0.8f;
+				CHECK(d.priority == want, std::string("ServerFarmFields 1, key ") + (on ? "on" : "off") + ": a rice field at " +
+				                              std::to_string(d.priority));
+				++(on ? asiaOn : asiaOff);
+			}
+			else if(d.priority >= kRoutePriority && cff::tapClass(*o2, k) == cff::TapClass::kField)
+				++other;
+		}
+	}
+	CHECK(asiaOff > 0 && asiaOn == asiaOff && other == 0, "ServerFarmFields 1: rice fields off " + std::to_string(asiaOff) +
+	                                                          ", on " + std::to_string(asiaOn) + ", others at or above 0.7 " +
+	                                                          std::to_string(other));
+	why = "tap: 2 of 8 capped; server's fields: " + std::to_string(asiaOn) + " rice fields at 0.65 with the key on, 0.8 off";
+	return true;
+}
+
 const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", CaseNotThreaded},
                        {"ids_wait_loud", CaseIdsWaitLoud},    {"ids_by_name", CaseIdsByName},
                        {"revealed_rule", CaseRevealedRule},   {"seed_fallback", CaseSeedFallback},
@@ -1242,7 +1378,8 @@ const Case kCases[] = {{"settle_busy", CaseSettleBusy},       {"not_threaded", C
                        {"buildings_rows_and_height", CaseBuildingsRowsAndHeight},
                        {"buildings_restored_span", CaseBuildingsRestoredSpan},
                        {"building_points", CaseBuildingPoints},
-                       {"field_look_latch", CaseFieldLookLatch}};
+                       {"field_look_latch", CaseFieldLookLatch},
+                       {"fields_under_routes", CaseFieldsUnderRoutes}};
 
 }  // namespace
 

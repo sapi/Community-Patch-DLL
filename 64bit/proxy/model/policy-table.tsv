@@ -404,8 +404,8 @@ dll_to_engine	ICvEngineUtility1	GameplayOpenOptionsScreen	void()	195	195	void	Tr
 dll_to_engine	ICvEngineUtility1	GameplaySearchForPediaEntry	void(const char *)	196	196	void,str	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
 dll_to_engine	ICvEngineUtility1	GameplayOpenInfoCorner	void(int)	197	197	void,i32	True	unused	unused	the DLL never calls it: server answers a default (as server/ does today)	exe
 dll_to_engine	ICvEngineUtility1	GameplayWorldAnchor	void(GenericWorldAnchorTypes, bool, int, int, int)	198	198	void,i32,bool,i32,i32,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
-dll_to_engine	ICvEngineUtility1	GameplayMinimapUnitSelect	void(int, int)	199	199	void,i32,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
-dll_to_engine	ICvEngineUtility1	GameplayMinimapNotification	void(int, int, int)	200	200	void,i32,i32,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
+dll_to_engine	ICvEngineUtility1	GameplayMinimapUnitSelect	void(int, int)	199	199	void,i32,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	both
+dll_to_engine	ICvEngineUtility1	GameplayMinimapNotification	void(int, int, int)	200	200	void,i32,i32,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	both
 dll_to_engine	ICvEngineUtility1	GameplayGoldenAgeStarted	void()	201	201	void	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
 dll_to_engine	ICvEngineUtility1	GameplayGoldenAgeEnded	void()	202	202	void	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe
 dll_to_engine	ICvEngineUtility1	GameplayTurnChanged	void(int)	203	203	void,i32	True	sync	post_candidate	notification: post once 2106 shows the handler does not re-enter	exe

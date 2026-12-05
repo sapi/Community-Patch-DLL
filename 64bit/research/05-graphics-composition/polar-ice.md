@@ -61,7 +61,7 @@ material 59 at `0x495CEB`, which is why the 2903 table lists it), not the draw; 
 
 ## 2. What stock draws: the ice draws in a frame
 
-Capture set-up [L, 2026-11-15]: instance c5h-d (F:, Goldberg, CP/VP/EUI 5.4.8), 32-bit DLL pin `i0ship-26234371-ia`
+Capture set-up [L, 2026-11-15]: instance c5h-d (F:, CP/VP/EUI 5.4.8), 32-bit DLL pin `i0ship-26234371-ia`
 (3C2F47DA...) in the CP slot, no proxy, no server, the instance's own config.ini and GraphicsSettingsDX11.ini (2554 x
 1411, frame cap 30), RenderDoc 1.47 preload. Asset set: VT present, folder hash `70402AD7...F68BA4` (55 files, 47,300,858
 B; equal to c5h-c's of 3601). Save `C5H-0169-4301-TINY_0009V` (copy of 3601's `C5H-3600-TINY_0009V`: Tiny, turn 9,
@@ -471,7 +471,7 @@ the image's, the 32 floats the draw reads finite, the mesh box min <= max; every
 triangles, its indices inside the IB, base vertex inside the VB, every index + base vertex below the VB's vertex count
 (the module's setMesh checks, repeated, so a mesh the reader accepts is one `c5r::ice::Renderer::setMesh` accepts).
 
-**Live checks [L, 2026-11-15, workstation, instance c5h-d (F:, Goldberg, CP/VP/EUI 5.4.8), the D33 product path by
+**Live checks [L, 2026-11-15, workstation, instance c5h-d (F:, CP/VP/EUI 5.4.8), the D33 product path by
 `run_4307.py` over 3308's prep / run / restore: pinned layout `x64-04b1211b-pfdee656` (server.exe 5B254430..., x64 DLL
 29F58E17..., proxy 75C40CEC...), this branch's composite (F1E228B6...) with `ice_tap=1`, VP64Options ServerRenderer = 1,
 D33 with Overlay on (D93); asset set VT present (c5h-d's, as 4301's); no picture (the tap has no pixels). The reader is
@@ -836,3 +836,105 @@ the vertex work: the whole mesh is drawn for each of the three copies, as stock 
 server (section 10: `cullBox` not given); a cull box from the EXE's footprint rectangle (or the reflection's own window)
 would skip the copies outside it [I: not measured]. Results: `render/evidence/0382/cost/` (oldpc's `reflbench.json` and
 summary, the workstation's two runs). The job script: `render/evidence/0382/reflbench_job.py`.
+
+## 14. Black bands under the floes at MSAA > 1: the ice's alpha 0 and 0809's resolve (ticket 5153, 2026-12-02)
+
+**Report (fork #37, 2026-12-02 22:55 EST).** VP 5.5.0 with EUI, no other mods, patch 0.1b6h1 (the pack's boot line names
+release Release-5.5 and the 5087 take), EXE build 26577625, NVIDIA GeForce RTX 4060 Laptop GPU (the only hardware adapter,
+feature level b100), window 1914 x 1051, **MSAA 4** (`ring sink: generation 1: the world is drawn at 4 samples and resolved
+into the slots (the composite's scene target has 4; render_msaa_max 8) (ticket 0809)`), FOWLevel 3, server.cfg defaults
+(`render=1`, `render_shadow=1`, `render_ice=1`, `render_ice_reflection` default, units, cities, landmarks, farm fields on),
+bake radius -1, EnableVisualAdditions 0, live terrain on. Turn 25, the north cap in view. The ice was healthy in every log
+line: `ice: generation 1 (load 3) applied: VB 1,480,800 bytes, IB 1,827,108 bytes, 5 chunks, 304,518 triangles`, ACTIVE,
+drawn in every frame (5 chunks x 3 copies = 15 draws), mesh_refused 0, draw_err 0, the reflected ice in every water frame,
+no LOUD line about the ice, the shadow or the water [L, the reporter's run folder]. The reporter's picture: the floe tops
+are right, but a solid black band runs along the south side of every floe and along the cap's outer edge, where stock has
+the teal underwater sheen (compare 13.1's crop `vc-20261116-041143-workstation-27f0`, stock at the left).
+
+**Cause [C].**
+1. *The ice writes alpha 0 for its underwater part.* The EXE's IceShader PS (8,824 B, SHA-256 `24a6504a...`, 4301's capture,
+   read with `D3DDisassemble` outside git, behaviour only, D83): the shader compares each fragment's world height with the
+   water height (IceFrame row 21) and, for fragments below it, takes its colour from the underwater ramp (rows 24-27) and
+   sets the **output alpha to 0**; every other fragment has alpha 1 (reworded 2026-12-03 by the MC: an earlier version quoted
+   two disassembled instructions, removed under D83). With stock's
+   blend (section 2: colour ONE / INV_SRC_ALPHA, **alpha ONE / ZERO**, `c5r::ice` `ice.cpp` the same) the underwater skirt
+   (water - 8 .. water, section 7 row 7) is drawn **additively over the water**, and the target's alpha there becomes 0.
+   Stock's back buffer alpha is never read, so the sheen shows.
+2. *0809's resolve turns an all-zero-alpha pixel black.* Since ticket 0809 (main 216a98962, 2026-11-30 03:37 EST; in beta 6's
+   cut ce806d321 and every take after it: 0.1b6, 0.1b6h1, the 0.1b6h2 take of 5148) the server draws its world at the scene's
+   sample count and resolves it in `shell/frame/ring_sink.cpp` (`kResolveHlsl`) with `rgb = a > 0 ? sum(c * a) / sum(a) :
+   0`, `a = mean(a)` (shared-texture-and-compositor.md 16.15). Where every sample of a pixel is the ice's underwater skirt,
+   sum(a) = 0 and the slot gets (0, 0, 0, 0). The composite draws the slot `blend=opaque` (shipped `shell_composite.ini`), so
+   the player sees black.
+3. *At 1 sample there is no resolve:* the slot holds the drawn colour (alpha 0 is carried but nobody reads it), so the
+   sheen is right. Hence the band appears only with MSAA on and only in builds from beta 6 on; 4311's and 0382's acceptance
+   (2026-11-15/16) were before 0809, and 0809's live arms (16.15.2, MPK55-STD-T0019) had no ice in view.
+
+**What else the rule hits [I].** Any server pass whose pixel shader returns alpha 0 with a colour, under a blend that copies
+the source alpha, goes black at MSAA > 1 in the same way, and mixed pixels (some samples alpha 0) lose those samples'
+colour. The ice's is the one seen; not censused. The weighting by alpha was made for the composite's `blend=alpha` test
+mode; the product's composite draws opaque, where the stock-like resolve is the plain mean of the samples (what the EXE's own
+resolve does with stock's ice, whose back-buffer alpha it never reads).
+
+**The fix (parity, D255: no options key; MC 23:4x agreed the form).** `kResolveHlsl` takes the **plain mean of the
+samples** (rgb and alpha), always. Why always and not only where sum(a) = 0: the shipped composite draws the slot opaque,
+so the stock equivalent of drawing each sample on its own is the plain mean, which is what the EXE's own resolve does with
+stock's ice; a hybrid (`a > 0 ? sum(c a) / sum(a) : mean`) would still drop the alpha-0 samples at mixed pixels (the
+skirt's border against the water or a floe top would alias). The alpha-weighted form was right only for the composite's
+test mode `blend=alpha` (the old accuracy tools); there a partial-alpha edge now darkens by its alpha twice, a test-tool
+difference only. Stand-in cases (`shell/frame/tests/test_ring.py`): 0809's `test_msaa_world_resolved_into_the_slots`
+(the producer's transparent black corner triangle: a partial texel now holds the frame's colour times its alpha) and the
+new `test_msaa_colour_with_alpha_zero_kept` (the producer's `--edge-colour`: the triangle carries the frame's rgb with alpha
+0, the ice's kind; every texel keeps that rgb), at 1, 2, 4 and 8 samples; `ring_consumer`'s edge check reads frames from 100
+on (a frame's blue is F & 255: in frames 1-5 a scaled or black texel was within the roundings of the right one). Both fail
+on the alpha-weighted resolve at 2, 4 and 8 samples. Workaround until a build carries it: anti-aliasing off in the game's
+video options (the server then draws single-sampled). The offline scene harness cannot show it: bundles record and replay
+at 1 sample (16.15 rule A). Results: section 14.1.
+
+### 14.1 Results (2026-12-02/03, workstation RTX 4080, account B) [L]
+
+**Stand-ins (failing first).** `server/evidence/5153/allb5153.sh` phases `old` and `new` (through `quietlock.py run`):
+`shell/frame/build.cmd` of a tree with main's `ring_sink.cpp` and this branch's stand-ins, then of the branch, each with
+`test_ring.py -k "msaa_world_resolved or msaa_colour_with_alpha_zero or msaa_capped"`:
+- main's resolve (23:57 EST): **6 failed, 3 passed**: `test_msaa_world_resolved_into_the_slots[2,4,8]` and
+  `test_msaa_colour_with_alpha_zero_kept[2,4,8]`; e.g. `edge: frame 100 texel (0,22) is 00000000, frame colour FF000064`
+  (a texel of colour 0x000064 with alpha 0 at every sample came out black: the report's defect in miniature).
+- the fix (23:59): **9 passed**; the whole `test_ring.py` **46 passed** (00:00, 113 s).
+
+**Every builder of `ring_sink.cpp` (runbook 2.10) and the suites (2026-12-03 00:09-00:48).** Phases `p`, `x`, `o`, `m`:
+the pin d351d20b3's `build_all` release (417 s; DLL 3a259cf2...), the render library, `build_render_tests.py`,
+`build_units_tests.py`, `build_units_extras_tests.py`, `build_unitfeed.py`, the farm, forest, fow, overlay-scene,
+scene-shadow and scene-bundle builders, `build_sceneshot.py --smoke`, `build_server.py` with the proxy (after the fix,
+165 s) and again from an archive copy with main's `ring_sink.cpp` (the live arms' "before" server, 161 s), `shell\build.cmd`:
+all OK. `shell/tests/test_msaa.py` **18 passed** (render_host_test.exe's ring at 1, 4, 8 samples against the composite,
+D3D debug layer on) and `test_join_ring.py -k server_ring_to_composite_ring` **2 passed**. (A first run of the two named
+`C5_RENDER_TEST_BUILD` without `/bin` and errored; the builder writes `<out>/bin`.)
+
+**Live on the reporter's save [L, 2026-12-03 01:36-01:51 EST, c5h-55-c (C:, mods55, EXE 26577625, VP 5.5 + EUI), MC-B GO
+#28363].** A copy of the reporter's autosave (turn 24, loads at turn 25; SHA-256 a5a58eac..., outside git) as
+V5153-FORK37-T0024; `MSAASamples = 4` from a SHA-256 backup; the turn's ranking popup closed first (D114); the camera by
+`ice_look.lua` (the save had no revealed ice yet: it reveals the 509 ice plots in the copy and looks at (53,49)); one
+shot per arm (DIAGNOSTIC, D112: `lay.py` layouts of `build_server.py` outs, not an installer take). Driver
+`server/evidence/5153/drv_5153.sh` + `arms5153.sh`. Arms:
+- **O4**, the patch before the fix (this branch with main's `ring_sink.cpp`, server 59ba0d3e...): **solid black bands
+  along the south side of the floes and the cap's edge, as in the report** (`vc-20261203-015027-workstation-ec27`, fail);
+  render.log `the world is drawn at 4 samples and resolved`, ice ACTIVE (2 chunks, 144,139 triangles).
+- **N4**, the fix (server d2ad25cb...): the same camera shows the teal sheen around the floes, **no black**
+  (`vc-20261203-014314-workstation-cd3a`, pass).
+- **S4**, stock (no patch; the -ia DLL of the same release for the Lua channel, set back after): `SetRevealed` from Lua
+  does not refresh the EXE's own fog, so stock's ice stayed under the clouds (`vc-20261203-014701-workstation-e9af`,
+  info): no same-view stock picture. The stock look is the 0382 crops (13.1) and the reporter's own expectation.
+- Not run (time): the two arms at MSAA 1 (no resolve at 1 sample by construction, 16.15; `test_msaa.py` covers 1x).
+On F: (c5h-55-a) the first load sat on the load screen for over 15 min and was stopped (the instance's release DLL has no
+Lua channel either, runbook 3.5d3).
+
+### 14.2 Reply text for fork #37 (for the MC; D295: plain words, no internal ids)
+
+"Thanks for the screenshot, the logs and the autosave: with your save we saw the same black bands, and they are gone
+with the fix. We found the cause. The black bands are the part of each ice floe
+that sits under the waterline. The game draws that part as a faint teal glow on top of the water, and while doing so it
+marks those pixels as see-through. Since beta 6 the patch's 64-bit map renderer draws the map with the same anti-aliasing
+(MSAA) setting as the game, and when it combined the anti-aliasing samples it treated those see-through pixels as empty
+and painted them black. That is why it only shows with anti-aliasing on (your log shows 4x). The fix makes the renderer
+average the samples the way the game itself does, and the next build will carry it. Until then, turning anti-aliasing
+off in the game's video options gives the normal ice."

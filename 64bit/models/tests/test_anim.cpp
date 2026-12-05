@@ -156,8 +156,8 @@ void test_negative_curves() {
         CHECK(d.knots.size() == 4 && d.controls.size() == 16);
         CHECK(c5m::decode_curve(k32_curve({0, 0, 0.5, 1}), c5m::CurveSlot::Position, d, nullptr));
     }
-    // unknown / unsupported formats: 0, 6, 7, 12-16, 19
-    for (uint32_t f : {0u, 6u, 7u, 12u, 13u, 14u, 15u, 16u, 19u}) {
+    // unknown formats: every number 0-18 decodes since ticket 5211; 19 and above are no Granny format
+    for (uint32_t f : {19u, 20u, 99u, 255u}) {
         c5m::Curve c = d4n_curve();
         c.format = f;
         expect_fail(c, c5m::CurveSlot::Orientation, c5m::AnimErr::UnsupportedFormat);
@@ -243,7 +243,7 @@ void test_negative_pose() {
     }
     {   // a track with an unsupported curve: the clip is refused as a whole
         c5m::FileInfo f = pc.anim;
-        f.track_groups[0].transform_tracks[1].scale_shear.format = 13;
+        f.track_groups[0].transform_tracks[1].scale_shear.format = 19;   // no Granny format (5211: 0-18 all decode)
         c5m::BoundClip c2;
         c5m::AnimError e2;
         CHECK(!c5m::bind_clip(f, 0, pc.skel, c2, &e2));
@@ -304,7 +304,7 @@ void test_all_groups() {
     front.name = "Point01";
     c5m::TransformTrack p01 = f.track_groups[0].transform_tracks[0];
     p01.name = "Point01";
-    p01.orientation.format = 13;      // refused by decode_curve, but on no bone of the skeleton
+    p01.orientation.format = 19;      // refused by decode_curve, but on no bone of the skeleton
     front.transform_tracks.push_back(p01);
     c5m::TransformTrack a1 = f.track_groups[0].transform_tracks[0];   // Root's curves under A1's name
     a1.name = "A1";
@@ -328,7 +328,7 @@ void test_all_groups() {
         CHECK(a1_is_root);
         CHECK(a2_same);
     }
-    // bind_clip (first group only) sees just the front group and refuses its format 13.
+    // bind_clip (first group only) sees just the front group and refuses its format 19.
     c5m::BoundClip first;
     c5m::AnimError e1;
     CHECK(!c5m::bind_clip(f, 0, pc.skel, first, &e1));
@@ -336,11 +336,11 @@ void test_all_groups() {
 
     // Negative: a bound track's unsupported format refuses the clip as a whole, output cleared, message names it.
     c5m::FileInfo g = f;
-    g.track_groups[0].transform_tracks[1].scale_shear.format = 14;   // the main group's A1 (unused: A1 is bound
+    g.track_groups[0].transform_tracks[1].scale_shear.format = 19;   // the main group's A1 (unused: A1 is bound
     c5m::BoundClip ok2;                                               // from the front group), so still fine
     c5m::AnimError e2;
     CHECK(c5m::bind_clip_all_groups(g, 0, pc.skel, ok2, &e2));
-    g.track_groups[0].transform_tracks[2].scale_shear.format = 14;   // the main group's A2: bound, refused
+    g.track_groups[0].transform_tracks[2].scale_shear.format = 19;   // the main group's A2: bound, refused
     c5m::BoundClip bad;
     CHECK(!c5m::bind_clip_all_groups(g, 0, pc.skel, bad, &e2));
     CHECK(e2.code == c5m::AnimErr::UnsupportedFormat);
@@ -472,6 +472,213 @@ void test_eval_curve_in_place_equals_copy() {
     CHECK(differ == 0);
 }
 
+// Ticket 5211: every Granny curve format 0-18 decodes (Future Age for VP's Beyond Earth art uses 7 DaK8uC8u, and the
+// pre-check ended the game on it). Synthetic curves with hand-chosen controls (no game data): the decoded knots and
+// controls are the known ones; degree 0 is the first control; degree 1 passes through its controls at the knots and
+// is linear between them; degrees 2 and 3 start at the first control and end at the last (clamped B-spline); a
+// quaternion comes back normalised. Layouts as model-reader.md 6.2 describes them (LSLib's decoders).
+float trunc_of(float f) {   // OneOverKnotScaleTrunc of an exactly representable scale: the float's high 16 bits
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return (float)(b >> 16);
+}
+
+c5m::Curve dak_curve(uint32_t fmt, uint32_t deg, float inv, std::vector<double> scale_offsets, std::vector<double> kc) {
+    c5m::Curve c;
+    c.present = true;
+    c.format = fmt;
+    c.degree = deg;
+    c.format_name = fmt == 6 ? "DaK16uC16u" : "DaK8uC8u";
+    c.scalars.push_back({"OneOverKnotScaleTrunc", {trunc_of(inv)}});
+    c.arrays.push_back(ref::make_array("ControlScaleOffsets", c5m::MemberType::Real32, scale_offsets));
+    c.arrays.push_back(ref::make_array("KnotsControls", fmt == 6 ? c5m::MemberType::UInt16 : c5m::MemberType::UInt8, kc));
+    return c;
+}
+
+bool decode_ok(const c5m::Curve& c, c5m::CurveSlot slot, c5m::DecodedCurve& d) {
+    c5m::AnimError e;
+    const bool ok = c5m::decode_curve(c, slot, d, &e);
+    if (!ok) std::printf("  format %u: %s %s\n", c.format, c5m::anim_err_name(e.code), e.what.c_str());
+    return ok;
+}
+
+bool vec_near(const float* a, std::vector<float> b, float tol) {
+    for (size_t j = 0; j < b.size(); ++j)
+        if (!(std::fabs(a[j] - b[j]) <= tol)) {
+            std::printf("  comp %zu: %.9g vs %.9g\n", j, a[j], b[j]);
+            return false;
+        }
+    return true;
+}
+
+void test_every_format_known_values() {
+    float v[9];
+    {   // 7 DaK8uC8u, position, degree 0-3: knot = byte / 127.5, control = byte * scale + offset (3 scales, 3 offsets)
+        const std::vector<double> so = {0.5, 1.0, 2.0, -10.0, 0.0, 5.0};
+        const std::vector<double> kc = {0, 51, 102, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120};
+        const std::vector<std::vector<float>> P = {{-5, 20, 65}, {10, 50, 125}, {25, 80, 185}, {40, 110, 245}};
+        for (uint32_t deg = 0; deg <= 3; ++deg) {
+            c5m::DecodedCurve d;
+            CHECK(decode_ok(dak_curve(7, deg, 127.5f, so, kc), c5m::CurveSlot::Position, d));
+            CHECK(d.knots.size() == 4 && d.controls.size() == 12 && d.dim == 3 && d.degree == deg);
+            if (d.knots.size() != 4 || d.controls.size() != 12) continue;
+            CHECK(d.knots[0] == 0.0f && std::fabs(d.knots[1] - 0.4f) < 1e-6f && std::fabs(d.knots[2] - 0.8f) < 1e-6f &&
+                  d.knots[3] == 2.0f);
+            for (size_t i = 0; i < 4; ++i) CHECK(vec_near(&d.controls[3 * i], P[i], 1e-5f));
+            c5m::eval_curve(d, 0.0f, false, v);
+            CHECK(vec_near(v, P[0], 1e-4f));                       // every degree starts at the first control
+            c5m::eval_curve(d, 2.0f, false, v);
+            CHECK(vec_near(v, deg == 0 ? P[0] : P[3], 1e-4f));     // degree 0 stays P0; 1-3 end at the last control
+            c5m::eval_curve(d, 9.0f, false, v);                    // past the end: clamped
+            CHECK(vec_near(v, deg == 0 ? P[0] : P[3], 1e-4f));
+            if (deg == 1) {   // through the controls at the knots, linear between
+                c5m::eval_curve(d, 0.4f, false, v);
+                CHECK(vec_near(v, P[1], 1e-4f));
+                c5m::eval_curve(d, 1.4f, false, v);   // halfway from K2 = 0.8 to K3 = 2.0
+                CHECK(vec_near(v, {32.5f, 95.0f, 215.0f}, 1e-3f));
+            }
+        }
+    }
+    {   // 6 DaK16uC16u, orientation (4 scales then 4 offsets), degree 1: word / 32767 - 1
+        const double s = 1.0 / 32767.0;
+        const std::vector<double> so = {s, s, s, s, -1, -1, -1, -1};
+        // q0 = (0, 0, 0, 1), q1 = (0, 0, 1, 0): word 32767 -> 0, 65534 -> 1
+        const std::vector<double> kc = {0, 32768, 32767, 32767, 32767, 65534, 32767, 32767, 65534, 32767};
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(dak_curve(6, 1, 32768.0f, so, kc), c5m::CurveSlot::Orientation, d));
+        CHECK(d.knots.size() == 2 && d.controls.size() == 8 && d.dim == 4);
+        if (d.knots.size() == 2) {
+            CHECK(d.knots[1] == 1.0f);
+            c5m::eval_curve(d, 0.0f, true, v);
+            CHECK(vec_near(v, {0, 0, 0, 1}, 1e-4f));
+            c5m::eval_curve(d, 1.0f, true, v);
+            CHECK(vec_near(v, {0, 0, 1, 0}, 1e-4f));
+            c5m::eval_curve(d, 0.5f, true, v);   // nlerp halfway, normalised
+            CHECK(vec_near(v, {0, 0, 0.70710677f, 0.70710677f}, 1e-4f));
+        }
+        // a control of length 0.5 comes back normalised (degree 0, one knot): (0, 0, 0, 0.5) -> (0, 0, 0, 1)
+        c5m::DecodedCurve h;
+        CHECK(decode_ok(dak_curve(6, 0, 32768.0f, so, {0, 32767, 32767, 32767, 49150}), c5m::CurveSlot::Orientation, h));
+        c5m::eval_curve(h, 0.3f, true, v);
+        CHECK(vec_near(v, {0, 0, 0, 1}, 1e-4f));
+    }
+    {   // 7 DaK8uC8u in the scale/shear slot (dim 9: 9 scales, 9 offsets), degree 1
+        std::vector<double> so(18, 0.0);
+        for (int j = 0; j < 9; ++j) so[j] = 0.01;
+        std::vector<double> kc = {0, 255};
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 9; ++j) kc.push_back((j % 4 == 0) ? 100 + 50 * i : 0);   // diagonal 1.0, then 1.5
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(dak_curve(7, 1, 255.0f, so, kc), c5m::CurveSlot::ScaleShear, d));
+        CHECK(d.controls.size() == 18);
+        c5m::eval_curve(d, 0.0f, false, v);
+        CHECK(vec_near(v, {1, 0, 0, 0, 1, 0, 0, 0, 1}, 1e-5f));
+        c5m::eval_curve(d, 1.0f, false, v);
+        CHECK(vec_near(v, {1.5f, 0, 0, 0, 1.5f, 0, 0, 0, 1.5f}, 1e-5f));
+    }
+    {   // 0 DaKeyframes32f: Dimension and n x dim float controls; knot i at i (LSLib DaKeyframes32f.cs)
+        c5m::Curve c;
+        c.present = true;
+        c.format = 0;
+        c.degree = 1;
+        c.format_name = "DaKeyframes32f";
+        c.scalars.push_back({"Dimension", {3.0f}});
+        c.arrays.push_back(ref::make_array("Controls", c5m::MemberType::Real32, {1, 2, 3, 3, 6, 9, 5, 10, 15}));
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(c, c5m::CurveSlot::Position, d));
+        CHECK(d.knots.size() == 3 && d.controls.size() == 9);
+        if (d.knots.size() == 3) {
+            CHECK(d.knots[0] == 0.0f && d.knots[1] == 1.0f && d.knots[2] == 2.0f);
+            c5m::eval_curve(d, 1.5f, false, v);
+            CHECK(vec_near(v, {4, 8, 12}, 1e-5f));
+        }
+        expect_fail(c, c5m::CurveSlot::Orientation, c5m::AnimErr::DimensionMismatch);   // Dimension 3, slot 4
+        c.arrays[0] = ref::make_array("Controls", c5m::MemberType::Real32, {1, 2, 3, 4});
+        expect_fail(c, c5m::CurveSlot::Position, c5m::AnimErr::ArrayMismatch);         // 4 floats, dimension 3
+    }
+    // 12 / 14 D9I1K16uC16u / D9I1K8uC8u: one value per knot, a uniform scale on the diagonal
+    for (uint32_t fmt : {12u, 14u}) {
+        const bool big = fmt == 12;
+        const c5m::MemberType mt = big ? c5m::MemberType::UInt16 : c5m::MemberType::UInt8;
+        c5m::Curve c;
+        c.present = true;
+        c.format = fmt;
+        c.degree = 1;
+        c.format_name = big ? "D9I1K16uC16u" : "D9I1K8uC8u";
+        c.scalars.push_back({"OneOverKnotScaleTrunc", {trunc_of(big ? 32768.0f : 128.0f)}});
+        c.scalars.push_back({"ControlScale", {0.25f}});
+        c.scalars.push_back({"ControlOffset", {0.5f}});
+        c.arrays.push_back(ref::make_array("KnotsControls", mt, {0, big ? 32768.0 : 128.0, 2, 6}));
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(c, c5m::CurveSlot::ScaleShear, d));
+        CHECK(d.knots.size() == 2 && d.controls.size() == 18);
+        c5m::eval_curve(d, 0.0f, false, v);
+        CHECK(vec_near(v, {1, 0, 0, 0, 1, 0, 0, 0, 1}, 1e-6f));
+        c5m::eval_curve(d, 0.5f, false, v);
+        CHECK(vec_near(v, {1.5f, 0, 0, 0, 1.5f, 0, 0, 0, 1.5f}, 1e-5f));
+        expect_fail(c, c5m::CurveSlot::Position, c5m::AnimErr::DimensionMismatch);
+        c.arrays[0] = ref::make_array("KnotsControls", mt, {0, 1, 2});
+        expect_fail(c, c5m::CurveSlot::ScaleShear, c5m::AnimErr::ArrayMismatch);
+    }
+    // 13 / 15 D9I3K16uC16u / D9I3K8uC8u: three values per knot, the diagonal
+    for (uint32_t fmt : {13u, 15u}) {
+        const bool big = fmt == 13;
+        c5m::Curve c;
+        c.present = true;
+        c.format = fmt;
+        c.degree = 0;
+        c.format_name = big ? "D9I3K16uC16u" : "D9I3K8uC8u";
+        c.scalars.push_back({"OneOverKnotScaleTrunc", {trunc_of(255.0f)}});
+        c.scalars.push_back({"ControlScales", {1.0f, 0.5f, 0.25f}});
+        c.scalars.push_back({"ControlOffsets", {0.0f, 1.0f, 2.0f}});
+        c.arrays.push_back(ref::make_array("KnotsControls", big ? c5m::MemberType::UInt16 : c5m::MemberType::UInt8,
+                                           {0, 2, 4, 8}));
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(c, c5m::CurveSlot::ScaleShear, d));
+        CHECK(d.knots.size() == 1 && d.controls.size() == 9);
+        c5m::eval_curve(d, 0.0f, false, v);
+        CHECK(vec_near(v, {2, 0, 0, 0, 3, 0, 0, 0, 4}, 1e-6f));
+        expect_fail(c, c5m::CurveSlot::Orientation, c5m::AnimErr::DimensionMismatch);
+    }
+    {   // 16 D3I1K32fC32f: float knots, one float per knot scaled per component
+        c5m::Curve c;
+        c.present = true;
+        c.format = 16;
+        c.degree = 3;
+        c.format_name = "D3I1K32fC32f";
+        c.scalars.push_back({"Padding", {0.0f}});
+        c.scalars.push_back({"ControlScales", {1.0f, 2.0f, -1.0f}});
+        c.scalars.push_back({"ControlOffsets", {0.0f, 1.0f, 10.0f}});
+        c.arrays.push_back(ref::make_array("KnotsControls", c5m::MemberType::Real32, {0, 0, 0.25, 0.5, 1.0, 0, 1, 2, 3, 4}));
+        c5m::DecodedCurve d;
+        CHECK(decode_ok(c, c5m::CurveSlot::Position, d));
+        CHECK(d.knots.size() == 5 && d.controls.size() == 15);
+        if (d.controls.size() == 15) CHECK(vec_near(&d.controls[6], {2, 5, 8}, 1e-6f));
+        c5m::eval_curve(d, 0.0f, false, v);
+        CHECK(vec_near(v, {0, 1, 10}, 1e-5f));
+        c5m::eval_curve(d, 1.0f, false, v);
+        CHECK(vec_near(v, {4, 9, 6}, 1e-5f));
+        expect_fail(c, c5m::CurveSlot::Orientation, c5m::AnimErr::DimensionMismatch);
+    }
+    {   // the DaK formats' own failures: dimension, an odd scale/offset count, a length that is no (dim + 1) multiple,
+        // the wrong element type, a zero knot scale, falling knots
+        const std::vector<double> so = {0.5, 1.0, 2.0, -10.0, 0.0, 5.0};
+        const std::vector<double> kc = {0, 255, 1, 2, 3, 4, 5, 6};
+        expect_fail(dak_curve(7, 2, 127.5f, so, kc), c5m::CurveSlot::Orientation, c5m::AnimErr::DimensionMismatch);
+        expect_fail(dak_curve(7, 2, 127.5f, {0.5, 1.0, 2.0, -10.0, 0.0}, kc), c5m::CurveSlot::Position,
+                    c5m::AnimErr::ArrayMismatch);
+        expect_fail(dak_curve(7, 2, 127.5f, so, {0, 255, 1, 2, 3, 4, 5}), c5m::CurveSlot::Position,
+                    c5m::AnimErr::ArrayMismatch);
+        expect_fail(dak_curve(6, 2, 127.5f, so, {}), c5m::CurveSlot::Position, c5m::AnimErr::ArrayMismatch);
+        c5m::Curve c = dak_curve(7, 2, 127.5f, so, kc);
+        c.arrays[1].type = c5m::MemberType::UInt16;   // words where the format has bytes
+        expect_fail(c, c5m::CurveSlot::Position, c5m::AnimErr::MissingMember);
+        expect_fail(dak_curve(7, 2, 0.0f, so, kc), c5m::CurveSlot::Position, c5m::AnimErr::NonFinite);
+        expect_fail(dak_curve(7, 2, 127.5f, so, {255, 0, 1, 2, 3, 4, 5, 6}), c5m::CurveSlot::Position,
+                    c5m::AnimErr::KnotsNotMonotonic);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -479,6 +686,7 @@ int main() {
     test_curves_equal_reference();
     test_pose_equal_reference();
     test_negative_curves();
+    test_every_format_known_values();
     test_negative_pose();
     test_clip_time();
     test_all_groups();

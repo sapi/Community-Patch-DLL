@@ -261,7 +261,7 @@ install's `Assets/DLC/VP_MODPACK` (modpack form); if that proves impossible, it 
    the game install.
 4. Keep the original 32-bit DLL as a fallback with a switch to turn the patch off without uninstalling (MC pick:
    yes).
-Answered 2026-11-10 by epic 2500 [L, Goldberg instance c5h-a]: the server starts and runs from `MODS/(1) Community Patch/VP64/` under `Documents/My Games` (the D28 layout), with no administrator rights and no write outside that folder except the engine's cache folder (the DLL's own files); provisioning: `tools/instances/provision.py set-proxy`. The x64 files need the VC++ 2015-2022 x64 runtime (it was installed on the machine). Was: Unknown until later epics and therefore not asked yet: whether the server may be started from a folder under
+Answered 2026-11-10 by epic 2500 [L, test instance c5h-a]: the server starts and runs from `MODS/(1) Community Patch/VP64/` under `Documents/My Games` (the D28 layout), with no administrator rights and no write outside that folder except the engine's cache folder (the DLL's own files); provisioning: `tools/instances/provision.py set-proxy`. The x64 files need the VC++ 2015-2022 x64 runtime (it was installed on the machine). Was: Unknown until later epics and therefore not asked yet: whether the server may be started from a folder under
 `Documents` (the real-EXE epic decides the start layout), multiplayer requirements, increment 2 and 3 contents.
 
 ## 6. The DLL pack in the shipped layout (epic 3500, issue 3504, 2026-11-13) [C, L]
@@ -411,7 +411,34 @@ Remove it, like the line above, when the pinned VP release contains the fix.
 `vp64helper.exe` ships beside the proxy DLL (in `MODS/(1) Community Patch/`, built by `proxy/build_proxy.py` step 5b).
 The installer (epic 2600) calls it; this repository does not edit the installer. Without `--options`, the helper uses
 `vpproxy.ini` beside the EXE. Without `--config`, it uses `VPPROXY_TEST_CONFIG_INI` (tests only), else `C5_DOCUMENTS`
-(test instances), else `Documents\My Games\Sid Meier's Civilization 5\config.ini`.
+(the shim's stand-in for Documents), else `Documents\My Games\Sid Meier's Civilization 5\config.ini`, but only when the
+helper is the installed patch (next paragraph, ticket 5198).
+
+**Default Documents paths only for the installed patch (ticket 5198, 2026-12-04) [C code; L hermetic tests 2026-12-04].**
+Incident (MC-B #29842, 2026-12-04 07:2x): a worker ran a test copy's `vp64helper.exe off` (instance c5h-55-a) without
+`--config`/`--vp64-options`; the default paths were the real user's Documents, so the owner's own config.ini D33 keys
+and VP64Options.ini were put back while the owner's install kept `vpproxy.ini mode=on`. Since 5198 the helper uses a
+default path in the Documents folder (config.ini from `C5_DOCUMENTS` or the shell's Documents, and VP64Options.ini or
+GraphicsSettingsDX11.ini beside it) only when it sits in the installed layout: under `<config.ini's folder>\MODS` (the
+mods form) or in the game install (`game_dir=` of vpproxy.ini, resolved from the helper's folder, else the nearest
+folder at or above the helper holding `CivilizationV_DX11.exe`, `CivilizationV.exe` or `CivilizationV_Tablet.exe`: the
+modpack form), and never when any folder on its path is named `c5-instances`, `c5-64bit-work` or `c5-testbed` (any
+letter case). Otherwise every verb that would use such a default (on, off, status, failed, report, visual-additions
+without `--vp64-options`/`VP64_OPTIONS`, terrain-cap without `--graphics`) prints one line `refused: this
+vp64helper.exe (<folder>) is not the installed patch, so it does not use the default <path> (the Documents folder's
+file); name the files with --config, --vp64-options or --graphics; nothing was changed`, reads and writes nothing of the
+Documents folder, and exits **6**; the no-argument double-click shows that line in a message box (exit 6). Explicit
+`--config`, `--vp64-options`, `--graphics`, and `VPPROXY_TEST_CONFIG_INI` / `VP64_OPTIONS` always work; `popup` uses no
+Documents file. The proxy's `failed` start passes `--config` (proxy_session.cpp VerbFor) and the installer passes
+`--config`/`--options`/`--vp64-options`/`--graphics` (install.iss P64RunHelper, P64RunTerrainCap): both unchanged.
+Code: `proxy/helper/vp64helper.cpp` (main, GameDirFor, MayUseDefault), `proxy/helper/proxy_cfgini.cpp` (ConfigIniPath's
+source, InCopyTree, UnderDir, InstalledFor). Tests: `test_vp64helper.py` case `copies` (failing first on the old helper,
+39/66, `server/evidence/5198/failing-first.txt`; with the fix `--asan` 819/819), `test_cfgini.py --asan` 12/12
+(cfgini_unit 447/447 plain and ASan), and the static `tools/harness/tests/test_safety_helper_paths.py` (every Python,
+shell, PowerShell and batch call of the helper in the repository and the runbook's code lines name their files; on
+main@5c7c2057c it flagged `shell/evidence/0030/run_0030.py` and the 0324 literal-follow scripts, which relied on
+`C5_DOCUMENTS`). Not verified live: the refusal on a real instance and the double-click's message box (no window on the
+workstation).
 
 **The one switch (issue 0030, MC ruling 2026-11-16) [C, hermetic tests 2026-11-16].** `vp64helper on` / `off` is the
 whole shell configuration: config.ini's D33 keys in the A'' form AND `VP64Options.ini [Renderer] ServerRenderer`
@@ -440,6 +467,7 @@ own writing of the file is unchanged. Details and tests: `research/07-architectu
 | `vp64helper off` | the off switch, and at uninstall before the files go | puts the player's values back (only keys that still hold ours; a key the player changed is left alone); then VP64Options.ini: unchanged since `on`, its recorded bytes come back byte for byte (removed when `on` created it); edited after `on`, only the `ServerRenderer` line goes back (the other edits kept, said in the line); `ServerRenderer` changed by the player after `on`, left and named `kept:ServerRenderer` (0030); then `mode=off`. If config.ini cannot be restored, VP64Options.ini and vpproxy.ini are left as they are. If VP64Options.ini cannot be restored, `mode=off` is still written and the line says `FAILED` (ServerRenderer means nothing to a mode=off start). Without a usable side file (`on` never ran, the file lost or damaged) the file concerned is left as it is and the line says so (`no side file ...` / `side file ... unusable ...: ... left as it is`); a damaged side file is moved to `<side file>.unusable` (issue 0378, 2026-11-15; until then the stock values were written, 11.3) | 0 ok; 1 failed |
 | `vp64helper status` | diagnosis | prints config.ini's state, the keys that differ, VP64Options.ini's state and value (`status: VP64Options.ini on (<path>): ServerRenderer = 1`), `status: switch partial` when the two files disagree, `mode` and `failed` | 0 off, 3 on (both files), 4 partial, 5 no config.ini |
 | `vp64helper failed` | started by the proxy on a failure in a D33 session | after the EXE's end, off's config.ini part, then VP64Options.ini as `off` (0030; a failure there is logged in helper.log and `failed=1` is still written), then `failed=1` and the popup | as before |
+| any verb above from a copy with a default Documents path (ticket 5198) | an agent's mistake | nothing; one `refused:` line | 6 |
 
 Tests (2026-11-16, branch task-0030-shell-configuration, through `quietlock.py run`): `test_cfgini.py` 6/6, with
 `--asan` 12/12 (`cfgini_unit` 277/277 plain and under MSVC `/fsanitize=address`, canary caught; 108 new checks, among
@@ -477,7 +505,7 @@ account or machine.
 | Steam | `C:\Program Files (x86)\Steam` (HKCU `Software\Valve\Steam` `SteamPath`), one library; signed in; `steam.exe` and 7 `steamwebhelper.exe` in session 1 |
 | Game folder | `C:\Program Files (x86)\Steam\steamapps\common\Sid Meier's Civilization V`, app 8930, build id 4390913, `StateFlags` 4 (fully installed), 23 depots, 8,274,093,310 bytes |
 | The EXE | `CivilizationV_DX11.exe`, 16,982,584 bytes, SHA-256 `ba0c491bebe7ab3a05b2a72fdb958108367d080611a538ca48e67f0575603657`, the same copy as `quiet-testbed.md` 15.2 and 15.3 |
-| `steam_api.dll` beside it | 120,616 bytes, `b0fd893eaa8a225510389e04c0802312539a01fd2eb3a1a8a38005cee7f1d10f` (the real Steam one, not the gbe one) |
+| `steam_api.dll` beside it | 120,616 bytes, `b0fd893eaa8a225510389e04c0802312539a01fd2eb3a1a8a38005cee7f1d10f` (Valve's own file) |
 | Files of ours beside the EXE | none: no `vpproxy.ini`, no `VP64Options.ini` |
 | Who may write the game folder | inherited `BUILTIN\Users:(F)` from Steam's folder (Steam's own ACL), so a copy into it needs no administrator rights |
 | Asset set (D94) | `Assets/DLC` holds DLC_01-07, DLC_Deluxe, DLC_SP_Maps 1-3, Expansion, Expansion2, Shared, Tablet. **No `VT`** (no Vibrant Textures), no `VP_MODPACK`, no `UI_bc1`, no `VPUI`. `Expansion2.Civ5Pkg` is the stock one (22,492 bytes, `8833f39f...`; VP's replaced one is 22,555 bytes, `c5886615...`) |
@@ -677,7 +705,7 @@ SQLite's public-domain note. None of these texts is committed. Not shipped: PDBs
 (`shell_composite.dll`, only needed for `ServerRenderer = 1`, with the MinHook it links).
 
 **Purity check (acceptance 2) [C, 2026-11-15 15:34].** `stage_first_playable.py check` compares every file of the
-folder with every file of the same size under Goldberg instance c5h-e's `install` (a copy of the pure_vp game install
+folder with every file of the same size under test instance c5h-e's `install` (a copy of the pure_vp game install
 with VP's DLC folders) and `Documents` (VP 5.4.8's mods), by SHA-256. Result **PASS**: 15 files against 15,782; no
 file has a Vox Populi file's name except the proxy's `CvGameCore_Expansion2.dll`; the tag's 32-bit DLL is absent;
 LICENSE and NOTICE are present. Negative control: the same check against the pinned layout folder fails with exit 1
@@ -686,7 +714,7 @@ LICENSE and NOTICE are present. Negative control: the same check against the pin
 
 ### 11.2 The literal-follow test on c5h-f [L, 2026-11-15 15:37-15:57 EST]
 
-Goldberg instance c5h-f (F:, claimed through the pool), VP 5.4.8 in mods form.
+test instance c5h-f (F:, claimed through the pool), VP 5.4.8 in mods form.
 
 **Prep (the player's state).** The instance's `(1) Community Patch` DLL is the pin's instance-aware build `3c2f47da...`,
 which the harness needs. It was backed up and replaced by the tag's own 32-bit DLL `262aee88...` (`git show
@@ -967,7 +995,8 @@ Games\Sid Meier's Civilization 5`), the game folder (VP's pre-fill: `{commonpf32
 `steamapps\libraryfolders.vdf`; asked on *Remove* too, because a hand install in a modpack is found through it), the
 checks (a memo page, filled when shown; Next re-runs them), ready (form, folder, version, variant, configuration, folders
 written), install, finished (how to tell it runs, the off switch, the report and record folders; or the failure text).
-`PrivilegesRequired=lowest`, `Uninstallable=no`, `CreateUninstallRegKey=no`, `ArchitecturesAllowed=x64`, no 64-bit
+`PrivilegesRequired=lowest`, `Uninstallable=no`, `CreateUninstallRegKey=no`, `ArchitecturesAllowed=x64 arm64` (corrected 2026-12-02, ticket 5084: was `x64`, which
+refused Windows on ARM; ARM64 gets an "untested platform" page, [windows-arm64.md](windows-arm64.md)), no 64-bit
 install mode (the registry check names `HKLM64` itself), `Compression=lzma`, `SolidCompression=yes`,
 `CloseApplications=no`; nothing is written to the registry.
 
@@ -1181,6 +1210,17 @@ before deleting them.
    original nor what the install put there is **left and named** in Err, and its backup and the record are kept;
    added files deleted when their hash matches (`vpproxy.ini` also when only `mode=`/`failed=` changed), else left and
    named; then the backups, `record.txt`, and the created folders when empty.
+   **A refused delete is retried (ticket 5162, 2026-12-03)** [C code; L hermetic test]: 5148's re-take saw the removal
+   fail once under load, `cannot delete ...\vp64helper.exe` 4 ms after `helper off exit code 0` (the file still in use
+   by the just-exited helper or a scan of it; ok=0, record and backups kept, the next removal would finish). Every
+   delete of the installer's own files (`P64DeleteOwn`, so the record removal, the hand-install removal 13.5 and the
+   temporary files alike) now tries again 20 times 100 ms apart (about 2 s), one log line per retry: `cannot delete yet
+   (error <n>: <text>), retry <k> of 20 in 100 ms: <file>`; after the last it logs `cannot delete <file>` and fails as
+   before. A file that is gone between tries counts as deleted. Test: `test_install_removal.py`
+   `InstallRemoveI2.test_i2_helper_released_late_is_still_removed`: the stand-in helper's `P64TEST_HELPER_HOLD_OFF_MS=700`
+   leaves a copy of itself running 700 ms after `off` (a running image cannot be deleted, error 5); before the fix ok=0
+   with `cannot delete` 5 ms after the helper's exit, after it 7 retry lines and `deleted` (2026-12-03 06:26 EST,
+   branch `task-5162-remover-retry`). A prebuilt stand-in helper from before 5162 (no `hold` verb) skips the test.
 5. `VP64Options.ini`, `Logs\VP64`, the compositor's files in `Logs` and `VP64\reports` stay unless RemoveLogs; with
    it they are deleted file by file, never following a reparse point. **Corrected 2026-11-20 (ticket 0623; MC #8718,
    #8776)** [C code and hermetic test; L for the gap it closes]: the compositor writes its log, its rotated logs and its
@@ -1291,7 +1331,7 @@ comment line, so the ini was correctly left as changed; a `Logs` folder the fixt
 
 ## 14. Proof on test instances (issue 2604, 2026-11-16/17)
 
-Written by worker-2604 (epic 2600, account B), on branch `task-2604-proof`. Instances are Goldberg copies (`c5h-*`,
+Written by worker-2604 (epic 2600, account B), on branch `task-2604-proof`. Instances are test copies (`c5h-*`,
 claimed through `tools/harness/pool.py`), never the owner's install (D26). Asset set (D94): the instances are copies of
 pure_vp, whose game files carry Vibrant Textures like every install the project tests on; no picture of this section
 compares colours.
@@ -1552,7 +1592,7 @@ first install**, except the game's own run outputs (`cache`, `Logs`, the autosav
 ### 14.9 The modpack form on c5h-mpk: the patch crashes the game at start (finding) [L, 2026-11-17 01:09-01:25 EST]
 
 Instance **c5h-mpk** (new, `F:\c5-instances`, profile `modpack548`, made 01:09 by `provision.py --root F:\c5-instances
-create c5h-mpk --profile modpack548 --gbe-dir <1112's gbe-release-x32> --import-wrapper`; `verify` ok), the tag's DLL
+create c5h-mpk --profile modpack548` with the instances' `steam_api.dll` and `--import-wrapper`; `verify` ok), the tag's DLL
 put in with `set-dll` (the player's state). Evidence `evidence/2600/modpack-c5h-mpk/`.
 
 1. **Install** (the standard test installer of 14.4, test mode): "Vox Populi (modpack form): ...\install\Assets\DLC\
@@ -2745,7 +2785,7 @@ installs the patch into their own copy of the same modpack. (`docs/INSTALL.md`, 
 
 ### 19.5 Live: Vox Populi in MODS and in a modpack, the patch into the modpack, a LAN host, the removal [L, 2026-11-30 03:15-03:24 EST]
 
-Workstation, Goldberg instance **c5h-new-mpk** (C:, profile `modpack548`, EXE build 26577625; the 5.5 modpack
+Workstation, test instance **c5h-new-mpk** (C:, profile `modpack548`, EXE build 26577625; the 5.5 modpack
 instances were claimed by 0809 and 0961), claimed by impl-0955 for 0955, hidden (civ_bg guard; start-up watch ok).
 Driver `server/evidence/0955/drv_0955.sh`, outputs in `C:/c5-64bit-work/0955/run/inst-c5h-new-mpk/`.
 - **The installer:** a TEST build of this branch's `patch64.iss` and `install.iss` over the payload of
@@ -2791,3 +2831,113 @@ Driver `server/evidence/0955/drv_0955.sh`, outputs in `C:/c5-64bit-work/0955/run
 - That a pack carrying the patch's copy runs the patch (19.1 [I]); the interactive page "Which Vox Populi" on screen
   (its captions are logged in a silent run [L], its layout was not seen); the K15 texts on a live grey world.
 - VP 5.5: the live run was on VP 5.4.8's modpack and the 0.1b5-std-only payload; the choice is the same code for both.
+
+## 20. The warning for an outdated VPUI folder (ticket 5096, fork #26 / #27, 2026-12-01)
+
+Written 2026-12-01 from 15:47 EST by impl-5096 (account B, branch `task-5096-vpui-check`). The cause is
+`fork26-worker-planner-crash.md`: VP 5.5's Worker Planner highlights plots with styles that only VP 5.5's
+`Assets\DLC\VPUI\Core\Highlights.xml` defines; with an older VP's copy (or none) the EXE builds the missing style records
+from uninitialised stack and the game crashes, patch on or off (K43). VP's own installer always lays VPUI 5.5; a player
+who updated only the mod folders or a modpack keeps the old file. The installer now says so before it installs. It never
+writes the VPUI folder and never touches the EXE's style map.
+
+### 20.1 What the installer checks [C]
+
+- **Reference per VP release:** `tools/installer/vpui_styles.tsv`, one row per release: the number of highlight styles
+  its `Highlights.xml` defines, a style name only that release's file has (empty: none), and where a player meets the
+  crash (empty: no sentence). Rows on 2026-12-01: **5.4.8 = 43** (no marker), **5.5 = 60**, marker `WorkerPlanSelected`,
+  place "for example when you open the Worker Planner". Counts only, no file of Vox Populi. Checked against the clone:
+  `python -I tools/installer/vpui_check.py --check` (reads `Release-<v>:VPUI/Core/Highlights.xml` of every row with
+  `git show`; default clone = `build_installer.py --vp-clone`'s default) prints `Release-5.4.8: 43 ... ok`,
+  `Release-5.5: 60 ... ok` [C, 2026-12-01]. The tag's blobs are LF (5.4.8 `a284e655...`, 4,214 B; 5.5 `c2dbd07e...`,
+  5,807 B); VP's installer lays CRLF: the 5.4.8 blob with CRLF line ends has SHA-256 `8d6854d8bea3...`, the hash
+  5092 read from an installed 5.4.8 instance [C], and the installed 5.5 file on c5h-55-mpk is `d4faaa5934ee...`. So a
+  content hash depends on line ends; the count does not, which is why the check counts.
+- **The count rule** (the same in `vpui_check.count_styles` and `patch64.iss` `VpuiStyleCount`, held by the tests):
+  XML comments `<!-- ... -->` removed, then every `<style` (any case) followed by a space, tab, CR or LF. Both real files
+  carry comments (5.5: `<!-- EUI styles -->`, `<!-- Worker planner, ... -->`) without a style inside; a commented-out
+  style in a synthetic file is not counted. The marker is `name="<marker>"` outside comments, case as written.
+- **The build** (`build_installer.py`) takes the row of the build's VP version (from the version table, as the
+  installer's name) into `payload.iss`: `P64VpuiStyles` (0 = no row: not checked), `P64VpuiMarker`, `P64VpuiWhere`;
+  the build record's `vpui_check` holds the row and the table's path (None without a row). No row: one
+  `build_installer: LOUD: ... has no row for Vox Populi <v>` line; the installer then reports "not checked". A new VP
+  release needs its row (`vpui_check.py --file <its Highlights.xml>` prints a count; then `--check`).
+  `--vpui-table FILE` replaces the table in test builds only (refused without `--test-build`, exit 4).
+- **The check** (`patch64.iss` `VpuiCheck`, in `RunChecks` right after the variant fits; install only, never on
+  Remove): `<game folder>\Assets\DLC\VPUI\Core\Highlights.xml` for both forms (VP's installer lays VPUI into the game's
+  `Assets\DLC` for the mods and the modpack form alike). OK when count >= the row's and the marker is there: a checks
+  line `Vox Populi's interface files: <file> has N highlight styles (Vox Populi 5.5's has 60).` Else a warning, never a
+  refusal: the folder missing, the file missing, unreadable, too few styles, or the marker missing. A newer VPUI (more
+  styles) passes.
+- **What the player sees:** the checks page lists the `WARNING: ...` line; then the page "Vox Populi's interface
+  files" (after the checks, skipped when there is nothing to say and on Remove): the warning and the fix in a box that
+  scrolls (a Steam path can be long; a label would cut it off), and above it "Click Next to install the patch anyway, or
+  Cancel to stop here: nothing has been changed yet." Cancel is Inno's own (exit 2, nothing installed). The finished
+  page repeats the warning and the fix. A silent run logs exactly one line, `checks: WARNING: ... (Silent install:
+  installed anyway.)`, and installs (a silent run passes the hidden pages too; the page logs nothing of its own then).
+  The text names the folder, the file and its count, VP's own installer as the fix or a copy of VP's VPUI folder over
+  the old one, and that the installer does not change that folder; no internal ids.
+- **Test switch:** `/P64TEST=1 /P64VPUIPAGETEST=<file>` writes, at PrepareToInstall of a silent run, `skip|0|1` and
+  the page's text as `text|<line>` (as `/P64FINISHTEST` does for the finished page).
+
+### 20.2 Tests [L, 2026-12-01]
+
+`tools/installer/tests/test_vpui.py` (13 tests, about 90 s; `python -I perf/quietlock/quietlock.py run --who <t>
+--what "installer tests" -- python -I -X utf8 tools/installer/tests/test_vpui.py -v`): three stub installers from
+test_installer's synthetic work folders, a VP 5.5 and a VP 5.4.8 one (fixture DLLs a fixture version table names
+Release-5.5 / Release-5.4.8) with the committed table, and a 5.5 one with an empty table. Cases: the 5.5 installer over
+VP 5.4.8's real `Highlights.xml` (read from the clone at test time) warns in the mods and the modpack form; over 5.5's
+it is quiet in both; a missing file (both forms) and a missing folder warn; synthetic files hold the count rule (60
+with marker, CRLF, a commented-out style and `<STYLE\t`: quiet; 59: warns; 61 without the marker: warns); the 5.4.8
+installer is quiet over 5.4.8's and 5.5's file and warns without one, with no place sentence; no row: "not checked";
+a removal checks nothing. Every case: the install goes on (exit 0, stub record), `Assets\DLC\VPUI` unchanged by
+SHA-256, one warning line in the log, the page file, the finished page. The other installer suites on the branch
+(2026-12-01 16:01-16:22): test_both_forms 16 OK, test_vp55 11 OK (its VP 5.5 fixture trees have no VPUI: they now get
+the warning and still pass), test_vpfix 25 OK, test_install_removal 65 OK, tools/harness/tests/test_installer.py 67
+OK, test_safety_static 55 passed. The first four ran while the page was still a label (the box came at 16:12); the
+change touches only the interactive page and the self-test, which test_vpui ran again (13 OK, 55 s).
+
+### 20.3 Live on c5h-55-mpk (VP 5.5 modpack + EUI, EXE 26577625), 2026-12-01 16:06-16:14 EST [L]
+
+MC-B GO #26295. A TEST installer from the beta 6 take, about one minute:
+`build_installer.py --work C:/c5-64bit-work/0905/std/hot --out <new folder> --release-name 0.1b6-vpui-check-UNTESTED
+--test-build` (standard variant only; the final one `128696b5...`, branch commit e09986fab). Driver
+`tools/installer/tests/evidence/5096/live.sh` (claim, backup, old, new, restore, release): silent runs on a hidden
+desktop by `research/06-tooling-and-workflows/evidence/2600/run_installer.py --procroot` with `/P64VPUIPAGETEST` and
+`/P64FINISHTEST`; the game was never started. Three rounds: 16:06-16:09 with the label page (`a65be8e6...`: the silent
+log had the warning three times, the checks line and two "page shown" lines, because a silent run passes the hidden
+pages too; fixed so that the page logs only when the wizard is shown), the same with that fix (`200da560...`), and
+16:13-16:14 with the final box that scrolls (`128696b5...`); the same results in each but the log count.
+
+| Run | Highlights.xml laid | Checks line | Page | Install / removal | Trees after removal |
+|---|---|---|---|---|---|
+| old | VP 5.4.8's (`8d6854d8...`, the tag's blob with CRLF) | `WARNING: ... VPUI are older than your Vox Populi 5.5: ... has 43 highlight styles, Vox Populi 5.5's has 60, and none named WorkerPlanSelected. ...` (one line) | `skip|0`, the text | exit 0 / exit 0 | My Games IDENTICAL |
+| new | VP 5.5's (`d4faaa59...`, the instance's own) | `... has 60 highlight styles (Vox Populi 5.5's has 60).` | `skip|1` | exit 0 / exit 0 | My Games IDENTICAL |
+
+Afterwards `Highlights.xml` restored by hash, My Games and the game's `Assets\DLC` (10,361 files) IDENTICAL to before
+(treehash), after each round.
+
+### 20.4 Not verified
+
+- The page on screen: its text is the self-test's [L], its layout was not seen (the runs are silent on a hidden
+  desktop, as section 19's page).
+- A real player's install with an old VPUI (fork #26 / #27's players were asked; `fork26-worker-planner-crash.md` 5).
+- Other places of the same kind (EUI's `UI_bc1` differs between 5.4.8 and 5.5 in one file, `CityView.lua`, 5092 4a):
+  not checked; no crash is known from it.
+
+## 21. One file of the game folder: EUI's `UI_bc1/GameSetup/PopulateUniques.lua` (ticket 5158, MC #28561, 2026-12-03)
+
+Until this ticket the installer wrote nothing into the game folder (MC ruling on 0638, #9044 (2); section 20's VPUI
+text "This installer does not change that folder"). **The MC's narrow exception #28561 (2026-12-03, via MC-B #28562)**:
+the installer may replace exactly ONE game-folder file, `<game folder>\Assets\DLC\UI_bc1\GameSetup\PopulateUniques.lua`
+(EUI as Vox Populi's installer lays it, both forms), and only when its SHA-256 is Vox Populi's shipped one (2fd31481...;
+the same in 5.4.8 and 5.5), otherwise it is left with one log line; it is backed up and put back by hash at the removal
+through the record's absolute path (`AB\`), in the same `vpfix` step kind as the mod-folder fixes; no other game-folder
+file falls under it. Why: the plain front end runs that file before any mod is active, and its open query is the stock
+crash K53 (`known-crash-causes.md`; `../03-dll-engine-boundary/upstream-lua-fixes.md` 17 has the fix and its tests). As
+built [C, branch `task-5158-mod-change-av`]: the fix table's row has mod folder `UI_bc1`; `install.iss`
+`P64PlaceVpFixes` places that one path under `P64VpFixGameDir + '\Assets\DLC\'` (set by `patch64.iss` from the game folder
+page, `GameDir`; the test driver's `/VPFIXGAME=`), leaves any other `UI_bc1` row ("vpfix left (a file of the game folder
+that the installer does not change)") and counts the row "not installed" without a game folder; the VPUI text now names
+this one file. Hermetic tests: `tools/installer/tests/test_vpfix.py` `VpGameFolderFix` (mods) and
+`VpGameFolderFixModpack` [L, 2026-12-03, 37 tests OK].

@@ -49,7 +49,7 @@ of behaviour are written here (D83). The disassembly was read with the SDK's `cd
   - Whether the product route only widened the window (its first `Update` lasts longer, because every call to the DLL
     crosses to the server) is open.
 - **Rate [C, records].** This is the only crash at this site in every record read so far:
-  - the 22 Goldberg crash records of the workstation's instances, 2026-11-10..18;
+  - the 22 crash lines of the workstation's test instances, 2026-11-10..18;
   - the dialog watcher's 15 ledger signatures and 45 sightings (0534);
   - the first and the third launch of the same set-up, which loaded.
 - **No reproduction.** The static read names no trigger that a test could provoke on demand (section 6). Nothing was
@@ -76,7 +76,7 @@ The run folder in the instance's `Logs/VP64/run` was removed by `keep_runs=10` b
 that launch (Lua.log and others) were overwritten by later launches on c5h-c. What 12.5 recorded of them stands:
 Lua.log ended with EUI's "Finished loading EUI top panel".
 
-- Goldberg's crash printer (`c5h-c/run/gbe/crashes.txt`): `[2026/11/16 - 13:36:53]` (UTC), `code 0xc0000005`,
+- The test instance's crash line (c5h-c, `crashes-huge-load.md` 4): `[2026/11/16 - 13:36:53]` (UTC), `code 0xc0000005`,
   `@address = 0x012881C3`. That is the exception address, so the faulting instruction itself. The EXE base was
   0x00DA0000 (`vpproxy.log`: `shell: view mask: active: exe=DX11 ... base=0x00da0000`, and the white-mask line), so
   **VA = 0x012881C3 - 0x00DA0000 + 0x400000 = 0x8E81C3** [C, arithmetic].
@@ -100,7 +100,7 @@ Lua.log ended with EUI's "Finished loading EUI top panel".
   began** [I, alignment]. The game-core thread was then most likely still inside that call, waiting on the server.
   The EXE then stayed alive for about 45 s, held by WER, with no box and no crash log, and ended with the exception
   code.
-- **Faulting thread: not known.** Goldberg does not record it, and there was no dump. The candidates are:
+- **Faulting thread: not known.** The crash line does not record it, and there was no dump. The candidates are:
   - the main thread, stepping a unit's animation in the frame;
   - a worker thread, running animation jobs (the deferred buffers in section 4 are per thread);
   - the game-core thread, serving a DLL-to-EXE call during the first `Update`.

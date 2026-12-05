@@ -491,8 +491,75 @@ static void testPlaybackRate()
 	}
 }
 
+// Ticket 4988 ([Extras] AirAnimationMaxSeconds): the air cap ends an air fight at its real seconds (Fight::wall) with
+// FightEnd::Limit; a fight without an air figure, an air fight that ends before the cap, and the cap 0 are unchanged.
+static void testAirCap()
+{
+	{
+		Run r;   // 0477's stock bomber on the submarine (never ends by itself): 20 s without the cap, 2 s with cap 2
+		CHECK(r.clock.setAirCap(2.0) && r.clock.airCap() == 2.0);
+		r.player.plans[1] = Plan{-1, true, false};
+		r.player.plans[2] = Plan{-1, true, false};
+		r.add(R(1, 1, 1052, 0, 1054, true, 501));
+		r.add(R(2, 1, 1053, 0, 1054, true, 502));
+		r.frames(400);
+		const OwnerEnd* e1 = r.endOf(1);
+		const OwnerEnd* e2 = r.endOf(2);
+		CHECK(e1 && e2);
+		if(!(e1 && e2))
+			return;
+		CHECK(e1->why == FightEnd::Limit && fabs(e1->elapsed - 2.0) < kDt + 1e-6 && e1->owner == 501);
+		CHECK(e2->why == FightEnd::Limit && fabs(e2->elapsed - 2.0) < kDt + 1e-6 && e2->owner == 502);
+		CHECK(r.startOf(2) == e1->frame + 1);   // the barrier order is kept: the next fight starts in the frame after
+		CHECK(r.clock.counters().limit == 2 && r.clock.counters().airCapped == 2);
+		CHECK(r.player.endedWhy == std::vector<FightEnd>({FightEnd::Limit, FightEnd::Limit}));
+	}
+	{
+		Run r;   // cap 0 (the default): the 20 s limit as before
+		CHECK(r.clock.setAirCap(0.0) && r.clock.airCap() == 0.0);
+		r.player.plans[1] = Plan{-1, true, false};
+		r.add(R(1, 1, 1052, 0, 1054, true, 501));
+		r.frames(700);
+		CHECK(r.endOf(1) && r.endOf(1)->why == FightEnd::Limit && fabs(r.endOf(1)->elapsed - 20.0) < kDt + 1e-6);
+		CHECK(r.clock.counters().airCapped == 0);
+	}
+	{
+		Run r;   // a ground fight is not capped; an air fight shorter than the cap ends by itself
+		CHECK(r.clock.setAirCap(2.0));
+		r.player.plans[1] = Plan{5.0, false, false};
+		r.player.plans[2] = Plan{1.5, true, false};
+		r.add(R(1, 0, 1, 63, 2, false, 1301));
+		r.add(R(2, 0, 3, 63, 4, false, 1302));
+		r.frames(300);
+		CHECK(r.endOf(1) && r.endOf(1)->why == FightEnd::Natural && fabs(r.endOf(1)->elapsed - 5.0) < kDt + 1e-6);
+		CHECK(r.endOf(2) && r.endOf(2)->why == FightEnd::Natural && fabs(r.endOf(2)->elapsed - 1.5) < kDt + 1e-6);
+		CHECK(r.clock.counters().airCapped == 0 && r.clock.counters().natural == 2);
+	}
+	{
+		Run r;   // the cap counts real seconds: at 3x a 30 s fight-time air fight still ends 2 s after its start frame
+		CHECK(r.clock.setAirCap(2.0));
+		r.player.plans[1] = Plan{-1, true, false};
+		r.player.rates[1] = 3.0;
+		r.add(R(1, 0, 1, 63, 2, false, 1303));
+		r.frames(200);
+		CHECK(r.endOf(1) && r.endOf(1)->why == FightEnd::Limit && r.endOf(1)->frame == 1 + 60);
+		CHECK(r.clock.counters().airCapped == 1);
+	}
+	{
+		Run r;   // a cap above the limit never lengthens a fight; bad values are refused and change nothing
+		CHECK(r.clock.setAirCap(30.0));
+		CHECK(!r.clock.setAirCap(-1.0) && !r.clock.setAirCap(nan("")) && r.clock.airCap() == 30.0);
+		r.player.plans[1] = Plan{-1, true, false};
+		r.add(R(1, 1, 1052, 0, 1054, true, 501));
+		r.frames(700);
+		CHECK(r.endOf(1) && r.endOf(1)->why == FightEnd::Limit && fabs(r.endOf(1)->elapsed - 20.0) < kDt + 1e-6);
+		CHECK(r.clock.counters().airCapped == 0);
+	}
+}
+
 int main()
 {
+	testAirCap();         // ticket 4988
 	testPlaybackRate();   // ticket 0796
 	testLateOwner();   // issue 4783
 	testRecordedAiTurnStock();

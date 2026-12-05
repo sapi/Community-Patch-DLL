@@ -1,6 +1,6 @@
 #!/bin/bash
 # 0805: reloading mods after a game in one EXE session (beta 4 player report: the game hangs at "Reload GameCore DLL",
-# no new Logs/VP64/run folder). Live driver for a Goldberg test instance; run from the worktree root with the claim
+# no new Logs/VP64/run folder). Live driver for a test instance; run from the worktree root with the claim
 # (owner impl-0805) and the dispatcher's go for game instances. Template: server/evidence/0716/drv_0716_patch.sh and
 # drv_0716.sh.
 # Usage: drv_0805.sh INSTANCE PHASE [ARGS]

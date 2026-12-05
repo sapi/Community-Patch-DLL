@@ -138,6 +138,16 @@ struct AnimCounters
 	uint64_t afterWalkHeld = 0;       // ops put behind an open walk
 	uint64_t afterWalkReleased = 0;   // ops given back at the walk's end (arrive, place, the unit's removal or creation)
 	uint64_t afterWalkNoWalk = 0;     // of them, given back because no walk of the unit opened (its kind 12 was dropped)
+	// ticket 5165 (AnimFeed::setMoveEndStands): arrives of a held unit whose record had no facing 0-5 at the arrival, given
+	// with the unit's last facing (or as Idle without one) instead of dropped into droppedNotHeld
+	uint64_t arrivesNoFacing = 0;
+	// ticket 5176 (mode exe, AnimFeed::setMoveWaitsFirstPos): a walk's move waits for the walk's first EXE position;
+	// movesHeld = movesGiven + movesByFight + movesByOrder + movesDropped + movesWaiting()
+	uint64_t movesHeld = 0;      // move events kept at their kind 12 (the unit's walk had no EXE position yet)
+	uint64_t movesGiven = 0;     // given at the close that saw the walk's first position
+	uint64_t movesByFight = 0;   // given before a fight that names the unit (main's order: the move, then the fight)
+	uint64_t movesByOrder = 0;   // given before a later event of the unit that reaches the controller (main's order)
+	uint64_t movesDropped = 0;   // dropped: the walk ended with no position (arrival / F9, place, removal, creation, load)
 };
 
 // ---- Issue 4772 (epic 0042): the walk's facing in mode exe (unit-server-scene.md 19) -------------------------------------
@@ -184,6 +194,10 @@ class WalkFacings
 {
 public:
 	void follow(const c5r::unitanim::TimelineFrame& f);
+	// Ticket 5176: after follow, each frame: the units whose walk's move AnimFeed keeps for the walk's first EXE position
+	// (AnimFeed::heldWalkUnits) are drawn as walking units, with the facing they had (the EXE's unit stands facing where it
+	// did until its walk), not with the record's end facing; the move, or the walk's arrive / place / removal, takes over.
+	void holdWalks(const std::vector<int64_t>& keys);
 	// true with the facing a walking unit is drawn with (its last turn's, else the one it had before the walk)
 	bool facing(int32_t player, int32_t id, int& facing) const;
 	size_t walking() const;
@@ -348,13 +362,45 @@ public:
 	void setOrdersAfterWalk(bool on);   // kinds 18 (work) and 17 (fortify)
 	bool ordersAfterWalk() const;
 	size_t afterWalkWaiting() const;    // ops waiting behind open walks now
+	// Ticket 5165 (fork #34's update; research unit-combat-server.md 18.84): a walk's arrive for a held unit whose record
+	// has no facing 0-5 at the arrival still ends the move's run: `arrive` with the facing the timeline last gave the
+	// unit (create, arrive, place, turn), or `action idle` without one (both request 1000, the request every walk ends
+	// with), and the walk ends as at any arrive (its facing, the ops behind it). Counted in arrivesNoFacing. A unit with no
+	// record (it left the table: its removal or a load is in the batch) is dropped as before.
+	// Off: dropped and counted in droppedNotHeld, the figures left on the move's 1400 and the walk left open (the rule
+	// before 5165, byte for byte). Default on; a fault fix (D255: no player, host or options-file key).
+	void setMoveEndStands(bool on) { m_moveEndStands = on; }
+	bool moveEndStands() const { return m_moveEndStands; }
+	// Ticket 5176 (fork #34; research unit-combat-server.md 18.89): in mode exe the EXE walks a unit only when it plays the
+	// walk's queue-B record, and its unit stands at its plot until then (an AI walk at the tail of a burst: seconds). So a
+	// move (1400) whose unit's walk has had no EXE position yet (UnitsCore::walking and not walkHasPos at the close) is
+	// kept in the walk (which opens at the kind 12 as before: 5065's and 5066 (a)'s holds are unchanged); the figures keep
+	// what they play. The kept events, exactly main's, are given at the first close whose walk has a position (not while a
+	// fight names the unit or it walks back), before a fight that names the unit (fightsFrame), or before a later event of
+	// the unit that reaches the controller (so the controller sees main's order); every other end of the walk (the arrival
+	// or F9's end with no position, a place, a removal, a creation, a load) drops them in endWalk and comes as on main. A
+	// move given back by a hold (released) is never kept. While kept, WalkFacings::holdWalks draws the unit as walking (the
+	// facing it had, not the record's end facing). Mode own: no positions, nothing kept.
+	// Off: the move at its kind 12 (the rule before 5176, byte for byte). Default on; a fault fix (D255: no player, host or
+	// options-file key).
+	void setMoveWaitsFirstPos(bool on) { m_moveWaitsFirstPos = on; }
+	bool moveWaitsFirstPos() const { return m_moveWaitsFirstPos; }
+	size_t movesWaiting() const;   // ticket 5176: move events kept now
+	void heldWalkUnits(std::vector<int64_t>& out) const;   // ticket 5176: the units (UnitKeyOf) whose move is kept now
 	// Issue 4774: the fights run on this runner's controller (its FightPlayer, its view of held units); null: none. Without
 	// a player the combat records are counted and nothing is held (the scene as before 4774).
 	void setRunner(AnimRunner* r);
 	// Issue 4774: the same with any player (tests); view: the held units' view the drawing side applies (may be null).
 	void setFightPlayer(AnimFightPlayer* p);
+	// Ticket 4988 ([Extras] AirAnimationMaxSeconds): the air fights' cap in real seconds (FightClock::setAirCap; 0 = none,
+	// the default). Kept here and given to every clock this feed makes (setRunner / setFightPlayer), the current one too.
+	void setAirCap(double seconds);
+	double airCap() const { return m_airCap; }
 	const UnitHold& hold() const { return m_hold; }
 	HoldView& view() { return m_view; }
+	// Ticket 0987: the destination plot of the unit's kind 12, 13 (teleport) or 30 (rebase) the fights' hold keeps, when its
+	// seq is after afterSeq (the winner's advance behind its combat; a melee ship's comes as a teleport); -1: none
+	int32_t heldMoveDest(int32_t owner, int32_t id, uint32_t afterSeq) const;
 	const FightClock* fights() const { return m_clock.get(); }
 	// Issue 4774: the fights' ends of the last close() and of every close so far (the file form: unitfeed's fights.tsv).
 	const std::vector<FightEndRecord>& lastFightEnds() const { return m_lastEnds; }
@@ -390,6 +436,7 @@ private:
 		bool haveLast = false;        // a sample taken
 		float lastX = 0, lastY = 0;   // the walk's last sample (the root a heading was last measured from)
 		bool headed = false;          // a step gave a heading (counted walksNoHeading at the end when false)
+		std::vector<c5r::unitanim::TimelineEvent> heldMoves;   // ticket 5176: move events waiting for the first position
 	};
 	// issue 4774
 	struct CombatIn
@@ -407,6 +454,7 @@ private:
 	AnimFightPlayer* m_player = nullptr;
 	AnimRunner* m_runner = nullptr;
 	std::unique_ptr<FightClock> m_clock;
+	double m_airCap = 0;   // ticket 4988 (setAirCap)
 	UnitHold m_hold;
 	HoldView m_view;
 	std::vector<CombatIn> m_combats;
@@ -443,6 +491,7 @@ private:
 	std::set<std::pair<int32_t, int32_t>> m_preFrozen;
 	std::vector<std::pair<int32_t, int32_t>> m_freezeNow;
 	std::set<int64_t> m_fightHeldMoves;
+	std::map<int64_t, std::pair<int32_t, uint32_t>> m_fightHeldDest;   // ticket 0987: its last such kind 12 (dest plot, seq)
 	bool holdCombatsAfterWalk() const;
 	void fightersOf(const SrvFeed::CombatRecord& rec, const std::vector<SrvFeed::CombatMember>& members,
 	                std::vector<std::pair<int32_t, int32_t>>& out) const;
@@ -459,6 +508,10 @@ private:
 	bool m_started = false, m_startPending = false, m_haveFrame = false, m_resync = false;
 	bool m_posExe = false;   // issue 4755
 	bool m_fightAfterWalk = true;   // ticket 5066 (setFightAfterWalk)
+	bool m_moveEndStands = true;    // ticket 5165 (setMoveEndStands)
+	bool m_moveWaitsFirstPos = true;   // ticket 5176 (setMoveWaitsFirstPos)
+	// ticket 5176: the close's start: kept moves of walks that now have a position, or whose unit a fight in m_ops names
+	void giveHeldMoves(const UnitsCore& core, c5r::unitanim::TimelineFrame& out, std::set<int64_t>& movedNow);
 	static const uint16_t kOpArrive = 0xFF01;   // issue 4755: an Op that is no feed kind (arrive())
 	double m_lastMs = 0;
 	int64_t m_lastFrameId = 0;
@@ -639,6 +692,12 @@ public:
 	// render_config (absent: false).
 	void setRiderStandByShuffle(bool v) { m_riderStandByShuffle = v; }
 	bool riderStandByShuffle() const { return m_riderStandByShuffle; }
+	// Ticket 5159 (rule A; [Extras] FixHitlessCityStrike): CombatParams::hitless_city_strike_lands for the fights this
+	// runner starts (true, the default: a hitless 1160 lands at the member's 1100 moments, 5121; false: stock's hold to the
+	// limit, research unit-combat-server.md 18.83). The host's render_units_hitless_city_strike; the player's from a
+	// bundle's render_config (absent: true).
+	void setHitlessCityStrike(bool v) { m_hitlessCityStrike = v; }
+	bool hitlessCityStrike() const { return m_hitlessCityStrike; }
 	// Ticket 5062 (rule A, W98): a city's own ranged strike names CombatParams::city_effect, the era's projectile VisEffect
 	// as stock (Eras.CityBombardEffectTag of the city owner's current era, the DLL's CvCity::GetCityBombardEffectTag; read
 	// at open, the era from the core's player record): the effect routes then fly it as a CityVolley and start its
@@ -814,6 +873,7 @@ private:
 	bool m_type2FootEndAfterDying = true;                     // ticket 0849 (setType2FootEndAfterDying; on)
 	bool m_rushDefenderMakesWay = true;                       // ticket 5073 (setRushDefenderMakesWay; on)
 	bool m_riderStandByShuffle = true;                        // ticket 5077 (setRiderStandByShuffle; on)
+	bool m_hitlessCityStrike = true;                          // ticket 5159 (setHitlessCityStrike; on)
 	const UnitsCore* m_eraCore = nullptr;                     // ticket 5062 (useCore): the city owner's era
 	std::vector<std::string> m_cityTags;                      // ticket 5062: Eras.CityBombardEffectTag by ID ("" = NULL)
 	uint64_t m_cityShotsNamed = 0, m_cityShotsUnnamed = 0;    // ticket 5062

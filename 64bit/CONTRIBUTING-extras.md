@@ -446,7 +446,7 @@ What it shows: a thin line on the ground along the edge of the area the player c
 Category: visual addition. Default 0 (not approved). Needs: none (the fog of war, which is on by default).
 Reads: the fog's per-plot state, kept by the scene from feed kind 3 (kFowChanged). No new render message.
 
-E1: statscmp on vs off from one save: not run for this example yet (it needs a game; see 2.1).
+E1: statscmp on vs off from one save, turns 9 to 18 on a Tiny map: identical (15 tables, 1574 rows).
 E2: sceneshot --dumped --compare --tolerance 1:1 with VisibleAreaOutline=0: every frame of four bundles byte-equal (8 of 8 each).
 E3/E4: test_options 673 passed (x86 and x64), default 0.
 E5/E6: run_extras_test.py 83 passed, also under ASan.

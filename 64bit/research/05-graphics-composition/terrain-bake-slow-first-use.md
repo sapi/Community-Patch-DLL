@@ -131,7 +131,7 @@ server.log in every arm.
 ## 5. Live: huge product-path loads [L, 2026-11-16]
 
 **Setup.** As 0409 (`terrain-bake-residency-first-draw.md` 4) with the driver copied as
-`render/evidence/0417/run_0417.py` (`--warm 0|1`), on instance **c5h-b** (Goldberg, on C:, the NVMe SSD; 0409 ran on
+`render/evidence/0417/run_0417.py` (`--warm 0|1`), on instance **c5h-b** (on C:, the NVMe SSD; 0409 ran on
 c5h-f on F:, the USB SSD), save `C5H-VP8P-HUGE_0350` copied as `C5H-0417P-HUGE_0350`, the D33 product path
 (ServerRenderer = 1, composite with manifest, Overlay on), x64 DLL 74588135 (pin release). The workstation was loaded
 (13 registered heavy jobs, 7 other game instances): durations are indications, not timing results (COMMON 23).
@@ -318,7 +318,7 @@ The crashed load of 6.3 is not counted. Times are relative to the click (the dis
 Load 2 of the same job (EXE pid 12200, launched 20:28:41) crashed at **20:31:02.039**. The exception was 0xC0000005 in
 `CivilizationV_DX11.exe` itself: RVA 0x136580, **VA 0x536580** (module base 0x00E40000), a read of 0x51B82000 (a page
 start) on the EXE's main thread. The crash records are: the proxy's `exe-crash.txt` and the LOUD line in `vpproxy.log`
-(0419), Goldberg's `crashes.txt` (@0x00F76580), and WER APPCRASH with exception offset 0x00136580. WER's "Close
+(0419), the test copy's crash log (@0x00F76580), and WER APPCRASH with exception offset 0x00136580. WER's "Close
 program" box stayed open; the dialog watcher marked it at 20:31:12, kind `unknown`, and the job ended with exit 8.
 **0x536580 is 0x40 into 0x536540**, the farm-field layout graph's endpoint remove-by-index
 (`02-exe-internals/crashes-huge-load.md` section 2). [I] That it lies inside that function's body; it was not
@@ -637,7 +637,249 @@ Findings:
   loads compete for CPU and the GPU as well as the drive [I].
 - **The VP 5.5 cp-only box:** in every B arm the EXE raised `Texture Load Error ... DC45_WorkerPlanner.dds` (runbook trap)
   4-14 s after the field and stood until pressed (24-60 s; MC-B's note, `cli.py dismiss --button OK --coordinator-override`).
-  In B5 it came while the decal wait ran (box 03:20:00-03:20:31), and the wait went on without a failure [L].
+  In B5 it came while the decal wait ran (box 03:20:00-03:20:31), and the wait went on without a failure [L]. Which
+  installs raise it and which waits a box can end: section 7.8 (ticket 5091).
+
+**Two of the new cases are load-timed: they fail under a loaded `run_all` and pass alone [L, 2026-12-01, workstation, found
+by epic 0454's every-builder run (worker w1-4934, branch `epic-0454-extras-a` @851d24a93 with main 016e0613e merged, about
+04:00-04:37 EST); lead-0454's report to the MC is queue entry #25561, also the 0454 epic log of 07:2x].** In the full
+`run_all` (ten suites, other teams' builds and games on the machine), `forest-scene` failed 2 of 3 runs, at `cut_wait_reads`
+and `ids_wait_reads`, with "counted 200 held 2430"; rerun alone, the suite passed 3 of 3. That branch changed no file under
+`server/src/forest/` or `server/tests/render/forest/`, and no part of `LoadWaitClock` (its one hunk in
+`srv_render_scene.h` is Scene's road hold) [C, `git diff 016e0613e 851d24a93`]; the cases are 0961's, from main. What fails is the test's own check of the numbers
+(`WaitProgressCase` in `server/tests/render/forest/test_forest_scene.cpp`: `counted > 200 && counted < 280 && held >= 1200`)
+[C]: the counted time came out exactly at the 200-ms bound, which the check's strict `> 200` refuses, while the wait itself
+ended as it should (held 2,430 ms: the 1.5-s read loop stretched under load). Why load makes the count land exactly on the
+bound is not measured [I: coarser steps when `Sleep(40)` / `Sleep(20)` overrun and `GetTickCount64`'s 15.6-ms ticks]. Until the
+check is loosened (for instance `counted >= 200`), treat a `forest-scene` failure with this text in a loaded run as a flake and
+rerun the suite alone before calling it a regression; any other text is a real finding.
+
+### 7.8 A modal box of the EXE during the load: the WorkerPlanner texture box and the install waits (ticket 5091, 2026-12-01)
+
+Ticket 5091 (from lead-0673's note #25776; the D223 check before beta 7). Marks as in this file. EXE build 26577625.
+
+**7.8.1 What raises the box [C: `git show Release-5.5:...` in the local Community-Patch-DLL clone, 2026-12-01].**
+- VP 5.5's `(1) Community Patch/Core Files/New UI/WorkerPlanner.lua` (line 1528) adds its entry to the additional
+  information list as `{ text = ..., call = Open, art = "DC45_WorkerPlanner.dds" }`, with the comment "art is used by EUI,
+  which shows these entries as buttons".
+- Only EUI uses `art`: `UI_bc1/NotificationPanel/NotificationPanel.lua` (line 1569; the (3a) mod's own copy
+  `LUA/NotificationPanel.lua` line 1798) takes `v.art or predefined[v.text]` and calls `instance.Button:SetTexture(t)`. The
+  no-EUI `(1)/LUA/DiploCorner.lua` builds text entries and never reads `art`.
+- The picture exists only as `(3a) VP - EUI Compatibility Files/EUI/DC45_WorkerPlanner.dds` (listed in that mod's
+  `.modinfo` with `import="1"`). EUI's own `UI_bc1` has 17 `DC45_*` pictures, not this one.
+- The EXE answers a `SetTexture` of a file it cannot find with a modal box, title `Texture Load Error`, text `Unable to load
+  texture [DC45_WorkerPlanner.dds]`, one button OK (class `#32770`) [L: the dialog watcher's records]. Both strings are
+  ANSI strings in the EXE, and the EXE imports `MessageBoxA` and `MessageBoxW` from USER32 [C: byte search and `dumpbin
+  /imports` of the instance's EXE]; that the box is `MessageBoxA` is [I].
+- So the box needs **EUI's `UI_bc1` present and the (3a) mod not active**. The (3a) modinfo has `AffectsSavedGames` 0, so
+  no save lists it: it is active when the player ticks it in the MODS menu, whatever the save lists. The harness's
+  `frontend.py prepare --mods cp,vp` leaves it off; `cp,vp,eui` (the default) ticks it.
+
+**7.8.2 Which player installs get there [C: `VPSetupData.iss` at Release-5.5, `[Files]`, `[Components]`, `[InstallDelete]`].**
+VP's installer has six exclusive components (FullEUI, FullNoEUI, Core, Civ43CPOnly, Civ43NoEUI, Civ43EUI) and Uninstall.
+`UI_bc1` and the (3a) mod are laid together, only by FullEUI and Civ43EUI; `[InstallDelete]` removes `Assets\DLC\UI_bc1`
+and `MODS\(3a) ...` for every component first. So:
+
+| Install | UI_bc1 | (3a) on disk | Box |
+|---|---|---|---|
+| FullEUI or Civ43EUI, (3a) ticked (VP's instructions: tick every mod) | yes | yes | no |
+| FullEUI or Civ43EUI, (3a) not ticked (cp + vp only) | yes | yes, inactive | **every load and new game** |
+| FullNoEUI, Core, Civ43NoEUI, Civ43CPOnly | no | no | no |
+| EUI laid by hand over a no-EUI install | yes | no | **every load** [I] |
+| Modpack made from an EUI install with (3a) ticked (c5h-55-mpk's `VP_MODPACK` carries the picture) | yes | in the pack | no |
+| Modpack made with (3a) not ticked, played where UI_bc1 is present | yes | no | **every load** [I] |
+
+The pool shows the normal case: c5h-55-c (mods55) had 2 boxes in 240 watched launches since 2026-11-25, c5h-55-mpk 0 in 85,
+c5h-55-mpk2 0 in 44 before this ticket; c5h-55-a had 17 in 92, all from tickets that ticked cp + vp only (0844) or cp
+only (0961) [L: each instance's `run/dialogwatch.log`, 2026-12-01 18:2x]. A player reaches the box only through the
+misconfigurations of the table, but VP 5.5's own Lua then raises it at every start. Any other picture a UI mod asks for
+and the install lacks raises the same kind of box (no case of it known to the project).
+
+**7.8.3 Stock (patch off) [L, arm S1, 2026-12-01 18:09-18:16, c5h-55-mpk2 (modpack55, F:), VP 5.5 -ia DLL `63e997c1`
+(the release DLL `fd2fc01f` has no Lua channel for the harness), the pack's `DC45_WorkerPlanner.dds` moved aside after a
+SHA-256 backup (`817f79bd...`), save copy of MPK55-STD-T0019 as C5H-5091-MPK].** The box came at 18:11:24 with the load
+screen up (its Continue already shown); held 104 s (planned 150 s: the driver's first hold read no start time and pressed
+early; the press is the MC's grant #26421), pressed OK at 18:13:08: the game went on, the map in play 2 min later (Visual
+Checks 5091). So stock shows the same box, and in stock it costs only the click.
+
+**7.8.4 With the patch: which waits a box ends.** The box stops the EXE's main thread in the box's own message loop: the EXE
+presents nothing and reads nothing until OK [L: 0844's run, below]. The server's install waits go on counting:
+- **The fog's install (`FowScene::admit`, srv_fow_scene.cpp) [C].** Since 0915 the wait counts from the EXE's first drawn
+  frame when the composite's counters are there (the product): fewer than 30 frames drawn ends it at the slow-load bound,
+  `installWaitMs` x 12 = **120 s of the fog's own time** (render-thread gaps above 1 s excluded, the box is not one); no
+  frame drawn at all waits up to `kNoDrawBoundMs` = 30 min. So a box that opens **after the first drawn map frame and before
+  the fog's install** ends the game 120 s after that frame; a box after the install does nothing to the fog (its in-play
+  hold is never fatal).
+  [L, ticket 0844's run p1, 2026-11-27, c5h-55-a (mods55, F:), the 0.1b5 installer layout, the owner's save copy with cp + vp
+  ticked; logs `C:/c5-64bit-work/0844/inst-c5h-55-a-run1/logs-p1-texturebox/VP64/run/20261127-160611-37720-1/`, read by this
+  ticket]: the fog held from frame 42 at server time 91.2 s (16:07:43); the box at 16:07:45; `FAILED: fog of war: no overlay
+  pair yet (overlay WAITING) 120100 ms of the fog's own wait after the first frame of the map (120100 ms wall time, no
+  render-thread gap above 1000 ms; 1 map frame(s) presented by the EXE in the wait ...)` at 211.3 s, server exit 5 at 213.8 s.
+  The EXE's main thread wrote nothing until the box was pressed at 16:13:50 (proxy 458.9 s: `report: the server's own reason
+  ... code render-fog`, then `FATAL ... exit code 3`), and the D118 popup followed. That run was on 0.1b5, before 0915; the
+  slow-load bound's 120 s and its rule are unchanged on 0.1b6 and main for a box after the first drawn frame [C].
+- **The same load with the box after the install [L, arm P1, 2026-12-01 18:17-18:26, c5h-55-mpk2, the 0.1b6 installer
+  (`VP64-Patch-0.1b6-for-VP5.5.exe`; composite `676727c7`, proxy `c61998c7`), the same save]:** fog installed at server time
+  73.9 s (frame 28 after 1,543 ms of its wait), the box at 18:20:27, about 8 s later; held 201 s and pressed at 18:24:00; no
+  wait failed, the server ran on (cities and landmarks model bits on at 299.2 s), the game went on and was in play 2 min
+  later. Where the box falls depends on the load: 0844's large save put it 2 s into the fog's wait, this Standard turn-20
+  save 8 s after the install. [Arm P2 of the same load: 7.8.6.]
+- **The decal, shadow and ice waits (`LoadWaitClock`, 7.6) and the forest's (7.7) [C, I for the effect].** A box gives no
+  load progress (no EXE reads, no tap change), so these count it: `decalWaitMs` 20 s from the first map scene, the 120 s
+  bound from the field, `shadowWaitMs` and `iceWaitMs` from the field. A box held past one of them while it waits ends
+  the game the same way. 0961's B5 held a box 31 s inside the decal wait without a failure.
+- **The composite's model-fog mask wait (`fow_models.cpp` `WaitTick`) [C]:** 30 s with 60 map frames, else up to 180 s;
+  above the server's 120 s, so the server fails first.
+- **After the install** the fog's in-play hold is never fatal [C, fog-of-war.md 7.6]. The cities', landmarks' and units'
+  readiness holds (0641: 30 s of step time, K25) were not read for a box; P1's 201-s box after the install ended nothing,
+  the only live check [L for P1; I that no other hold can].
+
+**7.8.5 What the player sees.** Whenever the box opens inside one of those waits and stays up past the bound: a player who
+looks away during a load and comes back more than about 2 minutes later presses OK and gets the patch's error report
+and popup instead of the game; stock would have gone on. A patch-caused game end on a misconfigured install (D223:
+known crash causes, row K46 in `../06-tooling-and-workflows/known-crash-causes.md`).
+
+**7.8.6 Arm P2 [L, 2026-12-01 18:28-18:35, the set-up of P1, a second load]:** fog installed at server time 89.7 s
+(frame 27, 1,589 ms of its wait, about 18:30:38), the box at 18:30:48, held 201 s, pressed 18:34:24; the game went on
+(in game at once, alive 60 s after). So on this save the box came 8-10 s after the fog's install in 2 of 2 loads; the
+order that ends the game (box inside the fog's wait) was seen only on 0844's large save, on 0.1b5. Not done here: a
+0.1b6 or main load with the box inside the fog's wait (it needs a mods55 instance and the 0844 save copy; the fix ticket's
+live check does it). After the arms the instance was put back: patch removed by its installer (differences only in logs,
+cache and the save copy, which was removed by hash), the release DLL `fd2fc01f` set and read back, the picture back by
+hash, `provision.py verify --quick` ok, no box, no helper, claim released 18:38.
+
+**7.8.7 The fix (drafted for the MC as a ticket, text in `tracker/issues/5091-workerplanner-texture-box-fog-bound.md`,
+"Fix ticket draft").** The install waits must not count time in which the EXE's main thread sits in a modal box. Route,
+ranked: (1) the proxy notes the EXE's modal boxes and publishes a count and the time open; the server's install clocks
+(the fog's own time in `FowScene::tickClock`, `LoadWaitClock::step`, the forest's waits) and the composite's
+`WaitTick` count no time while a box is open, one note per box; (2) the detection either by wrapping the EXE's
+`MessageBoxA`/`MessageBoxW` import slots (an import-slot write, a base-product tool, D228) or read only: a proxy thread
+that looks for a visible `#32770` window of the EXE's main thread every 250 ms (`EnumThreadWindows`); both cover any EXE
+box, not only this picture. (3) The cause itself is VP's: moving `DC45_WorkerPlanner.dds` into `(1) Community Patch`
+(as `DC45_Generic.dds` is) ends the box for every form; an upstream report for the owner's word (D95 scrub). Rejected: making
+the harness press the box (it hides the player's case) and raising the bound (a box has no length).
+(2026-12-01: built by ticket 5109 as route (1) with detection (2)'s read-only watch; what was built and measured: 7.8.8.)
+
+**7.8.8 The fix as built (ticket 5109, branch `task-5109-exe-box-pause`, 2026-12-01).** Code `[C]` (this branch's
+source); measurements as marked.
+- **Detection: the read-only window watch, not the import slots** (the ticket let the implementer pick). `proxy/src/
+  proxy_exe_box.cpp`: a thread of its own (a `ProxyThreadStop` worker, started in `DllGetGameContext` on a 64-bit start
+  right after `ProxyWheel::Install`, on the EXE's main thread, whose id it watches; stopped in order in `Shutdown` and
+  under the loader lock in the detach) calls `EnumThreadWindows(mainTid)` every 250 ms and takes the first top-level
+  window of class `#32770` that `IsWindowVisible`. Only calls that send no message touch the box (`GetClassNameW`,
+  `IsWindowVisible`, `GetDlgItem`, `InternalGetWindowText` by `GetProcAddress`), so a hung main thread never holds the
+  watch; nothing of the EXE is read or written (no D228 question). Why not the `MessageBoxA/W` slots: they see only boxes
+  the EXE's own module raises through those two imports (not a `DialogBox`, not a box of another module), a slot write
+  is a data write the watch does not need, and the watch's grain (one period at each end) is at most 0.4 % of the fog's
+  120 s bound. A box of another thread of the EXE, and the patch's own popup (`vp64helper.exe`, another process), are not
+  counted. `C5_EXE_BOX_WATCH=0` in the EXE's environment (TEST ONLY): no watch.
+- **Publication: `VPShellExeBox`** (`shell/common/shell_shared.h`, 128 bytes at offset 384 of the main section: unused
+  bytes between the header (376 B) and the mode block (512); `VPSHELL_VERSION` stays 3, a zero block reads as "never
+  written"). The proxy writes the whole block under its seqlock at every check: `open`, `boxes`, `openQpc` (the check that
+  first saw the box), `closedTicks` (every closed box's QPC ticks, summed), `watchQpc` (the newest check), `lastCloseQpc`,
+  the title (UTF-8, at most 63 bytes, cut at a whole letter), `mainTid`, `proxyPid`, `everyMs`, `method`. Written once the
+  main section opens (opened by the `VPSHELL_SECTION` name at every check until it does, again when the name changes), as
+  `VPShellMinimap`'s readiness rule. Readers (`shell/common/vp_exe_box.h`, header only, built by the proxy's, the
+  composite's and the server's toolchains): `VpExeBoxRead` (seqlock copy, version check), `VpExeBoxTotalMs` (the box time
+  up to now: closed + the open one; an open box of a block whose `watchQpc` is older than `VPEXEBOX_STALE_MS` = 5000 ms
+  counts only up to `watchQpc`, so a dead watch can pause a wait by at most 5 s past its last check) and
+  `VpExeBoxPause::Take` (one clock step: the growth of that total since the clock's previous step, at most the step; the
+  first step sets the base; events "began" and "ended" for the notes; a read that stays torn over 16 tries changes no
+  state and leaves nothing out of that step: the first composite test's Python writer, slow between its odd and even
+  seq, ended the episode at each torn read and noted the box 5 times [L, 2026-12-01 20:00]). One proxy log line when a box opens (`exe box: the
+  EXE's main thread (thread N) shows a box: window ..., title "...", text "..." (box n) ...`) and one when it is gone
+  (`exe box: box n ("...") of the EXE's main thread is gone after N ms ...`); the counters at shutdown and detach.
+- **The clocks.** `server/src/render/srv_exe_box.h` (header only, so no builder lists a new source): `Scene::attach`
+  points a process-wide atomic at the main section's block, `Scene::detach` clears it; `srvbox::Step` takes a step's box
+  part and writes the notes (`<who>: the EXE shows a box ("<title>", box n; ...): the <wait> wait stands still while it is
+  up`, `<who>: the EXE showed a box for N ms ("<title>", box n): not counted in the <wait> wait (... in all; ticket 5109)`).
+  `FowScene::tickClock`: the box part of each admit-to-admit step comes off first (`m_boxMs`), then the 0429 stall cap;
+  so the own time behind the 10 s / 120 s slow-load / 30 min no-draw bounds and the in-play hold's LOUD bound stands
+  still; notes while the install waits ("install") or a hold runs ("in-play hold"); the install failure's text gains
+  `; N ms in k box(es) of the EXE not counted (ticket 5109)`. `LoadWaitClock::step(now, mark, who, wait)`: the box part
+  comes off the counted part after the mark hold (a box under a mark's hold is held already), before the step cap
+  (`boxedMs`; `loadProgressText` names it): decal (notes from the field's clock only: "decals", "decal set"), shadow
+  ("shadows", "shadow tap"), ice ("ice", "ice tap"), the forest's cut-tap and feature-ids waits ("forest"). The
+  composite's `WaitTick` (`shell/composite/fow_models.cpp`; `FowModelsEnv::exeBox` = the main section's block): `waited`
+  = the time since the first map frame less the box time seen between its map frames; one note per box; the TIMEOUT text
+  names `EXE boxes N ms not counted`.
+- **The 0641 readiness holds need no pause [C, read on this branch; L pending the in-play arm].** The models' bits
+  (`srv_models_mode.cpp`) lose readiness on the server's own state or when the compositor's model tap publishes frames the
+  server does not accept; a box stops the EXE's Presents, so the tap publishes nothing and stays fresh
+  (`ModelsScene::freshness`: RUNNING and every published frame read). The units' bit (`srv_units_mode.h`) follows
+  `Scene::unitsReady()` (the server's unit scene) and the compositor's filter state, which a box does not change. So
+  neither hold runs out because of a box; the fog's in-play hold was never fatal (fog-of-war.md 7.6).
+- **Offline tests [L, 2026-12-01, workstation].** `proxy/tests/exe_box/test_exe_box.py --scratch <dir>` (the test program
+  is the stand-in host: its main thread shows real MessageBoxes on a hidden desktop, a closer thread presses the box's
+  button): core (31 checks: the tracker's sequence, the writer and reader, the stale rule, the pause's steps and events),
+  live (the section made after the start is opened later; another thread's box and a plain window of the main thread are
+  not counted; a 1,500 ms box and a second one with a non-ASCII title are, the block open while each was up, the log
+  lines), the negative run (`--expect-fail`), ASan: 10/10. Measured (proxy toolchain / ASan): the watch saw the box +184.6
+  / +62.4 ms after the closer (polling every 5 ms) did and counted it +47.7 / +41.8 ms against its true time (about
+  1,525 ms from shown to return); the second box -97.7 / +171.1 ms (about 623 ms); one check (`EnumThreadWindows` + the
+  class test) 1.27-1.54 us (ASan 4.61 us). TRAPS `[L]`: on Windows 11 26100 an `MB_OK` box's button has id 2
+  (`IDCANCEL`), so a posted `WM_COMMAND` of `IDOK` is ignored (press the button's own id); on a hidden desktop
+  `MessageBoxW` showed its window about 2,030 ms after the call (time a box from its first sight, not from the call).
+  Server: `test_scene_shadow` `load_wait_clock_box` (a 300 s box in a 20 s decal wait: the bound passes 15 s after the box
+  closed, 300,000 ms boxed, the two notes; no block: 20 s as before; a watch stopped at 6 s: 26 s), `test_fow_scene`
+  `box_not_counted` (0844's course: a 300 s box from 2 s into the install's wait fails at check 4201 instead of 1201,
+  with the box clause; the block alone changes nothing; a 38 s box then the pair: installed), `test_forest_scene`
+  `cut_wait_box`, `ids_wait_box` (a 1.5 s box in a 200 ms wait, real time: ends about 200 ms after the box closed, no
+  1 s hold, the clause); composite: `shell/tests/test_fow_models.py::test_exe_box_is_not_counted_in_the_wait`. The
+  builder pass's and the live arms' results: 7.8.9.
+- **The block's bytes are free [C, static scan of 2026-12-01 on main a59ca8151].** No C/C++ reader or writer of the main
+  section (proxy, server, composite, helper) touches 376..511: the header ends at 376, the mode block is at 512, the
+  minimap blocks at 640 and 704, the camera at 1024; the Python tools' raw offsets in 376..511 all lie inside other blocks
+  or other sections; only test programs `memset` whole sections they own. The static_asserts pin 384 + 128 <= 512.
+- **Lifetime, as merged:** the watch starts in `DllGetGameContext` (mode=on, 64-bit start) and stops in `Shutdown` and the
+  detach (proxy_rt.cpp). For an hour on 2026-12-01 (while ticket 5108 held proxy_rt.cpp) a static object started it at
+  the image's load instead; that form was dropped before any live run and was never shipped.
+
+**7.8.9 The builder pass and the live arms (ticket 5109, 2026-12-01).**
+- **Builders** (`server/evidence/5109/allb_5109.sh`, every step through `quietlock.py run`, workstation under other
+  teams' load): phase 1 `build_server.py --config release` on x64 126d6de1a (copies of the beta 6 take's deps-pgo3) with
+  the proxy: OK (81-152 s; the first try failed on `QpcToMs`/`RNote` outside `srvrender::`, fixed); phase 2 the shell
+  build (`BUILD OK`), `test_fow_build.py` (the fog producer), the shell suites `test_fow_models.py`, `test_minimap_copy.py`,
+  `test_lsprobe.py`: 45 passed (the first run's box case failed on the torn-read episode ends, 7.8.8; fixed),
+  `test_exe_box.py` 10/10, `test_proxy_rt.py` 241/241 (on the final proxy with the proxy_rt.cpp hooks, 20:33-20:40).
+  Phase 3, `run_all.py` every suite, plain (21:42-23:00, on main a59ca8151 + this branch): 11 of 14 suites PASS
+  (render-host 313, cut-tap, decal-tap, ice/overlay/shadow readers, overlay-scene, water-scene, forest-scene 3 (the new
+  `cut_wait_box`, `ids_wait_box` inside), scenebundle-programs 5, scenebundle-py 42). fow-scene and shadow-ice-scene
+  failed only their "every case is listed here" check (the pytest wrappers' case lists lacked the new cases, added; every
+  case of both programs, the new `box_not_counted` and `load_wait_clock_box` among them, said PASS); offline-equals-live
+  14 passed, 4 failed, every failure `sceneshot: FAILED 9 Install: the install '.../c5h-c/install' lies in pool instance
+  c5h-c, which the pool shows claimed` (another team's claim: the bundle was refused before any frame, not a picture
+  difference). On the branch merged with main f2b733693 (22:59-23:40): build_server + proxy OK; fow-scene 3,
+  shadow-ice-scene 6, forest-scene 3 PASS; units (build + runner 7), units extras 14/14, unitfeed, farm fields, cities
+  models 39 PASS; ASan fow/forest/shadow-ice scene suites OK; test_proxy_rt 241/241. One ASan run that overlapped other
+  builds of the ticket failed 0958's real-time progress cases (`shadow_absent_progress`, `ice_absent_progress`: the wait
+  ended 1063-1078 ms after the reads stopped, under the case's 1140 ms floor; those cases attach no box block, so the
+  pause takes nothing) and passed alone at 23:35: a load-timing flake of those cases, not of 5109 [L].
+- **Live arms [L, 2026-12-01 20:41-21:34, c5h-55-a (mods55, F:, EXE 26577625), this branch's server.exe + proxy (on x64
+  126d6de1a) and composite laid by lay.py with the beta's [Renderer] set, the front end cp + vp (the (3a) mod not ticked),
+  a copy of the owner's 0844 save (128 x 80) under its own name; MC-B's GO #26617 with the box grant;
+  `server/evidence/5109/live_5109.sh`; logs `C:/c5-64bit-work/5109/live/r1/`].** The proxy's watch ran on thread 40116,
+  the thread the proxy's log names "the boot thread (it called DllGetGameContext)".
+  - **L1, the load box in the fog's install wait: PASS.** The WorkerPlanner box came at proxy time 183.8 s (21:13:16),
+    inside the fog's install wait, as on 0844's run: `fog: the EXE shows a box ("Texture Load Error", box 1; ...): the
+    install wait stands still while it is up`. Held 307 s from the watcher's first sight, pressed OK at 21:18:52 (the
+    proxy: `box 1 ... is gone after 333379 ms`; the fog: `showed a box for 330516 ms ...: not counted in the install
+    wait`). The fog installed at 21:20:00: `installed at frame 45 after 73247 ms of the fog's own wait (403763 ms wall
+    time, ...; 330516 ms ... not counted)`: before 5109 the same course ends the game at 120 s of own time (0844's
+    `FAILED: ... 120100 ms`). The game went on: in game (after an AI trade screen, refused by a click, which held the Lua
+    channel until 21:25), alive 60 s, no other box. The install line said "in 0 box(es)": a box already up at the wait's
+    first frame was not counted; fixed on the branch the same evening (`test_fow_scene` arm (d)).
+  - **L2, a box in play: PASS.** `server/evidence/5109/inplay_box.lua` (InGame state; a `LocalMachineAppUpdate` handler
+    asks `Controls.ScrollBottom` for a picture no install has, once) raised `Texture Load Error` for
+    `C5_5109_no_such_picture.dds` at 21:27:00 from the EXE's own UI update; held 304 s, pressed; alive 60 s after it; the
+    proxy counted it (`box 2 ... gone after 326228 ms`). No server wait was running, so no server note (by design: notes
+    only while a wait or a hold runs).
+  - Unrelated LOUD lines of the run: the models' R3 store lines (ticket 0789's class) at the install and five `remote:
+    LOUD: a Unit instance ... is no longer live` lines at 950 s (ticket classes outside 5109). The harness's stop exits
+    the process, so no `shutdown: exe box` line is written (the watch ends with the process).
+  - TRAP `[L]`: on this F: instance cold, `cli.py launch` gave up at its 120 s window wait (the window came at 2 min 40 s;
+    LoadUnitLibraries took 443 s, SetActiveDLCandMods 169 s); the driver's `FOLLOW=1` follows the running game, and
+    `run` now launches with `--wait-window 400`.
 
 ## 8. Layer textures and style inputs read off the render thread (ticket 0698, 2026-11-23)
 
@@ -850,7 +1092,7 @@ land tiles use 54 of them [L: 54 page-building bakes]. A page is a function of t
 
 ### 9.4 Workstation: two 10-minute pan and zoom sessions [L: 2026-11-24 01:13-01:43 EST, c5h-new-a]
 
-Setup: EXE build 26577625 (instance c5h-new-a, C:, Goldberg, hidden through cli.py, D155 watcher), the branch's
+Setup: EXE build 26577625 (instance c5h-new-a, C:, hidden through cli.py, D155 watcher), the branch's
 server.exe `43aa1b33...`, proxy `3eeaeeb1...`, composite `a9572bfd...` (branch at `d3c5268e4`, before main's 0720),
 laid by `lay.py prep`, the reporter's `[Renderer]` set, `lockstep_mode=exact` from the load; the save copy
 `C5H-0714-HUGE_0350` (= the laptop's and oldpc's `TB-HUGE_0350`, SHA-256 `c499d3c6...`, huge, turn 350) put in and taken

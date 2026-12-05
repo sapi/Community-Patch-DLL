@@ -29,10 +29,12 @@ namespace srvrender {
 namespace scenebundle {
 
 constexpr const char* kFormat = "c5-scene-bundle";
-constexpr uint32_t kFormatVersion = 11;          // raised with every new member kind, changed file form or feed read order
+constexpr uint32_t kFormatVersion = 12;          // raised with every new member kind, changed file form or feed read order
 // The first format_version whose bundles carry water_frames.bin (ticket 0622; the block at WaterFrameRecord). A renumber
 // (another change taking a version first) moves this line, kFormatVersion and FormatVersionChange's line together.
 constexpr uint32_t kWaterFramesFormatVersion = 11;
+// The first format_version whose bundles carry minimap.c5mm (ticket 5203); the same renumber rule.
+constexpr uint32_t kMinimapFormatVersion = 12;
 // The oldest format_version this reader still reads (ticket 4749): a version-9 bundle replays as before (shadow.bin of file
 // form 1, no unit shadow fields); an older one is refused as OlderVersion.
 constexpr uint32_t kOldestReadFormatVersion = 9;
@@ -82,6 +84,10 @@ const char* FormatVersionChange(uint32_t v);
 // (water_frames.bin, the block at WaterFrameRecord): per recorded frame, the water copy the render thread drew with, so
 // that the player switches copies at the frame where the live server took a later copy of the load (a Waves_Reload).
 // NOT refused as older: versions 9 and 10 are still read and replay as before (the load's last copy for every frame).
+// Version 12 (ticket 5203, epic 0377, 2026-12-01: rule A for the server's minimap): the member kind minimap_inputs
+// (minimap.c5mm: c5r::minimap's inputs of the newest picture the server drew in the span, in the C5MM form of
+// render/include/c5r/minimap/minimap.h, version 1) and render_config render_minimap (only when 1: then the member or a note
+// starting kMinimapNote). NOT refused as older: versions 9 to 11 are still read (they hold no minimap; the server drew none).
 // THE RULE (offline-scene-harness.md section 24): a change to the render thread's feed reads (a new copyPlots, copyUnits,
 // copyPlayers or drain call, a call moved or dropped, another caller id) raises kFormatVersion with a FormatVersionChange
 // line in the same change, and the library is recorded again (rule B), exactly as a new member kind does (rule A).
@@ -126,6 +132,7 @@ enum class MemberKind : uint32_t
 	ModelTap,                // format version 9 (ticket 4875): modeltap/frame<NNNNNN>.mtap
 	ModelGeom,               // format version 9, optional (ticket 4888): modelgeom/frame<NNNNNN>.mgeo
 	WaterFrames,             // format version 11 (ticket 0622): water_frames.bin
+	MinimapInputs,           // format version 12 (ticket 5203): minimap.c5mm
 };
 // The manifest's "kind" strings of contract 1: heightfield, water_tap, overlay_texture, feed, frames, camera_blocks,
 // water_clock, dump_colour, dump_depth, named_camera, named_camera_block, stock_shot, stock_capture, stock_export,
@@ -705,6 +712,7 @@ void EncodeFogParticles(const FogParticlesFile& f, std::vector<uint8_t>* out);
 // render_bake_near is not "1" (BadValue).
 constexpr const char* kForestNote = "gap: forest";       // version_notes prefix
 constexpr const char* kNearNote = "gap: near pairs";     // version_notes prefix
+constexpr const char* kMinimapNote = "gap: minimap";      // version_notes prefix (ticket 5203: render_minimap "1" without minimap.c5mm)
 // Ticket 4852 (epic 0528): the farm producer's input is render_config, not a member (format version 8 unchanged):
 // render_farmfields "0" / "1" and render_farmfields_state (c5r::farmfields::spanText, "fv1 ..."); CheckBundle refuses a
 // value other than 0 / 1 and a state without "1" or of another form (BadValue), and "1" with neither the state nor a note

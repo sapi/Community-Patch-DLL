@@ -195,8 +195,17 @@ and scripts: `docs/extras/evidence/4939/` (`result.txt`).
   An old transport is not carried by the kind (design R10).
 - Kind 1000 from site 1 in a recorded bundle: the bundles' spans end inside the load, so they hold site 3's sends only;
   site 1's sends were counted by the server (4,851 per define-on run in the two AI turns) but no span reached them.
-- The release (LTO) build of the define-on DLL: only `fast` was built (same code paths, D107/0159).
-- The bundle was not run through the offline checker or the player (`recorder_test.exe --check`, `sceneshot`).
+- Corrected 2026-12-03 (lead-0454, tenth lead, from the records named here; no new run): both items below were
+  covered later by other tickets. The release (LTO) build of the define-on DLL: ticket 0670 built the fork's
+  `x64-render-events` addd57b8b with `tools/x64-dll/build.py --unlocked --config release`, `render_events: on`
+  (`4e6d2490...`, 2026-11-22), and ticket 0854 the combined pin 8459e414d with `build_all.py --config release`,
+  `render_events: on` (`0976a1b7...`, 2026-11-28; [vp55-dll-branches.md](vp55-dll-branches.md) section 9) [C]. The
+  offline checker and player: ticket 0672 recorded thirteen library bundles with that DLL, each holding kind 1000 x 35
+  and kind 1001 x 2 in its feed, each passing `recorder_test.exe --check` (`server/evidence/0672/check_0672.sh`), and
+  every rule A run since replays them with `sceneshot` ([offline-scene-harness.md](../06-tooling-and-workflows/offline-scene-harness.md)
+  sections 38-39) [L]. (Replaced: "The release (LTO) build of the define-on DLL: only `fast` was built (same code
+  paths, D107/0159)." and "The bundle was not run through the offline checker or the player (`recorder_test.exe
+  --check`, `sceneshot`).")
 
 ## 7. Kind 1002: a plot's type or terrain changed (ticket 0656, 2026-11-27) [C for the code; L where marked]
 
@@ -347,5 +356,9 @@ verify ok), released 15:38. No box, no LOUD line.
   batch".)
 - A map generation inside a remote-mode process with the graphics already initialised (a second new game in one
   process) would send about two events per plot; an overflow is recovered by a snapshot. Not run.
-- The release (LTO) build of the define-on DLL: only `fast` was built (same code paths, D107).
+- Corrected 2026-12-03 (lead-0454, tenth lead, from the records; no new run): the release (LTO) build with kind 1002
+  was made by ticket 0854: the combined pin 8459e414d, `build_all.py --config release`, `render_events: on`
+  (`0976a1b7...`, 2026-11-28), and its headless runs logged `plot changed 8`
+  ([vp55-dll-branches.md](vp55-dll-branches.md) section 9) [C, L there]. (Replaced: "The release (LTO) build of the
+  define-on DLL: only `fast` was built (same code paths, D107).")
 - The VP 5.4.8 form: x64-render-events (5.4.8, 1fd51353e base) carries the commit; no 5.4.8 build or live run of it.

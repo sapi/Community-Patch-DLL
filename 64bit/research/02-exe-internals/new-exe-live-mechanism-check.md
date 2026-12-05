@@ -66,7 +66,7 @@ launch (`frontend.py prepare --mods cp,vp,eui`, no save) had the game itself re-
 c5h-c hold; verify ok, released 00:23. Lesson: a run that changes the mod set should copy the mods database first and put
 it back after, especially when the run may be killed.
 
-Setup: Goldberg copies on F:, DLL `i0ship-e96457fd-ia`, mods CP + VP, save `C5H-0167-TINY_0008` (Tiny, turn 8),
+Setup: Test copies on F:, DLL `i0ship-e96457fd-ia`, mods CP + VP, save `C5H-0167-TINY_0008` (Tiny, turn 8),
 launched by the harness (cloaked, frame cap 30), AI turns by `Game.SetAIAutoPlay(N)`, a dialog watcher on every launch,
 claims through `pool.py`, front ends restored by hash after each run.
 
@@ -88,7 +88,7 @@ claims through `pool.py`, front ends restored by hash after each run.
 
 ## 4. What is not covered
 
-Steam (no Steam launch by rule; Goldberg only), multiplayer, games longer than 70 turns, EUI (not loaded; its
+Steam (no Steam launch by rule; test copies only), multiplayer, games longer than 70 turns, EUI (not loaded; its
 `loadstring` use is in `new-exe-build-26577625.md` A.2b), a stock run with turns longer than W3's 8 (the instance DLL's
 Lua channel needs `loadstring` until a DLL with ticket 0591's change exists, and mods548 instances have no autoplay mod).
 Using `.text`/`.rdata` writes in the product still needs the owner's OK per fix (D200).

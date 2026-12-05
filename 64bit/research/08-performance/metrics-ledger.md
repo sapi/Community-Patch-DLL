@@ -681,7 +681,7 @@ ledger** (2026-11-15, worker-4203b) the registry's ids are used instead: `exe.ow
 
 ### 5.3 Measured snapshots `[L, 2026-11-15 05:40-05:52 EST, workstation]`
 
-Configuration: stock route (the 32-bit DLL in the EXE, no proxy), instance c5h-d (Goldberg copy on F:, pool place
+Configuration: stock route (the 32-bit DLL in the EXE, no proxy), instance c5h-d (test copy on F:, pool place
 claimed by 4204), DLL `i0ship-26234371-ia` (SHA-256 3C2F47DA...A06C, the current pin, COMMON rule 18), mods cp, vp, eui,
 asset set with Vibrant Textures (D94), the instance's own graphics settings. Launched and stopped by the harness
 (no-focus launch, guard and start-up watch ok, the harness stop after the save settled). Memory only: the quiet lock was
@@ -755,7 +755,7 @@ turn; **B** a different build or environment; **M** the method; **E** an estimat
 | `drv.reserve` | 30.4 est | 66.8 | 61.2 | E, and it grows in play (5.3) |
 | `drv.shadercache` | 16.0 est | 16.0 | 32.0 | = (the pack game mapped a second `.nvph` cache) |
 | `exe.image` | 101.1 | 101.1 | 101.1 | = |
-| `exe.otherimages` | 119.5 | 113.6 | 113.6 | B: Goldberg's `steam_api_gbe.dll` (15.7) in place of Steam's DLLs (24.5) |
+| `exe.otherimages` | 119.5 | 113.6 | 113.6 | B: the test copy's own `steam_api.dll` (15.7) in place of Steam's DLLs (24.5) |
 | `exe.big` | 996.3 | 862.8 | 987.8 | G: map size; the 180 x 94 map at turn 2 is within 8.5 MB (0.9 %) |
 | `exe.small` + `frag.crtslack` + DLL heap tags | 1039.2 | 565.5 | 564.7 | G: growth of 344 turns (the DLL's 236 MB included) |
 | `exe.procheap` | 178.6 | 159.3 | 166.2 | G |
@@ -882,7 +882,7 @@ a crash):**
 
 - **Fixed items: 9 of 11 within 5 MB or 5 %** (`dll.image` +0.3, `dll.minidump` 0, `drv.images` 0, `drv.d3d` +2.7,
   `drv.shadercache` 0, `exe.image` 0, `rsv.unowned` 0, `rsv.sections` -0.4, `rsv.heap10` +3.9). The two misses have
-  named causes: `exe.otherimages` -8.6 MB (B: Goldberg's `steam_api_gbe.dll` instead of Steam's DLLs), `exe.big` +135.9
+  named causes: `exe.otherimages` -8.6 MB (B: the test copy's own `steam_api.dll` instead of Steam's DLLs), `exe.big` +135.9
   MB (another map, 180 x 94 against 180 x 113, and it grows with the turns: 1,036 MB at turn 2 to 1,132 at 275, so it is
   not build-fixed in a long game; corrected in 5.3 and 5.5).
 - **Game owners: 4 of 9 within 20 MB or 5 %**: the CRT heap with the DLL's share (1,937 against 2,036, -98 within
@@ -1751,7 +1751,7 @@ read "turn time (indication) (s), indication only"; a crashed run's line simply 
   after dark `vc-20261121-222737-workstation-7a69`, after light `vc-20261121-222738-workstation-68d6`.
 
 **The arms** `[L]` (milestone `perf/ledger/milestones/acceptance-stress-i25.json`, frozen 2026-11-23 by oneoff-9079,
-`acceptance.py verify` matches the index). Both on the Goldberg instance c5h-new-b, EXE build 26577625 (sha256
+`acceptance.py verify` matches the index). Both on the test instance c5h-new-b, EXE build 26577625 (sha256
 `a7b4f520...`), save `TSstd-deity-T200` (`225b2e50...`, 8.4), the same driver, camera (107,31) and sampling
 (`perf/profilekit/acceptance.py run ... --turns 50 --turn-timeout 3600 --camera 107,31`, wrapper
 `C:/c5-64bit-work/9079/run_arm.sh`), one after the other. Not for timing: other agents' builds and runs shared the

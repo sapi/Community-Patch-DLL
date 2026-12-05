@@ -1,5 +1,10 @@
 # Validation tiers, milestone M2: the intermediate tier (epic 0630, D220, D221)
 
+> Correction 2026-12-04 (MC): `C:/c5-64bit-work/0630/` was removed in a disk cleanup before the beta 7 cut (the MC
+> named it by mistake: ticket 0630 is still open). The paths in this file under that folder (the run checkout `runco`,
+> the lead's fork clone, `results-live`, the measured take's scratch, `5023-scratch`) no longer exist; their findings
+> are the ones written here. `F:/c5-64bit-work/0630/` was not touched.
+
 The build of the intermediate tier (at most 4 hours). The hotfix tier (M1) and everything before 2026-11-22 are in
 [validation-tiers.md](validation-tiers.md) (held by ticket 0671 until it merges; M2 writes here, MC #10384). The design
 is the Architect's study `research/07-architecture-decisions/architect-2026-11-20-validation-tiers.md` (sections 5, 6
@@ -661,7 +666,7 @@ Branch `task-5023-43civ-oldexe` (from the team head e89952866). `[C: code and he
   into hi_journey/, keeping C5_RELEASE_INSTANCE, wanting another EXE build, not stopping a --for-art take; instance needing
   refsave, its key without the proxy, its scope ignored; the 43-civ wholegames playing all games; the report listing a
   carried accept: 12 of 12 failed their test.
-- **Live checks still needed**: the oldexe stage on a clean Goldberg EXE-4390913 mods-form instance (one game place,
+- **Live checks still needed**: the oldexe stage on a clean EXE-4390913 mods-form test instance (one game place,
   about 25-30 min with the installer build and the removal); the instance stage's Tiny arm on a pool instance (about
   7-10 min); one 43-civ intermediate take (build 38, l30 127 on one local testbed, both m43 journeys 42 on a 26577625
   instance: about 3.5 h serial, about 2.2 h with the game beside the whole game) `[I]`.

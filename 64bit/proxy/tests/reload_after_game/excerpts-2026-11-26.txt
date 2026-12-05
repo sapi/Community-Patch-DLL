@@ -1,4 +1,4 @@
-# 0805 live excerpts, 2026-11-26, c5h-c (Goldberg, mods548, EXE 4390913), beta 0.1b4h1 installer layout (proxy 5cea6db8, build 482ce16be).
+# 0805 live excerpts, 2026-11-26, c5h-c (mods548, EXE 4390913), beta 0.1b4h1 installer layout (proxy 5cea6db8, build 482ce16be).
 # Full logs, the reports and the cdb dump stay on F:/c5-64bit-work/0805/ (s1..s4, cdb4, reports).
 
 ## run folders (one per proxy boot)

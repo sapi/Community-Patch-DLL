@@ -30,7 +30,7 @@ ground around the settler. Nobody had run the patch at the lowest settings. **Cu
 
 ## 2. Setup [L]
 
-- Instance **c5h-55-mpk** (Goldberg, VP 5.5 in the **modpack form**, EXE build 26577625, no CEG), MC-B's grant #20597,
+- Instance **c5h-55-mpk** (VP 5.5 in the **modpack form**, EXE build 26577625, no CEG), MC-B's grant #20597,
   claim impl-0860. The **beta 5 installer** `0.1b5/VP64-Patch-0.1b5-for-VP5.5.exe` laid over VP 5.5's release DLL
   (fd2fc01f...) by `server/evidence/0860/drv_0860.sh install`: proxy 14a7ed93..., composite a0435a2e..., server.exe
   5bda9674..., options file as the installer writes it ([Renderer] ServerCities, Combat, FarmFields, Landmarks, Units = 1,

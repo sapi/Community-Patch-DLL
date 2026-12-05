@@ -8,6 +8,7 @@
 //                 [--run-from]   (4406 r2: GraphOptions::hold_from_continue off, a comparison line; default held,
 //                 MC #2117)
 //                 [--action-skip none|order|next]   (4406 r2: ActionSkip, clock.h; default none)
+//                 [--no-dead-entry-repair]   (5102: ControllerOptions::repair_dead_entry off, the rule before 5102)
 //
 // Reads the timeline with its start scene (readTimelineFile), opens the controller on the install and the mods
 // (gamefs), the database (art rows, EnableActions, Builds) and the ActionBridge, plays every frame, and writes into DIR:
@@ -98,6 +99,10 @@ struct PlaySummary {
     size_t failed_units = 0;         // distinct (player, id) with a status other than Ok in some frame
     std::string first_failure;       // "<player>/<id> <code>: <text>" of the first one
     double seconds = 0;              // wall time of the frames (an indication, COMMON 23)
+    // 5102 (additive): the controller's dead-entry repairs (ControllerOptions::repair_dead_entry) and their first lines
+    // (the tool writes the lines on stderr and the count at the end of its summary line)
+    size_t dead_entry_repairs = 0;
+    std::vector<std::string> dead_entry_lines;
 };
 
 // Plays `tl` (start scene `start`) through a controller opened on (files, art, graphs) and writes the outputs into

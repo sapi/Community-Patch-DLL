@@ -2,7 +2,7 @@
 
 Issue 0335, 2026-11-15, implementer impl-B-0335 (account B), branch `task-0335-stall-dump-read`. Read from the three
 dumps of issue 0317's AI-turn stall (`research/05-graphics-composition/unit-state-ii.md` 5 and 9) with cdb 10.0.26100
-(Windows SDK, official) and from the EXE file of the Goldberg instance c5h-e (SHA-256 `04cfdc71...8814c3`,
+(Windows SDK, official) and from the EXE file of the test instance c5h-e (SHA-256 `04cfdc71...8814c3`,
 TimeDateStamp 0x546CD0A8; its `.text` is byte-identical to the Steam EXE's, `addresses.md` conventions). No live game.
 Marks: `[C]` read in the disassembly of the dump or of the file, `[L]` seen in a run's logs or counters, `[I]`
 inferred. Addresses are VAs at ImageBase 0x400000. This file describes behaviour only; no disassembly or decompiler

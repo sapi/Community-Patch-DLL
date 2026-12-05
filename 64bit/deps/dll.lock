@@ -163,14 +163,29 @@
 # release-builds.md's 0.1b6h2 section); retrain at the next pin move (ticket 0960).
 # (Replaced: d351d20b3, Release-5.5-45-gd351d20b35, fingerprint 6835f3fc...0f7d 493 files, branch
 # x64-0996-barbarian-leader-screen.)
+# Re-pinned by ticket 5083, 2026-12-04 (beta 7, 0.1b7, D352): x64 9455eae6c = 691d75577 (0.1b6h2's pin, above) + the
+# fix branches' commits picked in order, authors kept, no cherry-pick line (D329): 5145 (#13761, CIVITAS-John: better
+# tactical plans kept when scores are negative; fork branch x64-5145-tactical-negative-floor @e6eba19de) and 5154's four
+# (#13764, #13765, #13763, #13766, JohnsterID: Lua event arguments; x64-5154-lua-event-args @05ccc3707). Fork branch
+# x64-vp55-0.1b7; the MC fast-forwards x64-vp55-defer-render-events to it after the release. Fingerprint
+# (src_fingerprint.py --git <fork copy> --commit 9455eae6c). deps/i0.lock moves with it (ded1ba2c5, the same commits on
+# d501a19a0). PGO: the profile lines below stay those of 126d6de1a, NOT retrained: the override of the retrain rule's
+# commit check carried to beta 7 (descriptor key pgo_commit_override names 9455eae6c; the unmatched count is in
+# release-builds.md's beta 7 section); retrain at the next pin move (ticket 0960).
+# (Replaced: 691d75577, Release-5.5-56-g691d75577b, fingerprint d34ed3ab...8d11 493 files, branch x64-vp55-0.1b6h2.)
+# Re-pinned again by ticket 5083's rebuild (impl-5083b), 2026-12-04 17:4x: x64 35ed84e90 = 9455eae6c (above) + upstream
+# #13778 by CIVITAS-John (a culture bomb with no receiving city returns; CvUnit.cpp, 3 lines; ticket 5214, fork branch
+# x64-5214-culture-bomb-no-city, author kept, no cherry-pick line). A fast-forward of x64-vp55-0.1b7. PGO: the profile
+# lines below stay those of 126d6de1a under the same override (pgo_commit_override names 35ed84e90).
+# (Replaced: 9455eae6c, Release-5.5-61-g9455eae6c0, fingerprint d9555da5...61fe 493 files.)
 repository  = https://github.com/artemigkh/Community-Patch-DLL.git
 branch      = x64-vp55-defer-render-events
-commit      = 691d75577b41fc59dea9fb037873be71648b35b9
-describe    = Release-5.5-56-g691d75577b
+commit      = 35ed84e905ec43aec2e0ae193f512032cb36c9cf
+describe    = Release-5.5-62-g35ed84e905
 base        = Release-5.5 (b0bce8c2f)
-fingerprint = v1 d34ed3abf9dfc3c1cce0605f6acd4e34a22dd5142b58a8e247fc96b4b1578d11 493 files
-source      = either: git -C <fork clone> worktree add --detach <dir> 691d75577
-              or:     git -C <fork clone> archive -o <tmp>\src.tar 691d75577  then  tar -x -f <tmp>\src.tar -C <dir>
+fingerprint = v1 d6a17ee6be7c2de05eb7b3ee29366bb72a7397fcf0d2871ff294294cd8cf68f9 493 files
+source      = either: git -C <fork clone> worktree add --detach <dir> 35ed84e90
+              or:     git -C <fork clone> archive -o <tmp>\src.tar 35ed84e90  then  tar -x -f <tmp>\src.tar -C <dir>
 build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--config debug|release]
               (its steps are listed by name in <out>/build_all.json and in tools/x64-dll/README.md; not repeated here)
 # The PGO profile of the configuration release-pgo (ticket 0513, decision D184): a build input like the source.

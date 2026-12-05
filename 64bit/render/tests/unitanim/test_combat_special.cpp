@@ -460,6 +460,7 @@ C5R_TEST(an_interception_is_participant_2) {
 C5R_TEST(a_naval_duel_approaches_or_strikes_from_where_the_ships_stand) {
     Clips clips;
     CombatParams p;
+    p.ship_stock_melee = false;   // 0987: the rule ships_approach measures (the stock naval melee is the case below)
     CombatInput in = record(17, 51, kCombatDefenderRetaliates);
     auto A = placed(unit(0, 1, {ship("IRONCLAD", -1)}), 0, 0);
     auto D = placed(unit(63, 2, {ship("FRIGATE", -1)}), 64, 0);
@@ -476,6 +477,120 @@ C5R_TEST(a_naval_duel_approaches_or_strikes_from_where_the_ships_stand) {
     CHECK(countSteps(r, 0, FigState::Strike) > 0);
     CHECK_EQ(countSteps(r, 0, FigState::Approach), 0u);
     CHECK(m.end > r.end);
+}
+
+// 0987 step 2 (CombatParams::ship_stock_melee; unit-combat-server.md 18.62 [L], 18.67): stock's melee ship turns broadside,
+// stops, enters combat ready from idle and strikes from its own plot; after a kill it stands until the dying ship is gone,
+// then runs into the plot of its advance and the fight ends ship_advance_snap short of it; without a kill both ships stand
+// ship_end_wait_s after the strike. Off: the ships_approach rule before 0987.
+C5R_TEST(p8_a_melee_ship_strikes_in_place_and_runs_into_the_dead_ships_plot) {
+    Clips clips;
+    clips.t[1440] = Clips::timing(0.6f, {});   // the run stop
+    const CombatParams p;                      // ship_stock_melee on (the default)
+    CHECK(p.ship_stock_melee);
+    auto A = placed(unit(0, 1, {ship("DESTROYER", -1)}), 0, 0);
+    auto D = placed(unit(63, 2, {ship("FRIGATE", -1)}), 64, 0);
+    A.has_facing = D.has_facing = true;
+    A.facing_yaw = yawFacing(64, 0);    // the target lies on its heading: stock turns broadside all the same
+    D.facing_yaw = yawFacing(-64, 0);
+    CombatInput kill = record(5, 100, kCombatDefenderRetaliates | kCombatAttackerAdvances);
+    kill.has_attacker_end_home = true;  // its advance: the dead ship's plot
+    kill.attacker_end_x = 64;
+    kill.attacker_end_y = 0;
+    const CombatResult r = choreograph(kill, A, D, clips, p);
+    CHECK(r.status.ok() && !r.at_limit);
+    CHECK(r.defender.killed && r.defender.died == 1);
+    const float kTwoPi = 6.2831853f, kQuarter = 1.5707963f;
+    const FigureMove *turn = nullptr, *run = nullptr, *dturn = nullptr;
+    for (const FigureMove& mv : r.moves) {
+        if (mv.player == 0 && mv.turn && !turn) turn = &mv;
+        if (mv.player == 0 && !mv.turn && !run) run = &mv;
+        if (mv.player == 63 && mv.turn && !dturn) dturn = &mv;
+    }
+    // (1) no approach: a broadside turn in place, its heading kept; both ships turn
+    CHECK(turn && turn->keep_yaw && turn->x0 == turn->x1 && turn->y0 == turn->y1);
+    CHECK(turn && std::fabs(std::fabs(std::remainder(turn->yaw1 - yawFacing(64, 0), kTwoPi)) - kQuarter) < 1e-4f);
+    CHECK(dturn && dturn->keep_yaw &&
+          std::fabs(std::fabs(std::remainder(dturn->yaw1 - yawFacing(-64, 0), kTwoPi)) - kQuarter) < 1e-4f);
+    CHECK_EQ(countSteps(r, 0, FigState::Approach), 0u);
+    CHECK_EQ(countSteps(r, 0, FigState::Charge), 0u);
+    double stop = -1, entry = -1, strike = -1, removed = -1, release = -1, reface = -1;
+    for (const FigureStep& s : r.steps) {
+        if (s.player == 0 && s.state == FigState::Look && s.code == 1000 && stop < 0) stop = s.time;
+        if (s.player == 0 && s.code == 1600 && entry < 0) entry = s.time;
+        if (s.player == 0 && s.state == FigState::Strike && strike < 0) strike = s.time;
+        if (s.player == 63 && s.state == FigState::Removed) removed = s.time;
+        if (s.player == 0 && s.state == FigState::Done && s.code == 1400) release = s.time;
+        if (s.player == 0 && s.state == FigState::Reface) reface = s.time;
+    }
+    // the stop after the turn (its 1440), then 1600 from idle with the whole entry, then the strike from its spot
+    CHECK(turn && stop + 1e-9 >= turn->t1 && entry + 1e-9 >= stop + 0.6 && strike + 1e-6 >= entry + 1.0);
+    // the broadside heading is kept while it stands (FightMotion)
+    FightMotion fm;
+    CHECK(fm.build(r, A, D).ok());
+    FigurePose ps;
+    CHECK(turn && fm.pose(strike, 0, 1, 0, ps) && std::fabs(std::remainder(ps.yaw - turn->yaw1, kTwoPi)) < 1e-4f);
+    // (2) it stands until the dying ship is removed, then runs at 50 units/s; the fight ends 2.9 short of the plot
+    CHECK(removed > 0 && release + 1e-9 >= removed && release < removed + 1.5 / 30.0);
+    CHECK(run && run->code == 1400 && std::fabs(run->t0 - release) < 1e-9);
+    if (run) {
+        const double left = std::hypot(64.0 - run->x1, 0.0 - run->y1);
+        CHECK(std::fabs(left - 2.9) < 1e-3);
+        const double len = std::hypot(static_cast<double>(run->x1 - run->x0), static_cast<double>(run->y1 - run->y0));
+        CHECK(std::fabs(len / (run->t1 - run->t0) - 50.0) < 1e-3);
+        CHECK(r.end + 1e-9 >= run->t1 && r.end < run->t1 + 1.0 / 30.0 + 1e-9);
+    }
+    CHECK(reface > 0 && std::fabs(reface - r.end) < 1e-9);   // its 1000 in the last step: the run stop after the end
+    // 5136 (CombatParams::limit_cut_walker_refaces): the limit inside the run into the plot cuts it; on (the default) the
+    // ship refaces (7, 1000) at the limit, off its last request stays the run (1400), the only difference
+    if (run && run->t1 > release + 0.3) {
+        CombatParams on = p, off = p;
+        on.limit = off.limit = release + 0.2;
+        off.limit_cut_walker_refaces = false;
+        const CombatResult c = choreograph(kill, A, D, clips, on), d = choreograph(kill, A, D, clips, off);
+        CHECK(c.status.ok() && d.status.ok() && c.at_limit && d.at_limit);
+        const FigureStep *lc = nullptr, *ld = nullptr;
+        for (const FigureStep& s : c.steps)
+            if (s.player == 0) lc = &s;
+        for (const FigureStep& s : d.steps)
+            if (s.player == 0) ld = &s;
+        CHECK(ld && ld->state == FigState::Done && ld->code == 1400);
+        CHECK(lc && lc->state == FigState::Reface && lc->code == 1000 && std::fabs(lc->time - c.end) < 1e-9);
+        CHECK_EQ(c.steps.size(), d.steps.size() + 1);
+        CHECK(c.moves.size() == d.moves.size() && c.hits.size() == d.hits.size());
+    } else {
+        CHECK(false);   // the run into the plot is long enough to cut (61 units at 50 units/s)
+    }
+    // no end home (no advance): no run, it stands, a shorter fight
+    CombatInput stay = kill;
+    stay.has_attacker_end_home = false;
+    const CombatResult s = choreograph(stay, A, D, clips, p);
+    CHECK(s.status.ok() && !s.at_limit);
+    bool moved = false;
+    for (const FigureMove& mv : s.moves) moved = moved || (mv.player == 0 && !mv.turn);
+    CHECK(!moved);
+    CHECK(s.end < r.end);
+    // no kill: both strike from their spots and the fight ends when the strikes end (no run)
+    const CombatResult n = choreograph(record(22, 41, kCombatDefenderRetaliates), A, D, clips, p);
+    CHECK(n.status.ok() && !n.at_limit);
+    bool nmoved = false;
+    for (const FigureMove& mv : n.moves) nmoved = nmoved || !mv.turn;
+    CHECK(!nmoved);
+    CHECK(countSteps(n, 0, FigState::Strike) > 0 && countSteps(n, 63, FigState::Strike) > 0);
+    // off: the rule before 0987 (ships_approach: the ship runs at its target; no broadside, no run into the plot)
+    CombatParams q;
+    q.ship_stock_melee = false;
+    const CombatResult o = choreograph(kill, A, D, clips, q);
+    CHECK(o.status.ok() && !o.at_limit);
+    CHECK(countSteps(o, 0, FigState::Approach) + countSteps(o, 0, FigState::Charge) > 0);
+    bool kept = false;
+    for (const FigureMove& mv : o.moves) kept = kept || mv.keep_yaw;
+    CHECK(!kept);
+    // a land melee is not touched by the knob
+    auto L = placed(unit(0, 1, {soldier("W", 5)}), 0, 0);
+    auto M = placed(unit(63, 2, {soldier("W", 5)}), 64, 0);
+    CHECK(sameResult(choreograph(record(10, 100, kCombatDefenderRetaliates), L, M, clips, p),
+                     choreograph(record(10, 100, kCombatDefenderRetaliates), L, M, clips, q)));
 }
 
 C5R_TEST(a_nuke_is_an_area_strike_that_waits_for_its_effect) {
@@ -1175,8 +1290,10 @@ C5R_TEST(h2_a_siege_crew_shuffles_home_inside_short_move_radius) {
     CHECK_EQ(nshuffles, 2u);
 }
 
-// The 12 s limit cuts a walk: the fight ends at its limit, the walking figure's move ends where it was, it is not
-// refaced, and FightMotion's walk after the end finishes it; a fight without positions is the same fight on or off
+// The 12 s limit cuts a walk: the fight ends at its limit, the walking figure's move ends where it was, and FightMotion's
+// walk after the end finishes it; a fight without positions is the same fight on or off. 5136
+// (CombatParams::limit_cut_walker_refaces, on by default): each cut walker refaces (7, 1000) at the limit, the only
+// difference from the rule off, under which it is not refaced and its last request stays the run (1400).
 C5R_TEST(the_limit_cuts_a_walk_home_and_no_positions_means_no_walk) {
     Clips clips;
     CombatParams p;
@@ -1188,11 +1305,35 @@ C5R_TEST(the_limit_cuts_a_walk_home_and_no_positions_means_no_walk) {
     CHECK(w.walkers > 0 && w.arrive > w.start + 0.4);
     CombatParams q;
     q.limit = w.start + 0.2;
+    q.limit_cut_walker_refaces = false;   // 5136 off: the rule before 5136
     const CombatResult r = choreograph(in, A, D, clips, q);
     CHECK(r.status.ok());
     CHECK(r.at_limit);
     CHECK_NEAR(r.end, q.limit, 1e-9);
     CHECK_EQ(countSteps(r, 0, FigState::Reface), 0u);
+    // 5136 on (the default): the same fight, each cut walker (Done with 1400 as its last step off) refaces at the limit
+    {
+        CombatParams on = q;
+        on.limit_cut_walker_refaces = true;
+        const CombatResult o = choreograph(in, A, D, clips, on);
+        CHECK(o.status.ok() && o.at_limit);
+        std::map<uint16_t, const FigureStep*> lastOff, lastOn;
+        for (auto& s : r.steps)
+            if (s.player == 0) lastOff[s.figure] = &s;
+        for (auto& s : o.steps)
+            if (s.player == 0) lastOn[s.figure] = &s;
+        size_t cutWalkers = 0;
+        for (auto& kv : lastOff) {
+            if (kv.second->state != FigState::Done || kv.second->code != 1400) continue;
+            ++cutWalkers;
+            const FigureStep* x = lastOn[kv.first];
+            CHECK(x && x->state == FigState::Reface && x->code == 1000 && std::fabs(x->time - o.end) < 1e-9);
+        }
+        CHECK(cutWalkers > 0);
+        CHECK_EQ(countSteps(o, 0, FigState::Reface, 1000), cutWalkers);
+        CHECK_EQ(o.steps.size(), r.steps.size() + cutWalkers);
+        CHECK(o.moves.size() == r.moves.size() && o.hits.size() == r.hits.size());
+    }
     size_t cut = 0;
     for (auto& m : r.moves)
         if (m.player == 0 && m.t0 >= w.start - 1e-9) {
@@ -1913,6 +2054,112 @@ C5R_TEST(p3_a_turned_crew_without_walk_stops_then_plays_its_whole_entry) {
         CHECK(sameResult(choreograph(in, A, D, n, on), choreograph(in, A, D, n, off)));
         const CombatUnitFigures AF = facingWay(placed(unit(0, 1, {crew}), 0, 0), 1, 0);   // faces its target
         CHECK(sameResult(choreograph(in, AF, D, clips, on), choreograph(in, AF, D, clips, off)));
+    }
+}
+
+// P4 (0988, unit-combat-server.md 18.65): stock's attacking crew strikes at phase 2's end, the frame after the last
+// figure leaves 0xF, so a ranged attacker waits for a defender that turns (S5078u: the defenders, backs to the
+// attacker, sat in 0xF 0.866 s: a 0.20 s switch, then the turn; the facing crews entered combat ready at 1.000 [L]). On
+// (CombatParams::strike_waits_defender_turn): an attacker's first 1600 of the no-Walk hold, of a turned crew after its
+// stop, and any attacker's strike wait for the defenders' last turn_first turn end + strike_turn_switch_s +
+// strike_turn_lag_s. Off: main's rule (the hold ends at attack_stance_s whatever the defender does) to the frame. No
+// defender turn, a melee fight: on = off.
+C5R_TEST(p4_a_ranged_strike_waits_for_a_turning_defender) {
+    CHECK(CombatParams().strike_waits_defender_turn);   // on by default (a D255 parity fix)
+    CHECK_NEAR(CombatParams().strike_turn_switch_s, 0.20, 1e-12);
+    CHECK_NEAR(CombatParams().strike_turn_lag_s, 0.10, 1e-12);
+    const double wait = 0.30;   // the switch and the lag
+    Clips clips;
+    clips.t[1440] = Clips::timing(0.9f, {});
+    const CombatInput in = record(0, 40, kCombatRanged);
+    CombatMemberArt crew = rifle("G", 3);
+    crew.enable.erase("Walk");
+    const CombatUnitFigures A = facingWay(placed(unit(0, 1, {crew}), 0, 0), 1, 0);   // faces its target: the hold
+    // the defender stands east of the attacker with its back to it (faces east): it turns 180 degrees first
+    const CombatUnitFigures D = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), 1, 0);
+    CombatParams on, off;
+    off.strike_waits_defender_turn = false;
+    const double h = on.step;
+    const double turn = kPi / (2 * kPi * 0.75);   // 180 degrees at 0.75 turns per second: 0.667 s
+    const double gate = turn + wait;   // 0.967 (stock's entry: 1.000)
+    // (1) the no-Walk crew facing its target: the hold lasts to the gate, then 1600 from idle and the whole entry
+    {
+        const CombatResult r = choreograph(in, A, D, clips, on), r0 = choreograph(in, A, D, clips, off);
+        CHECK(r.status.ok() && !r.at_limit && r0.status.ok() && !r0.at_limit);
+        CHECK_EQ(countSteps(r, 63, FigState::Turn, 1400), 6u);
+        CHECK_EQ(countSteps(r0, 63, FigState::Turn, 1400), 6u);
+        CHECK_EQ(countSteps(r, 0, FigState::Turn, 0), 3u);   // the hold, no request
+        CHECK_EQ(countSteps(r, 0, FigState::Turn, 1450), 0u);
+        const double ready = firstStep(r, 0, FigState::Ready), ready0 = firstStep(r0, 0, FigState::Ready);
+        CHECK(ready0 >= 0.45 - 1e-9 && ready0 < 0.45 + h + 1e-6);   // off: at the stance's end (main)
+        CHECK(ready >= gate - 1e-9 && ready < gate + h + 1e-6);     // on: at the defenders' turn end + the lag
+        for (auto& s : r.steps)
+            if (s.player == 0 && s.state == FigState::Ready && s.code == 1600) CHECK(s.time >= gate - 1e-9);
+        const double strike = firstStep(r, 0, FigState::Strike), strike0 = firstStep(r0, 0, FigState::Strike);
+        CHECK(strike >= ready + 1.0 - 1e-9);   // the whole entry clip from idle
+        CHECK_NEAR(strike - strike0, ready - ready0, h + 1e-6);
+        CHECK_NEAR(firstHit(r) - firstHit(r0), ready - ready0, h + 1e-6);   // the hit follows the moved strike
+        CHECK(r.end > r0.end);
+        CHECK_EQ(r.defender.died, r0.defender.died);
+        CHECK_EQ(r.attacker.died, r0.attacker.died);
+        CHECK(sameResult(choreograph(in, A, D, clips, CombatParams()), r));   // the default is on
+    }
+    // (2) a Walk rifle facing its target: 1450 to the stance's end and 1600 as before; its strike waits for the gate
+    {
+        Clips w = clips;
+        w.t[1450] = Clips::timing(0.8f, {});
+        const CombatUnitFigures AW = facingWay(placed(unit(0, 1, {rifle("R", 3)}), 0, 0), 1, 0);
+        const CombatResult r = choreograph(in, AW, D, w, on), r0 = choreograph(in, AW, D, w, off);
+        CHECK(r.status.ok() && !r.at_limit && r0.status.ok() && !r0.at_limit);
+        CHECK_EQ(countSteps(r, 0, FigState::Turn, 1450), 3u);
+        CHECK_NEAR(firstStep(r, 0, FigState::Ready), firstStep(r0, 0, FigState::Ready), 1e-9);   // 1600 unchanged
+        const double strike = firstStep(r, 0, FigState::Strike), strike0 = firstStep(r0, 0, FigState::Strike);
+        CHECK(strike0 >= 0.6 - 1e-9 && strike0 < 0.6 + 2 * h + 1e-6);   // off: the stance and the stop shuffle
+        CHECK(strike >= gate - 1e-9 && strike < gate + h + 1e-6);       // on: the gate
+        for (auto& s : r.steps)
+            if (s.player == 0 && s.state == FigState::Strike) CHECK(s.time >= gate - 1e-9);
+        CHECK_NEAR(firstHit(r) - firstHit(r0), strike - strike0, h + 1e-6);
+        CHECK_EQ(r.defender.died, r0.defender.died);
+    }
+    // (3) a turned crew whose stop ends before a slow defender's turn: its 1600 from idle waits for the gate too
+    {
+        Clips c = clips;
+        c.t[1440] = Clips::timing(0.5f, {});
+        CombatMemberArt slow = soldier("S", 6);
+        slow.motion.turn_rate_min = slow.motion.turn_rate_max = 0.2f;   // 180 degrees: 2.5 s, held to turn_max 1.2
+        const CombatUnitFigures DS = facingWay(placed(unit(63, 2, {slow}), 128, 0), 1, 0);
+        const CombatUnitFigures AQ = facingWay(placed(unit(0, 1, {crew}), 0, 0), 0, 1);   // 90 degrees off: it turns
+        const CombatResult r = choreograph(in, AQ, DS, c, on), r0 = choreograph(in, AQ, DS, c, off);
+        CHECK(r.status.ok() && !r.at_limit && r0.status.ok() && !r0.at_limit);
+        CHECK_EQ(countSteps(r, 0, FigState::Look, 1000), 3u);   // 5074's stop after the turn, as off
+        const double ready = firstStep(r, 0, FigState::Ready), ready0 = firstStep(r0, 0, FigState::Ready);
+        CHECK(ready0 >= 0.40 + 0.5 - 1e-9 && ready0 < 0.40 + 0.5 + 2 * h + 1e-6);   // off: after the stop
+        const double gs = on.turn_max + wait;
+        CHECK(ready >= gs - 1e-9 && ready < gs + h + 1e-6);   // on: the gate
+        CHECK(firstStep(r, 0, FigState::Strike) >= ready + 1.0 - 1e-9);
+        CHECK_EQ(r.defender.died, r0.defender.died);
+    }
+    // (4) a shorter defender turn (90 degrees: 0.333 s) still outlasts the stance with the switch and the lag (0.633)
+    {
+        const CombatUnitFigures DQ = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), 0, 1);
+        const CombatResult r = choreograph(in, A, DQ, clips, on);
+        CHECK(r.status.ok() && !r.at_limit);
+        const double q = (kPi / 2) / (2 * kPi * 0.75) + wait;
+        const double ready = firstStep(r, 0, FigState::Ready);
+        CHECK(ready >= q - 1e-9 && ready < q + h + 1e-6);
+    }
+    // on = off to the frame: the defender facing its attacker (no turn: within turn_threshold); a turned crew whose stop
+    // outlasts the defender's turn; a melee fight
+    {
+        const CombatUnitFigures DF = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), -1, 0);
+        CHECK(sameResult(choreograph(in, A, DF, clips, on), choreograph(in, A, DF, clips, off)));
+        const CombatUnitFigures DN = facingWay(placed(unit(63, 2, {soldier("S", 6)}), 128, 0), -1, 0.5f);   // 26.6 deg
+        CHECK(sameResult(choreograph(in, A, DN, clips, on), choreograph(in, A, DN, clips, off)));
+        const CombatUnitFigures AT = facingWay(placed(unit(0, 1, {crew}), 0, 0), -1, 0);   // turns 0.667 + stop 0.9
+        CHECK(sameResult(choreograph(in, AT, D, clips, on), choreograph(in, AT, D, clips, off)));
+        const CombatInput mi = record(20, 40, kCombatDefenderRetaliates);
+        const CombatUnitFigures AS = facingWay(placed(unit(0, 1, {soldier("A", 3)}), 0, 0), 1, 0);
+        CHECK(sameResult(choreograph(mi, AS, D, clips, on), choreograph(mi, AS, D, clips, off)));
     }
 }
 

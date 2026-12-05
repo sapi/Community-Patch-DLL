@@ -27,6 +27,7 @@
 #include "srv_render_scene.h"  // OverlaySource, OverlayFrame
 
 struct ID3D11Device;
+namespace c5r { namespace minimap { struct Inputs; } }   // ticket 5203: c5r/minimap/minimap.h
 
 namespace srvrender {
 
@@ -235,6 +236,15 @@ bool LoadModelTapMembers(const std::wstring& bundleDir, const scenebundle::Manif
                          std::string* why);
 bool ApplyModelTapFrame(Scene& s, const std::wstring& bundleDir, const scenebundle::Manifest& m, ModelTapMembers& t,
                         uint32_t frameIndex, std::string* why);
+
+// ---- The server's minimap (epic 0377, ticket 5203; format version 12) -------------------------------------------------
+// minimap.c5mm (ReadMember: size and SHA-256; c5r::minimap::decodeInputs) -> *in, the inputs of the newest picture the live
+// pass drew in the span; the player draws them with c5r::minimap (Textures::load from the install, Minimap::init, update)
+// as the live pass did. render_config render_minimap not "1": true, *in untouched, *present false, *note says so; "1"
+// without the member: true when version_notes carry scenebundle::kMinimapNote (no picture in the span; *note says so),
+// else false. False with *why naming the member on a refusal.
+bool LoadMinimapMember(const std::wstring& bundleDir, const scenebundle::Manifest& m, c5r::minimap::Inputs* in, bool* present,
+                       std::string* note, std::string* why);
 
 // ---- The settle call (contract 6) ------------------------------------------------------------------------------------
 // ResidencySource::settle (srv_residency_source.h) and Scene::settle (srv_render_scene.h) fill it. settled = false after

@@ -45,6 +45,11 @@ file(GLOB C5M_LIB_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
 add_library(c5models STATIC ${C5M_LIB_SRC})
 target_include_directories(c5models PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(c5models PRIVATE ${C5M_WARN})
+# Ticket 5172 (K56): src/art_db.cpp reads the game database through the bundled SQLite (deps/sqlite/, the official
+# amalgamation, public domain) and its binder server/src/common/sqlite_api.cpp, both compiled into c5models.lib. The
+# one dependency of models/ outside its folder; before 5172 SQLite came from System32's winsqlite3.dll at run time.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../deps/sqlite/c5sqlite.cmake)
+c5_sqlite_into(c5models)
 
 enable_testing()
 file(GLOB C5M_TESTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)

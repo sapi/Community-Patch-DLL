@@ -2,7 +2,7 @@
 
 The report (community, unconfirmed; the owner 2026-11-18, D187 [reworded for privacy]: the owner has not seen it, so treat it with caution): a tile's
 look does not match what it is, usually drawn like a mountain while the plot is flat, and it stays so after reloads.
-Investigated by impl-0554 (account B) on 2026-11-18 14:43-15:45 EST on the Goldberg instance c5h-c, stock route
+Investigated by impl-0554 (account B) on 2026-11-18 14:43-15:45 EST on the test instance c5h-c, stock route
 (the stock DX11 EXE with the 32-bit DLL pin `i0ship-e96457fd-ia`, batch 4), mods CP + VP + EUI (VP 5.4.8 instance
 profile `mods548`), Vibrant Textures asset set (D94).
 

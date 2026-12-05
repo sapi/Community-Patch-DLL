@@ -192,6 +192,104 @@ class Passing(Base):
         self.assertIn('64bit/tools/installer/', out)
 
 
+class NoticePaths(unittest.TestCase):
+    """Ticket 0993: 64bit/tools/installer/ is required for a build whose record keeps the notice's folder list
+    (notice_paths, build_installer.py since 0993); a build from before 0993 (0.1b5h2, 0.1b5h3: their notices name the
+    folder, their tags lack it) keeps the WARN line, and one whose notice does not name it (beta 6) gets none."""
+
+    def fixture(self, with_installer_folder):
+        tmp = tempfile.TemporaryDirectory(prefix='t0993-')
+        self.addCleanup(tmp.cleanup)
+        return Fixture(Path(tmp.name), with_installer_folder=with_installer_folder)
+
+    @staticmethod
+    def notice(f, text, record_sha=None):
+        data = text.encode('utf-8')
+        (f.out / pc.NOTICE_FILE).write_bytes(data)
+        f.record['notice_sha256'] = record_sha or sha(data)
+        f.write_record()
+
+    H3_NOTICE = ('Source code (https://example.invalid/fork, branch x64):\r\n- The patch: tag export/x64-abcdef0, '
+                 'folder 64bit/\r\n  (server/, proxy/, ipc/, shell/, tools/x64-dll/, tools/installer/).\r\n')
+    B6_NOTICE = H3_NOTICE.replace(', tools/installer/', '')
+
+    def test_new_record_without_the_folder_fails(self):
+        f = self.fixture(False)
+        f.record['notice_paths'] = ['server', 'proxy', 'ipc', 'shell', 'tools/x64-dll', 'tools/installer']
+        f.write_record()
+        for offline in (True, False):
+            rc, out = f.run(offline=offline)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(lines(out, 'FAIL'), {'tag-tree'}, out)
+            self.assertIn('FAIL tag-tree: 64bit/ lacks tools/installer', out)
+            self.assertNotIn('WARN', out)
+
+    def test_new_record_with_the_folder_passes(self):
+        f = self.fixture(True)
+        f.record['notice_paths'] = ['server', 'proxy', 'ipc', 'shell', 'tools/x64-dll', 'tools/installer']
+        f.write_record()
+        rc, out = f.run()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lines(out, 'PASS'), ALL, out)
+        self.assertIn(f'64bit/ with {len(pc.REQUIRED_IN_PART)} build paths', out)
+        self.assertNotIn('WARN', out)
+
+    def test_new_record_names_a_folder_beyond_the_required_ones(self):
+        f = self.fixture(True)
+        f.record['notice_paths'] = ['server', 'tools/extra/']
+        f.write_record()
+        rc, out = f.run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn('FAIL tag-tree: 64bit/ lacks tools/extra', out)
+
+    def test_new_record_with_a_bad_list_fails_the_record(self):
+        f = self.fixture(True)
+        for bad in ('tools/installer', ['../x'], [1]):
+            f.record['notice_paths'] = bad
+            f.write_record()
+            rc, out = f.run()
+            self.assertEqual(rc, 1, out)
+            self.assertIn('FAIL record:', out)
+            self.assertIn('notice_paths', out)
+
+    def test_h2_h3_record_whose_notice_names_it_warns(self):
+        f = self.fixture(False)
+        self.notice(f, self.H3_NOTICE)
+        rc, out = f.run()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lines(out, 'PASS'), ALL, out)
+        self.assertIn('WARN notice-paths: the tag has no 64bit/tools/installer/: its notice names it', out)
+
+    def test_beta6_record_whose_notice_does_not_name_it_is_quiet(self):
+        f = self.fixture(False)
+        self.notice(f, self.B6_NOTICE)
+        rc, out = f.run()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lines(out, 'PASS'), ALL, out)
+        self.assertNotIn('WARN', out)
+
+    def test_old_record_whose_notice_is_not_the_recorded_one_warns(self):
+        f = self.fixture(False)
+        self.notice(f, self.B6_NOTICE, record_sha='0' * 64)
+        rc, out = f.run()
+        self.assertEqual(rc, 0, out)
+        self.assertIn('WARN notice-paths:', out)
+        self.assertIn('cannot be read', out)
+
+    def test_the_installer_notice_names_what_the_check_requires(self):
+        sys.path.insert(0, str(HERE.parent.parent / 'installer'))
+        import notices  # noqa: E402 (tools/installer/notices.py: standard library only)
+        self.assertIn('tools/installer', notices.NOTICE_PATHS)
+        self.assertTrue(set(notices.NOTICE_PATHS) <= set(pc.REQUIRED_IN_PART))
+        text = notices.source_text({'repo': 'https://example.invalid/fork', 'branch': 'x64', 'tag': 'export/x64-abcdef0'},
+                                   't', 'f', None)
+        for p in notices.NOTICE_PATHS:
+            self.assertIn(f'{p}/', text)
+        need, warn = pc.part_paths({'notice_paths': list(notices.NOTICE_PATHS)}, Path('build-record.json'))
+        self.assertTrue(set(notices.NOTICE_PATHS) <= set(need))
+        self.assertEqual(warn, {})
+
+
 class TheH3Fault(Base):
     """2026-11-30: the installer named export/x64-76216dd, which had never been pushed."""
 
@@ -222,6 +320,34 @@ class TheH3Fault(Base):
         git(self.f.fork, 'branch', 'master', 'x64')
         rc, out = self.f.run('--branch', 'master', offline=False)
         self.assertEqual(rc, 0, out)
+
+    def test_default_branch_is_master(self):
+        """Ticket 5114: a record that names no source.branch is checked against master, not x64."""
+        self.assertEqual(pc.DEFAULT_BRANCH, 'master')
+        del self.f.record['source']['branch']
+        self.f.write_record()
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('branch master', out)
+        self.assertIn('FAIL tag-on-branch: the branch master is not on the fork', out)
+        git(self.f.fork, 'branch', 'master', 'x64')                  # master and x64 in lockstep
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 0, out)
+        git(self.f.fork, 'branch', '-f', 'master', self.f.pin)       # master without the tag: x64 does not stand in
+        rc, out = self.f.run(offline=False)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(lines(out, 'FAIL'), {'tag-on-branch'}, out)
+
+    def test_installer_notice_names_master_by_default(self):
+        """Ticket 5114: the installer's notice names the fork's master unless --source-branch says otherwise."""
+        sys.path.insert(0, str(HERE.parent.parent / 'installer'))
+        import notices  # noqa: E402 (tools/installer/notices.py: standard library only)
+        self.assertEqual(notices.DEFAULT_SOURCE_BRANCH, 'master')
+        self.assertEqual(notices.DEFAULT_SOURCE_BRANCH, pc.DEFAULT_BRANCH)
+        text = notices.source_text({'repo': 'https://example.invalid/fork', 'branch': notices.DEFAULT_SOURCE_BRANCH,
+                                    'tag': 'export/x64-abcdef0'}, 't', 'f', None)
+        self.assertIn('Source code (https://example.invalid/fork, branch master):', text)
+        self.assertNotIn('branch x64', text)
 
 
 class TreeAndPin(Base):

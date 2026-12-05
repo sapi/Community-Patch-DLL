@@ -1105,7 +1105,8 @@ for i = 0, GameDefines.MAX_CIV_PLAYERS - 1 do
 			p:IsMinorCiv() and "city-state" or "major"))
 	end
 end
-local f = io.open(SRV_SUMMARY_PATH, "w")
+local f, err = io.open(SRV_SUMMARY_PATH, "w")
+if not f then error("io.open " .. SRV_SUMMARY_PATH .. ": " .. tostring(err)) end -- ticket 5126: say why
 f:write(table.concat(out, "\n"), "\n")
 f:close()
 )LUA";
@@ -1205,6 +1206,12 @@ int main(int argc, char** argv)
 		return iGuard == SRV_GUARD_FAILED ? (int)SrvGuardExitCode() : 1;
 	CreateDirectoryA("Logs", NULL);
 	CreateDirectoryA("cache", NULL);
+	// Ticket 5126: every log file the DLL asks for stays open until the end (srv_ifaces.cpp SrvLogFileMgr), one stream of
+	// the C runtime each, and server.exe, the DLL and lua51_x64.dll share one runtime (/MD). Its default limit is 512
+	// streams: a huge late game with --dll-logs asked for more, so later DLL logs and Lua's io.open (the final summary)
+	// failed with EMFILE. 8192 is the runtime's maximum.
+	const int iMaxStdioWas = _getmaxstdio();
+	const int iMaxStdio = _setmaxstdio(8192);
 	s_pLog = _fsopen("server.log", "w", _SH_DENYWR);
 	{
 		// Issue 2704: the build id is the log's first line (srv_buildid.cpp, proxy/include/vp_buildid.h).
@@ -1218,6 +1225,8 @@ int main(int argc, char** argv)
 		SrvGuardDescribe(iGuard, szState, sizeof(szState));
 		SrvLog("server: pid %lu, %s; %s", GetCurrentProcessId(), szState, szGuard);
 		SrvLog("server: %s", szPower);	// bug 0118
+		SrvLog("server: C runtime stream limit %d (was %d%s; ticket 5126)", _getmaxstdio(), iMaxStdioWas,
+		       iMaxStdio < 0 ? ", LOUD: _setmaxstdio(8192) failed" : "");
 		SrvLog("server: %s", SrvCrashDumpInstall(s_szRunDir));	// issue 3522: <run>\server-<pid>-<stamp>.dmp on a crash
 		if(iGuard == SRV_GUARD_FAILED)
 		{
@@ -1309,6 +1318,7 @@ int main(int argc, char** argv)
 		const std::string re = SrvRenderEvents::Summary();   // ticket 4932 ("" when the DLL sends nothing)
 		if(!re.empty())
 			Report("%s", re.c_str());
+		Report("%s", SrvLogFilesSummary().c_str());   // ticket 5126
 	}
 
 	// Engine methods called: implemented by the server vs answered by a generated zero stub; then the unserved ones

@@ -337,7 +337,7 @@ committed; the commands are in the runbook, section 3, "headless Ghidra read of 
 
 ### 6.8 The live pair (ticket 0727, c5h-new-a, build 26577625, 2026-11-25)
 
-Instance c5h-new-a (Goldberg, EXE build 26577625, VP 5.4.8 + EUI), 0552's save `C5H-0552-T0` (sha256 79196993...,
+Instance c5h-new-a (EXE build 26577625, VP 5.4.8 + EUI), 0552's save `C5H-0552-T0` (sha256 79196993...,
 put in by hash and taken out again), the product layout of this branch laid by `lay.py prep` (build_server output on
 the 0.1b pins, the composite of this branch's shell build, `helper on`) with VP64Options.ini = the beta 3 installer's
 renderer defaults (ServerRenderer, ServerUnits, ServerCities, ServerLandmarks, ServerFarmFields, ServerCombat = 1) and

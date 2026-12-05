@@ -25,6 +25,7 @@ import toolchain as tc  # noqa: E402
 import fetch  # noqa: E402
 
 SRC = REPO / 'proxy' / 'src'
+SHELL_COMMON = REPO / 'shell' / 'common'   # ticket 5203: shell_shared.h (UiBridge::WriteMinimapBlock)
 VCVARSALL = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
 LUA_SKIP = {'lua.c', 'luac.c', 'print.c'}
 RESULTS = []
@@ -56,7 +57,7 @@ def test_proxy_toolchain(s, lua_src):
     d.mkdir(parents=True, exist_ok=True)
     exe = d / 'ui_bridge_test.exe'
     cp = tc.run_in_env('x86', [tc.CLANG, '-m32', '/MT', '/O2', '/EHsc', '-Wno-everything', '-fuse-ld=lld',
-                               '/I' + str(SRC), '/I' + str(lua_src)] + [str(x) for x in sources(lua_src)] +
+                               '/I' + str(SRC), '/I' + str(SHELL_COMMON), '/I' + str(lua_src)] + [str(x) for x in sources(lua_src)] +
                        ['/Fe' + str(exe)], cwd=str(d))
     if not check('proxy toolchain: built (clang-cl -m32, VC9 headers)', cp.returncode == 0 and exe.exists(),
                  (cp.stdout + cp.stderr)[-3000:]):
@@ -91,7 +92,7 @@ def test_asan(s, lua_src):
     (d / 'canary.cpp').write_text('#include <stdio.h>\n#include <stdlib.h>\nint main() { char* volatile p = (char*)malloc(16);'
                                   ' p[16] = 1; printf("canary NOT caught\\n"); free(p); return 0; }\n', encoding='ascii')
     flags = ['/nologo', '/EHsc', '/W3', '/Zi', '/Oy-', '/fsanitize=address', '/D_CRT_SECURE_NO_WARNINGS',
-             '/I' + str(SRC), '/I' + str(lua_src)]
+             '/I' + str(SRC), '/I' + str(SHELL_COMMON), '/I' + str(lua_src)]
     for exe, srcs, fl in (('canary.exe', [d / 'canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address']),
                           ('ui_bridge_test.exe', sources(lua_src), flags)):
         cp = subprocess.run([cl] + fl + [str(x) for x in srcs] + ['/Fe' + str(d / exe), '/Fo' + str(d) + '\\',

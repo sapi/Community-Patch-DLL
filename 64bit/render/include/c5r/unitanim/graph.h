@@ -122,8 +122,9 @@ float evalBlockCurve(const std::vector<c5m::DagBlock>& blocks, float scale, floa
 //   EcNotBound    a source ec the member lacks (every missing ec named), or one whose clip has no duration;
 //   NoProgress    no PoseAnimSource reachable from the root;
 //   BadLogicFile  no DAG, the root not a Subgraph, an edge to a node out of range or of the wrong kind (a pose where a
-//                 scalar is read, ...), a cycle, a source index outside Sources, a hint-7 value outside paths 0-8, a
-//                 track mask index outside TrackMasks.
+//                 scalar is read, ...), a cycle, a source index outside Sources, a hint-7 value outside paths 0-8 (with
+//                 GraphOptions::hint7_truncate, 5101: a value that is not finite or whose truncation toward zero is
+//                 outside 0-8), a track mask index outside TrackMasks.
 AnimStatus bindGraph(const c5m::DagFile& file, const EcMap& ecs, const std::string& file_name,
                      std::unique_ptr<GraphInstance>& out);
 
@@ -136,8 +137,18 @@ AnimStatus bindGraph(const c5m::DagFile& file, const EcMap& ecs, const std::stri
 // weight (a hint-5 callback, or a BlockCurve of one) holds its From side; under a path weight (hint 7, e.g.
 // mounted_running_loop.dge's turn amount on path 7) the From side runs (was: every unmasked Blend held it, so a mounted
 // unit's run stood still at its entry time through the whole walk).
+// 5101 (W222; unit-combat-server.md 18.71, [C] build 4390913): hint7_truncate: a hint 7 path callback takes its path
+// as the EXE takes it, CallbackValue truncated toward zero (the EXE's hint 7 callback converts the float with a
+// truncating conversion and reads that path option of the figure's state machine instance, unchecked). On, bindGraph's
+// check accepts a hint 7 value that is finite and whose truncation is a path 0-8, and the evaluator reads that path (as
+// it always did: its cast truncates). Two installed graph files carry such a value: node 16 of
+// aim_attack_city_to_run.dge (2.11e-31, so path 0; the landship's attack-city-to-run state) and VP's edited copy of it;
+// before 5101 both were refused and route S left the unit undrawn for the session. A value that is not finite or
+// truncates outside 0-8 stays refused (the EXE would read a field beside the path options). Off: integers 0-8 only,
+// byte for byte the rule before 5101. A parity fix (D255); on by default.
 struct GraphOptions {
     bool hold_from_continue = true;
+    bool hint7_truncate = true;
 };
 AnimStatus bindGraph(const c5m::DagFile& file, const EcMap& ecs, const std::string& file_name,
                      const GraphOptions& opt, std::unique_ptr<GraphInstance>& out);

@@ -212,6 +212,41 @@ def test_deferred_list_recorded_before_the_maps(mf):
     check_drops(fr, 6, 3, imm=False)
 
 
+def race_totals(mf):
+    got = [re.search(r"modelfilter race totals: skin_pend_reads=(\d+) copy_moves=(\d+)", ln) for ln in mf.lines()]
+    got = [m for m in got if m]
+    return (int(got[-1].group(1)), int(got[-1].group(2))) if got else (0, 0)
+
+
+def test_race_deferred_skinned_draws_and_immediate_maps(mf):
+    """Ticket 5221 (fork #50): an EXE worker thread records skinned draws on a deferred context while the render thread
+    maps their instance ids on the immediate context (--race: a second deferred context on a thread of its own, which
+    never maps the ids, so its draws read the immediate context's copy). With every Unmap moving the copy to fresh memory
+    and releasing the old one (model_test_copy_move=1) and the read window widened (model_test_read_spin), a read of that
+    copy outside the copy lock is a read of released memory: the access violation of fork #50 (filterState 0x302). With
+    the lock: no exception, the filters on, every frame's drops and records as without the race."""
+    mf.go("--frames", "8", "--word", "0:6", "--race", "1500", seconds=240,
+          env={"VPSHELL_MODEL_TEST_COPY_MOVE": "1", "VPSHELL_MODEL_TEST_READ_SPIN": "300"})
+    assert any("model_test_copy_move=1 model_test_read_spin=300 (TEST ONLY" in ln for ln in mf.lines())
+    loud = [ln for ln in mf.lines() if "LOUD: EXCEPTION" in ln]
+    assert not loud, loud
+    races = [ln for ln in mf.run.log_lines("host") if re.search(r"\] R \d+ draws=\d+ maps=\d+", ln)]
+    assert len(races) == 7, races
+    reads, moves = race_totals(mf)
+    assert reads >= 1000 and moves >= 1000, (reads, moves)   # the race ran: deferred reads of the pending copy, moved copies
+    fr = mf.mframes()
+    check_drops(fr, 6, 3)
+    assert all(x["fs2"] == fs2(CAN, CAN) for x in fr[3:]), [hex(x["fs2"]) for x in fr]
+    assert all(x["fstate"] != cannot(R_EXCEPTION) for x in mf.uframes()), mf.uframes()
+
+
+def test_race_keys_unset_log_nothing(mf):
+    """Ticket 5221: without the TEST ONLY keys the race counters are not logged (the product's lines are unchanged)."""
+    mf.go("--frames", "4", "--word", "0:6", "--race", "50")
+    assert not any("modelfilter race totals" in ln or "model_test_copy_move" in ln for ln in mf.lines())
+    assert not [ln for ln in mf.lines() if "LOUD: EXCEPTION" in ln]
+
+
 def test_want_bits_tap_without_drops(mf):
     """wantBits without the mode bit: the server's classes are tapped (passed records), nothing is dropped."""
     mf.go("--frames", "6", "--want", "6")

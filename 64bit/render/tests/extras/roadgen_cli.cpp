@@ -24,6 +24,11 @@
 // --repeat N: the production timed N times (median and range in STATS). --change X,Y,BAND: after the first production,
 // the plot's band set to BAND and produced again: the plots and rectangles that changed, and the time (repeatable flag;
 // each change on the original map).
+// Ticket 4936: --clearance FILE: the model footprints (one per line, "PLOT x y x y ...", iso, around the plot's own centre;
+// a line "c PLOT x y ..." is a city model's, kHullCity;
+// render/evidence/0454/4936/count4936.py writes them from fp4936's TSV) for LayoutOptions::clearance (RoadClearance);
+// --clearance-margin M: the margin beyond the half width (default 1); --clearance-memo: a ClearanceMemo kept over the
+// --repeat productions (the producer's per-load memo: every production after the first finds the moves there).
 // Exit 0 OK, 1 a failed step (its line on stderr), 2 usage.
 #include <algorithm>
 #include <chrono>
@@ -31,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include "c5r/extras/roads.h"
@@ -275,7 +281,7 @@ int fail(const std::string& s)
 
 int main(int argc, char** argv)
 {
-    std::string plotsPath, styleName_, dtapIn, dtapOut, linesOut, statsOut;
+    std::string plotsPath, styleName_, dtapIn, dtapOut, linesOut, statsOut, clearancePath;
     bool keepTap = false, plainConnections = false;
     int repeat = 1, sweep = 0;
     int dump[4] = {0, 0, -1, -1};
@@ -326,6 +332,9 @@ int main(int argc, char** argv)
         else if (a == "--conn-road-lanes") o.connectionLanes[0] = true;
         else if (a == "--conn-rail-lanes") o.connectionLanes[1] = true;
         else if (a == "--plain-connections") plainConnections = true;
+        else if (a == "--clearance") clearancePath = next();   // ticket 4936
+        else if (a == "--clearance-margin") o.clearanceMargin = static_cast<float>(std::atof(next().c_str()));
+        else if (a == "--clearance-memo") o.clearanceMemo = std::make_shared<ClearanceMemo>();   // kept over --repeat
         // ticket 0979: the rubble stamps masked by the silhouette of this albedo (the player's RoadsandRails_new_D.dds, read
         // from the install or a copy outside the repository; only its alpha bits are used, nothing is written from it)
         else if (a == "--rubble-cell") rubbleCell = static_cast<uint32_t>(std::atoi(next().c_str()));
@@ -361,6 +370,45 @@ int main(int argc, char** argv)
     if (plainConnections)
         for (PlotIn& p : m.plots)
             p.band = p.band == kBandRoadTrade ? kBandRoad : p.band == kBandRailTrade ? kBandRail : p.band;
+    if (!clearancePath.empty()) {
+        // ticket 4936: the footprints (one per line: "PLOT x y x y ..." in the iso frame, the plot's own centre's frame)
+        FILE* f = std::fopen(clearancePath.c_str(), "rb");
+        if (!f) return fail("--clearance " + clearancePath + ": cannot read");
+        std::vector<FootprintIn> fps;
+        std::string line;
+        int c;
+        auto flush = [&]() {
+            if (line.empty()) return;
+            FootprintIn fi;
+            const char* p = line.c_str();
+            if (*p == 'c') {   // "c PLOT x y ...": a city model's footprint (kHullCity)
+                fi.kind = kHullCity;
+                ++p;
+            }
+            char* end = nullptr;
+            fi.plot = static_cast<uint32_t>(std::strtoul(p, &end, 10));
+            for (p = end;;) {
+                const float v = std::strtof(p, &end);
+                if (end == p) break;
+                fi.points.push_back(v);
+                p = end;
+            }
+            fps.push_back(std::move(fi));
+            line.clear();
+        };
+        while ((c = std::fgetc(f)) != EOF) {
+            if (c == '\n') flush();
+            else if (c != '\r') line += static_cast<char>(c);
+        }
+        flush();
+        std::fclose(f);
+        std::shared_ptr<Clearance> cl = std::make_shared<Clearance>();
+        const Status st = buildClearance(m.width, m.height, fps, *cl);
+        if (!st.ok()) return fail("--clearance " + clearancePath + ": " + st.str());
+        std::printf("roadgen: clearance: %zu footprints read, %zu kept on %zu plots, margin %.2f\n", fps.size(), cl->hulls(),
+                    cl->plots.size(), o.clearanceMargin);
+        o.clearance = cl;
+    }
     Network net;
     RoadDecals roads;
     std::vector<double> ms, netMs;
@@ -402,6 +450,16 @@ int main(int argc, char** argv)
                 lc.abruptEnds, lc.longCurves, curveMax, lc.maxCurve, lc.straightShare);
     std::printf("roadgen: connect %s, junction %s (from %u edges)\n", connectName(o.connect), junctionName(o.junction),
                 static_cast<unsigned>(o.junctionMin));
+    if (o.clearance) {   // ticket 4936
+        const ClearanceStats& cs = roads.clearance;
+        std::printf("roadgen: clearance: %u route plots with footprints, %u hit, %u moved (max %.1f), %u unresolved, %u city, %u style, "
+                    "%u candidates, %u from the memo\n",
+                    cs.plots, cs.hit, cs.moved, cs.maxShift, cs.unresolved, cs.skippedCity, cs.skippedStyle, cs.candidates, cs.memoHits);
+        std::snprintf(buf, sizeof buf, ", \"clearance\": {\"plots\": %u, \"hit\": %u, \"moved\": %u, \"unresolved\": %u, \"max_shift\": %.2f, "
+                      "\"candidates\": %u, \"margin\": %.2f}",
+                      cs.plots, cs.hit, cs.moved, cs.unresolved, cs.maxShift, cs.candidates, o.clearanceMargin);
+        js += buf;
+    }
     std::printf("roadgen: %s: %u route plots, %u edges kept of %u, %u rejected in %u clusters, %u empty faces, %zu decals, "
                 "%u crossings, %u overshoots, max turn %.1f deg, produce median %.2f ms (n %d)\n",
                 styleName(o.style), net.routePlots, net.candidateEdges - net.rejected, net.candidateEdges, net.rejected,

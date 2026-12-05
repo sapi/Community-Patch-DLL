@@ -146,8 +146,79 @@ bool optionAllowed(const FsmCondition& c, int32_t value) {
     return value >= 0 && value <= c.value;
 }
 
+// ---------------------------------------------------------------------------------------------- 5102: dead on entry
+namespace {
+
+// Paths that change while a figure sits in a state (machine.h, 5102): 4 the request, 7 and 8 steer.
+bool changesInState(int32_t path) { return path == 4 || path == 7 || path == 8; }
+
+// A CheckPathOption on a path that only a transition writes, failing with `o`.
+bool staticFail(const FsmCondition& k, const PathOptions& o) {
+    if (k.type != CondType::CheckPathOption || changesInState(k.path) || !pathOk(k.path)) return false;
+    const bool eq = o.v[k.path] == static_cast<float>(k.value);
+    return k.method == 1 ? !eq : eq;
+}
+
+bool groupBlocked(const std::vector<FsmCondition>& conds, const std::pair<size_t, size_t>& g, const PathOptions& o) {
+    for (size_t c = g.first; c < g.second; ++c)
+        if (staticFail(conds[c], o)) return true;
+    return false;
+}
+
+}  // namespace
+
+bool deadOnEntry(const BoundMachine& m, const MachineState& s) {
+    if (s.state >= m.out.size() || m.out[s.state].empty()) return false;
+    for (size_t so : m.out[s.state]) {
+        const auto& conds = m.fsm.sockets[so].conditions;
+        for (const auto& g : m.groups[so])
+            if (!groupBlocked(conds, g, s.opts)) return false;
+    }
+    return true;
+}
+
+bool repairDeadEntry(const BoundMachine& m, MachineState& s, DeadEntryRepair* out) {
+    if (out) out->writes.clear();
+    if (!deadOnEntry(m, s)) return false;
+    for (size_t so : m.out[s.state]) {
+        const auto& conds = m.fsm.sockets[so].conditions;
+        for (const auto& g : m.groups[so]) {
+            // every failing test on a transition-written path must be an equality; its value is then the repair
+            bool eqOnly = true;
+            PathOptions o = s.opts;
+            for (size_t c = g.first; c < g.second; ++c) {
+                const FsmCondition& k = conds[c];
+                if (!staticFail(k, s.opts)) continue;
+                if (k.method != 1) {
+                    eqOnly = false;
+                    break;
+                }
+                o.v[k.path] = static_cast<float>(k.value);
+            }
+            if (!eqOnly || groupBlocked(conds, g, o)) continue;   // a not-equal, or two equalities on one path
+            for (int p = 0; p < kPathOptions; ++p)
+                if (o.v[p] != s.opts.v[p] && out) {
+                    DeadEntryRepair::Write w;
+                    w.path = p;
+                    w.from = s.opts.v[p];
+                    w.to = o.v[p];
+                    out->writes.push_back(w);
+                }
+            s.opts = o;
+            return true;
+        }
+    }
+    return false;   // dead, but no group can be opened by equalities alone: left as it is
+}
+
 AnimStatus updateMachine(const BoundMachine& m, MachineState& s, MachineHost& host, int& taken) {
+    return updateMachine(m, s, host, taken, MachineOptions(), nullptr);
+}
+
+AnimStatus updateMachine(const BoundMachine& m, MachineState& s, MachineHost& host, int& taken, const MachineOptions& mo,
+                         DeadEntryRepair* repair) {
     taken = -1;
+    if (repair) repair->writes.clear();
     if (s.state >= m.out.size())
         return AnimStatus::Fail(AnimCode::BadSocket, m.file + ": state index out of range");
     for (size_t so : m.out[s.state]) {
@@ -198,6 +269,7 @@ AnimStatus updateMachine(const BoundMachine& m, MachineState& s, MachineHost& ho
             s.state = m.to[so];
             s.time = 0;
             taken = static_cast<int>(so);
+            if (mo.repair_dead_entry) repairDeadEntry(m, s, repair);   // 5102: only here, on the transition
             return AnimStatus::Ok();
         }
     }

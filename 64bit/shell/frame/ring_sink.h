@@ -60,6 +60,11 @@ public:
 	// the device answers hr to the ID3D11Device5 / ID3D11DeviceContext4 query.
 	void testRefuseFence(uint32_t hr) { m_testRefuseFence = hr; }
 	void testNoCtx4(uint32_t hr) { m_testNoCtx4 = hr; }
+	// Ticket 5167 (K55), TEST ONLY: the CPU-sync wait of the sink's at-th frame since open (1 = the first; 0 = off): with
+	// ms = 0 it reports its timeout at once (as a GPU past the limit: the frame is abandoned); with ms > 0 the GPU counts as
+	// not done for ms milliseconds (a slow GPU), and the wait's own limit rule decides.
+	void testCpuWait(int64_t at, uint32_t ms) { m_testCpuWaitAt = at; m_testCpuWaitMs = ms; }
+	int64_t cpuWaits() const { return m_cpuWaits; }   // CPU-sync waits since open (ticket 5167)
 	// Ticket 0809: the generation's draw sample count (1: the host draws into the slot itself) and the GPU time of the
 	// resolve pass (mean over the frames timed since the last call; -1 when none was timed).
 	uint32_t drawSamples() const { return m_samples; }
@@ -136,6 +141,9 @@ private:
 	uint32_t m_loudWhy = 0, m_loudCode = 0;      // the reason last written as a LOUD line (0: none, or the fence came back)
 	int64_t m_cpuFallbacks = 0;
 	uint32_t m_testRefuseFence = 0, m_testNoCtx4 = 0;
+	// ticket 5167
+	int64_t m_cpuWaits = 0, m_testCpuWaitAt = 0;
+	uint32_t m_testCpuWaitMs = 0;
 };
 
 }  // namespace vpframe

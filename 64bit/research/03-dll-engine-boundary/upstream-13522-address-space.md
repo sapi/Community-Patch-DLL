@@ -309,7 +309,7 @@ commit and address space compared, working set only reported).
 
 **A crash on the first try** [L, C, 2026-11-29 22:31 EST]: the driver's test run (run 0, the PIN arm, so today's pin,
 not the change) on c5h-55-c crashed while the in-game UI loaded the Huge save: "Game Crash" 0xC0000005 at
-`CivilizationV_DX11.exe+0x11F54D` (file offset; VA 0x52014D; EXE build 26577625; read of 0xd9c0d318 in free address
+`CivilizationV_DX11.EXE+<offset, local only (D202)>` (file offset; VA 0x52014D; EXE build 26577625; read of 0xd9c0d318 in free address
 space, through an EXE function called from Lua), below-2 GB free 41 MB, private 2,002 MB. Filed as
 `tracker/issues/0956-exe-crash-ui-load-huge55.md` (placeholder, COMMON 26); evidence `F:/c5-64bit-work/0929/crash-run0/`
 (full dump). Not root-caused here (D185: open, see the bug). At the fault the process was NOT out of address space

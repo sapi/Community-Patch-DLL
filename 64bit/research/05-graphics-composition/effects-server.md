@@ -30,7 +30,7 @@ row started (the 0x28 record of `effects-formats.md` 8.1: its world matrix, owne
    `HitRadius` (below 0: 0), + 0x28 `MissTargetSlopRadius` (below 0: 0), + 0x2C `ProjectileChildEffectScale` (0 or
    below: 0.14), + 0x30 `AreaDamageDelay` (below 0: -1.0), bytes + 0x34 `ContinuousFire`, + 0x35
    `WaitForEffectCompletion`, + 0x36 `TargetGround`, + 0x37 `IsDropped`, + 0x38 / + 0x3C the two tags). A NULL column
-   keeps the record's constructor value, which was **not found** (open item 1).
+   keeps the record's constructor value: **1.1.1** (found 2026-12-01 by 5095; was "which was not found", open item 1).
 2. **Hit or miss.** The shot is a miss when the target participant needs no more hits (its deaths in flight or done
    reach its planned deaths, or its hits in flight reach its hits owed: the counts at + 0x34 / + 0x2D30 and + 0x2B84 /
    + 0x2B88 of `combat-choreography.md` 5.1); if then the simulation's counter at + 0xC14F4 is above 0, **no projectile
@@ -71,6 +71,49 @@ of the effect (16 bytes), + 0x50 the name hash, + 0x54 the scale, + 0x58 the fli
 + 0x64 the simulation's ids of the hit entry, + 0x68 .. + 0x97 the four control points, + 0x98 the kind, + 0x9C a byte
 (1; 0 for kind 2). (The 0x60-byte allocator 0x87ED90 also writes type 0x33 on another channel; not read.)
 
+### 1.1.1 The weapon record's constructor values: a NULL column (5095, W221, 2026-12-01) `[C]`
+
+Read-only headless Ghidra 12.1.4 on a scratch copy of the `civ5` project (old build 4390913, PE stamp 0x546CD0A8
+checked on the project's input copy); behaviour only, the decompiler text stays in scratch (D83); nothing of build
+26577625 read (D202).
+
+- The reader 0x6EDF90 writes a column only when SQLite does not report it NULL (column type 5): for a NULL column the
+  record keeps what it held before the read.
+- The records are not built one by one: each unit member's combat block holds **12 weapon records** (6 `Index` values x
+  2 `SubIndex` values, 0x40 bytes each, the record for (i, s) at (2 i + s) x 0x40 from the first), and the block's
+  constructor 0x65CEE0 (called by the member record's constructor 0x4D1520 right after it sets the member's `Scale` to
+  1.0) fills every record with the same fixed values before any database read: `ProjectileSpeed` **2.0**,
+  `ProjectileTurnRateMin` / `Max` **3.0 / 5.0**, `HitEffect` none, `HitEffectScale` 1.0 (the reader then puts the
+  member's own scale in for a NULL or 0-or-below value, 1.1 item 1), `HitRadius` 0, `MissTargetSlopRadius` 0,
+  **`ProjectileChildEffectScale` 0.14** (the very constant the reader uses for 0 or below), `AreaDamageDelay` -1.0, the
+  four flags 0, the two tags none.
+- Cross-checks of the alignment: the 2.0 matches the live capture of 2.4 (a NULL `ProjectileSpeed` flies at 2.0 plots
+  per second `[L]`); in the same constructor two member fields sit at the member reader's own defaults at the offsets
+  that reader (0x4B8BF0) writes (`AttackAltitude` 90, `AltitudeDecelerationDistance` 10).
+- So **a NULL `ProjectileChildEffectScale` is 0.14, the same as 0 or below**: an absolute value, not the firing member's
+  `Scale`. VP's database leaves the column NULL in 376 of its 377 weapon rows (ticket 5095), so stock starts nearly
+  every `ProjectileEnd` child at 0.14.
+- **The `ProjectileEnd` child takes the field unchanged** `[C]` (the 0x36 path, closes 1.5 item 3 for the children):
+  the flight's end (0x707840) posts the 0x36 record with the projectile effect's name hash, its definition, the slot,
+  the hit entry's two ids and the last frame matrix (no scale). Its reader is 0x658890 (it reads that layout field for
+  field: the definition, the first id, the matrix's translation; its registration was not traced): it looks the hit
+  entry up,
+  takes the weapon of the entry's shooter (the picker 0x5BA1C0) and reads + 0x2C as the scale (0.14 when the entry has
+  no weapon); it finds the projectile effect's `ProjectileEnd` event (the name hash is the EXE's CRC of the text
+  `ProjectileEnd`, the same hash form as `PROJECTILE`'s 0xC89BA0AD) and 0x4BE9D0 picks **one** of the event's entries (at
+  random when there are several) and starts it through 0x5A45F0 as a 0x28 one-shot whose scale field (+ 0x54) is that
+  value, unchanged, with the `$(TERRAIN)` style substitutions of the target participant; the start matrix is the
+  identity with the end point (the last frame's translation) as its translation. One start per landing: with several
+  hits the loop starts it for the first hit only. All of it only while the EXE's effects switch (the global at
+  0xDA9460) is set.
+- 4779's live pictures (W216, 2026-12-01, a Heavy Bomber, DIAGNOSTIC) have stock's bursts about 1/6 of route S's at 1.0:
+  this fits 0.14 (1 / 0.14 = 7.1), not the bomber member's 0.08 (12.5).
+- *(Closed 2026-12-02 by 5106, section 4.1: route S now starts one entry at the identity rotation, key
+  `render_units_projectile_end_one`; and the count is made: no VisEffect of the 5.4.8 install has more than one
+  `ProjectileEnd` entry, 40 have one. Replaced: "Differences of route S left open by 5095: route S starts every child
+  of the event where the EXE picks one, and orients the children by the flight's last frame where the EXE uses the
+  identity rotation; how many of VP's projectile effects have more than one `ProjectileEnd` entry was not counted.")*
+
 ### 1.2 The arc (0x688B70)
 
 Inputs L (launch), T (target), D (launch direction, unit). With V = (T - L) / 2 and Z = (0, 0, 1):
@@ -109,7 +152,8 @@ at 0xB978E8..0xB97998 `[C, the table bytes]`:
   key, hash and scale: the move of `effects-formats.md` 8.1 (B2) `[C for the row of the tangent and the post; I for
   the exact cross products, which the decompile garbles]`.
 - When elapsed > T (0x707840): a **0x36** record (hash, the effect, the slot, the two ids, the last matrix): read as the
-  start of the `ProjectileEnd` children at the end transform `[I]`; and, when the + 0x5C byte is set (always, from the
+  start of the `ProjectileEnd` child at the end point (1.1.1, `[C]` since 2026-12-01: one child, scale
+  `ProjectileChildEffectScale`, identity rotation; was "at the end transform [I]"); and, when the + 0x5C byte is set (always, from the
   launcher), a **0x34** record (slot, the two ids): the simulation's landing `[I: its listener at 0x6EC7FC's list]`. The
   slot is marked done. No 0x2A stop is posted: the trail effect ends by its own duration `[C for the absence in
   0x707840]`.
@@ -117,12 +161,14 @@ at 0xB978E8..0xB97998 `[C, the table bytes]`:
 ### 1.5 What was not read (open items)
 
 1. *(Answered 2026-11-20 by the capture of 2.4 `[L]`: a NULL `ProjectileSpeed` flies at **2.0 plots per second**;
-   replaced "the server takes 2.0 [I] until a capture measures it".)* The weapon record's constructor values for the
-   other NULL columns were not read.
+   replaced "the server takes 2.0 [I] until a capture measures it".)* *(The other NULL columns answered 2026-12-01 by
+   5095, 1.1.1 `[C]`: the record's constructor values, `ProjectileChildEffectScale` 0.14; replaced "the weapon record's
+   constructor values for the other NULL columns were not read".)*
 2. The exact frame rows of 0x7454E0 beyond the tangent row; how the + 0xB0 inverse interacts with the definition's
    transform (the server takes world = the definition's transform x the path frame) `[I]`.
-3. 0x36's handler (children's scale `ProjectileChildEffectScale` [I]) and where `HitEffect` starts (at the landing,
-   with `HitEffectScale` [I]).
+3. *(The children's part answered 2026-12-01 by 5095, 1.1.1 `[C]`: 0x658890 starts one `ProjectileEnd` child at
+   `ProjectileChildEffectScale`; replaced "0x36's handler (children's scale `ProjectileChildEffectScale` [I])".)* Where
+   `HitEffect` starts (at the landing, with `HitEffectScale` [I]) is still not read.
 4. The Transfer row's `speed` attribute: not used by 0x759110 (the tangent is normalised) `[C for this function]`;
    whether another reader uses it is not read.
 5. `ProjectileTurnRateMin/Max`: used for the hit entry's + 0x4C (1 / TurnRateMax x speed x 64 / pi / 2, at least
@@ -148,8 +194,8 @@ Written from section 1 only (D83).
   The random offset uses its own generator (`FlightRandom`), not the EXE's LCG draws (0320's P3: not frame-exact).
 - **The flights** (`ProjectileSet`): per frame an `EffectStart` at the path's start (once; or none when the trigger route
   of 4793 has started the effect on the bone and the flight takes its handle), then an `EffectMove` with the frame and a
-  velocity; at the end the `ProjectileEnd` children (scale `ProjectileChildEffectScale`) and the weapon's `HitEffect`
-  start at the end point, and **no stop** is sent (1.4: the EXE posts none); a forced end (the Architect's note 1.5 item
+  velocity; at the end the `ProjectileEnd` children (scale `ProjectileChildEffectScale`; since 5106 one entry at the
+  identity rotation, `setEndAsExe`, section 4.1) and the weapon's `HitEffect` start at the end point, and **no stop** is sent (1.4: the EXE posts none); a forced end (the Architect's note 1.5 item
   4) sends `EffectStop` for every flight of the owner in the air and drops its impact.
 - **Model modes** (lead-0042 #7986): `EffectOnly` (B, the product default): the VisEffect (model + trail + children) is
   the EXE's to draw, started and moved by the server's records; `ServerModel` (A, off by default, for stage B and the
@@ -243,7 +289,7 @@ lead = min(16, 90 x 5.4 / 0.9 = 540) = **16** units, distance sqrt(90^2 + 16^2) 
 
 ### 2.4 Capture against stock (c5h-b, 2026-11-20 09:19-09:40 EST) [L]
 
-MC-B's grant (09:17, on lead-0042's START-REQUEST #8038). Instance c5h-b (C:, Goldberg, old build: PE stamp
+MC-B's grant (09:17, on lead-0042's START-REQUEST #8038). Instance c5h-b (C:, old build: PE stamp
 0x546CD0A8 checked before the launch, profile mods548 with CP / VP / EUI), **stock arm**: the instance's 32-bit DLL as
 found (SHA-256 3c2f47da..., the batch-2 instance-aware pin `i0ship-26234371-ia`, a comparison arm older than today's
 pins, COMMON 18), no proxy, no server; Combat, Projectile and Particle on as stock; frame cap 30 fps. Save: 0557's
@@ -433,7 +479,7 @@ again, routes / emitter OK, test_scene_units 69/69, unitfeed 4 passed, server.ex
 
 ### 3.7 Live smoke (c5h-b, 2026-11-20 16:00-16:18 EST) [L]
 
-Lead-0042's grant #8496 (MC-B 15:51). Instance c5h-b (C:, Goldberg, old build 4390913, profile mods548), arm u1 of
+Lead-0042's grant #8496 (MC-B 15:51). Instance c5h-b (C:, old build 4390913, profile mods548), arm u1 of
 W20's driver (`VP64Options.ini` ServerRenderer = 1, ServerUnits = 1, the product's config.ini) plus the extra key
 `render_units_triggers=1`; layout on C: = W20's 4726 layout (x64 DLL b35ad670, proxy 9bd86094, composite 4a2ad069) with
 this branch's server.exe; a copy of `C5H-3000-TINY-T0018` (turn 18), Quick Combat off; driver
@@ -450,3 +496,129 @@ shooting a barbarian Warrior two plots away, a Swordsman attacking one on the ne
   `provision.py verify` 0 after each launch; claim 15:57, release 16:20.
 - Not checked live: what the shell draws from the records (4727's player is not in this layout), the planner's flight
   times against stock's, a city volley.
+
+## 4. ProjectileEnd children at the EXE's scale (ticket 5095, W221, branch `task-5095-projectile-child-scale`, 2026-12-01)
+
+Found by 4779's live acceptance (W216, 2026-12-01, DIAGNOSTIC pictures outside git): with ServerUnits = 1 a Heavy
+Bomber's impact was one burst about 750 px across at a 2554 px client width where stock drew bursts of about 120 px.
+Cause: `loadProjectileWeapons` read a NULL `ProjectileChildEffectScale` as 1.0 and `FightGeometry::plan()` passed it on,
+so every dropped bomb's `ProjectileEnd` child (`ART_DEF_VEFFECT_TANK_IMPACT_DIRT`) started at 1.0, 12.5 x the bomber
+member's 0.08. The EXE's rule is 1.1.1 `[C]`: 0.14, once per landing, unchanged.
+
+**As built** `[C, code]`: `c5r::effects::childScaleOf(weapon, exe_null)` (`render/include/c5r/effects/projectile.h`): a
+NULL column gives `kChildScaleFloor` 0.14 when `exe_null`, else the weapon's `child_scale` as read (a written value keeps
+the reader's rules; the loader itself is unchanged, NULL still 1.0 in `ProjectileWeapon::child_scale`). Used by
+`FightGeometry::plan()` (`srv_fight_geometry.cpp`) and trigger_scene's stand-in planner. The switch (D255):
+`RouteParams::projectileChildScale` (`srv_effect_routes.h`) -> `FightGeometry::setProjectileChildScale`
+(`srv_trigger_stream.cpp`), from `UnitsOptions::triggerProjectileChildScale` (`srv_units_scene.h/.cpp`), host key
+**`render_units_projectile_child_scale`** (`srv_render_host.cpp`; default 1, 0 = the rule before 5095; written into every
+bundle's `render_config`; sceneshot and unitfeed take the default: the children are the EXE's effects, no bundle pixel
+depends on it). trigger_scene: `--no-projectile-child-scale`, or the environment variable `C5_TRIGGER_SCENE_NO_5095=1`.
+
+**Offline** `[L, workstation, 2026-12-01 12:47-12:56 EST]`: `server/tests/effects/run_child_scale_scenes.py` (cases b1
+bomber, r1 artillery, f1 field gun, c1 catapult, k1 cannon, q1 rocket artillery, n2 dreadnought, a1 archer, g1 Gatling;
+seed 1, `--ranged --geometry`; script `server/evidence/5095/allb5095.sh` phases t and c), trigger_scene built from main
+3eb7cad74 and from the branch (6fdf268d2), the render_game_dir install, a units.db copy:
+- main: b1's 12 `TANK_IMPACT_DIRT` starts at scale 1: RESULT FAIL 0/1 (the failing case; `--expect-fail` PASS).
+- the branch: RESULT PASS 9/9; against main only landing one-shots move, each from 1 to 0.14: b1 12 x
+  `TANK_IMPACT_DIRT`, c1 2 x `CATAPULT_ROCK_IMPACT_DIRT`, q1 2 x `TANK_IMPACT_DIRT`, a1 4 x `PROJ_ARROW_IMPACT`; r1, f1,
+  k1, n2 and g1 have no landing one-shot on trigger_scene's flat field (nothing to move); the weapons' `HitEffect` starts
+  (e.g. b1's 12 x `FIGHTER_MACHINE_GUN_HIT_DIRT` at the member's 0.08) are unchanged.
+- the branch with the key off (`--off`) against main: `trigger_scene:` line and `triggers.log` byte-identical, 9/9.
+- the whole logs, not only the pins: `server/evidence/5095/diff_landing.py <main work> <branch work>` finds every
+  differing line is such a move (a1 4, b1 12, c1 2, q1 2; RESULT PASS).
+- every trigger_scene runner (`server/evidence/5095/runners_5095.sh`: trigger, city, names, ready, phase, charge, reform,
+  turn, defend, walk_home, end, entry, type2, gun_strike; A main, B branch, C branch with `C5_TRIGGER_SCENE_NO_5095=1`;
+  12:55-13:48): all PASS on every side; A-C 0 files differ for all fourteen; A-B 0 files differ except `names` (8 logs,
+  each one landing one-shot 1 -> 0.14, diff_landing PASS).
+- suites and builders (allb5095.sh phases 2 and x, 12:52-14:04): render ctest 111/111 (`c5r_effects_test_projectile` with
+  the `childScaleOf` checks), `test_scene_units` 115/115, units extras 14/14, unitfeed build and 25 tests, units fights,
+  effect routes, trigger emitter and walk effects tests OK; links OK: farm fields, forest, fow, overlay scene, scene
+  shadow, render tests, scene bundle tests, sceneshot `--smoke`, and `server/build_server.py` (the live layout).
+- rule A (14:04-15:39, on 080cc8499 with origin/main merged; MC-B's grant): `server/tests/render/run_all.py --only
+  render-host --only scenebundle-programs --only scenebundle-py --only offline-equals-live`: 4 suites PASS (313, 5, 42,
+  18; 0 failed, 0 skipped).
+
+**Live air pair** `[L, DIAGNOSTIC pictures outside git, 2026-12-01 13:08-13:26 EST]` (MC-B's grant #26108): driver
+`server/evidence/5095/run_5095.py` through `live_5095.sh` / `chain_5095.sh` (W216's 4779 b7 kit; the air case alone: a
+human Bomber from the capital on a barbarian Infantry, Tiny save `C5H-3000-TINY-T0018` copy, Quick Combat off, the option
+set of beta 6's descriptor), layout from `build_5095.sh` (server.exe 8910a56e built `--unlocked --offline` from the D293
+fork tree at 1b87dd185, VP 5.4.8; purity test skipped on that unlocked source; x64 DLL b84aa3e9, proxy d8a01242,
+composite f1dcf597; branch head 7e452960a), both instances build 4390913 (stamp 0x546CD0A8 checked), each run ended with
+the instance's DLL by hash (3c2f47da = start), restore by SHA-256 and provision verify 0.
+- C5P (c5h-a, route S with 5095, ServerUnits 1): verdict pass, 0 problems; the impact is several bursts on and just
+  above the defender's figures, the largest smoke cloud about 180 px across at the 2554 px client width (by eye on
+  `air_burst_004`).
+- C5U (c5h-b, stock, ServerUnits 0, the same case and order): verdict pass; 2-3 bursts of about 140-160 px
+  (`air_burst_005`, `010`, `012`).
+- Before 5095 (W216's B7P, 4779): one cloud about 750 px across, over the city banner. Route S's bursts are now of
+  stock's size; they come closer together in time than stock's (route S's in burst frames 003-007, stock's in 005-012,
+  frames 0.5 s apart), which is the fight's timing (4779's known shorter air fight), not the scale `[I]`.
+
+*(Closed 2026-12-02 by 5106, section 4.1. Replaced: "Open after 5095: route S starts every entry of a `ProjectileEnd`
+event where the EXE starts one at random, and orients the children by the flight's last frame where the EXE uses the
+identity rotation.")*
+
+### 4.1 One ProjectileEnd entry at the identity rotation (ticket 5106, impl-5106, 2026-12-02)
+
+The EXE's rule is 1.1.1 `[C, 5095's read]`: per landing 0x4BE9D0 picks **one** entry of the projectile effect's
+`ProjectileEnd` event (at random when there are several) and starts it with the identity rotation and the end point as
+its translation. Route S before 5106 started every entry (`EffectNames::children`) at the flight's last frame
+(`pathFrame` at the end: row 1 the tangent), so each landing's child was tilted along the flight, and an event with
+several entries started all of them.
+
+**Census** `[C, 2026-12-02, server/evidence/5106/census_end.py]`: the definition file `civ5artdefines_viseffects.xml` of
+`Resource/Common/EffectData.fpk` (fpkscan extract into scratch) and the 10 loose `Civ5ArtDefines_VisEffects*.xml` under
+`Assets/` of the render_game_dir install (5.4.8 with Vibrant Textures; no `MODS` folder of VP carries a VisEffects
+file): 538 VisEffects, **498 with no `ProjectileEnd` entry, 40 with one, none with more**. So on VP's own art the pick
+never has a choice and only the rotation changes what the player sees; the pick serves art with several entries (a mod).
+This answers 1.1.1's "how many of VP's projectile effects have more than one entry was not counted" (0, matching 0320's
+40 effects with children in `effects-formats.md` 1).
+
+**As built** `[C, code]`: `c5r::effects::ProjectileSet::setEndAsExe(bool)` (`render/include/c5r/effects/projectile.h`,
+`render/src/effects/projectile.cpp`): on, a landing sends one `ChildStart` (the entry picked by the set's own generator
+`FlightRandom` seeded 0x5106 when there are several, uniform, not the EXE's draws: not frame-exact, as 0320's P3 for the
+flight's offset; a one-entry event takes its entry with no draw), at `M4()` with the end point in row 3, scale
+`child_scale` as before; counters `child_picks` / `children_left`. Off (the library's default, so projscene and the
+render tests stay as they were): the rule before 5106. The weapon's `HitEffect` keeps the last frame either way (where
+the EXE starts it was not read, 1.5 item 3). The switch (D255): `RouteParams::projectileEndOne`
+(`server/src/effects/srv_effect_routes.h`; the `EffectRoutes` constructor sets its ProjectileSet, so it covers a unit's
+flights and a city volley's), from `UnitsOptions::triggerProjectileEndOne` (`srv_units_scene.h/.cpp`), host key
+**`render_units_projectile_end_one`** (`srv_render_host.cpp`; default 1, 0 = the rule before 5106; written into every
+bundle's `render_config`; sceneshot and unitfeed take the default: the children are the EXE's effects, no bundle pixel
+depends on it). trigger_scene: `--no-projectile-end-one`, or the environment variable `C5_TRIGGER_SCENE_NO_5106=1`.
+`server/tests/render/test_render_host.py` refuses `2` and `on` for this key and for 5095's
+`render_units_projectile_child_scale` (5095's gap 2).
+
+**Offline** `[L, workstation, 2026-12-02 19:05-19:08 EST, repeated 2026-12-03 00:33-00:35 with the same counts]`:
+`server/tests/effects/run_end_one_scenes.py` (5095's nine cases, seed 1, `--ranged --geometry`; script
+`server/evidence/5106/allb5106.sh` phase c), trigger_scene built from the branch base (first fe890afc6, then
+origin/main 79b497f0c, each a `git archive` copy) and from the branch (b89dad3f8, then 9480a0583 with that main
+merged), the render_game_dir install, a units.db copy (sha256 27fc81c6...):
+- the base: RESULT FAIL 5/9, the failing case: every pinned child off the identity (b1 12 x `TANK_IMPACT_DIRT`, c1 2 x
+  `CATAPULT_ROCK_IMPACT_DIRT`, q1 2 x `TANK_IMPACT_DIRT`, a1 4 x `PROJ_ARROW_IMPACT`); its `--expect-fail` arm PASS 9/9.
+- the branch against the base: RESULT PASS 9/9; every landing child at orient (0,0,0,1) at the base start's position and
+  scale (moved 12 / 2 / 2 / 4, dropped 0: no event has two entries); the hit effects (b1's 12 x
+  `FIGHTER_MACHINE_GUN_HIT_DIRT` at 0.08) unchanged; r1, f1, k1, n2 and g1 have no landing one-shot on the flat field.
+- the branch with `--off` against the base: `trigger_scene:` line and `triggers.log` byte-identical, 9/9; its
+  `--expect-fail` arm PASS 9/9.
+- the pick itself (several entries) is checked only by `render/tests/effects/test_projectile.cpp`
+  (`end_as_exe_starts_one_child_at_the_identity_rotation`: one of three, identity, end point, the hit at the last frame,
+  counters, deterministic per fresh set and after `clear()`, all three entries taken over 60 landings), since the
+  install has no such event.
+- the whole logs, not only the pins: `server/evidence/5106/diff_orient.py <base dir> <branch dir>` finds every differing
+  line is a landing one-shot whose only change is `orient=` to 0,0,0,1 (the four pinned cases: 20 lines; RESULT PASS).
+- every trigger_scene runner (`server/evidence/5106/runners_5106.sh`: trigger, city, names, ready, phase, charge, reform,
+  turn, defend, walk_home, end, entry, type2, gun_strike; A base, B branch, C branch with `C5_TRIGGER_SCENE_NO_5106=1`;
+  2026-12-03 00:35-01:06): all 42 runs rc 0 and PASS; A-C 0 files differ for all fourteen; A-B 0 files differ except
+  `names` (10 logs: 32 landing one-shots turned to the identity, diff_orient PASS; its city volley cases ca0-ca3 and
+  cs1/cs3 included, so the city volley's children take the rule too).
+- suites and builders (allb5106.sh phases 2, x, asan, srv; 2026-12-03 00:26-01:45): render ctest 113/113 (the new
+  `end_as_exe_starts_one_child_at_the_identity_rotation` in `c5r_effects_test_projectile`, 21 tests there) and the
+  projectile test under ASan (0 reports), `test_scene_units` 125/125, units extras 14/14, unitfeed build and 25 tests,
+  units fights, effect routes, trigger emitter and walk effects tests OK; links OK: farm fields, forest, fow, overlay
+  scene, scene shadow, render tests, scene bundle tests, sceneshot `--smoke`, and `server/build_server.py` release
+  `--no-proxy` on the lock d351d20b3's source copy with its release deps (one link, `build_server: OK in 119 s`).
+- rule A (2026-12-03 01:47-02:34, alone, MC-B #28404): `server/tests/render/run_all.py --only render-host --only
+  scenebundle-programs --only scenebundle-py --only offline-equals-live` on 4b9f31504: 4 suites PASS (317 with the four new
+  bad-value rows, 5, 42, 18; 0 failed, 0 skipped).

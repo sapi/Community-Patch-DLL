@@ -399,7 +399,8 @@ installer's `--source-commit` named a local commit that was never public (ticket
 ```
 # the package on the public tip (the default; --fetch fetches origin/x64 and the DLL branch into the clone first)
 python -I -X utf8 tools/export/package.py --rev <REV> --out C:/c5-64bit-work/<t>/package --fork-clone <own clone> --fetch \
-       [--dll-branch <the pin's fork branch>] [--tag <name>] [--export-message <file>] [--last-export <public commit>] \
+       [--dll-branch <the pin's fork branch> [--dll-since <the last export's pin> | --squash-dll]] [--tag <name>] \
+       [--author-file C:/c5-64bit-work/keep/fork-author.txt] [--export-message <file>] [--last-export <public commit>] \
        [--landed <public commit>=<import commit> ...] [--drop <path under 64bit/> ...]
 # the first pull request's two commits on Release-5.5, as before
 python -I -X utf8 tools/export/package.py --from-base --rev <REV> --dll-branch <branch> --out <dir> [--keep-dll-commits ...]
@@ -417,11 +418,12 @@ Exit codes of both: 0 done/passed, 1 refused (a check), 2 usage or git error.
   exactly what the tip lacks: an outside commit already on `x64` that this repository imported stays as it is.
   A package whose tree equals the tip's is exit 2 ("nothing to commit").
 - **The DLL part** is the tip's, unchanged, unless `--dll-branch` names a tree that differs from the tip's outside
-  `64bit/` (the pin moved). Then one DLL commit (that tree outside `64bit/`, the tip's `64bit/`, message
-  `commit-1.txt` or `--dll-message`) goes between the tip and the export commit; with `--keep-dll-commits
-  --dll-since <old pin>` the DLL branch's commits after the old pin are kept one by one as in section 8.4 (the old
-  pin's tree must equal the tip's outside `64bit/`, so the kept commits are known to fit). Without `--dll-branch` the
-  tip's DLL part is kept and no check is made against the pin.
+  `64bit/` (the pin moved). *Corrected 2026-12-03 (ticket 5164, D346; replaced "one DLL commit (that tree, message
+  `commit-1.txt`), or with `--keep-dll-commits --dll-since` the commits kept one by one, re-authored"):* the pin's
+  commits since the last export's pin go between the tip and the export commit one by one, each with its own author,
+  author date and message, the committer the identity; `--squash-dll` is the old single commit. Details:
+  [upstream-export.md](upstream-export.md) section 29. Without `--dll-branch` the tip's DLL part is kept and no check
+  is made against the pin.
 - **Message** of the export commit: `--export-message FILE`, else a fixed text ("Update the 64bit folder", the counts
   added / changed / removed and the total); both pass the public-text check of section 2 before anything is written.
 - **Checks** printed in `summary.txt`: the export commit sits on the tip (over the DLL commits, if any), our

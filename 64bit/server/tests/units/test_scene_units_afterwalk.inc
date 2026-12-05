@@ -23,6 +23,7 @@ struct AfterWalkRig
 		core.setPositionsExe(exe);
 		core.setAnimFeed(&af);
 		af.setOrdersAfterWalk(on);
+		af.setMoveWaitsFirstPos(false);   // ticket 5176: these cases test their rules at main's move timing (moveheld_*: on)
 		core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 23)}), t);
 		core.build(nullptr, nullptr, t, bf, fr);
 		af.start();

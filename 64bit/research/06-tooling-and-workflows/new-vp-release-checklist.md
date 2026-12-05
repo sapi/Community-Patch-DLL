@@ -170,7 +170,7 @@ upstream-tracking branches; fast-forwarding `i0-ship`, `x64` and `master` is the
   (`NEW RELEASE INSTRUCTIONS.txt` line 167), so an installed release has them; a test install made from the repository
   folders does not. With the committed modinfo the master DLL logs `Error loading GamecoreInit.lua`, every Lua state has
   `Game`, `Map`, `Players`, `DB` nil, the map script fails, and the game starts with no living major civ: the DLL's
-  assert `CvTeam.cpp:888` "Zero possible players?" (`DoBarbarianTech`) then blocks it behind a dialog [L, Goldberg c5h-c,
+  assert `CvTeam.cpp:888` "Zero possible players?" (`DoBarbarianTech`) then blocks it behind a dialog [L, test instance c5h-c,
   new Tiny game, the `-ia` build of 8be73b6f5]. That assert is a consequence, not a master bug: with the four imports
   added (and the instance's `Civ5ModsDatabase.db` cache removed) the same DLL and mods play AI turns with no assert and the
   full Lua API [L, c5h-b; `headless-and-parallel-testing.md` 6.1d]. So a test path that installs a release cut from
@@ -583,7 +583,7 @@ proxy-design.md` 35.1. Replaced: "its cause is not established".)*
 
 ### Step 16. The live proxy route on an instance (also for a batch)
 
-- **Tool**: the harness on a claimed Goldberg instance (`tools/harness/`, the checklist of 9029), `vpproxy.ini
+- **Tool**: the harness on a claimed test instance (`tools/harness/`, the checklist of 9029), `vpproxy.ini
   local_answers=1 local_verify=1`, 10 AI turns each on a Tiny save and on the huge save; PASS = 0 mismatches, 0 lock
   errors, start-up watch ok (COMMON 14 c).
 - **Time**: T-verify 7 min and H-verify 10 min [L 9029, 14:42-14:59]. **Owner**: the one-off.

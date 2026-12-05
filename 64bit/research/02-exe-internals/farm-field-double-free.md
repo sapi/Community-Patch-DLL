@@ -4,7 +4,7 @@ The EXE's farm-field layout (LandmarkSystem, layout graph at VA 0xBA2228) and th
 endpoint in its node delete 0x727420: what a debugger sees in live huge loads, stock and product. This file continues
 `crashes-huge-load.md` section 8 (the code path, 0515's static reading) and the Architect's plan
 (`../07-architecture-decisions/architect-2026-11-18-farm-field-layout-ticket.md`, pieces F0-F5). Addresses are DX11
-VAs at ImageBase 0x400000 (EXE `04cfdc71...` on the Goldberg instances, `.text` as `crashes-huge-load.md` 1). Nothing
+VAs at ImageBase 0x400000 (EXE `04cfdc71...` on the test instances, `.text` as `crashes-huge-load.md` 1). Nothing
 from the EXE is in this file but addresses, offsets and behaviour (D83).
 
 **Section 2 (ticket 0538, 2026-11-18) is a second, separate fault of the same graph**: on maps of 16,384 plots or more the
@@ -71,7 +71,7 @@ every 2 s from the attach to the stop (0410's `LayoutWatch`, 0515's peek) and on
 
 ### 1.2 The hardware breakpoint ends the EXE (0x8000DEAD) [L, 2026-11-18]
 
-- Pilot s00: c5h-e (Goldberg, F:, EXE `04cfdc71...`), stock arm (below), cdb attached 01:31:47 EST with the four
+- Pilot s00: c5h-e (F:, EXE `04cfdc71...`), stock arm (below), cdb attached 01:31:47 EST with the four
   `ba e1` of 1.1 (`bl` showed all four set on every thread, `0:****`, EXE base 0x005E0000). The EXE ended by itself at
   01:32:41, 79 s after its start and before the load reached the layout (no delete, free or builder hit), with every
   thread's exit code **0x8000DEAD**; cdb logged `SetContext failed, 0x80070005` 798 times (thread contexts the
@@ -89,7 +89,7 @@ every 2 s from the attach to the stop (0410's `LayoutWatch`, 0515's peek) and on
 
 ### 1.3 The series: 12 stock and 12 product huge loads [L, 2026-11-18]
 
-**Setup.** Workstation, instance c5h-e (Goldberg, F:, EXE `04cfdc71...`), functional runs under other teams' load
+**Setup.** Workstation, instance c5h-e (F:, EXE `04cfdc71...`), functional runs under other teams' load
 (no quiet lock: nothing here is a timing). Save `C5H-VP8P-HUGE_0350` (c499d3c6..., turn 350, 0515's save) copied per
 arm as `C5H-0526S-HUGE_0350` / `C5H-0526P-HUGE_0350` and removed at the restore. **Stock arm**: the instance as
 provisioned: 32-bit DLL `3c2f47da...` (batch 2's instance-aware build, the DLL of 0515's stock arm; a labelled
@@ -117,7 +117,7 @@ some point to the end and after the load; single unsound samples are counted as 
 | product | p01-p12 (02:26-03:24) | 12 | 0 | **0 of 12** | all sound: 8,806-9,061 live endpoints, 58-81 freed, live + freed = size; 13,488-13,923 nodes | 0-4 per load, 22 in 448 samples |
 
 Every load: EXE base 0x005E0000, the load screen's button 174-239 s (stock) and 202-283 s (product) after the start of the run (product
-the slower), the harness's stop rc 0, no gbe crash line. The pilot s00 (1.2) is not counted. Both arms restored by
+the slower), the harness's stop rc 0, no test-instance crash line. The pilot s00 (1.2) is not counted. Both arms restored by
 hash at 02:25 and 03:24 (`provision.py verify --quick` ok).
 
 **What this answers** [L for the counts; C for the detector]:
@@ -581,11 +581,11 @@ the owner's decision (the MC asks with this result). No address of build 2657762
   restore), `set_options.py`, `look.py` (pictures from the compositor's back buffer, memory, the frame window).
 - **Save**: copies of `C5H-VP8P-HUGE_0350` (`c499d3c6...`, turn 350, 373 farm plots: 0528's huge save) under the name
   `C5H-0637-<label>`, removed at the restore; the reload loads a copy of the newest autosave after the turns.
-- **Mods form** (cp, vp, eui), Goldberg instances only, the no-focus launcher, frame-capped (30 fps) unless marked.
+- **Mods form** (cp, vp, eui), test instances only, the no-focus launcher, frame-capped (30 fps) unless marked.
 
 ### 4.2 EXE build 4390913: load, 5 turns, the game's save, reload (item 1) [L, 2026-11-21 02:40-02:50 EST]
 
-c5h-f (Goldberg, F:, PE stamp 0x546CD0A8 checked), the layout and option set of 4.1 with `ServerFarmFields = 1`,
+c5h-f (F:, PE stamp 0x546CD0A8 checked), the layout and option set of 4.1 with `ServerFarmFields = 1`,
 frame-capped, MC-B's grant 02:34. Raw: `C:/c5-64bit-work/0637/run-c5h-f/` (logs per launch, lay.json, drive json),
 summaries by `C:/c5-64bit-work/0637/sh/summary.py`.
 
@@ -613,7 +613,7 @@ summaries by `C:/c5-64bit-work/0637/sh/summary.py`.
 
 ### 4.3 EXE build 26577625: load, 5 turns, the game's save, reload (item 1) [L, 2026-11-21 10:56-11:11 EST]
 
-c5h-new-a (Goldberg, F:, build 26577625), the same layout and option set (4.1), MC-B's slot of 10:54 (the planned 05:25
+c5h-new-a (F:, build 26577625), the same layout and option set (4.1), MC-B's slot of 10:54 (the planned 05:25
 window did not run: the account's usage limit and the instance held by another ticket). Launch N-ON1 was a timing launch
 (no frame cap) because it also carried the pictures and the frame window of 4.4; the reload was frame-capped. Raw:
 `C:/c5-64bit-work/0637/run-c5h-new-a/`.

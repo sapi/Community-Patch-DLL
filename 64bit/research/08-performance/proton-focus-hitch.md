@@ -32,6 +32,19 @@ Confidence: `[L]` = the reporter's logs (named) or our own runs (named); `[C]` =
   about 31 ms longer, on a 5 s clock, in the front end too and focused or not, outside everything the patch times; not
   shown to be the patch's, most likely the system's `[I]`. The zoomed-in 1% low that is lower with the focus has the
   soundscape burst's shape (one frame a second about 0.5 ms longer), which 0951 removes.
+- **On beta 6 (0.1b6, fork #18 of 2026-12-01, ticket 5103, section 8)** the focused hitch is down from about 12 ms to
+  about 1.1 ms: zoomed out at about 585 tiles one frame a second is still about 1.1 ms longer than in the unfocused seconds
+  of the same machine and view (the per-second worst frame 9.46 against 8.41 ms median, 106 against 119 fps: the
+  reporter's "about 100 focused, about 120 unfocused"), with the mean and the 99th percentile unchanged. It has the burst's
+  shape and place (one frame a second, between the camera publish and the Present); it is the plot block's own cost, the
+  `kRt_PlotBatch` crossings (2.15 us each under Proton) and the local answers `[L for the shape; I for the split]`. A small
+  fix route (fewer, larger batches; a cheaper local `GetPlot`) and a counter to measure it: section 8.4.
+- **That route, built (ticket 5111, 2026-12-01, section 8.7; branch task-5111-plot-block-burst-counter, not merged):** the
+  proxy writes `local: plot block 1s: ...` once a second per thread with plot-block activity (the soundscape's burst: its
+  `GetPlot` count, batches, batch time and span); a jump to a new row predicts the row's length (one `kRt_PlotBatch` a row
+  instead of 4-5: 240 -> 48 a 1,920-plot burst, exact, offline); the plot's own pooled wrapper makes the local `GetPlot`
+  one lock and one hash lookup. On oldpc (Windows, zoomed out, 0.1b6h1's payload, 204 bursts an arm) the batches of a
+  1,891-plot burst fell from 163 to 72 and the burst's median span from 5.10 to 3.54 ms `[L]`; Proton not measured.
 - **The A/B for the reporter** (section 4): the 1% low focused, zoomed fully in against fully out. The two switches first
   thought of (`KeyboardHookThread`, `WindowTitlePrefix`) are not needed for it. The draft reply is in the ticket.
 
@@ -543,3 +556,229 @@ stall seconds against 207):
 - Reading `[I]`: 300 against 500 fps is 3.33 against 2.00 ms a frame, +1.33 ms: the size of the patch's constant cost a
   frame measured at rest (frame-rate-triage.md: +1.41 ms on the Large T200 at rest, +3.06 ms workstation before beta 5),
   which weighs most at very high frame rates. Not a new fault; the frame-rate work (epic 0686) owns it.
+
+## 8. Beta 6 under Proton: the focused 1% low still about 12 % lower (fork #18 of 2026-12-01, ticket 5103)
+
+The reporter's comment of 2026-12-01 12:26 EST (fork issue #18, comment 7319313863): 0.1b6, "the 1% low are way better now
+when Civ5 is focused with ~100 fps. But I still got better 1% low when CIV5 is not focused with ~120 fps"; on their Windows 11
+partition the 1% low is the same focused or not. Two attachments: the run folder `20261201-182019-300-1` as a zip
+(208,106 B, SHA-256 26112b34...1a83395c2) and `shell_composite.log` (668,241 B, SHA-256 9efba58a...d77001773c). Read as data
+(D308/D323) in the work folder's `reports/fork18-1201/` (`dl/` as fetched, `x/` the zip extracted with a member-path check);
+for the unfocused reference 0982's attachments of 2026-11-30 were fetched again into `reports/fork18-1130/` (hashes equal to
+section 7's). Nothing of theirs is committed. Readers and every number below: `server/evidence/5103/` (`derive5103.sh` ->
+`derived-5103.txt`; `keys5103.py`, `gap5103.py`, `calls5103.py`; 0945's `focus0945.py`).
+
+**Result: the remaining gap is the soundscape burst's residue after the plot block, about 1.1 ms on one frame a second;
+no new focus-dependent cost shows** `[L for the frame shape and its size; I for the split between the plot block's crossings
+and its local answers]`. It is ours; a small change could roughly halve it, measured first (8.4).
+
+### 8.1 The session `[L]`
+
+- Build `repo ce806d321 dirty=0 dll_pin 126d6de1a ... release` (0.1b6); `boot: purity: loaded (pack=1)`; the plot block is in:
+  at the exit `GetPlot calls 222503, getter hits 889657, batches 26318 (264927 plots, dropped by the bracket 0, failed 0,
+  refused 0)`.
+- **Focused from the boot to the exit**: the boot line says "the game was in front" and no `kbhook:` change line follows
+  (one comes at the first Update after any activation change or key event, section 1.1). So this log has no unfocused
+  span; the reporter's 120 fps unfocused is their overlay's reading.
+- Front end 18:20:38-18:21:00 (about 4,400 frames a second), load to 18:21:25, in game to the exit at 18:22:11. The server's
+  view (render.log `terrain 1s`): 102-105 tiles at 18:21:20-27, then **zoomed out, 578-586 tiles, 18:21:28 to the end**.
+- One stall second of section 7's 5 s kind (18:21:45, 38.5 ms): left out by the 25 ms filter below.
+
+### 8.2 Focused on beta 6 against unfocused on 0.1b5h3, same machine and view `[L]`
+
+0982's 2026-11-30 session has zoomed-out spans at 577-584 tiles focused (17:32:55-17:33:03, 17:34:03-13) and not focused
+(17:33:05-42). Seconds with a camera move or a stall left out (`keys5103.py`, medians of the per-second values):
+
+| span | build, focus | seconds | frames a second | `ft_mean` | `ft_p99` | `ft_max` | `ft_max` - `ft_p99` | `age_mean` | `age_max` |
+|---|---|---|---|---|---|---|---|---|---|
+| b5h3-on1 | 0.1b5h3, focused | 8 | 139 | 7.23 ms | 8.03 ms | 20.47 ms | 12.40 ms | 6.14 ms | 19.36 ms |
+| b5h3-off | 0.1b5h3, not focused | 37 | 140 | 7.19 ms | 7.99 ms | **8.41 ms** | 0.38 ms | 6.11 ms | 7.23 ms |
+| b5h3-on2 | 0.1b5h3, focused | 10 | 158 | 6.35 ms | 7.39 ms | 18.96 ms | 11.25 ms | 5.35 ms | 17.54 ms |
+| **b6-on** | **0.1b6, focused** | 32 | 144 | 7.00 ms | 7.99 ms | **9.46 ms** | **1.47 ms** | 6.01 ms | **8.47 ms** |
+
+- **The numbers are the reporter's**: at about 140 frames a second the worst 1 % is about 1.4 frames a second, so the
+  per-second worst frame sets the 1% low: 1000 / 9.46 = 106 fps focused on beta 6, 1000 / 8.41 = 119 fps unfocused (their
+  "about 100" and "about 120"). On 0.1b5h3 focused it was 49-53 fps.
+- **One frame a second, the rest unchanged**: `ft_mean` (7.00 against 7.19 ms) and `ft_p99` (7.99 against 7.99 ms) are
+  the same; only the worst frame of each second is longer. Per second (`gap5103.py`): beta 6 focused has a frame >= the
+  second's mean + 2 ms in 31 of 32 seconds and `ft_max` - `ft_p99` >= 1 ms in 28 of 32; 0.1b5h3 unfocused 3 and 4 of 37.
+  A cost that comes every second, not random long frames.
+- **In the burst's place**: the world age's maximum (`pacing 1s` `age_max`, the shown frame's camera publish to its
+  Present) is 1.24 ms longer and its mean the same: the extra time lies between the EXE's world draw and its Present, where
+  0945's soundscape burst lay (1.2) and where section 7's 5 s stalls did not.
+- **Size**: about 1.05 ms (`ft_max`) to 1.24 ms (`age_max`) once a second, against 11-12 ms on 0.1b5h3: the plot block
+  removed about 90 % of the focused hitch on the reporter's machine.
+- Not like with like, stated: two builds and two sessions on the same machine, view size and zoom; the camera's place on the
+  map is not the same. Beta 6 unfocused is in no log `[I]`: the reporter's 120 fps puts it where 0.1b5h3's unfocused
+  seconds are.
+
+### 8.3 What the residue is made of `[L for the counts; I for the split]`
+
+- **No other focus-dependent part acts**: the parts of section 2 are the same in 0.1b6 (the keyboard hook's helper runs
+  only on key events, none in this session; the title keeper and the wheel do not depend on the focus); a continuous cost
+  would move the mean and the 99th percentile, which are unchanged. The one thing the EXE does once a second only with the
+  focus is the soundscape's plot queries (3.1) `[L on Windows; I here]`.
+- **The plot block's crossings** (`vpproxy-calls.tsv`, `calls5103.py`): `rt:PlotBatch` 26,318 calls, 0.0565 s, **2.15 us a
+  call** under Proton (each returns up to 32 plots' handles and six values). The group's other crossings are almost gone
+  (`GetActiveFogOfWarMode` 2,003, the terrain's `GetWorldSoundscapeScriptId` 432, the feature's 376, `IsRevealed` 110,
+  `GetFeatureType` 80; 0.1b5h3's session had 360,000-810,000 each at 0.56-0.66 us).
+- **Shape per `GetPlot`** (the whole session): 0.118 batches (oldpc, 0951: 0.115), 4.0 getter hits (oldpc 4.09), 1.19
+  plots fetched (19 % fetched and not asked), 6.4 local answers of the group in all, 10.1 plots a batch. The same shape as
+  oldpc's: the bursts walk the plots in rows, and every row restarts the ramp (1, 1, 4, 32 plots; `PlotCount` in
+  `proxy/src/proxy_local.cpp`), so a row of about 40 plots costs 4-5 batches.
+- **A burst's cost** `[I]`: the reporter's burst at about 580 tiles is 1,900-2,800 `GetPlot` (1,891 measured on oldpc at
+  572 tiles, 3.2; about 2,800 if 0.1b5h3's 12.4 ms were all crossings at 0.6 us, 7.3 a plot). Then the batches cost
+  0.118 x 2.15 us = 0.25 us a `GetPlot`, **0.5-0.7 ms a burst**, and the 12,000-18,000 local answers the rest of the
+  1.1 ms (about 0.02-0.05 us each). The local `GetPlot` is the heaviest local call: the critical section and the hash
+  lookup, then a wrapper from the thread's free list (a `std::map` keyed by the handle) and a second `std::map` insert
+  (`tl.mine`), and the release path's `std::map` push when the EXE lets it go (`PlotAnswer`, `proxy_local.cpp`, `[C]`
+  at main). The local rows have no timing (`seconds` 0), so the split is not measured.
+- In stock the same 12,000-18,000 calls go straight into the 32-bit DLL inside the EXE's process; 0945's oldpc stock run
+  had no once-a-second long frame (3.3) `[L]`.
+- **Why not on the reporter's Windows** `[I, not measured]`: no Windows log of theirs exists. Their Proton frames are very
+  even (unfocused `ft_max` only 0.4 ms over `ft_p99`), so 1.1 ms once a second sets the 1% low there; a noisier frame time,
+  or a cheaper crossing or lock under Windows, would hide it. On oldpc (Windows) 0951's focused blocks showed no difference
+  against unfocused, at a frame-time spread far larger than 1 ms (section 6).
+
+### 8.4 Fix route (for the MC to file; no code here) and the reply line
+
+*(2026-12-01: filed as ticket 5111 and built; what was built, how item 2 differs from the text below, and the offline
+numbers: section 8.7.)*
+
+Small, in the proxy's plot block only (`proxy/src/proxy_local.cpp`, ticket 0951's section), answers unchanged (the same
+values under the same epoch rule):
+1. **A per-second counter line first** (for example `local: plot block 1s: GetPlot N, hits N, batches N, plots N, batch us
+   N, burst span us N`, the span from the first to the last `GetPlot` of the burst within one frame): makes the burst's cost
+   readable in any player's log, Windows or Proton, and is the before/after for 2 and 3. Without it every size above stays
+   `[I]`.
+2. **Fewer, larger batches**: at a row restart, start with the previous run's step and length (capped at
+   `vpw::kPlotBatchMax` = 48) instead of the 1, 1, 4, 32 ramp. Expected about one batch a row instead of 4-5: the batches of
+   a burst fall to a quarter or a third, saving about 0.35-0.5 ms a burst under Proton `[I]`. The fetched-but-unasked share
+   would rise a little (bytes only; the values stay the DLL's).
+3. **A cheaper local `GetPlot`**: keep a free wrapper on the plot's record (`PlotRec`) instead of the per-thread `std::map`
+   free list and the `tl.mine` insert, so the common case is one critical section and one hash lookup. Saving unknown until
+   item 1 measures it `[I]`.
+- Bound on the gain: at most the 1.05-1.24 ms of 8.2, once a second, only zoomed out and focused; at the reporter's 140 fps
+  the focused 1% low from about 106 to at most about 119 fps; at 60 fps not visible. A persistent plot mirror (the unbuilt
+  `plots` row of proxy-design.md 16.1) would remove the batches entirely but needs the unverified invalidation: not small.
+- Measurement for acceptance: 0945's oldpc job zoomed out (3.4) with the counter line, focused blocks before/after; on
+  oldpc the frame-time spread hides 1 ms, so the counter's burst span, not the 1% low, is the measure there.
+- **Line for the MC's reply** (D295, no internal ids): "Thanks: your log shows the focused gap is now one frame per second
+  that is about 1 ms longer, down from about 12 ms: the batched request still costs a little once a second. We have a
+  further reduction in mind and will measure it first; it matters mostly at very high frame rates like yours."
+
+### 8.5 Side observations (not focus-dependent) `[L]`
+
+- `lockstep 1s` `uv_us_max` (the UpdateViews publish) is 1,082 us median on 0.1b6 against 4 us on 0.1b5h3 (0.1b6's exit
+  totals: mean 510 us, p99 887 us). In 0.1b6 the publish first joins the model placement merge, which ticket 0876 moved off
+  the Present hook to the composite's worker (`UnitFilter_PublishJoin`); the frame mean did not rise (7.00 against
+  7.19 ms), so this reads as time moved, not added `[I]`. For the frame-rate work, not this ticket.
+- The ring syncs on the CPU under Wine (`ring_sync=cpu ring_sync_why=exe_wine ring_cpu_fallbacks=1`), as in earlier Proton
+  sessions; the same focused or not.
+- 0.1b5h3's session had `rt:LockSync` (2.98 M), `IsHuman` (2.16 M) and `slotStatus` (2.13 M) among its top crossings by
+  time; the 0.1b6 session has none of them in its top 8 (sessions of different length; not compared further).
+
+### 8.6 Not verified
+
+- Beta 6 unfocused on the reporter's machine: no log (the session was focused throughout).
+- The split of the 1.1 ms between the batches and the local answers, and the burst size at their view: no per-second
+  counter exists (8.4 item 1). *(2026-12-01: the counter exists on ticket 5111's branch, 8.7; still no log of the
+  reporter's with it.)*
+- Why the reporter's Windows shows no gap: no Windows log of theirs.
+- That items 2 and 3 of 8.4 save what is estimated: not built. *(2026-12-01: built and measured on oldpc, 8.7: 163 -> 72
+  batches and -1.4 to -1.6 ms of span a burst on Windows; under Proton still not measured.)*
+
+### 8.7 The counter line and items 2-3, built (ticket 5111, 2026-12-01)
+
+Branch `task-5111-plot-block-burst-counter` (commits 169102be8 item 1, 8b3892372 items 2-3 and the hutest bench,
+373a95df1), all in `proxy/src/proxy_local.cpp`'s plot-block section; answers unchanged (the same values under the same
+epoch rule; only which plots one `kRt_PlotBatch` reads and how the proxy hands out its wrapper changed) `[C]`.
+
+**1. The counter line** `[C; L-offline]`. Per EXE thread, no lock and no interlocked operation:
+```
+local: plot block 1s: GetPlot 1920, hits 11520, batches 48, plots 1920, batch us 1979, burst span us 3409
+  (the largest of 1 bursts: GetPlot 1920, batches 48, batch us 1979), window ms 1055
+```
+(one line in the log; this one from the hutest bench, arm B run 4, its third line). A **burst** is a series of `GetPlot` calls of one thread with less
+than 2 ms between two of them; its **span** runs from its first to its last `GetPlot` (the last plot's getters come after
+it). The **window** runs from the first `GetPlot` after the previous line to the start of the first burst at least 1 s later,
+so it holds whole bursts and the getters after them; the line is written there, before that burst's first time stamp, so its
+own cost lies outside every span. `batches` counts the `kRt_PlotBatch` calls that returned plots (the shutdown line's
+"batches"), `batch us` the time of every such crossing from `Begin` to `End`; `hits` the getter answers from the block,
+`plots` the plots the batches returned. Lines only for a window with a batch or a burst of at least 32 `GetPlot` (single UI
+calls stay quiet); the shutdown writes the calling thread's open window. Readers: `server/evidence/5111/an5111.py`
+(per-burst statistics per arm and the differences, Welch 95 % intervals). Trap seen offline: on a loaded machine a pause
+of more than 2 ms inside a burst splits it, and the line reports the larger piece (6 of 40 bursts of the slow arm A below,
+which makes A's span look shorter, not B's).
+
+**2. One batch a row** `[C; L-offline]`. Changed from 8.4 item 2's wording: the step is the previous run's (the jump keeps
+`t_gpDX/DY`), the length is the previous run's plus 4 (`kPlotPredictMargin`), at most `vpw::kPlotBatchMax` = 48, and only
+when that run was at least 4 plots long (`kPlotRamp2`; a random access pattern still pays one plot a call). It applies to the
+first batch of the new run (`t_gpRun == 0`, `PlotCount`), whether `GetPlot` or a stale getter asks for it; a step change
+inside a run still ramps 1, 4, 32. A row longer than predicted costs one more batch (of 32) at its end; one shorter reads
+up to 4 + the difference plots more (bytes; the values are the DLL's).
+
+**3. The plot's own wrapper** `[C; L-offline]`. `PlotRec::pw` holds a wrapper over the plot's handle, made at the plot's
+first local `GetPlot` and known by its address in `g_plotWraps` (open addressing, never cleared; wrappers are never freed).
+A `GetPlot` whose plot's wrapper is not out lends it under the one lock that finds the record; `Release` gives it back under
+the lock it already took for `g_local` (one more hash probe for every wrapper release). The thread's own map handle check
+is cached (`g_canonHandles` only grows). Before: a `std::set` lookup under the lock (`IsCanonHandle`), a second lock for the
+record, a `std::map` lookup of the free list, a `std::map` insert into `tl.mine`, and at the release a `std::map` erase, the
+global wrapper lock of `HandleOf` and a free-list push. A plot whose wrapper is out (the EXE holds it, or another thread)
+takes the old path; a record dropped by a plot generation, or whose handle changed, drops its `pw` (the old wrapper is
+only released, never lent again).
+
+**Offline checks** (workstation, 2026-12-01 19:53-20:07 EST; pin 126d6de1a debug `build_all`, debug server, the proxies
+release builds; `C:/c5-64bit-work/5111/`, commands in [runbook](../06-tooling-and-workflows/runbook.md) 2.6 "hutest bench of the plot block")
+`[L-offline]`:
+- `proxy/tools/test_proxy_rt.py --build <the debug build_server output with arm B's release proxy>`: 241/241 (113 s).
+  Not run: `test_strictness.py`, `test_policy_table.py` (model and policy files untouched), an ASan build of the proxy.
+- hutest PASS (69 checks), `--break` PASS (22 expected failures: `plot_block_burst` added), `--local-test frozen` fails
+  exactly `plot_block_identity` (280 mismatches) and `plot_block_burst` (76,160): both checks see a block that outlives an
+  impure call.
+- New check `plot_block_burst`: 48 rows of 40 plots (the fake DLL's rows y 20-67, values of x + y), on each plot `GetPlot`,
+  the six getters, `Destroy`, an impure call before each of 11 bursts 1.05 s apart: 0 mismatches over 1,920 x 6 answers a
+  burst. `plot_block_second_line`: the 1s lines' batches add up to the shutdown line's. `plot_block_used` now asks for
+  fewer batches than half the hits (the bench makes thousands).
+- **Batches a 1,920-plot burst: 240 (A, item 1 only: 5 a row of 40, the ramp 1, 1, 4, 32 and one more) -> 48 (items 1-2,
+  and 1-3: one a row)**, exact in every burst.
+- Times, **workstation, indication only (D106)**, 4 interleaved runs per arm, 10 bursts a run (the first left out), means
+  with 95 % intervals (`server/evidence/5111/derived-offline.txt`, series 2):
+
+| arm | burst span | batch us a burst | span - batch us |
+|---|---|---|---|
+| A: item 1 | 5,914 us +- 516 | 3,629 +- 359 | 2,285 +- 283 |
+| C: items 1-2 | 3,964 +- 396 | 1,897 +- 213 | 2,067 +- 214 |
+| B: items 1-3 | 3,280 +- 250 | 1,813 +- 152 | 1,467 +- 159 |
+
+  C - A: span -1,950 us [-2,587, -1,312], batch time -48 % (item 2: a fifth of the crossings, each larger); B - C: span
+  -684 us [-1,143, -225], all of it in the local part, -600 us [-861, -339] = about 0.31 us less per plot (GetPlot, six
+  getters, Destroy) (item 3). Series 1 (A, B only) agrees: span -3,268 us [-3,773, -2,762]. The server here is a debug build
+  (a batch costs 15-17 us against 2.15 us in the product under Proton, 8.3), so the absolute batch times are not the
+  product's; the batch counts are.
+
+**On oldpc, Windows** `[L]` (2026-12-01 20:32-21:10 EST, MC-B's grant #26663; jobs `20261201-203210-77aa` A,
+`-204413-65ed` B, `-205524-aa63` A, `-210321-91c9` B, one at a time, quiet headed; tb1-55, VP 5.5 copy, save
+VP55-HUGE_0350-B zoomed out by 30 wheel ticks as 3.2, blocks N10, F60, N10, F60; A = the 0.1b6h1 payload (server, x64 DLL,
+composite, purity.tsv by hash) with a proxy built at the release's tools commit b093ceeb5 carrying item 1 only, B = the same
+with items 1-3; `boot: purity: loaded` in all four; Steam's buildid 4390913, StateFlags 4 and EXE hash the same before and
+after every job; `server/evidence/5111/derived-live.txt`, `series5111.sh`). One line per soundscape burst of 1,000-5,000
+`GetPlot` (the load's bursts of 10,000-20,000 left out), 204 bursts an arm, means with 95 % intervals:
+
+| arm | GetPlot a burst | batches a burst | batch us | burst span, median / mean | span - batch us, median |
+|---|---|---|---|---|---|
+| A: item 1 | 1,889 | 162.6 (163 in 201 of 204) | 924 +- 51 (median 856) | 5,103 / 5,563 +- 187 us | 4,268 us |
+| B: items 1-3 | 1,885 | 71.8 (72 in 200 of 204) | 685 +- 26 (median 646) | 3,536 / 4,140 +- 631 us | 2,871 us |
+
+- B - A: batches -90.9 [-92.0, -89.7] (-56 %), batch time -239 us [-297, -181] (-26 %), span -1,423 us [-2,081, -766]
+  (-26 %; the medians -1,567 us, -31 %), the part outside the batches -1,184 us [-1,836, -533]. B's spread holds one
+  68 ms burst (a stall: no batch in it); per job the medians agree (A 5,145 and 5,076 us, B 3,582 and 3,471 us).
+- So one live burst is 1,891 `GetPlot` (as 0945 counted, 3.2) and the span is 4-9 ms on oldpc, of which the batches were only
+  0.86 ms (163 of 5.2 us each, the hutest bench's debug server overstated them): most of the span is the local answers and
+  the EXE's own loop between them. Item 2 left 72 batches, not one a row: the live walk is not 48 equal rows (26 plots a
+  batch on average, the bigger batches cost 9 us each); item 3 cut the part outside the batches by about 1.2-1.4 ms.
+- `plots` a `GetPlot` fell from 1.02 to 0.90 per window: the soundscape asks some plots twice in a burst, and fewer
+  overlapping batches now refetch them.
+- Not measured: the frame time (on oldpc the spread hides 1 ms, 8.4); the stock EXE's own span for the same loop (it has
+  no proxy line); Proton (only from a tester's log: a tester's 0.1b-build log with this line would give the reporter's
+  per-burst numbers).

@@ -54,11 +54,14 @@
 #include "c5models/art.h"
 #include "extras/srv_extras.h"   // ticket 0808: RoadLayout's bridge placer (header only)
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <type_traits>
 
@@ -429,6 +432,15 @@ public:
 			            (unsigned long long)m_bridgeT.noBuffer, m_bridgeT.maxShift, m_bridgeT.maxTurn);
 			out += b;
 		}
+		if(m_clearTaps)   // ticket 4936: only once RoadClearance's slot was armed
+		{
+			_snprintf_s(b, sizeof(b), _TRUNCATE,
+			            " clearance taps=%llu posted=%llu refused=%llu parts=%llu files=%zu read_fail=%llu overflow=%llu read_ms=%.1f ms=%.1f",
+			            (unsigned long long)m_clearTaps, (unsigned long long)m_clearPosted, (unsigned long long)m_clearRefused,
+			            (unsigned long long)m_clearPartsDecoded, m_clearRead.size(), (unsigned long long)m_clearDecodeFailed,
+			            (unsigned long long)m_clearOverflow, m_clearDecodeMs, m_clearMs);
+			out += b;
+		}
 		return out;
 	}
 	c5r::Status accept(const uint8_t* image, size_t n) override
@@ -438,6 +450,7 @@ public:
 		ModelScene s;
 		ResolveReport rep;
 		C5R_TRY(resolve(*m_index, m_lib, f, s, &rep));
+		postClearance(s);   // ticket 4936: RoadClearance's footprints (every record, before the drawn ones are picked)
 		// ticket 4879: the CPU-built draws whose buffers the store holds; a new key whose textures are drawable joins the
 		// identity set (the compositor drops it only then: until the set has it, it is tapped and passed)
 		CpuResolveReport crep;
@@ -717,6 +730,7 @@ public:
 		m_scene = ModelScene();
 		m_tapRows.clear();
 		m_haveScene = false;
+		m_clearSeen.clear();   // ticket 4936: a load posts every footprint again (the producer's new epoch says the same)
 		// ticket 0709 / 0789: a load forgets every sighting, both passes, and the keys seen dropped
 		for(PassStore& ps : m_ps)
 		{
@@ -1491,6 +1505,236 @@ private:
 		int64_t noteQpc = 0;
 	};
 	FarTotals m_far[2];
+
+	// ---- ticket 4936: RoadClearance's footprints (srv_extras.h ClearanceSlot; extras.md X4b) ----
+	// While the roads producer has armed the slot, every instance on a tap's scene target of a landmark file that landmark
+	// rows with an improvement (or a resource without one) name, and of every city block and city piece file (kClearCity), is
+	// posted once per epoch: its part's vertices in model space
+	// (read once per part from the file's buffers, at most kClearDecodeMs of reads per tap) and its rows. Nothing while the
+	// slot is not armed (RoadLayout 0, RoadClearance 0): no read, no copy.
+	static const uint8_t kClearCityBit = 4;          // m_clearKind's bit for a city block or piece file (posted as kClearCity)
+	static const uint32_t kClearSeenMax = 262144;   // instances remembered per epoch; past it nothing new is posted (counted)
+	static constexpr double kClearDecodeMs = 2.0;   // file reads per tap (at least one file)
+	static float ClearHalf(uint16_t h)
+	{
+		const uint32_t sgn = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
+		float v;
+		if(e == 0)
+			v = std::ldexp((float)m, -24);
+		else if(e == 31)
+			v = m ? NAN : INFINITY;
+		else
+			v = std::ldexp((float)(m | 1024), (int)e - 25);
+		return sgn ? -v : v;
+	}
+	static bool ClearNoneName(const std::string& s)
+	{
+		if(s.empty())
+			return true;
+		std::string u = s;
+		for(char& c : u)
+			c = (char)toupper((unsigned char)c);
+		return u == "NONE" || u.find("_NONE") != std::string::npos;
+	}
+	void clearanceKinds()
+	{
+		m_clearKind.assign(m_lib.files().size(), 0);
+		uint32_t imp = 0, res = 0, city = 0;
+		for(const Model& m : m_lib.models())
+		{
+			if(m.file < 0 || (size_t)m.file >= m_clearKind.size())
+				continue;
+			const ModelClass c = m_lib.files()[(size_t)m.file].cls;
+			if(c == ModelClass::CityBlock || c == ModelClass::CityPiece)
+			{   // cities, wonders, display buildings: never a reason to move a road, but a move may not run into them
+				m_clearKind[(size_t)m.file] |= kClearCityBit;
+				continue;
+			}
+			for(uint32_t r : m.rows)
+			{
+				if(r >= m_lib.landmarkRows().size())
+					continue;
+				const c5m::LandmarkRow& row = m_lib.landmarkRows()[r].row;
+				if(!ClearNoneName(row.improvement))
+					m_clearKind[(size_t)m.file] |= srvextras::kClearImprovement;
+				else if(!ClearNoneName(row.resource))
+					m_clearKind[(size_t)m.file] |= srvextras::kClearResource;
+			}
+		}
+		for(uint8_t k : m_clearKind)
+		{
+			imp += (k & srvextras::kClearImprovement) ? 1 : 0;
+			res += (k & (srvextras::kClearImprovement | srvextras::kClearResource)) == srvextras::kClearResource ? 1 : 0;
+			city += (k == kClearCityBit) ? 1 : 0;
+		}
+		m_clearKindsMade = true;
+		RNote("models: RoadClearance: the footprints of improvement, resource and city models go to the road layout (%u improvement "
+		      "files, %u resource files, %u city files of %zu)",
+		      imp, res, city, m_clearKind.size());
+	}
+	// every part of one file: its vertices (once each) in model space, and a skinned part's bone per vertex
+	bool decodeClearanceFile(uint32_t file)
+	{
+		const bool was = m_lib.isResident(file);
+		const ModelLibrary::Buffers* fb = nullptr;
+		if(!m_lib.resident(file, &fb).ok() || !fb)
+			return false;
+		const ModelFile& mf = m_lib.files()[file];
+		for(uint32_t pi = 0; pi < (uint32_t)mf.layout.parts.size(); ++pi)
+		{
+			const Part& p = mf.layout.parts[pi];
+			const bool sk = p.skinned;
+			const uint32_t stride = sk ? 28u : vertexStride(mf.layout.form);
+			const std::vector<uint8_t>& vb = sk ? fb->skinnedVertices : fb->vertices;
+			const uint32_t ib = mf.layout.indexBytes;
+			std::vector<uint32_t> vids;
+			vids.reserve(p.key.indexCount);
+			for(uint32_t k = 0; k < p.key.indexCount; ++k)
+			{
+				const size_t at = (size_t)(p.key.firstIndex + k) * ib;
+				if(ib > 4 || at + ib > fb->indices.size())
+					break;
+				uint32_t v = 0;
+				memcpy(&v, fb->indices.data() + at, ib);
+				vids.push_back((uint32_t)((int64_t)v + p.key.baseVertex));
+			}
+			std::sort(vids.begin(), vids.end());
+			vids.erase(std::unique(vids.begin(), vids.end()), vids.end());
+			std::shared_ptr<srvextras::ClearancePoints> pts = std::make_shared<srvextras::ClearancePoints>();
+			for(uint32_t v : vids)
+			{
+				const size_t at = (size_t)v * stride;
+				if(!stride || at + stride > vb.size())
+					continue;
+				const uint8_t* q = vb.data() + at;
+				float xyz[3];
+				if(!sk && mf.layout.form == VertexForm::Float32)
+					memcpy(xyz, q, 12);
+				else
+				{
+					uint16_t h[3];
+					memcpy(h, q, 6);
+					for(int c = 0; c < 3; ++c)
+						xyz[c] = ClearHalf(h[c]);
+				}
+				if(!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2]))
+					continue;
+				pts->xyz.insert(pts->xyz.end(), xyz, xyz + 3);
+				if(sk)
+				{   // the bone of the largest weight (BLENDWEIGHT at 8, BLENDINDICES at 12)
+					int best = 0;
+					for(int b = 1; b < 4; ++b)
+						if(q[8 + b] > q[8 + best])
+							best = b;
+					pts->bone.push_back(q[12 + best]);
+				}
+			}
+			if(!pts->xyz.empty())
+			{
+				m_clearPartsDecoded++;
+				m_clearPts[((uint64_t)file << 32) | pi] = std::move(pts);
+			}
+		}
+		if(!was)
+			m_lib.release(file);   // the renderer had let its copy go after the upload: so do we
+		return true;
+	}
+	void postClearance(const ModelScene& s)
+	{
+		uint64_t epoch = 0;
+		if(!srvextras::ClearanceArmed(epoch))
+			return;
+		if(epoch != m_clearEpoch)
+		{   // a new epoch (the producer's arming, a load, a plot's improvement changed): every instance is posted again
+			m_clearSeen.clear();
+			m_clearEpoch = epoch;
+		}
+		if(!m_clearKindsMade)
+			clearanceKinds();
+		const int64_t q0 = Qpc();
+		const int target = TargetOf(s, 0);
+		std::vector<srvextras::ClearancePost> posts;
+		std::vector<uint64_t> keys;
+		bool reads = true;
+		for(size_t ii = 0; target >= 0 && ii < s.items.size(); ++ii)
+		{
+			const DrawItem& it = s.items[ii];
+			if((int)it.target != target || it.file >= m_clearKind.size() || !m_clearKind[it.file])
+				continue;
+			const bool sk = it.material == Material::Skinned;
+			if(!sk && it.material != Material::Instanced && it.material != Material::Blocks && it.material != Material::Single)
+				continue;
+			const uint64_t pk = ((uint64_t)it.file << 32) | it.part;
+			auto pit = m_clearPts.find(pk);
+			if(pit == m_clearPts.end())
+			{
+				if(!reads || m_clearFailed.count(it.file) || m_clearRead.count(it.file))
+					continue;   // a part without vertices, a file that failed, or the budget spent: a later tap
+				m_clearRead.insert(it.file);
+				const int64_t qd = Qpc();
+				if(!decodeClearanceFile(it.file))
+				{
+					m_clearFailed.insert(it.file);
+					m_clearDecodeFailed++;
+				}
+				m_clearDecodeMs += QpcToMs(Qpc() - qd);
+				if(QpcToMs(Qpc() - q0) >= kClearDecodeMs)
+					reads = false;
+				pit = m_clearPts.find(pk);
+				if(pit == m_clearPts.end())
+					continue;
+			}
+			const uint32_t rpi = rowsPerInstance(it.material);
+			const uint8_t kb = m_clearKind[it.file];
+			const uint8_t kind = (kb & srvextras::kClearImprovement) ? srvextras::kClearImprovement
+			                     : (kb & srvextras::kClearResource) ? srvextras::kClearResource : srvextras::kClearCity;
+			for(uint32_t inst = 0; inst < it.instanceCount; ++inst)
+			{
+				const size_t r0 = (size_t)it.instRow + (size_t)inst * rpi;
+				if(r0 + rpi > s.rows.size())
+					break;
+				const Float4* r = &s.rows[r0];
+				// a rigid instance by its origin (a quarter world unit); a skinned one (an animal that moves) by its first
+				// bone's place in steps of 8, so one that wanders is posted again now and then, not every frame
+				const float q = sk ? 8.0f : 0.25f;
+				const int64_t k[4] = {(int64_t)it.file, (int64_t)it.part, (int64_t)std::llround((sk ? r[0].w : r[3].x) / q),
+				                      (int64_t)std::llround((sk ? r[1].w : r[3].y) / q)};
+				const uint64_t key = fnv1a64(k, sizeof(k));
+				if(m_clearSeen.count(key))
+					continue;
+				if(m_clearSeen.size() + keys.size() >= kClearSeenMax)
+				{
+					m_clearOverflow++;
+					break;
+				}
+				srvextras::ClearancePost p;
+				p.pts = pit->second;
+				p.rows.resize((size_t)rpi * 4);
+				memcpy(p.rows.data(), r, (size_t)rpi * sizeof(Float4));
+				p.file = it.file;
+				p.part = it.part;
+				p.kind = kind;
+				posts.push_back(std::move(p));
+				keys.push_back(key);
+			}
+		}
+		const size_t n = srvextras::PostClearance(posts, epoch);
+		for(size_t i = 0; i < n; ++i)
+			m_clearSeen.insert(keys[i]);
+		m_clearTaps++;
+		m_clearPosted += n;
+		m_clearRefused += keys.size() - n;
+		m_clearMs += QpcToMs(Qpc() - q0);
+	}
+	std::vector<uint8_t> m_clearKind;   // per library file: kClearImprovement / kClearResource / kClearCityBit bits (0: never posted)
+	bool m_clearKindsMade = false;
+	std::unordered_map<uint64_t, std::shared_ptr<const srvextras::ClearancePoints>> m_clearPts;   // (file << 32 | part)
+	std::unordered_set<uint32_t> m_clearRead, m_clearFailed;   // files read (once), files that could not be read
+	std::unordered_set<uint64_t> m_clearSeen;                   // instances posted in this epoch
+	uint64_t m_clearEpoch = 0;
+	uint64_t m_clearTaps = 0, m_clearPosted = 0, m_clearRefused = 0, m_clearOverflow = 0, m_clearDecodeFailed = 0;
+	uint64_t m_clearPartsDecoded = 0;
+	double m_clearDecodeMs = 0, m_clearMs = 0;
 };
 
 std::unique_ptr<ModelLayer> MakeLayer() { return std::unique_ptr<ModelLayer>(new C5rLayer()); }

@@ -45,6 +45,12 @@ void StandHit(const char* szMethod) { g_hits.push_back(szMethod); }
 // runs), 0 off, -1 not known
 static int g_damageEvents = 1, g_modOptReads = 0;
 int SrvDbBattleDamageEvents() { ++g_modOptReads; return g_damageEvents; }
+// ticket 5146 (srv_options.cpp in server.exe): [Extras] RoadConnectionAnyOwner in effect; off unless a test turns it on
+static bool g_connAnyOwner = false;
+bool SrvRoadConnectionAnyOwner() { return g_connAnyOwner; }
+// ticket 5173 (srv_extra_roads.cpp in server.exe): the road layout's city marks in effect; off unless a test turns it on
+static bool g_cityMarks = false;
+bool SrvRoadCityMarks() { return g_cityMarks; }
 // ticket 4932's call in srv_remote_feed.cpp (feed/srv_render_events.cpp is not built here): this test's link broke since
 // 4932 (found by 4726, 2026-11-20: "undefined symbol SrvRenderEvents::SetTurn")
 namespace SrvRenderEvents
@@ -208,7 +214,23 @@ struct MapPlot : Stand_ICvPlot1
 	char continent = 1;
 	int edges = 0;   // ticket 0631: bit 0 W of river, bit 1 NW, bit 2 NE (the DLL's own three edges of the plot)
 	mutable int edgeReads = 0;
+	uint64_t connections = 0;   // ticket 5146: bit p = the plot is in player p's city connection set
+	mutable int tradeReads = 0;
+	mutable int tradeBad = 0;   // an IsTradeRoute call with a player outside 0..63 (NO_PLAYER would ask the owner)
+	bool city = false;          // ticket 5173: CvPlot::isCity
+	mutable int cityReads = 0;
 	int GetPlotIndex() const override { return idx; }
+	bool IsCity() const override { ++cityReads; return city; }
+	bool IsTradeRoute(PlayerTypes ePlayer) const override
+	{
+		++tradeReads;
+		if ((int)ePlayer < 0 || (int)ePlayer > 63)
+		{
+			++tradeBad;
+			return false;
+		}
+		return ((connections >> (int)ePlayer) & 1u) != 0;
+	}
 	bool IsWOfRiver() const override { ++edgeReads; return (edges & 1) != 0; }
 	bool IsNWOfRiver() const override { ++edgeReads; return (edges & 2) != 0; }
 	bool IsNEOfRiver() const override { ++edgeReads; return (edges & 4) != 0; }
@@ -1304,6 +1326,169 @@ static void TestRollingOffAndNegative()
 	g_cfgRoll = INT32_MIN;
 }
 
+// Ticket 5146 ([Extras] RoadConnectionAnyOwner; research/05 extras.md X3.16): a GameplayPlotStateChange of a plain route
+// (state 0 road, 1 railroad) sets PlotRecord flags bit 5 when IsTradeRoute(p) is true for some player p 0..63, only while
+// the extra is in effect; off, no IsTradeRoute call at all and the record as before; a connection state (6 / 7), a
+// pillaged one (2 / 3) and no route (8) ask nothing; the bit follows the plot out of the connection (cut road)
+static void TestConnectionAnyOwner()
+{
+	g_test = "connection-any-owner-5146";
+	RollStart(7, 5, 0);
+	SrvFeed::PlotRecord r;
+	MapPlot& a = g_map.plots[9];    // (2,1): nobody's land, on player 5's connection
+	MapPlot& b = g_map.plots[10];   // (3,1): player 1's land, on player 0's connection (the owner's set does not hold it)
+	MapPlot& c = g_map.plots[11];   // (4,1): a plain road on no connection
+	a.connections = 1ull << 5;
+	b.owner = 1;
+	b.connections = 1ull << 0;
+	MapPlot& z = g_map.plots[12];   // (5,1): on the connection of player 63, the last slot
+	z.connections = 1ull << 63;
+	// off: no DLL call, no bit (byte for byte what the feed recorded before 5146)
+	g_connAnyOwner = false;
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&b, -1, -1, 0, 1, 1);
+	CHECK(a.tradeReads == 0 && b.tradeReads == 0);
+	CHECK(SrvFeed::GetPlot(9, r) && r.routeState == 0 && r.flags == 0);
+	CHECK(SrvFeed::GetPlot(10, r) && r.routeState == 1 && r.flags == 0);
+	// on: the bit on both connection plots, none on the plain road; at most 64 reads a plot, none outside 0..63
+	g_connAnyOwner = true;
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&b, -1, -1, 0, 1, 1);
+	SrvRemoteFeed::OnPlotStateChange(&c, -1, -1, 0, 0, 0);
+	SrvRemoteFeed::OnPlotStateChange(&z, -1, -1, 0, 0, 0);
+	CHECK(SrvFeed::GetPlot(9, r) && r.routeState == 0 && r.flags == SrvFeed::kPlotFlagConnectionAnyOwner);
+	CHECK(SrvFeed::GetPlot(10, r) && r.routeState == 1 && r.flags == SrvFeed::kPlotFlagConnectionAnyOwner);
+	CHECK(SrvFeed::GetPlot(11, r) && r.flags == 0);
+	CHECK(SrvFeed::GetPlot(12, r) && r.flags == SrvFeed::kPlotFlagConnectionAnyOwner);
+	CHECK(a.tradeReads == 6 && b.tradeReads == 1 && c.tradeReads == 64 && z.tradeReads == 64);   // stops at the first
+	CHECK(a.tradeBad == 0 && b.tradeBad == 0 && c.tradeBad == 0 && z.tradeBad == 0);
+	CHECK(LogCount("feed: RoadConnectionAnyOwner: plot 9 (route state 0) lies on a city connection") == 1 &&
+	      LogCount("feed: RoadConnectionAnyOwner: plot 12 (route state 0)") == 1 && LogCount("(3 so far;") == 1);
+	SrvFeed::Batch d = Drained();
+	CHECK(Changed(d, 9) && Changed(d, 10) && Changed(d, 12));
+	// the states that ask nothing: a connection (6 / 7, the DLL drew it so), pillaged (2 / 3), none (8)
+	const int asks0 = a.tradeReads;
+	const int states[5] = {6, 7, 2, 3, 8};
+	for (int s : states)
+	{
+		SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, s == 8 ? -1 : (s == 7 || s == 3 ? 1 : 0), s);
+		CHECK(SrvFeed::GetPlot(9, r) && r.routeState == s && !(r.flags & SrvFeed::kPlotFlagConnectionAnyOwner));
+	}
+	CHECK(a.tradeReads == asks0);
+	// the road cut: the plot leaves the set, the DLL lays it out again (CheckPlotRouteStateChanges), the bit goes
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	CHECK(SrvFeed::GetPlot(9, r) && r.flags == SrvFeed::kPlotFlagConnectionAnyOwner);
+	a.connections = 0;
+	SrvRemoteFeed::OnPlotStateChange(&a, -1, -1, 0, 0, 0);
+	CHECK(SrvFeed::GetPlot(9, r) && r.flags == 0 && Changed(Drained(), 9));
+	// the other flags bits are kept: a getter read (river) after the bit leaves it, the bit's patch leaves the river
+	g_map.plots[10].river = true;
+	SrvRemoteFeed::OnPlotChangedMessage(10);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(SrvFeed::GetPlot(10, r) && r.flags == (SrvFeed::kPlotFlagConnectionAnyOwner | 1));
+	b.connections = 0;
+	SrvRemoteFeed::OnPlotStateChange(&b, -1, -1, 0, 1, 1);
+	CHECK(SrvFeed::GetPlot(10, r) && r.flags == 1);
+	g_connAnyOwner = false;
+	CHECK(LogCount("feed: RoadConnectionAnyOwner: plot ") == 3);   // the first three marks only
+	Balanced("connection-any-owner-5146");
+	g_context.map = nullptr;
+}
+
+// Ticket 5173 (fork #44; research/05 extras.md X3.19): the city mark (PlotRecord flags bit 4) for the road layout's hub
+// rule. Off (RoadLayout 0): no IsCity call, no bit, the records as before. On: a snapshot marks every revealed city plot
+// (visible or fogged) and never an unexplored one; in play a visible plot's read sets or clears the mark, a fogged plot
+// keeps the mark it had (a city founded or razed out of sight shows nothing until seen), the turn change's full refresh
+// too; no active team: no mark and no call; the other flag bits are kept both ways.
+static int CityBit(uint32_t i)
+{
+	SrvFeed::PlotRecord r;
+	return SrvFeed::GetPlot(i, r) ? ((r.flags & 16) ? 1 : 0) : -1;
+}
+static int CityReads()
+{
+	int n = 0;
+	for (const MapPlot& p : g_map.plots) n += p.cityReads;
+	return n;
+}
+static void TestCityMarks()
+{
+	g_test = "city-marks-5173";
+	g_cityMarks = false;
+	RollStart(7, 5, 0);
+	g_map.plots[8].city = true;                            // (1,1): visible
+	g_map.plots[9].city = true;  g_map.plots[9].fow = 2;   // (2,1): revealed, fogged (FOGOFWARMODE_NOVIS)
+	g_map.plots[10].city = true; g_map.plots[10].fow = 1;  // (3,1): unexplored
+	g_map.plots[11].river = true;                          // (4,1): visible, no city, a river
+	g_map.plots[12].fow = 2;                               // (5,1): fogged, no city yet
+	// off: a snapshot and a dirty read ask nothing and mark nothing
+	g_rollTurn += 10;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	SrvRemoteFeed::OnPlotChangedMessage(8);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	Drained();
+	CHECK(CityReads() == 0);
+	bool none = true;
+	for (uint32_t i = 0; i < 35; ++i) none = none && CityBit(i) == 0;
+	CHECK(none);
+	CHECK(LogCount("feed: city marks for the road layout's hub rule") == 0);
+	// on: a snapshot marks the revealed cities, visible and fogged, not the unexplored one (not even asked)
+	g_cityMarks = true;
+	g_rollTurn += 10;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(CityBit(8) == 1 && CityBit(9) == 1 && CityBit(10) == 0 && CityBit(11) == 0 && CityBit(12) == 0);
+	CHECK(g_map.plots[10].cityReads == 0 && g_map.plots[8].cityReads == 1 && g_map.plots[9].cityReads == 1);
+	CHECK(CityReads() == 34);   // every revealed plot once (35 less the unexplored one)
+	SrvFeed::PlotRecord r;
+	CHECK(SrvFeed::GetPlot(11, r) && r.flags == 1);   // the river bit alone
+	CHECK(LogCount("feed: city marks for the road layout's hub rule (ticket 5173): 2 of 34 revealed plots read") == 1);
+	Drained();
+	// in play: the visible city razed loses its mark; the fogged one razed out of sight keeps it (not asked); a city
+	// founded on a fogged plot is not marked
+	g_map.plots[8].city = false;
+	g_map.plots[9].city = false;
+	g_map.plots[12].city = true;
+	const int r9 = g_map.plots[9].cityReads, r12 = g_map.plots[12].cityReads;
+	for (uint32_t i = 8; i <= 12; ++i) SrvRemoteFeed::OnPlotChangedMessage(i);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(CityBit(8) == 0 && CityBit(9) == 1 && CityBit(12) == 0);
+	CHECK(g_map.plots[9].cityReads == r9 && g_map.plots[12].cityReads == r12);
+	SrvFeed::Batch b = Drained();
+	CHECK(Changed(b, 8) && !Changed(b, 9) && !Changed(b, 12));
+	// the turn change's full refresh: the same rule
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, ++g_rollTurn);
+	CHECK(CityBit(8) == 0 && CityBit(9) == 1 && CityBit(12) == 0 && CityBit(10) == 0);
+	b = Drained();
+	CHECK(!Changed(b, 9) && !Changed(b, 12));
+	// seen: both fogged plots come into view; (2,1) loses its mark, (5,1) gets one; the river bit of (4,1) kept
+	g_map.plots[9].fow = 0;
+	g_map.plots[12].fow = 0;
+	g_map.plots[11].city = true;
+	for (uint32_t i = 9; i <= 12; ++i) SrvRemoteFeed::OnPlotChangedMessage(i);
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(CityBit(9) == 0 && CityBit(12) == 1 && CityBit(10) == 0);
+	CHECK(SrvFeed::GetPlot(11, r) && r.flags == (1 | 16));
+	b = Drained();
+	CHECK(Changed(b, 9) && Changed(b, 12) && Changed(b, 11));
+	// a layout change (GameplayPlotStateChange) leaves the mark as it is (kFLayoutAll has no kFCity)
+	SrvRemoteFeed::OnPlotStateChange(&g_map.plots[12], -1, -1, 0, 0, 0);
+	CHECK(CityBit(12) == 1);
+	// no active team (headless): no fog bits, no mark, no call, at a snapshot
+	g_game.activeTeam = -1;
+	const int before = CityReads();
+	g_rollTurn += 10;
+	SrvRemoteFeed::AtLeaveUpdate(&g_context, &g_game, g_rollTurn);
+	CHECK(CityReads() == before);
+	none = true;
+	for (uint32_t i = 0; i < 35; ++i) none = none && CityBit(i) == 0;
+	CHECK(none);
+	g_game.activeTeam = 0;
+	g_cityMarks = false;
+	Drained();
+	Balanced("city-marks-5173");
+	g_context.map = nullptr;
+}
+
 // MC #9712 (i): a GameplayPlotStateChange marks its plot dirty: a plot-type + terrain change with no other notification
 // is re-read at the very next LeaveUpdate (rolling refresh off, so only that path can find it), and the per-update line
 // names the path per plot; with the rolling refresh on, a plot both paths would read is counted once, by the plot-state
@@ -1873,6 +2058,8 @@ int main()
 	TestRollingSnapshotReset();
 	TestRollingOffAndNegative();
 	TestStatePath();                // MC #9712: MarkDirty in OnPlotStateChange
+	TestConnectionAnyOwner();       // ticket 5146: flags bit 5 from IsTradeRoute(p)
+	TestCityMarks();                // ticket 5173: flags bit 4 from IsCity, the road layout's hub rule
 	TestMessagePath();              // ticket 0656: the DLL's plot message (render-event kind 1002)
 	TestLayoutRelay();              // ticket 0907: the EXE's landmark laid again after a plot-type change
 	TestLoadSnapshot();             // ticket 0529: the plot snapshot under the load screen

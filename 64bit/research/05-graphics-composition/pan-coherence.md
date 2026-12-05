@@ -16,7 +16,7 @@ stills stay local (`%USERPROFILE%/Documents/c5-64bit-patch-staging/bug_report_ad
   labelled contact sheet), `track` (per region the shift against the previous frame by phase correlation: a terrain
   region against an interface region shows which layer moves when). The reporter's recordings are about 24 fps (rec1 24.7, rec2
   23.3; Medal TV, 1920x1080), so one recorded frame spans about 1-2 presented frames at 30-60 fps.
-- **The product exactly as a player has it on a Goldberg instance** (`drv.sh INST install|opts|csv|csvoff|bound|remove`):
+- **The product exactly as a player has it on a test instance** (`drv.sh INST install|opts|csv|csvoff|bound|remove`):
   the release installer run silently (`run_installer.py`), the player's VP 5.4.8 DLL set first (`provision.py set-dll`,
   the installer refuses any other DLL, exit 7 "not one of a Vox Populi release"), tree lists before and after, removal
   and `set-dll --previous` at the end. The 0.1b2 installer's defaults equal the reporter's option set [L, 2026-11-22 16:10].
@@ -1111,7 +1111,7 @@ lockstep; EXE build 26577625 on the laptop (this run is 4390913). *(The reporter
 
 ### 5.10 The reporter's D237 side-by-side check (2026-11-23 12:18-12:3x EST, workstation) [L: the reporter's eyes]
 
-Two Goldberg clients on the reporter's screen at 0,0, 2560 x 1440, focus guard and cloak off (D237 acceptance only;
+Two test clients on the reporter's screen at 0,0, 2560 x 1440, focus guard and cloak off (D237 acceptance only;
 MC-B #11595): **product** on c5h-a (build `acc-0691b` = `ec19daa90`, the laptop run's build; the reporter's
 `[Renderer]` set, `lockstep_mode=exact`, `lockstep_csv=1`) and **stock** on c5h-b (VP's own 32-bit DLL, nothing laid);
 both EXE 4390913, mods548, save `C5H-VP8P-HUGE_0350` (same SHA-256 on both), uncapped (`--timing`), launched by
@@ -1257,7 +1257,7 @@ the set the compositor applies at P).
 
 ### 5.13 0709's decisive recorder check: the missing instances are leading-edge entries from beyond the EXE's cull, and only in frames that move more than about 300 px (worker-0673x, 2026-11-23 13:41-14:00 EST) [L: the run; C: the bundle's taps read by the scripts; I: marked]
 
-**Run** [L]. Instance c5h-c (EXE 4390913, mods548, Goldberg, hidden, focus guard on), MC-B's grant #11698 after the MC's
+**Run** [L]. Instance c5h-c (EXE 4390913, mods548, hidden, focus guard on), MC-B's grant #11698 after the MC's
 cand4 BARRIER END (13:40); claimed 13:14, released 13:53. Product build `acc-0691b` (server.exe `7f67b8c8...`, composite
 `a424edcf...`; exact lockstep) laid by `lay.py prep`, helper on, the reporter's `[Renderer]` set (ServerRenderer, Units,
 Cities, Landmarks, FarmFields, Combat = 1; Arc, Path = 0), `lockstep_csv=1`, the recorder keys as a TEST-ONLY
@@ -3325,7 +3325,7 @@ Stock has neither fault: there the EXE draws the figures and the flags from the 
 
 ### 7.1 Set-up [L]
 
-- **Machine and build.** Workstation, hidden Goldberg instance c5h-55-c (VP 5.5 mods, EXE 26577625), MC-B's grant
+- **Machine and build.** Workstation, hidden test instance c5h-55-c (VP 5.5 mods, EXE 26577625), MC-B's grant
   #23810 (02:00-03:45). The 0.1b5h3 release installer (SHA-256 `2254f531...`) was laid by `drv0962.sh install`.
 - **The DLL.** The VP 5.5 release DLL was set first (`provision.py set-dll`). The instance's own DLL `63e997c1...` is not
   a release DLL, and the installer refused it (exit 7).

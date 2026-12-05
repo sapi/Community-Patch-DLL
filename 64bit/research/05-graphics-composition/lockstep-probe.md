@@ -83,7 +83,7 @@ point where its picture must be in the EXE's frame.
 
 ## 2. Run d33_r2: by scene size (2026-11-13 00:23-00:42) [L]
 
-Setup: Goldberg instance c5h-e, DX11 EXE (TimeDateStamp 0x546CD0A8), DLL i2-shell-test b92373aeb (SHA-256 638B5E21...,
+Setup: test instance c5h-e, DX11 EXE (TimeDateStamp 0x546CD0A8), DLL i2-shell-test b92373aeb (SHA-256 638B5E21...,
 the old pins of epic 3200's live runs: D33 needs its view-mask marker; not the i0-ship pin of COMMON rule 18), D33
 (`tap_live.py config --arm d33`, marker `viewmask.enabled` `clear=0x1`), save copy C5H-9039-HUGE_0350 (huge, turn 350),
 window 2554 x 1411, RTX 4080; composite DLL and server of commit 0671c99 (`D:/c5-64bit-work/9039/shell-build`),

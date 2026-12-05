@@ -13,7 +13,9 @@ C5_P1_TOLERANCE (PIXELS:DELTA) overrides it. The tolerance in force is printed (
 every assertion message (contract section 16). It runs again whenever a bundle is
 recorded again (3904's recorder, 3906's runs). A missing player, a missing library or a library without a bundle FAILS:
 a skip counts as failed (COMMON 9). Runs on the machine of the bundle's adapter (the player picks it by the manifest;
-another adapter is not P1 and the player exits 7 NoDevice).
+another adapter is not P1 and the player exits 7 NoDevice). A bundle named in KNOWN_GAPS (a dated note of one recording
+whose expectation a merged change moved, ticket 5176) has its frames before the note's frame checked as above and is then
+reported xfailed with the note; the re-record that ends the gap removes the entry.
 
     set C5_SCENESHOT_EXE=C:\\c5-64bit-work\\0301\\3905\\ss\\bin\\sceneshot.exe
     python -I -m pytest server/tests/render/scenebundle/test_offline_equals_live.py -q -s -p no:cacheprovider
@@ -31,6 +33,19 @@ TOLERANCE = os.environ.get("C5_P1_TOLERANCE", ACCEPTED)
 MODEL_GEOM_GAP = "gap: models: CPU-built meshes"   # ticket 4883: sb::kModelGeomNote (srv_scene_bundle.h), its exact prefix
 TOLERANCE_NOTE = "tolerance %s (%s; the MC's standing tolerance is %s, MC #1403, back to 0:0 when 0336 lands)" % (
     TOLERANCE, "C5_P1_TOLERANCE" if "C5_P1_TOLERANCE" in os.environ else "default", ACCEPTED)
+# Dated gap notes of single recordings whose expectation a merged change moved (the MC's choice, 5176, 2026-12-04): keyed on
+# the bundle's exact folder name, so a re-recorded bundle (another name) is never hidden. Every dumped frame before
+# from_frame is still checked (tolerance, depth); the bundle is then reported xfailed with the note, never a pass or a
+# skip. The re-record follow-up removes its entry.
+KNOWN_GAPS = {
+    "C5H-0742-OVERTAKE_0009_20261130-064308_workstation": {
+        "from_frame": 1388, "ticket": "5176", "date": "2026-12-04",
+        "why": "recorded with main's server before 5176; a route S walk's move now waits for the walk's first EXE position "
+               "(AnimFeed::setMoveWaitsFirstPos, default on), so the replayed figures run later from frame 1388",
+        "proof": "main 3e7cb8cb1's sceneshot passes, the branch with the switch off passes, the branch default on differs "
+                 "from frame 1388 (server/evidence/0042/5176/gap-note-0742.md)",
+        "remove": "the p5 follow-up re-records the bundle with the merged server and removes this entry"},
+}
 
 
 def bundles():
@@ -65,6 +80,25 @@ def test_offline_equals_live(bundle, tmp_path):
                         capture_output=True, text=True, errors="replace", timeout=3600, creationflags=0x08000000)
     out = TOLERANCE_NOTE + "\n" + cp.stdout + cp.stderr
     lines = [ln for ln in (cp.stdout + cp.stderr).splitlines() if ln.strip()]
+    gap = KNOWN_GAPS.get(bundle)
+    if gap:   # 5176: a dated gap note of this one recording; the frames before it still checked, then xfailed with the note
+        start = gap["from_frame"]
+        assert cp.returncode in (0, 10), out   # 10 = kDiffers (sceneshot.h); any other failure stays a failure
+        compares = {int(ln.split()[3]): ln for ln in lines if ln.startswith("sceneshot: COMPARE frame ")}
+        assert sorted(compares) == sorted(dumped), out
+        res = json.loads((tmp_path / "sceneshot.json").read_text(encoding="utf-8"))
+        assert res["same_adapter"] is True, res
+        shots = {s["frame_id"]: s for s in res["shots"]}
+        assert sorted(shots) == sorted(dumped), res
+        before = [f for f in dumped if f < start]
+        assert before, "the gap note's from_frame %d leaves no frame checked" % start
+        assert all("depth EQUAL" in compares[f] for f in before), out
+        assert all(shots[f]["compared"] and shots[f]["within_tolerance"] and shots[f]["depth_equal"] for f in before), res
+        moved = [f for f in dumped if f >= start and not (shots[f]["within_tolerance"] and shots[f]["depth_equal"])]
+        assert moved, "%s: no frame from %d differs any more: remove its KNOWN_GAPS entry (%s)" % (bundle, start, gap["remove"])
+        pytest.xfail("%s: gap note %s (ticket %s): %d frame(s) from frame %d differ (%d-%d), %d frame(s) before it equal: %s; "
+                     "proof: %s; %s" % (bundle, gap["date"], gap["ticket"], len(moved), start, moved[0], moved[-1], len(before),
+                                        gap["why"], gap["proof"], gap["remove"]))
     assert cp.returncode == 0, out
     assert lines and lines[-1].startswith("sceneshot: OK %d shot(s), each " % len(dumped)), out
     compares = [ln for ln in lines if ln.startswith("sceneshot: COMPARE frame ")]

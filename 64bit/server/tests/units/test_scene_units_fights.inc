@@ -12,12 +12,14 @@ class FakeFightPlayer : public AnimFightPlayer
 public:
 	std::map<uint32_t, int> length;   // advance calls until the fight ends by itself (default 2)
 	std::set<uint32_t> refuse;
+	std::set<uint32_t> air;   // ticket 4988: fights whose plan names an air figure
 	std::vector<uint32_t> started, ended;
 	FightPlan start(const Fight& f) override
 	{
 		started.push_back(f.seq);
 		FightPlan p;
 		p.ok = !refuse.count(f.seq);
+		p.air = air.count(f.seq) != 0;
 		if(!p.ok)
 		{
 			p.why = "AirCombat: an air member (4777) [test]";
@@ -184,6 +186,102 @@ bool CaseFightHold()
 	EXPECT(r.af.hold().counters().held == 5 && r.af.hold().counters().released == 5 && r.af.counters().ownerEnds == 1);
 	r.frame();
 	EXPECT(Kinds(r.f).empty());
+	return true;
+}
+
+// Ticket 0987 (research unit-combat-server.md 18.67): the attacker's advance behind its combat as the fights' hold keeps
+// it, the end home ControllerFightPlayer::start reads (AnimFeed::heldMoveDest): a kind 12 (its path's end), a kind 13 (a
+// teleport: a melee ship's advance, found live on c5h-b) or a kind 30 (a rebase, its to plot) names the destination plot
+// for the combat's seq; a destination other than the combat's plot is returned as it is (the adapter then sets no end
+// home: it compares with the combat's plot); none for a later combat's seq, for another unit, after the fight's end
+// (the op given back) or after a load.
+bool CaseFightAdvanceDest()
+{
+	for(int form = 0; form < 4; ++form)
+	{
+		FightRig r;
+		r.start();
+		const int to = form == 3 ? 31 : 24;   // form 3: a teleport to another plot than the combat's (24)
+		r.port.units = {Rec(0, 1001, 7, to, 1, cu::kFlagVisible, 20, 100, 9), Rec(0, 1003, 7, 30, 2, cu::kFlagVisible, 0, 100, 3)};
+		SrvFeed::Batch b = BatchOf({});
+		AddCombat(b, 4, 0, 1001, 1, 2001, kFightFlags, 777, 20, 100);
+		b.events.push_back(Ev(5, SrvFeed::kUnitSetDamage, 1, 2001, 100, 0));
+		b.events.push_back(Ev(6, SrvFeed::kUnitDestroyedInCombat, 1, 2001));
+		b.events.push_back(Ev(7, SrvFeed::kUnitDestroyed, 1, 2001));
+		if(form == 0)
+			AddMove(b, 9, 0, 1001, {24});
+		else if(form == 2)
+			b.events.push_back(Ev(9, SrvFeed::kUnitRebased, 0, 1001, 23, 24));
+		else
+			b.events.push_back(Ev(9, SrvFeed::kUnitTeleported, 0, 1001, to));
+		r.core.onBatch(b, r.t);
+		r.frame();   // 42: the combat is added; its units are held, the advance with them
+		EXPECT(r.af.hold().held(0, 1001));
+		EXPECT(r.af.heldMoveDest(0, 1001, 4) == to);
+		EXPECT(r.af.heldMoveDest(0, 1001, 9) == -1);   // a combat after the op: not its advance
+		EXPECT(r.af.heldMoveDest(0, 1003, 4) == -1 && r.af.heldMoveDest(1, 2001, 4) == -1);
+		r.frame();   // 43: the fight starts (the adapter reads it here)
+		EXPECT(r.af.heldMoveDest(0, 1001, 4) == to);
+		r.frame();
+		r.frame();   // 45: the fight ends; the advance is given back
+		EXPECT(!r.af.hold().held(0, 1001) && r.af.heldMoveDest(0, 1001, 4) == -1);
+	}
+	{
+		FightRig r;   // a load drops it
+		r.start();
+		r.killAndAdvance(kFightFlags);
+		r.frame();
+		EXPECT(r.af.heldMoveDest(0, 1001, 4) == 24);
+		r.af.start();
+		EXPECT(r.af.heldMoveDest(0, 1001, 4) == -1);
+	}
+	return true;
+}
+
+// Ticket 4988 ([Extras] AirAnimationMaxSeconds): the feed's air cap reaches the clock it has and every clock it makes; an
+// air fight that would not end by itself ends at the cap's real seconds (frames of 1/30 s) with FightEnd::Limit, its held
+// ops given back as at any end; cap 0 and a fight without an air figure run on.
+bool CaseFightAirCap()
+{
+	{
+		FightRig r;
+		r.af.setAirCap(1.0);
+		EXPECT(r.af.airCap() == 1.0 && r.af.fights() && r.af.fights()->airCap() == 1.0);
+		r.af.setFightPlayer(&r.fp);   // a new clock (a runner's restart) keeps the cap
+		EXPECT(r.af.fights()->airCap() == 1.0);
+		r.af.setAirCap(-3.0);         // a bad value is no cap
+		EXPECT(r.af.airCap() == 0 && r.af.fights()->airCap() == 0);
+		r.af.setAirCap(1.0);
+		r.fp.length[4] = 100000;      // never ends by itself
+		r.fp.air.insert(4);
+		r.start();
+		r.killAndAdvance(kFightFlags);
+		r.frame();   // 42: added
+		r.frame();   // 43: started
+		EXPECT(r.fp.started.size() == 1);
+		int n = 0;
+		while(r.af.lastFightEnds().empty() && n < 200)
+		{
+			r.frame();
+			++n;
+		}
+		EXPECT((n == 30 || n == 31) && r.af.lastFightEnds().size() == 1 && r.af.lastFightEnds()[0].end.why == FightEnd::Limit &&
+		       r.af.lastFightEnds()[0].released == 5 && r.af.fights()->counters().airCapped == 1);
+		EXPECT(Kinds(r.f) == "damage:2001,destroyed:2001,remove:2001,damage:1001,move:1001,arrive:1001");
+	}
+	for(int variant = 0; variant < 2; ++variant)
+	{
+		FightRig r;   // 0: the cap 0 on an air fight; 1: the cap 1 s on a fight without an air figure
+		r.af.setAirCap(variant == 0 ? 0.0 : 1.0);
+		r.fp.length[4] = 100000;
+		if(variant == 0)
+			r.fp.air.insert(4);
+		r.start();
+		r.killAndAdvance(kFightFlags);
+		for(int k = 0; k < 2 + 120; ++k)
+			r.frame();
+		EXPECT(r.af.fights()->counters().airCapped == 0 && r.af.fights()->playing() == 1 && r.af.hold().queued() == 5);
+	}
 	return true;
 }
 

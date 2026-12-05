@@ -1204,6 +1204,10 @@ def test_bad_options_file_is_no_renderer_failure(rig, tmp_path):
                                        ("render_units_rush_defender_makes_way", "on"),
                                        ("render_units_rider_stand_by_shuffle", "2"),   # ticket 5077 (rule A)
                                        ("render_units_rider_stand_by_shuffle", "on"),
+                                       ("render_units_hitless_city_strike", "2"),   # ticket 5159 (rule A)
+                                       ("render_units_hitless_city_strike", "on"),
+                                       ("render_farm_fields_under_routes", "2"),   # ticket 5175 (rule A)
+                                       ("render_farm_fields_under_routes", "on"),
                                        ("render_units_orders_after_walk", "2"),   # ticket 5065 (rule A)
                                        ("render_units_orders_after_walk", "on"),
                                        ("render_test_units_trigger_striker_weapon", "2"),   # ticket 5052 (rule A)
@@ -1212,6 +1216,10 @@ def test_bad_options_file_is_no_renderer_failure(rig, tmp_path):
                                        ("render_test_units_trigger_terrain", "on"),
                                        ("render_units_projectile_pose", "2"),   # ticket 5064 (rule A; default 1: only 0 and 1 start)
                                        ("render_units_projectile_pose", "on"),
+                                       ("render_units_projectile_child_scale", "2"),   # ticket 5095 (rule A; default 1: only 0 and 1 start; 5106 adds the row)
+                                       ("render_units_projectile_child_scale", "on"),
+                                       ("render_units_projectile_end_one", "2"),   # ticket 5106 (rule A; default 1: only 0 and 1 start)
+                                       ("render_units_projectile_end_one", "on"),
                                        ("render_units_trigger_striker_melee", "2"),   # ticket 5055 (rule A; default 1, MC #11607: only 0 and 1 start)
                                        ("render_units_trigger_striker_melee", "on"),
                                        ("render_units_trigger_city_era", "2"),   # ticket 5058 (rule A)

@@ -221,6 +221,26 @@ const int32_t kHoldTeleportTurns = 2;
 // F9's end of a walk, a combat naming the unit and a kOverflow give the rest at once; a load drops it. Once a combat names a
 // unit its later visual events pass for the rest of that hold (the fights take them as before). Off (setHoldVisuals(false)):
 // 0971's rule, byte for byte.
+// Ticket 5171 (unit-server-scene.md 17.7.6, fork #42): in mode exe an embark or disembark (kind 21) of a walking unit waits
+// in the same queue until the EXE's walk reaches the plot it was posted on. The DLL posts the whole move in one call: the
+// hops so far (kind 12), the embark on the last of them (pOldPlot, the event's plot), the rest (kind 12); the EXE plays the
+// hops over 1.5-2.3 s and swaps the model on that plot. While it waits the unit keeps its drawn record (the embarked bit as
+// before), its root follows every EXE position, and its later events (the next kind 12 with its path included) wait behind
+// it in feed order. Given back by the EXE's arrival record: the EXE posts it (UnitMoveQueueChanged false) in the frame it
+// swaps the model on that plot, after a pause there of 0.1-0.4 s with its walk at the plot [L, 17.7.6]; when the walk goes
+// on behind the embark (a queued kind 12 or a later embark), the walk stays open (no arrive, the root kept), and a second
+// embark of the same walk then waits for its own arrival. Without an arrival: once a position came within
+// kEmbarkNearUnits of the plot's centre (cu::plotCentre) and a later one is more than kEmbarkPassUnits farther than the
+// nearest so far (the walk left the plot: the EXE has swapped). Also given by F9's end of the walk, a teleport or rebase,
+// a combat naming the unit, a creation, a kOverflow and the bound (0973's, kHoldTeleportTurns game turns after the newest
+// queued event); dropped by a load. Not held: a unit whose newest position is already within kEmbarkReachUnits of the plot,
+// a unit held by a teleport (0973's queue takes it), a unit a combat named during this walk. Off
+// (setHoldWalkEmbarks(false)): main's rule, byte for byte. Counted apart from 0973's counters (PosCounters ew*).
+// (Corrected 2026-12-03 by the live arms, 17.7.6: a release at the first position within kEmbarkReachUnits came 0.10-0.40 s
+// before the EXE's swap, which waits at the plot; that rule is gone.)
+const float kEmbarkReachUnits = 4.0f;
+const float kEmbarkNearUnits = 32.0f;
+const float kEmbarkPassUnits = 1.0f;
 // SrvFeed::kUiMirror's record kinds this scene takes (proxy_ui_bridge.h UiBridge::Kind 6 / 7).
 const uint16_t kUiKindUnitPosition = 6, kUiKindFrameMark = 7;
 
@@ -279,6 +299,21 @@ struct PosCounters
 	uint64_t visDropped = 0;      // queued events dropped by a load
 	uint64_t visFrozenFrames = 0; // unit-frames drawn with a frozen visual state (ghosts included)
 	uint64_t visGhostFrames = 0;  // of them, unit-frames of a removed unit (its removal queued)
+	// ticket 5171: a walking unit's embark or disembark behind its walk (setHoldWalkEmbarks)
+	uint64_t ewHeld = 0;          // kind 21s that waited behind a walk (each queued 21)
+	uint64_t ewNotHeld = 0;       // kind 21s of a walking unit whose newest position was already at the plot: passed
+	uint64_t ewQueued = 0;        // events queued behind them (the 21s included)
+	uint64_t ewGiven = 0;         // given back: the sum of the seven ewBy* below
+	uint64_t ewByArrival = 0;     // ... by the EXE's arrival record (on the embark plot, or the walk's end)
+	uint64_t ewWalkGoesOn = 0;    // of the arrivals that gave one, those after which the walk went on (it stayed open)
+	uint64_t ewByPass = 0;        // ... by a position leaving the plot after it came within kEmbarkNearUnits (no arrival)
+	uint64_t ewByQuiet = 0;       // ... by F9's end of the walk
+	uint64_t ewByTurn = 0;        // ... by the bound (kHoldTeleportTurns game turns)
+	uint64_t ewByFight = 0;       // ... by a combat naming the unit
+	uint64_t ewByTeleport = 0;    // ... by a teleport or rebase of the unit
+	uint64_t ewByOther = 0;       // ... by a creation or a kOverflow
+	uint64_t ewDropped = 0;       // queued events dropped by a load
+	uint64_t ewFrames = 0;        // unit-frames drawn with an embark waiting
 };
 
 // Issue 4755: one move of a unit as the ledger keeps it (unitfeed prints it; F7 and F9 are read from it). kind 12 a walk,
@@ -363,13 +398,21 @@ public:
 	// Ticket 0973: the visual events behind the teleport hold (on by default; off: 0971's rule). Set before the first batch.
 	void setHoldVisuals(bool on) { m_holdVisuals = on; }
 	bool holdVisuals() const { return m_holdVisuals; }
-	size_t visualsWaiting() const;   // ticket 0973: events queued behind holds now
+	// Ticket 5171: a walking unit's embark behind its walk (on by default; off: main's rule). Set before the first batch.
+	void setHoldWalkEmbarks(bool on) { m_holdWalkEmbarks = on; }
+	bool holdWalkEmbarks() const { return m_holdWalkEmbarks; }
+	size_t walkEmbarksWaiting() const;   // ticket 5171: events queued behind walk embarks now
+	size_t walkEmbarkUnits() const;      // ticket 5171: units whose walk embark waits now
+	size_t visualsWaiting() const;   // ticket 0973: events queued behind holds now (ticket 5171: walk embarks not counted)
 	bool frozen(int32_t owner, int32_t id) const;   // ticket 0973: events of the unit wait behind its hold
 	const PosCounters& posCounters() const { return m_pc; }
 	size_t walksOpen() const;
 	// The unit's root in mode exe: true with x, y, z when its newest record is a position (not snapped by an arrival).
 	bool rootOf(int32_t owner, int32_t id, float& x, float& y, float& z) const;
 	bool walking(int32_t owner, int32_t id) const;
+	// Ticket 5176: the unit's open walk has had an EXE position since its kind 12 (false: no walk open, or none yet). Mode
+	// exe only (mode own keeps no positions). Defined inline below, after UnitKeyOf.
+	bool walkHasPos(int32_t owner, int32_t id) const;
 	// The move ledger (off by default; unitfeed turns it on): every walk / teleport / rebase taken in mode exe, in order.
 	void setLedger(bool on) { m_ledgerOn = on; }
 	const std::vector<WalkRecord>& ledger() const { return m_ledger; }
@@ -451,12 +494,34 @@ private:
 		uint32_t ghostSeed = 0;
 		bool fought = false;          // a combat named it during this hold: its visual events pass
 		bool gone = false;            // its queued removal was given: erased at the next safe point (eraseGone)
+		// ticket 5171: the queue waits behind the walk's embark (its front is a kind 21), not behind a teleport hold
+		bool embHold = false;
+		int32_t embPlot = -1;         // the front 21's plot (pOldPlot)
+		bool embTgt = false;          // embX, embY hold that plot's centre
+		float embX = 0, embY = 0;
+		float embBest = -1;           // the nearest a position came so far (-1 none)
+		bool walkFought = false;      // a combat named the unit during its open walk: its embarks pass
+		std::map<uint32_t, std::vector<int32_t>> paths;   // the path plots of each queued kind 12 (by seq)
 	};
 	// ticket 0973: the record bits a frozen unit keeps (visible, embarked, dead, delayed death)
 	static const uint8_t kVisualBits = c5r::units::kFlagVisible | c5r::units::kFlagEmbarked | c5r::units::kFlagDead |
 	                                   c5r::units::kFlagDelayedDeath;
 	enum VisQueue { kVisPass = 0, kVisQueued = 1, kVisQueuedBehind = 2 };   // kVisQueuedBehind: posEvent still runs (13 / 30)
-	VisQueue queueVisual(const SrvFeed::Event& e, bool seedOk, uint32_t seed);
+	VisQueue queueVisual(const SrvFeed::Event& e, bool seedOk, uint32_t seed, const SrvFeed::Batch& b);
+	// ticket 5171: the walk-embark queue
+	bool m_holdWalkEmbarks = true;
+	c5r::heightfield::HeightGrid m_geo;   // the last build's grid geometry (hexToWorld, scale, size; one height sample)
+	bool m_geoOk = false;
+	float m_wrap = 0;                 // the last build's cull camera wrap period (0 none)
+	uint64_t m_ewLineAt = 0;          // the walk-embark counters' sum at the last turn line
+	void noteGeometry(const CullCamera* cam, const c5r::heightfield::HeightGrid* grid);
+	bool embTarget(PosState& s);      // the front 21's plot centre into embX, embY (false: no geometry, plot unknown)
+	float embDistance(const PosState& s, float x, float y) const;
+	void embarkReach(int64_t key, PosState& s, float x, float y);   // a position of a unit whose embark waits
+	size_t embStep(const PosState& s) const;   // the front embark and the events behind it up to the next embark
+	bool embarkArrival(int64_t key, PosState& s, uint32_t seq);     // an arrival record of a unit whose embark waits
+	uint64_t& ewOf(uint64_t& visBy);  // the walk-embark counter of a 0973 release reason
+	void giveFront(int64_t key, PosState& s, size_t n, uint64_t& by);
 	// gives the unit's queued events: all, or (atPosition) the step one EXE position shows; `by` counts them
 	void giveVisuals(int64_t key, PosState& s, uint64_t& by, bool atPosition);
 	void giveQueued(int64_t key, PosState& s, const SrvFeed::Event& e);
@@ -571,6 +636,12 @@ public:
 std::unique_ptr<SceneUnits> MakeSceneUnitsWith(const UnitsOptions& o, FeedPort& port, EnvOpener env, LogFn log, ClockFn clock);
 
 inline int64_t UnitKeyOf(int32_t owner, int32_t id) { return ((int64_t)owner << 32) | (uint32_t)id; }
+// Ticket 5176 (UnitsCore::walkHasPos): PosState::walkHasPos of an open walk
+inline bool UnitsCore::walkHasPos(int32_t owner, int32_t id) const
+{
+	auto it = m_pos.find(UnitKeyOf(owner, id));
+	return it != m_pos.end() && it->second.walking && it->second.walkHasPos;
+}
 // The kinds the scene takes as unit events (11-25, 29-31 units, 32 load, 33 era; 26-28 city kinds are 0042's).
 bool IsUnitKind(uint16_t kind);
 

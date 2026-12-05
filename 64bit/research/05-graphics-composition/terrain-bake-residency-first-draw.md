@@ -102,7 +102,7 @@ in 10.4 ms with the stand-in baker; after it burst 1 sufficed) [L test].
 
 **Update 2026-11-16 (ticket 0417):** the single slow bakes of 1.7-9.7 s at the first draw are the render thread waiting in the D3D11 driver's Flush under GPU memory pressure (the board at about 8.5-9.9 GB of 16 GB), not a pipeline first use and not disk reads; a pipeline warm-up does not prevent them (off by default). Render-thread log writes no longer block on a windowless console. See [terrain-bake-slow-first-use.md](terrain-bake-slow-first-use.md); the residency fix is ticket 0428.
 
-**Setup.** As 0404 (`terrain-surface-verification.md` 14), on instance c5h-f (Goldberg, F:), save
+**Setup.** As 0404 (`terrain-surface-verification.md` 14), on instance c5h-f (F:), save
 `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0409P-HUGE_0350` (removed at each restore), the D33 product path
 (ServerRenderer = 1, the composite with its manifest, Overlay kept on, frame cap 30), client 2554 x 1411, Vibrant
 Textures present. Builds of this branch by `render/evidence/0409/build_pp_0409.sh` (0404's recipe), x64 DLL 74588135...

@@ -1327,6 +1327,17 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		o.unitsOpt.quickCombat = get("render_test_units_quick_combat") == "1" ? 1 : 0;
 		if(o.unitsOpt.quickCombat)
 			Emit("sceneshot: render_config: units quick_combat %d", o.unitsOpt.quickCombat);
+		// ticket 4988 (rule A): the air fights' cap as recorded (render_units_air_anim_max "1".."20" seconds; absent, a bundle
+		// recorded before 4988, "0" or any other text: no cap). Said only when on (the output before 4988 otherwise)
+		{
+			const std::string ac = get("render_units_air_anim_max");
+			int cap = 0;
+			if(ac.size() >= 1 && ac.size() <= 2 && ac.find_first_not_of("0123456789") == std::string::npos)
+				cap = atoi(ac.c_str());
+			o.unitsOpt.airAnimMax = cap >= 1 && cap <= 20 ? cap : 0;
+			if(o.unitsOpt.airAnimMax)
+				Emit("sceneshot: render_config: units air_anim_max %d", o.unitsOpt.airAnimMax);
+		}
 		// ticket 5050 (rule A): stock's phases 1 + 2 as recorded (render_test_units_reform_ends_at_arrival "1" /
 		// render_test_units_attack_from_stance "1"; absent, a bundle recorded before 5050, or "0": the rules before 5050)
 		o.unitsOpt.reformEndsAtArrival = get("render_test_units_reform_ends_at_arrival") == "1";
@@ -1385,6 +1396,11 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		// shuffle; absent, a bundle recorded before 5077, or "0": straight from the run)
 		o.unitsOpt.riderStandByShuffle = get("render_units_rider_stand_by_shuffle") == "1";
 		Emit("sceneshot: render_config: units rider_stand_by_shuffle %d", o.unitsOpt.riderStandByShuffle ? 1 : 0);
+		// ticket 5159 (rule A): a hitless city attack as recorded (render_units_hitless_city_strike "0": stock's hold to the
+		// limit, [Extras] FixHitlessCityStrike off; absent, a bundle recorded before 5159, or "1": it lands, 5121's rule,
+		// which every bundle since 5121 ran with)
+		o.unitsOpt.hitlessCityStrike = get("render_units_hitless_city_strike") != "0";
+		Emit("sceneshot: render_config: units hitless_city_strike %d", o.unitsOpt.hitlessCityStrike ? 1 : 0);
 		// ticket 5052 (rule A): the trigger stream's names as recorded (render_test_units_trigger_striker_weapon "1" /
 		// render_test_units_trigger_terrain "1"; absent, a bundle recorded before 5052, or "0": the rules before 5052). They
 		// change trigger names only, never a drawn pixel (sceneshot opens no trigger stream), so absent stays 0 although
@@ -1520,6 +1536,11 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 	o.farmThreaded = false;
 	o.farmIdsWaitMs = 600000;   // the ids come from render_farmfields_state, not from a DLL side
 	Emit("sceneshot: render_config: farm fields %d", o.farmfields);
+	// ticket 5175 (rule A): the fields' priority cap as recorded (render_farm_fields_under_routes "1": [Extras]
+	// FixFieldsOverRoads in effect, farm fields at or above the routes' 0.7 drawn at 0.65; absent, a bundle recorded before
+	// 5175, or "0": the priorities the game gives them)
+	o.farmFieldsUnderRoutes = get("render_farm_fields_under_routes") == "1";
+	Emit("sceneshot: render_config: farm fields under routes %d", o.farmFieldsUnderRoutes ? 1 : 0);
 	// ticket 4934 (epic 0454): the road layout as recorded (render_roadlayout "1" or "2": its input from
 	// render_roadlayout_state), or as --option RoadLayout says when given (E2 / E9 pictures; on a bundle recorded without it,
 	// its input from the forest's recorded plot table); a bundle without either draws the tap's roads as they are.
@@ -1531,7 +1552,8 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		for(const std::string& l : a.options)
 			given = given || _strnicmp(l.c_str(), "RoadLayout", 10) == 0 || _strnicmp(l.c_str(), "RoadJunction", 12) == 0 ||
 			        _strnicmp(l.c_str(), "RoadJitter", 10) == 0 || _strnicmp(l.c_str(), "RoadConnectionLook", 18) == 0 ||
-			        _strnicmp(l.c_str(), "RailConnectionLook", 18) == 0;   // 0807: the connection keys
+			        _strnicmp(l.c_str(), "RailConnectionLook", 18) == 0 ||   // 0807: the connection keys
+			        _strnicmp(l.c_str(), "RoadClearance", 13) == 0;           // 4936
 		srvextras::RoadLayoutChoice rc;
 		if(given)
 		{
@@ -1546,6 +1568,7 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 			{   // ticket 0807: the city connections' look under either layout
 				rc.roadConn = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadConnectionLook).value;
 				rc.railConn = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRailConnectionLook).value;
+				rc.clearance = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadClearance).on ? 1 : 0;   // ticket 4936
 			}
 		}
 		else
@@ -1564,6 +1587,8 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 				rc.roadConn = cn[0] - '0';
 				rc.railConn = cn[1] - '0';
 			}
+			// ticket 4936: RoadClearance as recorded (CheckBundle checked it); the footprints come from the modeltap/ frames
+			rc.clearance = o.roadLayout && get("render_roadlayout_clearance") == "1" ? 1 : 0;
 		}
 		rc.layout = o.roadLayout == 2 ? 2 : 1;
 		srvextras::RoadLayoutChoiceSlot() = rc;
@@ -1571,8 +1596,8 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		char conn[48] = "";
 		if(rc.roadConn || rc.railConn)   // ticket 0807: only when chosen
 			_snprintf_s(conn, sizeof(conn), _TRUNCATE, "; connections road %d rail %d", rc.roadConn, rc.railConn);
-		Emit("sceneshot: render_config: road layout %d, junction %d, jitter %d%s%s", o.roadLayout, rc.junction, rc.jitter,
-		     given ? " (--option)" : "", conn);
+		Emit("sceneshot: render_config: road layout %d, junction %d, jitter %d%s%s%s", o.roadLayout, rc.junction, rc.jitter,
+		     given ? " (--option)" : "", conn, rc.clearance ? "; RoadClearance 1 (footprints from the modeltap/ frames)" : "");
 	}
 	// ticket 0199 part 2: the ranged-attack arc as recorded (render_arc "1": its spawn and remove records from feed.bin, the
 	// recorded clock, ArrowSettings.xml and ArrowShader from the given install and EXE); a bundle without the key draws none

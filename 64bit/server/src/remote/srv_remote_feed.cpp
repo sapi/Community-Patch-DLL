@@ -11,11 +11,15 @@
 // GetGridHeight / GetPlotByIndex (the grid is derived from PlotNum and GetPlot instead), ICvPlot1::GetResourceType /
 // GetRouteType / IsImprovementPillaged / IsRoutePillaged / IsCity / GetRevealedImprovementType, ICvCity1::GetPlot (so a
 // city event carries no plot).
-// Ticket 5062 (2026-11-23): ICvCity1::GetX / GetY, called ONLY in OnCombat on the attacking city of a kCityCombat (its
-// strike's origin, kCityCombat's a[3]). Audited here, server-only (the proxy's list, proxy/model/pure-methods.tsv, is not
+// Ticket 5062 (2026-11-23): ICvCity1::GetX / GetY, called in OnCombat on the attacking city of a kCityCombat (its
+// strike's origin, kCityCombat's a[3]), and (ticket 5203, 2026-12-01) in OnCity for kinds 4-6's a[3] (the city's x, y). Audited here, server-only (the proxy's list, proxy/model/pure-methods.tsv, is not
 // changed): CvDllCity.cpp 143-146 / 148-151 return m_pCity->getX() / getY(), CvCity.h 549-552 / 554-557 inline
 // `return m_iX;` / `return m_iY;` (the fork at the D30 audit's commit 1b87dd185, where ICvCity1::GetID's audited row
 // cites CvCity.h 541-544): plain member reads, no side effect (research unit-combat-server.md 18.37.3).
+// Ticket 5146 (2026-12-02): ICvPlot1::IsTradeRoute(p) for p 0..63, in OnPlotStateChange on a plain route plot and only
+// while [Extras] RoadConnectionAnyOwner is in effect. Audited here, server-only, at OnAnyConnection below.
+// Ticket 5173 (2026-12-03): ICvPlot1::IsCity, in ReadPlot on a plot the active team has revealed and only while the
+// server's road layout is in effect (SrvRoadCityMarks). Audited here, server-only, at CityMark below.
 // Issue 4452 (epic 0375, the unit feed; unit-server-scene.md 2.1-2.5), all pure (pure-methods.tsv; the rows of
 // GetDamage, GetMaxHitPoints, IsEmbarked, ICvPlayer1::GetArtStyleType / IsBarbarian and the ICvCombatInfo1 getters were
 // added by 4452 from the DLL fork at the x64 pin, tracker/issues/4459-premise-reads.md):
@@ -49,9 +53,32 @@
 // Issue 4726 (srv_remote_db.cpp): whether the DLL's battle-damage Lua event is on (1), off (0) or not known (-1), from its
 // game connection's CustomModOptions.
 int SrvDbBattleDamageEvents();
+// Ticket 5146 (srv_options.cpp): [Extras] RoadConnectionAnyOwner in effect; the unit test defines its own.
+bool SrvRoadConnectionAnyOwner();
+// Ticket 5173 (srv_extra_roads.cpp): true once the server's road layout (RoadLayout 1 or 2) has been made, so that the
+// plot reads mark city plots (PlotRecord flags bit 4) for its hub rule; the unit test defines its own.
+bool SrvRoadCityMarks();
 
 namespace
 {
+	// Ticket 5146 (research/05 extras.md X3.16): true when a city connection of any player slot (0..63, MAX_PLAYERS at the
+	// pin in the 22- and 43-civ builds) runs across the plot. ICvPlot1::IsTradeRoute(p) with an explicit player is the
+	// DLL's CvPlot::IsCityConnection(p): that player's set, whoever owns the plot (only NO_PLAYER asks the owner).
+	// Audited here, server-only (proxy/model/pure-methods.tsv is not changed; as 5062's GetX / GetY): at the pin
+	// a2627c8ac CvDllPlot.cpp 144-147 `return m_pPlot->IsCityConnection(ePlayer);` -> CvPlot.cpp 5644-5654 (an explicit
+	// player skips the owner test) -> CvPlayer::GetCityConnections (CvPlayer.cpp 45732-45735, a member pointer made in the
+	// constructor for every slot, 790) -> CvCityConnections::IsPlotCityConnection (CvCityConnections.cpp 251-257, const:
+	// std::binary_search over m_plotsWithConnectionToCapital). No write, no lazy update, no event: a plain read. The same
+	// at deps/dll.lock's d351d20b3 (CvPlot.cpp 5647-5657, CvPlayer.cpp 45742; the other lines as above).
+	volatile LONG64 s_nConnAnyOwner = 0;   // ticket 5146: plots marked (flags bit 5), for the first lines in server.log
+	bool OnAnyConnection(const ICvPlot1* pPlot)
+	{
+		for(int p = 0; p < 64; ++p)
+			if(pPlot->IsTradeRoute((PlayerTypes)p))
+				return true;
+		return false;
+	}
+
 	SRWLOCK s_lock = SRWLOCK_INIT;              // the dirty list and the state below
 	std::vector<uint32_t> s_dirty;              // plots named by notifications since the previous AtLeaveUpdate
 	std::vector<uint8_t> s_dirtyMark;
@@ -227,6 +254,29 @@ namespace
 	// FogOfWarModeTypes (CvEnums.h: 0 off, 1 unexplored, 2 no vis) -> PlotRecord::fow (bit 0 revealed, bit 1 visible)
 	inline uint8_t FowBits(int iMode) { return (uint8_t)(iMode == 0 ? 3 : iMode == 2 ? 1 : 0); }
 
+	// Ticket 5173 (fork #44; research/05 extras.md X3.19): the city mark of PlotRecord flags bit 4, which the server's road
+	// layout reads for its hub rule (a city's neighbours always joined to it; roads.cpp buildNetwork). Until 5173 nothing
+	// set it (3303 had no pure getter for it), so the hub rule never acted on the product path.
+	// ICvPlot1::IsCity, audited here, server-only (proxy/model/pure-methods.tsv not changed, as 5146's IsTradeRoute): at
+	// deps/dll.lock's d351d20b3 CvDllPlot.cpp `bool CvDllPlot::IsCity() const { return m_pPlot->isCity(); }` ->
+	// CvPlot::isCity() const `return m_bIsCity;`: a plain member read, no side effect.
+	// When: only while SrvRoadCityMarks() (RoadLayout 1 or 2: the producer exists), so with the road layout off no call is
+	// made and every record is as before. Where: only on a plot the active team has revealed (no information leak, the
+	// MC's rule on #29174): an unrevealed plot is never marked. While the plot is revealed but not visible (fogged), a read
+	// keeps the mark it had (the city as the player last saw it: one founded or razed out of sight changes nothing until
+	// the plot is seen), except in a snapshot, which has no earlier record and takes the plot's city as it stands.
+	volatile LONG64 s_nCityReads = 0, s_nCityMarked = 0;   // IsCity calls, and those that answered true (the totals line)
+	inline bool CityMarkRead(const SrvFeed::PlotRecord& v) { return SrvRoadCityMarks() && (v.fow & 1) != 0; }
+	// the mask a getter read of the plot applies: kFCity only while the marks are in effect and the read decides the mark
+	// (a snapshot, a visible plot, or a plot not revealed: cleared); a fogged plot keeps its mark
+	inline uint32_t GetterMask(const SrvFeed::PlotRecord& v, bool bSnapshot)
+	{
+		if(!SrvRoadCityMarks())
+			return SrvFeed::kFGetterAll;
+		const bool bDecides = bSnapshot || (v.fow & 2) != 0 || (v.fow & 1) == 0;
+		return SrvFeed::kFGetterAll | (bDecides ? (uint32_t)SrvFeed::kFCity : 0u);
+	}
+
 	// Natural-wonder flags per feature type, read once per snapshot / refresh pass.
 	struct FeatureCache
 	{
@@ -256,7 +306,7 @@ namespace
 	};
 
 	// One plot through pure getters into v (the getter fields of srv_feed_server.h kFGetterAll).
-	void ReadPlot(ICvPlot1* p, bool bFow, FeatureCache& fc, SrvFeed::PlotRecord& v)
+	void ReadPlot(ICvPlot1* p, bool bFow, FeatureCache& fc, SrvFeed::PlotRecord& v, bool bSnapshot = false)
 	{
 		v = SrvFeed::EmptyRecord();
 		v.terrain = I8(p->GetTerrainType());
@@ -279,6 +329,17 @@ namespace
 		// ticket 0631: the plot's own three river edges (pure, proxy/model/pure-methods.tsv); bits as the producer's
 		// PlotInfo::riverEdges: 1 W of river, 2 NW of river, 4 NE of river. UpdatePlot sets known bit 2 (kFRiverEdges).
 		v.riverEdges = (uint8_t)((p->IsWOfRiver() ? 1 : 0) | (p->IsNWOfRiver() ? 2 : 0) | (p->IsNEOfRiver() ? 4 : 0));
+		// ticket 5173: the city mark (flags bit 4), only for the server's road layout, only on a revealed plot and only
+		// where the read decides it (GetterMask: a snapshot or a visible plot)
+		if(CityMarkRead(v) && (bSnapshot || (v.fow & 2)))
+		{
+			InterlockedIncrement64(&s_nCityReads);
+			if(p->IsCity())
+			{
+				v.flags = (uint8_t)(v.flags | 16);
+				InterlockedIncrement64(&s_nCityMarked);
+			}
+		}
 	}
 
 	// The grid from pure getters only: width = PlotNum(0, 1); height = the first row y at which GetPlot(0, y) is NULL
@@ -545,11 +606,11 @@ namespace
 					ICvPlot1* p = pMap->GetPlot((int)x, (int)y);
 					if(!p)
 						continue;
-					ReadPlot(p, bFow, fc, v);
+					ReadPlot(p, bFow, fc, v, bSnapshot);
 					p->Destroy();
 					SrvFeed::PlotRecord old;
 					const bool bOld = !bSnapshot && SrvFeed::GetPlot(y * w + x, old);
-					if(SrvFeed::UpdatePlot(y * w + x, SrvFeed::kFGetterAll, v) && !bSnapshot)
+					if(SrvFeed::UpdatePlot(y * w + x, GetterMask(v, bSnapshot), v) && !bSnapshot)
 					{
 						InterlockedIncrement64(&s_nRefreshAllChanged);
 						if(bOld)
@@ -562,6 +623,9 @@ namespace
 					}
 					++nReads;
 				}
+			if(bSnapshot && SrvRoadCityMarks())   // ticket 5173: one line per snapshot
+				SrvLog("feed: city marks for the road layout's hub rule (ticket 5173): %lld of %lld revealed plots read are "
+				       "cities (totals since start)", (long long)s_nCityMarked, (long long)s_nCityReads);
 			if(bLoadRefresh && !bSnapshot)
 			{
 				// one plain line: whether the load's snapshot still held at the first Update (the fog bits above all)
@@ -639,7 +703,7 @@ namespace
 				p->Destroy();
 				SrvFeed::PlotRecord old;   // ticket 0907: the record before, only while the relay is on
 				const bool bOld = s_relayOn && SrvFeed::GetPlot(idx, old);
-				if(SrvFeed::UpdatePlot(idx, SrvFeed::kFGetterAll, v))
+				if(SrvFeed::UpdatePlot(idx, GetterMask(v, false), v))
 				{
 					if(bOld && WantsRelay(old, v))
 						s_relayPlots.push_back(idx);
@@ -694,7 +758,7 @@ namespace
 					++nRead;
 					SrvFeed::PlotRecord old;   // ticket 0907, as the dirty plots above
 					const bool bOld = s_relayOn && SrvFeed::GetPlot(idx, old);
-					if(SrvFeed::UpdatePlot(idx, SrvFeed::kFGetterAll, v))
+					if(SrvFeed::UpdatePlot(idx, GetterMask(v, false), v))
 					{
 						if(bOld && WantsRelay(old, v))
 							s_relayPlots.push_back(idx);
@@ -1016,6 +1080,17 @@ void OnPlotStateChange(const ICvPlot1* pPlot, int iResource, int iImprovement, i
 		v.improvementState = I8(iImprovementState);
 		v.routeState = I8(iRouteState);
 		v.flags = (uint8_t)((iImprovementState == 3 ? 2 : 0) | (iRouteState == 2 || iRouteState == 3 ? 4 : 0));
+		// ticket 5146: a plain road / railroad (states 0 / 1: neither pillaged nor drawn as a connection by the DLL) that a
+		// connection crosses; only while the extra is in effect, so with it off no DLL call is made and the bit stays 0
+		if((iRouteState == 0 || iRouteState == 1) && SrvRoadConnectionAnyOwner() && OnAnyConnection(pPlot))
+		{
+			v.flags = (uint8_t)(v.flags | SrvFeed::kPlotFlagConnectionAnyOwner);
+			const LONG64 n = InterlockedIncrement64(&s_nConnAnyOwner);
+			if(n <= 3)
+				SrvLog("feed: RoadConnectionAnyOwner: plot %d (route state %d) lies on a city connection the DLL hands over as "
+				       "plain (nobody's or another player's plot): marked for the connection look, drawn under RoadLayout 1 "
+				       "or 2 (%lld so far; only the first 3 are logged)", idx, iRouteState, n);
+		}
 		SrvFeed::UpdatePlot((uint32_t)idx, SrvFeed::kFLayoutAll, v);
 		MarkDirtyByState(idx);   // MC #9712: the getter fields (plot type, terrain, ...) at the next LeaveUpdate
 	}
@@ -1086,6 +1161,10 @@ void OnCity(uint16_t uKind, ICvCity1* pCity, int iArg)
 		e.a[0] = iArg;
 		e.a[1] = pCity ? (int32_t)pCity->GetOwner() : -1;
 		e.a[2] = pCity ? (int32_t)pCity->GetID() : -1;
+		// ticket 5203 (epic 0377): the city's x, y (ICvCity1::GetX / GetY, the plain member reads ticket 5062 audited, header
+		// comment) packed into a[3] (SrvFeed::PackCityXY; 0 = not known): the server's minimap keeps the EXE's city list from
+		// these three events as the EXE's own three city handlers do (minimap-server.md 2.1, 4)
+		e.a[3] = pCity ? SrvFeed::PackCityXY(pCity->GetX(), pCity->GetY()) : 0;
 		SrvFeed::Push(e);
 	}
 	catch(...)

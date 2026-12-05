@@ -1587,6 +1587,22 @@ void SceneRecorder::doFinish(const RecorderCounters& c, const std::string& whyIn
 		}
 		if(m_spanStarted && m_farmOnAtSpan && !m_farmNote.empty() && m_farmNote != "-")   // ticket 4852
 			m_notes.push_back(m_farmNote);
+		// ticket 5203 (format version 12): the server's minimap inputs of its newest picture, or the gap note
+		if(m_spanStarted && m_minimapGet && m_c.renderConfig["render_minimap"] == "1")
+		{
+			std::vector<uint8_t> b;
+			if(m_minimapGet(&b) && st.ok())
+			{
+				st = m_w.addMember("minimap.c5mm", sb::MemberKind::MinimapInputs, b.data(), b.size());
+				RNote("recorder: minimap.c5mm %zu bytes", b.size());
+			}
+			else if(b.empty())
+			{
+				m_notes.push_back(Fmt("%s: render_minimap=1 and the server drew no minimap picture in the span (no broadcast, box or "
+				                      "plot table yet): the player draws none", sb::kMinimapNote));
+				RNote("recorder: %s", m_notes.back().c_str());
+			}
+		}
 		if(m_spanStarted && m_roadsOnAtSpan && !m_roadsNote.empty() && m_roadsNote != "-")   // ticket 4934
 			m_notes.push_back(m_roadsNote);
 		if(m_spanStarted && m_nearOnAtSpan)

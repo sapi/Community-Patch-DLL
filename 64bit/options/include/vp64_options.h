@@ -37,9 +37,9 @@ enum Id
 	                             // grows the EXE's per-frame UI draw buffers four times (proxy/src/proxy_uidraw.cpp);
 	                             // 0 = the stock buffers. Id 3 on its branch; renumbered after 0437's and 0040's ids at
 	                             // the merge that comes later
-	kServerUnits = 4,            // [Renderer] ServerUnits (issue 4759): 0 = off (default); 1 = with ServerRenderer = 1 the
-	                             // server draws the units (proxy/src/proxy_shell.cpp, UnitLines). Id 3 on epic 0040's
-	                             // branch; 4 since 0040 merged after 0487 (MC #4045, #4204, #4579)
+	kServerUnits = 4,            // [Renderer] ServerUnits (issue 4759): 0 = off; 1 (default since ticket 4781, D352) = with
+	                             // ServerRenderer = 1 the server draws the units (proxy/src/proxy_shell.cpp, UnitLines).
+	                             // Id 3 on epic 0040's branch; 4 since 0040 merged after 0487 (MC #4045, #4204, #4579)
 	kServerArc = 5,              // [Renderer] ServerArc (ticket 0199 part 2): 0 = off (default), the game draws the
 	                             // ranged-attack arc; 1 = with ServerRenderer = 1 the server draws it and the game's own
 	                             // is switched off (proxy/src/proxy_shell.cpp, ArcLines)
@@ -97,7 +97,12 @@ enum Id
 	                             // visual addition (one-off 9081). The server lays the roads out itself
 	                             // (server/src/extras/srv_extra_roads.*)
 	kReserved19 = 19,            // reserved: [Extras] FixRoadBridges (bugfix, needs RoadLayout; X4)
-	kReserved20 = 20,            // reserved: [Extras] FixRoadClearance (bugfix, needs RoadLayout; X4)
+	kRoadClearance = 20,         // [Extras] RoadClearance (ticket 4936, MC C1 #25154/#25622; reserved as FixRoadClearance, named
+	                             // without Fix because it is a visual addition, rule 1.6, as RoadLayout): 0 = off (default),
+	                             // 1 = under RoadLayout 1 or 2 the roads and railroads keep off the improvement and resource
+	                             // models standing on their plots (each plot's crossing point moved); the footprints come from
+	                             // the model tap, so it acts only with ServerLandmarks = 1. Read only while RoadLayout >= 1 is in
+	                             // effect (server/src/extras/srv_extra_roads.*, RoadLayoutChoice::clearance)
 	kReserved21 = 21,            // reserved: [Extras] ExperimentSharperTerrain (visual; X9, never default 1 under this name)
 	kVisibleAreaOutline = 22,    // [Extras] VisibleAreaOutline (ticket 4938, MC #7345: the contribution guide's worked
 	                             // example): visual addition, 0 = off (default, not approved), 1 = a line on the ground
@@ -109,8 +114,9 @@ enum Id
 	// (D255 gaps G2-G4: KeyboardHookThread, LeaderScenes, RenderFrameJobs); 37: FixSmoothWheel (ticket 0755, D255); 38:
 	// KeepRuns (ticket 0747, D255 G5); 39: reserved (was HideTreadEffect, ticket 0784, D268; D316); 40: ModelStore (ticket 0789, D269); 41:
 	// DeferAIDiplomacy (ticket 0787, D255); 42: QuickCombatAnimations (ticket 0797, D270); 43: EnableGameplayChanges
-	// (ticket 0787, MC #19070/#19072); 44-45: RoadConnectionLook, RailConnectionLook (ticket 0807, MC #19459); the next
-	// free id is 46
+	// (ticket 0787, MC #19070/#19072); 44-45: RoadConnectionLook, RailConnectionLook (ticket 0807, MC #19459); 46-51 as
+	// listed below; 52: RoadConnectionAnyOwner (ticket 5146); 53: FixHitlessCityStrike (ticket 5159); 54: FixFieldsOverRoads
+	// (ticket 5175); the next free id is 55
 	kFixUnitPlacement = 23,      // [Extras] FixUnitPlacement (ticket 4982, terrain only by MC #8099): bugfix, 0 = off
 	                             // (default until the maintainer accepts), 1 = figures kept out of mountain and hill rock
 	kGarrisonVisible = 24,       // [Extras] GarrisonVisible (ticket 4983): visual addition, 0 = off (default), 1 = a city's
@@ -220,6 +226,37 @@ enum Id
 	                             // in its Present hook of the game's swap chain before the real Present (shell_composite.cpp
 	                             // FrameCapWait); proxy/src/proxy_shell.cpp hands it over as VPSHELL_MAX_FPS. No effect
 	                             // without the compositor (ServerRenderer = 1)
+	kAirAnimationMaxSeconds = 50, // [Extras] AirAnimationMaxSeconds (ticket 4988, epic 0455 X7; research/05 extras-units.md
+	                             // 4988): visual addition, 0 = off (default: every air fight at its stock length), 1..20 =
+	                             // the server ends an air fight (a strike, an interception, a nuke) at most this many real
+	                             // seconds after it starts (srvunits::FightClock::setAirCap: the shell's limit end). In
+	                             // effect only with ServerRenderer, ServerUnits and ServerCombat = 1 as well: consumers ask
+	                             // AirAnimationMaxSecondsState(), not Extra()
+	kServerMinimap = 51,         // [Renderer] ServerMinimap (ticket 5203, epic 0377, D255; research/05
+	                             // minimap-server.md 4): 0 = off (default), the game draws the minimap; 1 = with
+	                             // ServerRenderer = 1 the server draws it and the compositor copies it into the game's
+	                             // minimap texture; the proxy clears the game's Minimap view bit (0x80000) only while the
+	                             // server's minimap is live and sets it for one frame at each change of the game's explored
+	                             // box (route (a)), so clicks on the panel stay the game's own. No effect without the
+	                             // compositor
+	kRoadConnectionAnyOwner = 52, // [Extras] RoadConnectionAnyOwner (ticket 5146, D255; research/05 extras.md X3.16): visual
+	                             // addition, 0 = off (default: as stock VP, a connection's road or railroad on a plot nobody
+	                             // owns, or on another player's plot, is drawn plain), 1 = such a plot is drawn in the city
+	                             // connection look (RoadConnectionLook / RailConnectionLook) when it is in any player's
+	                             // connection set (the feed asks ICvPlot1::IsTradeRoute(p) for each player slot: PlotRecord
+	                             // flags bit 5, server/src/remote/srv_remote_feed.cpp). Drawn only while RoadLayout is 1 or 2
+	kFixHitlessCityStrike = 53,  // [Extras] FixHitlessCityStrike (ticket 5159, D255; research/05 unit-combat-server.md 18.79):
+	                             // a bugfix (kCatBugfix), 1 = on (default, D169/D170): a city attack (1160) whose clip has
+	                             // no hit trigger (the Mobile SAM's) lands at the member's 1100 hit moments, as 5121 made it;
+	                             // 0 = as stock: that fight holds to its 12 s limit (5156 [L]). CombatParams::
+	                             // hitless_city_strike_lands through the render host (render_units_hitless_city_strike);
+	                             // only with ServerCombat = 1 (the server's fights)
+	kFixFieldsOverRoads = 54,    // [Extras] FixFieldsOverRoads (ticket 5175, fork #45, D255; research/05 extras.md X3.20): a
+	                             // bugfix (kCatBugfix), 1 = on (default, D169): a farm-field decal whose priority is at or
+	                             // above the route curves' 0.7 (VP's farm_types.xml Crops_Asia, the rice paddies, 0.8) is
+	                             // drawn at 0.65 (over the farm tracks' 0.6, under every road and railroad), on both
+	                             // ServerFarmFields paths (srvrender::CapFieldPriorities in the scene's decal compose,
+	                             // render_config render_farm_fields_under_routes); 0 = as stock VP: such fields cover the roads
 	kCount
 };
 
@@ -362,6 +399,11 @@ size_t DescribeSwitches(const Options& o, char* buf, size_t cap);
 //   "QuickCombatAnimations: off: ServerUnits = 0 (default): the game draws the units"
 int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap);
 
+// Ticket 4988 (epic 0455 X7): whether [Extras] AirAnimationMaxSeconds acts, by QuickCombatAnimationsState's rule (its own
+// state, then ServerRenderer, ServerUnits and ServerCombat = 1, in that order; the same lines with its own key). Returns
+// the cap in force in seconds (0 = off: every air fight at its stock length) and writes the one log line.
+int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap);
+
 // The values in force. fromFile[i] is 1 when the file set option i to a valid value, 0 when the default is used.
 struct Options
 {
@@ -379,6 +421,7 @@ struct Options
 	int ServerArc() const { return value[kServerArc]; }                          // 0 = off, 1 = on
 	int ServerPath() const { return value[kServerPath]; }                        // 0 = off, 1 = on
 	int ServerFarmFields() const { return value[kServerFarmFields]; }            // 0 = off, 1 = on
+	int ServerMinimap() const { return value[kServerMinimap]; }                  // 0 = off, 1 = on (ticket 5203)
 	int AiUpdateTickMs() const { return value[kAiUpdateTickMs]; }                // -1 = stock, 0..100 = ms
 	int AiSkipVisualDrain() const { return value[kAiSkipVisualDrain]; }          // 0 = off, 1 = on, 2 = on + gap hold
 	int AiDrainUnordered() const { return value[kAiDrainUnordered]; }            // 0 = off, 1 = on (with option 2)
@@ -400,6 +443,7 @@ struct Options
 	int EnableGameplayChanges() const { return value[kEnableGameplayChanges]; }  // 0 = off, 1 = on (a switch, 0787)
 	int ModelCaptureStaging() const { return value[kModelCaptureStaging]; }      // 0 = off, 1 = on (0925; default 1, 0980)
 	int MaxFrameRate() const { return value[kMaxFrameRate]; }                    // 0 = no cap, 1..1000 fps (0959)
+	int AirAnimationMaxSeconds() const { return value[kAirAnimationMaxSeconds]; }  // the raw line (4988): ask the State
 	const char* Text(TextId id) const { return text[id]; }                       // ticket 0680
 	const char* WindowTitlePrefix() const { return text[kWindowTitlePrefix]; }   // "" = the EXE's title unchanged
 	ExtraState Extra(Id id) const;                                             // Vp64Opt::Extra(*this, id)

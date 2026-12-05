@@ -371,7 +371,7 @@ RunCombatSim is type 0x59 and EndCombatSim 0x5A. The Unit system's listener 0x48
 - Fields: +0x09 ready; +0x0C/+0x10 sample counts; +0x10/+0x1C 16x16-tile directory and pool of ushort heights;
   +0x54..+0x68 byte-per-sample layer (setter 0x775130, readers unknown); +0x9C capacity; +0xA0/+0xA4 samples =
   mapW*64 / mapH*64; +0xA8/+0xAC scale sx = 1.0, sy = 0.866 (`[0xB9A6D4]`, `[0xB9A6D8]`); +0xB0 height scale 0.2
-  (`[0xB9A6DC]`), height = ushort / 255 * 0.2; +0xB4/+0xB8 offsets W*64/2, H*64*0.866/2; +0xC0/+0xC4 world size
+  (`[0xB9A6DC]`), height = ushort / 255 * 0.2; +0xB4/+0xB8 offsets W*64/2, (H+4)*64*0.866/2 (the grid's height, its 2 margin rows on each side included; corrected 2026-12-01, ticket 5205, minimap-server.md 4.11: was H*64*0.866/2); +0xC0/+0xC4 world size
   (minimap reads 0xD91330/34).
 - **If Init never runs, every world position collapses to the origin** and mouse picking 0x6668F0 returns at
   once while `[0xD91279] == 0` [C code, effect not run]. Consumers: HeightAtGrid 0x6D8B60, HeightAtWorld 0x530A10,

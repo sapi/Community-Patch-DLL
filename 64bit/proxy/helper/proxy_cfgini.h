@@ -76,6 +76,26 @@ const std::vector<const char*>& FormerKeys();
 // itself uses. False when no path can be formed (the file itself need not exist).
 bool ConfigIniPath(std::wstring* out);
 
+// Ticket 5198: where ConfigIniPath's answer came from. kFromDocuments covers C5_DOCUMENTS (the shim's stand-in for the
+// Documents folder) and SHGetFolderPathW: the default Documents folder, which a copy of the helper never acts on.
+enum ConfigSource { kFromTestVar = 1, kFromDocuments = 2 };
+bool ConfigIniPath(std::wstring* out, int* source);
+
+// Ticket 5198 (incident 2026-12-04): true when dir (a full path) lies in a test copy's tree, a folder named
+// c5-instances, c5-64bit-work or c5-testbed (any letter case) on its way. A helper there never uses the default
+// Documents folder, whatever else its layout says.
+bool InCopyTree(const std::wstring& dir);
+
+// Ticket 5198: true when dir equals base or lies under it (full paths; any letter case; \ and / alike; base may end in
+// a separator). Empty base: false.
+bool UnderDir(const std::wstring& dir, const std::wstring& base);
+
+// Ticket 5198: true when a helper in helperDir is the installed patch for the default config.ini configIni: not in a
+// copy's tree, and either in the mods form (under <configIni's folder>\MODS) or in the game install gameDir (the
+// modpack form; gameDir empty = none found). The caller finds gameDir (vpproxy.ini's game_dir=, else the folder above
+// the helper that holds the game's EXE).
+bool InstalledFor(const std::wstring& helperDir, const std::wstring& configIni, const std::wstring& gameDir);
+
 // The side file's path for a config.ini path: the same folder, vp64-config-side.ini.
 std::wstring SidePath(const std::wstring& configIni);
 
@@ -140,4 +160,39 @@ std::wstring OptionsIniPath(const std::wstring& configIni);
 
 // The side file's path for an options file: the same folder, vp64-options-side.ini.
 std::wstring OptionsSidePath(const std::wstring& optionsIni);
+
+// ---- GraphicsSettingsDX11.ini's [GraphicsDetailSettings] Terrain64Chunks (ticket 0984; route A of ticket 0871) -------
+// At Terrain Detail Minimum (TerrainDetailLevel 0) the EXE keeps the ini's Terrain64Chunks (4096 in the shipped file)
+// where it caps it at 16 for every other level, and its texture handle table runs out: the interface's icons draw black.
+// The cap writes 16, the EXE's own value at levels 1 to 3, so those levels do not change
+// (research/02-exe-internals/terrain-detail-0-interface-icons.md sections 1 and 6). `vp64helper terrain-cap on|off|status`;
+// the installer runs on in every configuration, the patch's removal (the installer's, and the failure popup's "Remove
+// 64bit patch") runs off; the off switch (`vp64helper off`) keeps the cap (the MC, 2026-11-30).
+// The player's value is kept in vp64-graphics-side.ini beside the ini (written first, atomically). Only the value bytes of
+// the one line change; every other byte stays (line ends as found). The EXE itself never writes the line back: neither
+// the options menu's Accept nor the game's exit (section 6.3).
+//
+// On: the line's value a whole number above 16: the side file records it, then the line gets 16 (keys: the key). With a
+//     usable side file and the line at 16: nothing written (idempotent; the record kept). Not above 16, not a whole
+//     number, no line, or no file: nothing written, ok, note says why (a side file left from an earlier cap is removed
+//     when the line no longer holds 16: the line is the player's value then). Above 16 again with a side file (the player
+//     or a new file put a value there after the cap): that value is recorded and the line capped again. Refused (nothing
+//     changed): the line more than once in the section, read-only, UTF-16, NUL bytes, over 64 KB, an unusable side file.
+// Off: the line still at 16: the recorded value back (keys: the key); any other value: kept (keys "kept:<key>"); then the
+//     side file goes. No side file: nothing written, ok. An unusable side file: nothing written, moved aside to
+//     vp64-graphics-side.ini.unusable, ok. Refused with the side file kept: read-only, unreadable or not editable, the line
+//     more than once. No ini or no line: nothing to put back, the side file goes.
+// Status: On = side file and the line at 16; Off = no side file (note: the value, and keys "uncapped:<key>" when above
+//     16); Partial = a side file and any other value, or an unusable side file; NoFile = no ini or not readable.
+const char* const kTerrainCapKey = "Terrain64Chunks";
+const int kTerrainCap = 16;
+Result TerrainCapOn(const std::wstring& graphicsIni);
+Result TerrainCapOff(const std::wstring& graphicsIni);
+State TerrainCapStatus(const std::wstring& graphicsIni, Result* detail);
+
+// GraphicsSettingsDX11.ini beside config.ini (the folder the game writes both into).
+std::wstring GraphicsIniPath(const std::wstring& configIni);
+
+// The side file's path for a graphics ini: the same folder, vp64-graphics-side.ini.
+std::wstring GraphicsSidePath(const std::wstring& graphicsIni);
 }  // namespace cfgini

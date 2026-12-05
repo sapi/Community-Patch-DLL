@@ -41,7 +41,7 @@ Written 2026-11-14 22:10 EST by task 3951 (branch `task-3951-fow-stock-captures`
 P8, P9, P11 (capture), P13, P14 (capture), P15 and the lead's four checks of 3950's static reading; the D33 joined arm
 at the same cameras in 2.9.
 
-**Setup of every measurement here.** Instance c5h-a (Goldberg, C:), 2554 x 1411, `GraphicsSettingsDX11.ini`
+**Setup of every measurement here.** Instance c5h-a (C:), 2554 x 1411, `GraphicsSettingsDX11.ini`
 **FOWLevel = 3**, VT present (55 files, folder hash 45B3B433...), 32-bit pin `i0ship-26234371-ia` (3C2F47DA...) in the CP
 slot, `darkred.py config --arm stock` (the EXE's FluidFOW, FOW and DistanceFog on; no D33 key), CP/VP/EUI, RenderDoc
 1.47 preload (9027), frame cap on. SHA-256 backup `C:/c5-64bit-work/0168/3951/backup-c5h-a`, restored by hash.
@@ -1056,7 +1056,7 @@ server/tests/render`, plain) 23:37 on 45eebc4b (before the depth copy): 143 pass
 no overlay pair, `render_host_test.exe` waits the fog's 10 s install, then draws on without it: no hook).
 
 **Live (a): the install failure on the dev product path** [L, 2026-11-14 22:53-22:57, workstation instance c5h-b
-(Goldberg, VT), Tiny `C5H-0168F-TINY_0021R` = a copy of 3951's turn-21 state (`A7B077A9`), drivers
+(VT), Tiny `C5H-0168F-TINY_0021R` = a copy of 3951's turn-21 state (`A7B077A9`), drivers
 `shell/evidence/0168/3954/live.sh` + `run_3954j.py` (3951's joined arm: ServerRenderer = 1, composite + manifest, D33
 A'' with Overlay on, x64 DLL 74588135), server.exe `dc642836` release + proxy `0c29146b` + composite `c2f4b118` of
 commit c17aed09 (the c5r::fow stubs), pack=0]: render.log `fog: FOWLevel 3 (<instance>\...\GraphicsSettingsDX11.ini)`,
@@ -1134,7 +1134,7 @@ pictures Visual Checks issue 3954 (DIAGNOSTIC, D112)]:
   to the MC on thread 0168, 23:44).
 
 **Live (e): D125's route with the REAL modules on the shipped pack layout, a fault a player can meet: the install has
-no `fogcloudtile_dif_01.dds`** [L, 2026-11-17 17:00-17:04 EST, ticket 0342, workstation, Goldberg instance c5h-b
+no `fogcloudtile_dif_01.dds`** [L, 2026-11-17 17:00-17:04 EST, ticket 0342, workstation, test instance c5h-b
 (claimed, a test copy; never the owner's install), VT present; drivers `server/evidence/0342/s01_inputs.sh`,
 `s02_composite.sh`, `s03_fault.py prep|run|restore`, `s04_evidence.py`; evidence `server/evidence/0342/run1/`
 (`facts.json`, `logs-excerpt.txt`, the report's `report.txt` / `helper.log` / `popup-summary.txt`, `prep-state.json`,
@@ -1637,7 +1637,7 @@ unexplored plot with a revealed neighbour), both from the census at run time; ea
 
 ### 8.1 Phase 1: the Tiny stock references [L, 2026-11-14 23:36-23:41 EST]
 
-c5h-b (Goldberg, C:, 2554 x 1411, VT present: the harness's Visual Checks entries name the folder hash), arm S3, save
+c5h-b (C:, 2554 x 1411, VT present: the harness's Visual Checks entries name the folder hash), arm S3, save
 `C5H-0168-TINY_0021R`: in game 123 s after the launch, focus guard ok (4 vetoes ok, self-test ok), active player 0 /
 team 0 at turn 21; census 2,016 plots, **57 revealed, 46 visible** (11 seen-not-visible): equal in counts to 3951's t21
 census. `darkred handles`: FOWMask `0xDA12AC` = 0x269 and FOWBaseLayer `0xDA12B0` = 0x26A (non-zero: FluidFOW created
@@ -1705,7 +1705,7 @@ S3; each sampled three times 10 s apart starting 60 s after the map was reached 
 - With FluidFOW on (S3, S2) the EXE makes the "FOW Mask" `0xDA12AC` = 0x269 and the cloud base `0xDA12B0` = 0x26A; with
   FluidFOW = 1 (F3) both handles stay 0, as under D33 (`darkred.py handles`).
 - Indications only, the workstation shared with other teams (COMMON 23): memory is not timing, but the other teams'
-  load moves the free-block figure less than the EXE's own allocations; one Goldberg instance, frame cap on.
+  load moves the free-block figure less than the EXE's own allocations; one test instance, frame cap on.
 
 ### 8.4 Phase 2: the joined arms on Tiny (done C, P12, the MC's ask (6)) [L, 2026-11-15 00:13-00:25 EST]
 
@@ -2007,7 +2007,7 @@ the overlay pair changes: every frame of a pan, none at rest).
 
 ### 9.3 Live on the D33 product path [L, 2026-11-15 23:17-23:58 EST]
 
-**Setup.** c5h-b (Goldberg, C:, 2554 x 1411, VT present), the instance of 3957's stock references. Build from this branch
+**Setup.** c5h-b (C:, 2554 x 1411, VT present), the instance of 3957's stock references. Build from this branch
 at `2952786e`: server.exe `107A0756...` and proxy `67B24731...` release against 9045's release deps (x64 DLL `74588135`, pin
 `x64-04b1211b`), composite `8CF85685...`; `C:/c5-64bit-work/0339/build_product.sh`. Driver
 `shell/evidence/0339/run_0339.py` on 3957's `run_3957j.py` (D33 in the shipped A'' form with Overlay on, WhiteFogMask 1,
@@ -2212,7 +2212,7 @@ some 8,500 source-lag frames. `fow_models_shift=0`: read-backs 0 bad, effective 
 `server/tests/render/fow/test_fow_scene.py` 3/3 (16 cases; its case list now names 0339's two model-fog cases, which
 the program ran but the list check missed: it failed on `main` since 0339).
 
-**Live on the D33 product path** [L, 2026-11-16 01:58-03:30 EST, c5h-b (Goldberg, C:, 2554 x 1411, VT present), 0339's
+**Live on the D33 product path** [L, 2026-11-16 01:58-03:30 EST, c5h-b (C:, 2554 x 1411, VT present), 0339's
 saves, cameras and pan (`shell/evidence/0394/run_0394.py` on 0339's driver: the arrow keys held 4 s each way, RIGHT,
 LEFT, UP, DOWN), server.exe `EF08719D...`, proxy `12C6F5C8...` (repository 244d935e..0837124c: no server or proxy change
 in this ticket), x64 DLL `74588135` (pin `x64-04b1211b`), composite as named per arm; `shell_composite.fowmodels.csv`
@@ -2464,7 +2464,7 @@ plots that the sprites cover with alpha >= 0.01) **within +-0.10 absolute**; **m
 per drawn frame as the server does; both at the instance's frame cap). World coverage of the ground footprint stands in
 for screen coverage (the stock reader has no camera matrix; both arms are measured alike).
 
-**Setup.** c5h-b (Goldberg, C:, 2554 x 1411, VT present: the Visual Checks entries name the asset set, D94),
+**Setup.** c5h-b (C:, 2554 x 1411, VT present: the Visual Checks entries name the asset set, D94),
 GraphicsSettingsDX11.ini FOWLevel 3 (the instance's own, the owner's setting), backed up by SHA-256 and restored by hash after
 every arm (`backup verify rc 0`). Save: copies of the instance's `C5H-VP8P-HUGE_0350` (C499D3C6...), turn 350, active
 team 0, 9,808 plots revealed, 774 visible. Cameras: `v2_city_zoomin` (100, 30, 4 wheel ticks: zoom 11.0) then
@@ -2650,7 +2650,7 @@ fix. Live pictures: 11.3; an edge bundle recorded for the offline replay: 11.4.
 
 ### 11.3 Live: the defect, the fix and stock at the same cameras [L, 2026-11-18 21:01-21:29 EST]
 
-**Setup.** c5h-a (Goldberg, C:, 2554 x 1411, VT present, FOWLevel 3 from the instance's GraphicsSettingsDX11.ini),
+**Setup.** c5h-a (C:, 2554 x 1411, VT present, FOWLevel 3 from the instance's GraphicsSettingsDX11.ini),
 claimed by impl-0572; save copies of the instance's `C5H-VP8P-HUGE_0350` (C499D3C6..., turn 350). Cameras: **south_edge**
 = `UI.LookAt(Map.GetPlot(111, 0), 0)` (below 0168's fog_edge (111, 4)), **north_edge** = `UI.LookAt(Map.GetPlot(111,
 79), 0)`, no wheel tick (zoom 14.2556 in every arm), cursor parked, popups checked first (D114: none open). Drivers
@@ -2989,7 +2989,7 @@ one thread, which would also help the 4-thread machines that `defaultStepThreads
 Written 2026-11-23 06:27 EST by worker-0673p under lead-0673 (branch `claude/lead-0673-holistic-d0fd9d`); MC-B's grant
 #11285, c5h-new-a claimed 06:07 and released 06:26. The step 2 acceptance's live figure (12.5 "Not verified").
 
-**Setup.** EXE 26577625, mods548 Goldberg instance on C:, hidden (cloaked, parked launch, focus guard on), `--timing`
+**Setup.** EXE 26577625, mods548 test instance on C:, hidden (cloaked, parked launch, focus guard on), `--timing`
 (uncapped; the instance's `WaitForVSync = 1` does not bind a hidden window: 160-280 fps), `FOWLevel = 3`, the ring's
 slots 2554 x 1411 (the reporter's back buffer size, pan-coherence.md 6.1). Builds (worker-0673o's builds of the branch
 head, copied to `C:/c5-64bit-work/0673/live-0692/`): server.exe `383330d5...` (built 05:17 from the tree of `aed29d9e8`,
@@ -3351,7 +3351,7 @@ near-black top (0x20) with lighter grey walls where the prisms end at revealed g
 
 ### 14.3 Live pair against stock [L, 2026-11-29 22:28-23:10 EST]
 
-c5h-55-mpk (Goldberg, VP 5.5 modpack form, EXE 26577625), claim impl-0870; `GraphicsSettingsDX11.ini` FOWLevel = 0 only
+c5h-55-mpk (VP 5.5 modpack form, EXE 26577625), claim impl-0870; `GraphicsSettingsDX11.ini` FOWLevel = 0 only
 (0860's driver `server/evidence/0860/drv_0860.sh` phase `gfx fow0`, SHA-256 backup, put back by hash); save
 LOW0870-STD-T0019 (a copy of the kept MPK55-STD-T0019, removed by hash after). Stock arm: no installer, the instance's own
 32-bit DLL. Patch arm: the 0.1b5h3 installer laid (x64 DLL = main's pin 79e4e8100), server.exe af6d6421... and
@@ -3377,3 +3377,124 @@ around 0860's driver (not committed). Pictures DIAGNOSTIC in the Visual Checks f
   bundle at the next library refresh would give one.
 
 Replaced, 2026-11-29: "level 0 is drawn as level 1" (decision 7, 5.2, 5.4, 7.2's FOWLevel 0 paragraph).
+
+## 15. A map that does not wrap: the grid's margin columns (ticket 5093, fork PR #28 / issue #29, 2026-12-01)
+
+### 15.1 The report and the reproduction
+
+Fork PR #28's author (outside contributor, 2026-12-01; their text read as data only) found that once a map script's
+`GetMapInitData` answer reaches the DLL (it does not on beta 6: ticket 5094), a map that does not wrap is ended about 10 s
+into the map with `ServerRenderer = 1`: `FAILED: fog of war: the plot table is 85x68, the field's map 89x68 (grid
+89x72)` (stock `Europe.lua`, Huge); `InlandSea.lua` 84x52 -> grid 88x56 and Europe at 128x80 -> grid 132x84 the same;
+`WrapX = true` plays.
+
+Reproduced here [L, 2026-12-01, c5h-55-mpk2 (VP 5.5 modpack, EXE 26577625), beta 6 laid by its installer (defaults,
+`ServerRenderer = 1`), new games on Huge with 5 AIs by `server/evidence/5093/drv_5093.sh new`]:
+
+| arm | map | DLL's map | field | result |
+|---|---|---|---|---|
+| R1 (11:53) | stock `Europe.lua` | 128 x 80 (the script's grid lost, 5094) | 128 x 84, wrap 1 | fog installed after 403 ms, plays |
+| R2 (12:01) | `Europe_5093.lua`: a copy of stock `Europe.lua` in the instance's Maps folder with `server/evidence/5093/handler_off.lua` on top (the script's own grid then arrives) | 85 x 68 | 89 x 72, wrap 0 | `fog: frames held from frame 27: the plot table is 85x68, the field's map 89x68 (grid 89x72)`, then `FAILED: fog of war ... 10003 ms of the fog's own wait after the first frame of the map`, stage server-death, the D118 popup (report 20261201-120233) |
+| R5 (12:25) | `InlandSea_5093.lua` (the same prelude on stock `InlandSea.lua`) | 84 x 52 | 88 x 56, wrap 0 | `FAILED: fog of war: the plot table is 84x52, the field's map 88x52 (grid 88x56)` after 10007 ms (report 20261201-123041) |
+
+So on beta 6 a player does not meet it through a map script (5094's lost answer makes every script map wrap at the world
+size's grid) [L R1]; anything that delivers a map that does not wrap does (5094's fix, a save made without the patch on such
+a map [I: not run]). **A World Builder map does not get that far** [L, one run, 11:45, DLC Bering Strait `.Civ5Map`
+77 x 52 with its wrap bit off, Standard, beta 6 unchanged]: the x64 DLL in server.exe asserts `Empty World Builder Map!`
+(CvGame.cpp:564) and `All adjacent plots are invalid???` (CvPlot.cpp:7461) and faults (0xC0000005, a read of 0x9) inside
+`ICvGame1::Init2`: proxy stage server-death `PeerDied`, the D118 popup (report 20261201-114920). A separate defect: ticket 5100 (p10),
+known-crash-causes.md K45; its cause was not read here. (The first header bytes of the stock `.Civ5Map` files: flag bit 0 =
+wrap; Earth_* have it, Americas, Asia, Mediterranean, Mesopotamia, M_AncientLake and the DLC_SP_Maps maps do not
+[L, header read 2026-12-01].)
+
+### 15.2 Root cause [C: the EXE's grid-size rule read in build 4390913; L: the same sizes on 26577625]
+
+At the map's start the EXE sets its terrain grid's size from the DLL's map size and the map's wrap (one helper, 0x6D10D0
+in 4390913, called from the hex-to-world set-up 0x535BF0, whose only caller passes the map's `IsWrapX` as 1 or 0):
+- wrap 1: grid = W x (H + 4); the hex-to-world matrix moves the map 2 rows in;
+- wrap 0: grid = **(W + 4) x (H + 4)**; the matrix moves the map 2 columns and 2 rows in;
+- (the helper also has a case 2, (W + 2) x (H + 2) with a 1-plot shift, which no caller passes.)
+CreateTerrain then sizes the height field from that grid (64 samples a plot). The server's `HeightGrid` is that field,
+so on a map that does not wrap `mapW` is the DLL's width + 4. Everything in the server written before 5093 assumed
+`mapW` = the DLL's width (`heightfield.h` said so); the fog's admit compared the two directly, held every frame
+(`kHoldTableSize`) and, at the install, took the install-failure route after its 10-s wait (7.3, 7.6) [C code; L R2].
+Before this ticket no live run had used a map that does not wrap (every script map wrapped because of 5094).
+
+### 15.3 The fix (ticket 5093) [C code and tests]
+
+`c5r::heightfield` (`render/include/c5r/heightfield/heightfield.h`) now states the rule: `kMarginRows` (4),
+`marginCols(wrapX)` (4 or 0), `marginLeft(wrapX)` (2 or 0: the DLL's plot x is grid column x + marginLeft) and
+`gridFitsMap(gridW, gridH, wrapX, w, h)`. `FowScene::admit` takes the field's wrap (`HeightGrid::wrapX`, the EXE's
+0xD90FBC == 1) and holds only when the table is not the map of that grid; the hold line names the wrap: `the plot table
+is 8x4, the field's map 4x4 (grid 8x8, not wrapping)`. Nothing else of the fog changes: its placement takes the EXE's
+own hex-to-world matrix and grid origin (7.3 item 2), which already carry the 2-column shift, and the mask's wrap comes from the
+camera block (wrap 0 there).
+
+Test: `server/tests/render/fow/test_fow_scene.cpp` case `field_not_wrapping_5093` (a 4 x 4 table on an 8 x 8 grid,
+wrap 0 in the tap and the camera block): the fog installs at the first frame, 0 frames held; then a table as wide as the
+grid is held, never fatal, with the line above; then the right table draws again. **Failing first** [L 2026-12-01 11:5x]:
+the same case built with the old comparison FAILS (`no first frame on a map that does not wrap (the fog held it)`,
+`frames held from frame 100: the plot table is 4x4, the field's map 4x4 (grid 8x8, not wrapping)`); with the fix it
+PASSES, and every other case of the binary passes (`snapshot_replaces_table` expects `(grid 4x8, wrapping)` now).
+
+### 15.4 The other server passes that take the grid's width for the map's [C: code read 2026-12-01; L: R3's server.log; not changed]
+
+None of these ends a game; each stops or draws something off on a map that does not wrap (follow-up, not 5093):
+- **Terrain styles (residency)**: `srv_residency_source.cpp` sizes its art-type array `grid.mapW x (grid.mapH - 4)`; the
+  feed's table (W x H) never matches, so every tile keeps the Generic style (the map's terrain colour styles, 3406, are
+  not applied); `c5r::bake::tileStyle` also reads plot x = tile x (no 2-column shift). R3: `residency: tile styles of
+  load seq 3: art types 89x68 from none yet (all Generic) ... tiles Generic 6408 America 0 Asia 0 Africa 0 Europe 0`.
+- **Live terrain**: `srv_liveterrain_scene.cpp` waits for `w == m_grid.mapW` ("waiting for the bake's plot table of the
+  field's size") for the whole load, so no live terrain re-bake on such a map (nor its load-time pass for natural wonders
+  unknown to the EXE, 0613); its producer's pattern grid is W x (H + 4) with cell (x, y + 2) for plot (x, y) (no column
+  margin), so relaxing the wait alone would edit the wrong columns. R3: `live terrain: load seq 3: waiting for the bake's
+  plot table of the field's size (89x68 plots; table 85x68)`, for all 22 turns.
+- **Visible-plot outline extra** (`srv_extra_visible_outline.cpp`, off by default): refuses the field (BadLayout).
+- Plot-to-world placements that use the EXE's matrix (units `plotCentre`, the fog's mask) are right as they are.
+These are a ticket of their own (the column shift in the tile and pattern-grid frames), noted for the MC.
+
+### 15.5 Live with the fix [L, 2026-12-01, c5h-55-mpk2, EXE 26577625, VP 5.5 modpack]
+
+The server: beta 6's tools commit `ce806d321` + the fix, built by `server/build_server.py --no-proxy` at beta 6's pin
+`126d6de1a` over copies of beta 6's PGO deps, swapped alone into beta 6 as laid by its installer (`drv_5093.sh swapsrv`;
+main's server.exe is not swappable into beta 6: `shell/common/shell_shared.h` and the proxy's UI bridge moved since).
+- **R3 (12:05-12:17)**, `Europe_5093` on Huge, 5 AIs: `feed: snapshot 85 x 68`, `terrain: field 89x72 plots ... wrap 0`,
+  `fog: installed at frame 28 after 1191 ms of the fog's own wait: table 85x68 (26 revealed ...)` (held 4 frames only for
+  the overlay's first pair, as on any map); 22 turns played (turns.py end / wait, turn 0 -> 22 in about 5 min), 1 LOUD
+  line in server.log (`a Unit instance ... is no longer live` of issue 0314, not the fog's), 0 in render.log. Pictures
+  (Visual Checks issue 5093, DIAGNOSTIC): turn 0, the clouds over the unexplored plots around the revealed hole, the units
+  and the city site inside it (the 2-column shift carried by the EXE's matrix: the hole sits on the units); turn 22 with an
+  EXE popup open (validates only that the game ran on).
+- **R4 (12:20-12:24)**, `InlandSea_5093` on Huge: `feed: snapshot 84 x 52`, field 88x56 wrap 0, `fog: installed at frame
+  25 after 756 ms`; 3 turns; picture at turn 3 (clouds around the revealed hole, units and river inside it).
+- The same maps on beta 6 unchanged (R2, R5 in 15.1) ended at 10003 and 10007 ms.
+- **World Builder maps, with ticket 5100's fix** (run by impl-5100, 2026-12-01 13:0x, c5h-55-mpk, EXE 26577625, VP 5.5
+  modpack): one beta-6-based server.exe = `ce806d321` + this fix (4bbea7305) + 5100's, swapped into beta 6: DLC Bering
+  Strait (77 x 52, Standard) and stock Americas (Small), 5 AIs, 20 turns each: the fog installed with the table's size,
+  no box, CvAssert.log empty [L, impl-5100's report]. With 5100's fix alone Bering Strait ended 10 s in with this
+  section's fault (plot table 77x52, field 81x52).
+- The harness stop of R3 is a process end: server.log then ends `FAILED: the engine is gone: channel 1 serve() returned
+  PeerDied` (the server sees the EXE gone), not a fault of the run.
+- **Patch off (R6, 12:34-12:41)**: beta 6 removed by its installer (the stock VP 5.5 DLL fd2fc01f, no server), the
+  `Europe_5093` copy on Huge: stock starts the game, writes `AutoSave_Initial`, draws the map with its own fog (picture,
+  Visual Checks issue 5093) [L].
+
+### 15.6 Not verified; rule A
+
+- Build 4390913 live (the rule was read there; the live runs are 26577625 only); a save made without the patch on a map
+  that does not wrap, loaded with the patch (the route a beta 6 player could take today) [I: the same field and table];
+  the 43-civ variant; maps that wrap in Y (no caller passes the EXE's case 2).
+- The fix on main's own layout (main's server.exe is not swappable into beta 6); main + the fix was built (`build_server`
+  with the proxy, OK) and every builder of the touched files linked, but not run live.
+- Rule A (`../06-tooling-and-workflows/offline-scene-harness.md`, D137): the fix adds no renderer input; the one value
+  `admit` now reads besides the sizes, the field's wrap, is the C5HF field's own flag (flags bit 0), already a bundle
+  member [C]. The scene library holds no bundle of a map that does not wrap (every bundle wraps), so the fix has no
+  offline-equals-live check; its offline check is `field_not_wrapping_5093`. A bundle of such a map (a test copy of
+  `Europe.lua` as in R3) at the next library refresh would give one. The library's existing bundles are unaffected (a
+  wrapping field takes `marginCols = 0`, the old comparison). Run on the branch [L, 2026-12-01 12:02-13:15,
+  `server/tests/render/run_all.py`, 13 suites, plain]: every build OK; render-host 313, cut-tap, decal-tap, ice-reader,
+  overlay-reader, shadow-reader, overlay-scene, shadow-ice-scene, water-scene 29, forest-scene, scenebundle-py 42 PASS;
+  fow-scene PASS after `field_not_wrapping_5093` was added to `test_fow_scene.py`'s case list (its first run failed only
+  `every_case_is_listed_here`); offline-equals-live 14 passed, 4 not results: the four `C5H-4980-*` bundles' sceneshot
+  refused its install because that install lies in pool instance c5h-c, claimed by another ticket's soak (`FAILED 9
+  Install ... which the pool shows claimed`), not a picture difference.

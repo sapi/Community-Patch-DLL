@@ -27,11 +27,11 @@ Two-human set-ups and where they can run, as of 2026-11-29 21:5x:
 
 | Set-up | Where | State |
 |---|---|---|
-| Goldberg modpack55 pair, INTERNET join (0915, runbook 3.20a) | workstation, c5h-55-mpk (C:) host + c5h-55-mpk2 (F:) joiner | proven 2026-11-29 07:58 (0915) `[L]`; the only working two-client join; workstation numbers are indications only (D106); `perf/evidence/0910/ws0910.sh` drives it (written by impl-0910); c5h-55-mpk was granted to 0944 (h3 take) until 02:30 on 2026-11-30 (MC-B #23567), so the pair was not run in this session |
-| a modpack55 pair on the laptop | laptop | **none**: no modpack55 copy there (MC-B #22344), and no disk for one (13 GB free; a copy needs 8.2 GB and the floor is 30 GB, `../06-tooling-and-workflows/multi-client-without-emulator.md` 9.2) |
-| two clients of one real Steam account (0934 design (ii)) | laptop, oldpc | a join between them is not expected to work (one Steam ID; `multi-client-without-emulator.md` 5.3), and two in-game clients exceed the laptop's commit floor on the huge save (9.3 L2) |
-| a host-alone multiplayer game, mods form | laptop, `tb1-55` (VP 5.5 mods form, Goldberg) | tried first (the same save hosted as a LAN game from the front end's Lua): the stock EXE crashed at the host (5.1); the mods form has no multiplayer in its UI |
-| **a host-alone multiplayer game, modpack** | workstation, `c5h-55-mpk2` (F:, modpack55, Goldberg, EXE 26577625), MC #23564, MC-B #23567 (22:2x-00:30) | the route measured (sections 4, 5.2): an INTERNET game hosted through the real UI, every other civilization AI, against the same game's initial autosave loaded in single player; measures what the network game mode itself adds per frame (the EXE's session, the DLL's multiplayer branches, the proxy's crossings), not a remote peer's traffic; workstation numbers are indications (D106) |
+| modpack55 test-instance pair, INTERNET join (0915, runbook 3.20a) | workstation, c5h-55-mpk (C:) host + c5h-55-mpk2 (F:) joiner | proven 2026-11-29 07:58 (0915) `[L]`; the only working two-client join; workstation numbers are indications only (D106); `perf/evidence/0910/ws0910.sh` drives it (written by impl-0910); c5h-55-mpk was granted to 0944 (h3 take) until 02:30 on 2026-11-30 (MC-B #23567), so the pair was not run in this session |
+| a modpack55 pair on the laptop | laptop | **none**: no modpack55 copy there (MC-B #22344), and no disk for one (13 GB free; a copy needs 8.2 GB and the floor is 30 GB, `../06-tooling-and-workflows/multi-client-on-one-machine.md` 9.2) |
+| two clients of one real Steam account (0934 design (ii)) | laptop, oldpc | a join between them is not expected to work (one Steam ID; `multi-client-on-one-machine.md` 5.3), and two in-game clients exceed the laptop's commit floor on the huge save (9.3 L2) |
+| a host-alone multiplayer game, mods form | laptop, `tb1-55` (VP 5.5 mods form) | tried first (the same save hosted as a LAN game from the front end's Lua): the stock EXE crashed at the host (5.1); the mods form has no multiplayer in its UI |
+| **a host-alone multiplayer game, modpack** | workstation, `c5h-55-mpk2` (F:, modpack55, EXE 26577625), MC #23564, MC-B #23567 (22:2x-00:30) | the route measured (sections 4, 5.2): an INTERNET game hosted through the real UI, every other civilization AI, against the same game's initial autosave loaded in single player; measures what the network game mode itself adds per frame (the EXE's session, the DLL's multiplayer branches, the proxy's crossings), not a remote peer's traffic; workstation numbers are indications (D106) |
 
 A remote peer's traffic during the windows measured here (the human's own turn, the camera at rest or panned, nobody
 acting) is small by construction `[I]`: the EXE's lockstep sends commands when a player acts and the turn-end
@@ -61,9 +61,9 @@ per-frame player-slot loop of `../03-dll-engine-boundary/interfaces-and-traffic.
 
 ### 4.1 Workstation, host-alone, modpack (the route measured; runbook 3.20c)
 
-- Copy `c5h-55-mpk2` (F:, modpack55, Goldberg, EXE 26577625), hidden, windowed 2560x1440, every video option as the
+- Copy `c5h-55-mpk2` (F:, modpack55, EXE 26577625), hidden, windowed 2560x1440, every video option as the
   copy has them (OverlayLevel 2, ShadowLevel 3, MSAA 1) with WaitForVSync 0, the host launched `--timing` (no harness
-  frame cap). Goldberg networking on for every arm (`ws0910.sh lan on`), back by hash at the end.
+  frame cap). The copy's LAN networking on for every arm (`ws0910.sh lan on`), back by hash at the end.
 - Arms per build: **mp** = MULTIPLAYER > STANDARD > INTERNET > Host Game > Host Game > Fill with AI > Ready (a new game:
   Continents, Small, Quick, 6 majors, 12 city-states, Hybrid turns: the copy's saved MP settings), measured at turn 0;
   **sp** = that game's `AutoSave_Initial` (written by the EXE as the game starts) copied under its own name and loaded
@@ -85,7 +85,7 @@ per-frame player-slot loop of `../03-dll-engine-boundary/interfaces-and-traffic.
   own instance-aware VP 5.5 DLL) or product (0.1b5h2 laid by its installer into this instance, silently, as in
   0867/0904), single player (the harness's load) or multiplayer (the prepared front end's MainMenu.lua hosts the same
   save copy as a LAN game and launches it: what LoadMenu.lua's multiplayer Start and the staging room's Launch do).
-  Goldberg networking on for the whole job (every arm alike), its file put back by hash.
+  The copy's LAN networking on for the whole job (every arm alike), its file put back by hash.
 - Measurement `perf/evidence/0910/meas0910.py` (MP-safe): the game's own frame hook, a look-at of the active player's
   first unit, settle, a rest window and a pan window of posted drags; the proxy's counter snapshots around each window.
 - Analysis `perf/evidence/0910/an0910.py`.
@@ -95,7 +95,7 @@ per-frame player-slot loop of `../03-dll-engine-boundary/interfaces-and-traffic.
 ### 5.1 The host-alone route on the laptop's mods-form copy crashes the stock EXE at the host `[L]`
 
 Probe job `20261129-220821-ff67` (laptop, `tb1-55`, VP 5.5 mods form, EXE build 4390913 with the laptop's own CEG EXE,
-STOCK: the copy's own instance-aware VP 5.5 DLL, nothing of the patch laid; Goldberg networking on for the job;
+STOCK: the copy's own instance-aware VP 5.5 DLL, nothing of the patch laid; the copy's LAN networking on for the job;
 REL55-TINY_0008 copied as `TBCAP-REL55-TINY_0008`), 2026-11-29 22:09-22:11:
 - The prepared MainMenu.lua activated CP, VP and EUI, found the save by its absolute path (header GameType 0 = single
   player, Tiny, turn 8, 4 active slots), set game type network multiplayer and LAN, `PreGame.SetLoadFileName` and
@@ -112,7 +112,7 @@ REL55-TINY_0008 copied as `TBCAP-REL55-TINY_0008`), 2026-11-29 22:09-22:11:
   video-decode DLL after that DLL had been unloaded.
 - Box closed by the claim's owner on the MC's coordinator override (#23556, 22:16; dismiss 22:18), copy put back by
   hash (job `20261129-221923-df8e`: front end by the install manifest, save copy removed, standard files and
-  VP64Options.ini, the Goldberg `configs.main.ini`, the DLL as before, `provision.py verify` 0).
+  VP64Options.ini, the copy's Steam settings file, the DLL as before, `provision.py verify` 0).
 
 What it means `[I]`: the mods form has no multiplayer in the UI (the shipped `ModsMenu.lua` hides its Multiplayer
 button: `Controls.MultiPlayerButton:SetHide(true)`, `[C]`), so hosting a mods-form game is a path players cannot take;

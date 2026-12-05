@@ -785,6 +785,145 @@ static_assert(sizeof(VPShellMode) == 72, "layout");   // ticket 4785: was 64
 #endif
 #define VPSHELL_MODE(hdrPtr) ((VPShellMode*)((char*)(hdrPtr) + VPSHELL_MODE_OFFSET))
 
+// ---- Minimap texture broadcast (epic 0377, ticket 5200 R2; research/05-graphics-composition/minimap-server.md 1.5) ------
+// Producer: the proxy (proxy_ui_bridge_rt.cpp), on the EXE's main thread, at every Events.MinimapTextureBroadcastEvent
+// (handle, width, height[, paddingX]) its bridge listener sees: the EXE raises it at the load and on
+// UI.RequestMinimapBroadcast(). The proxy opens the main section by its VPSHELL_SECTION name (never creates it) and writes
+// this block under the seqlock `seq` (odd while writing, even when stable, 0 = never written; one producer). Consumer: the
+// compositor (minimap_copy.cpp) at Present: it copies the block, accepts it when seq was even, non-zero and unchanged and
+// version is VPSHELL_MINIMAP_VERSION, and resolves `handle` through the EXE's view table again whenever seq changed.
+// Written only while the composite's test switch minimap_probe is not 0 (ticket 5200) or, later, while the server draws the
+// minimap (ticket 5203). Added in unused, zero-filled bytes between the mode block (512 + 72) and the camera block (1024):
+// VPSHELL_VERSION stays 3 (a zero block reads as "never written", which every older producer and consumer leaves it).
+#define VPSHELL_MINIMAP_OFFSET 640u
+#define VPSHELL_MINIMAP_VERSION 1u
+
+#pragma pack(push, 8)
+struct VPShellMinimap   // in the main section at VPSHELL_MINIMAP_OFFSET
+{
+	// ---- producer (proxy), seqlock ----
+	volatile uint32_t seq;
+	uint32_t version;            // VPSHELL_MINIMAP_VERSION
+	uint32_t writerPid;          // the EXE's pid (the proxy lives in it)
+	uint32_t loadGen;            // the bridge's install generation the broadcast came in (a new InGame context = a new load)
+	uint32_t broadcasts;         // broadcasts written by this proxy (1, 2, ...)
+	uint32_t handle;             // the EXE's texture handle (first argument; an index of the EXE's view table)
+	uint32_t width, height;      // the texture's size as announced (second and third arguments; 320 x 190 live, R1)
+	int32_t paddingX;            // fourth argument (3 live, R1); 0 when the UI file passes three values
+	uint32_t argFlags;           // the bridge record's flags (UiBridge::kFlag*: an argument that was not a whole number)
+	int64_t writtenQpc;          // QPC when the block was written
+	uint32_t reserved[4];
+};
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(VPSHELL_MODE_OFFSET + sizeof(VPShellMode) <= VPSHELL_MINIMAP_OFFSET, "mode block overlaps the minimap block");
+static_assert(VPSHELL_MINIMAP_OFFSET + sizeof(VPShellMinimap) <= VPSHELL_CAMERA_OFFSET, "minimap block overlaps the camera block");
+static_assert(VPSHELL_MINIMAP_OFFSET % 8 == 0, "minimap block alignment");
+static_assert(offsetof(VPShellMinimap, version) == 4, "layout");
+static_assert(offsetof(VPShellMinimap, loadGen) == 12, "layout");
+static_assert(offsetof(VPShellMinimap, handle) == 20, "layout");
+static_assert(offsetof(VPShellMinimap, paddingX) == 32, "layout");
+static_assert(offsetof(VPShellMinimap, argFlags) == 36, "layout");
+static_assert(offsetof(VPShellMinimap, writtenQpc) == 40, "layout");
+static_assert(sizeof(VPShellMinimap) == 64, "layout");
+#endif
+#define VPSHELL_MINIMAP(hdrPtr) ((VPShellMinimap*)((char*)(hdrPtr) + VPSHELL_MINIMAP_OFFSET))
+// Ticket 5203: the readiness rule of the producer (proxy) on every hand-over (v3 and the product's ring): the block is
+// written as soon as the main section OPENS (OpenFileMapping of VPSHELL_SECTION succeeds); VPShellHeader::magic is NOT
+// required. The block is the proxy's alone (no other process writes these bytes), the section is zero-filled when it is
+// made and no producer of either hand-over clears it later (srv_render_scene.cpp Scene::attach and srv_v3_sink.cpp create
+// or open it and write only their own fields), so a block written before the server initialised the header stays valid;
+// the reader accepts it by its own seq and version. The ring hand-over never writes the magic (5200 #25405: the probe's
+// magic test kept the block unwritten on the product path).
+
+// ---- The server's minimap (epic 0377, ticket 5203; research/05-graphics-composition/minimap-server.md section 4) ------
+// Three parts, one writer each, conventions as above (a seqlock `seq*` per seqlocked part, odd while writing; the
+// compositor's part single 32-bit stores, its QPC with one 64-bit interlocked store):
+//   proxy (main thread, the bridge's frame hook): the EXE's explored box of the active slot as ticket 0727 reads it
+//     (ProxyMinimapFog::ReadActiveBox), boxGen + 1 at each change, and route (a)'s counters: the view bit 0x80000 cleared
+//     only while the compositor reports LIVE for the proxy's current load generation; for each box change the bit is set
+//     for one frame (a pulse) once the server's newest picture is drawn for that boxGen (or after kMmPulseWaitFrames).
+//   server (render thread, srv_minimap.cpp): two shared textures VPSHELL_MMLIVE_TEXTURE_FMT (server pid, epoch, slot),
+//     DXGI_FORMAT_R8G8B8A8_TYPELESS at the broadcast's size, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | SHARED_NTHANDLE; the
+//     server writes a slot under AcquireSync(0 or 1, 0) .. ReleaseSync(1), never the newest slot, and publishes it as the
+//     newest (picSeq = c5r::minimap's sequence, picBoxGen = the boxGen its box came from).
+//   compositor (render thread of the EXE, at Present, minimap_copy.cpp): when picSeq changed it opens the newest slot by
+//     name (once per epoch), AcquireSync(1, 0), CopyResource into the EXE's minimap texture (the handle of VPShellMinimap,
+//     resolved through the view table), ReleaseSync(0); copyState LIVE while the target is resolved for the block's load
+//     generation, the server publishes with a fresh heartbeat and the last copy succeeded.
+#define VPSHELL_MMLIVE_OFFSET 704u
+#define VPSHELL_MMLIVE_VERSION 1u
+#define VPSHELL_MMLIVE_SLOTS 2u
+#define VPSHELL_MMLIVE_TEXTURE_FMT L"Local\\VPShellMinimapTex.%u.%u.%u"   /* server pid, epoch, slot */
+enum VPShellMmBoxState { VPMMBOX_NONE = 0, VPMMBOX_OK = 1, VPMMBOX_NO_BLOCK = 2, VPMMBOX_OFF = 3 };
+enum VPShellMmServerState { VPMMS_NONE = 0, VPMMS_PUBLISHING = 1, VPMMS_WAITING = 2, VPMMS_FAILED = 3 };
+enum VPShellMmCopyState { VPMMC_NONE = 0, VPMMC_LIVE = 1, VPMMC_WAITING = 2, VPMMC_FAILED = 3 };
+
+#pragma pack(push, 8)
+struct VPShellMinimapLive   // in the main section at VPSHELL_MMLIVE_OFFSET
+{
+	// ---- proxy, seqlock seqP ----
+	volatile uint32_t seqP;
+	uint32_t version;            // VPSHELL_MMLIVE_VERSION
+	uint32_t proxyPid;
+	uint32_t boxState;           // VPShellMmBoxState
+	uint32_t loadGen;            // the bridge's install generation (= VPShellMinimap::loadGen of the same load)
+	uint32_t boxGen;             // + 1 at every change of the box or the active slot
+	int32_t lowCol, lowRow, highCol, highRow;   // the active block's box (may run below 0 or past mapW - 1 when it wraps)
+	uint32_t mapW, mapH, wrap;   // the block's size and the handler's wrap byte
+	uint32_t slot;               // the active slot
+	uint32_t none;               // 1: no explored plot yet
+	// ---- proxy, outside the seqlock (single 32-bit stores; counters) ----
+	volatile uint32_t bitCleared;   // 1 while the proxy keeps view bit 0x80000 cleared (the server's minimap live)
+	volatile uint32_t boxChanges;   // box changes seen while live
+	volatile uint32_t pulses;       // frames the bit was set for (one per pulse)
+	volatile uint32_t pulseWaits;   // pulses given after kMmPulseWaitFrames without the server's picture of that boxGen
+	volatile uint32_t rePulses;     // pulses extended because the box changed again inside the pulse frame
+	volatile uint32_t liveLosses;   // LIVE -> not LIVE while the bit was cleared (the bit set back)
+	uint32_t reservedP[3];
+	// ---- server, seqlock seqS (offset 96) ----
+	volatile uint32_t seqS;
+	uint32_t serverPid;
+	uint32_t state;              // VPShellMmServerState
+	uint32_t epoch;              // + 1 per (re)creation of the two textures (a new size or a new device)
+	uint32_t width, height, dxgiFormat;
+	uint32_t newestSlot;         // 0 or 1; valid when picSeq != 0
+	uint64_t picSeq;             // the newest slot's c5r::minimap sequence (0 = none yet)
+	uint32_t picBoxGen;          // the proxy's boxGen the newest picture's box came from
+	uint32_t picLoadGen;         // the proxy's loadGen it came from
+	volatile int64_t heartbeatQpc;   // every render loop pass (outside the seqlock: one 64-bit interlocked store)
+	uint64_t pictures;           // slots published since the server started
+	uint64_t skipped;            // pictures not published: no slot free (both held or the newest)
+	uint32_t reservedS[4];
+	// ---- compositor, single stores (offset 184) ----
+	volatile uint32_t copyState;     // VPShellMmCopyState
+	volatile uint32_t ackServerPid;
+	volatile uint32_t ackEpoch;
+	volatile uint32_t ackLoadGen;    // the load generation the copy state is for
+	volatile uint32_t copies;        // copies into the EXE's texture (wraps)
+	volatile uint32_t copyFailures;
+	volatile uint32_t ackPicSeqLo;   // low 32 bits of the picSeq copied last
+	volatile uint32_t pad0;
+	volatile int64_t liveQpc;        // QPC of the last Present at which copyState was LIVE (one 64-bit interlocked store)
+	uint32_t reservedC[8];
+};
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(VPSHELL_MINIMAP_OFFSET + sizeof(VPShellMinimap) <= VPSHELL_MMLIVE_OFFSET, "minimap block overlaps the live block");
+static_assert(VPSHELL_MMLIVE_OFFSET + sizeof(VPShellMinimapLive) <= VPSHELL_CAMERA_OFFSET, "live block overlaps the camera block");
+static_assert(VPSHELL_MMLIVE_OFFSET % 8 == 0, "live block alignment");
+static_assert(offsetof(VPShellMinimapLive, bitCleared) == 60, "layout");
+static_assert(offsetof(VPShellMinimapLive, seqS) == 96, "layout");
+static_assert(offsetof(VPShellMinimapLive, picSeq) == 128, "layout");
+static_assert(offsetof(VPShellMinimapLive, heartbeatQpc) == 144, "layout");
+static_assert(offsetof(VPShellMinimapLive, copyState) == 184, "layout");
+static_assert(offsetof(VPShellMinimapLive, liveQpc) == 216, "layout");
+static_assert(sizeof(VPShellMinimapLive) == 256, "layout");
+#endif
+#define VPSHELL_MMLIVE(hdrPtr) ((VPShellMinimapLive*)((char*)(hdrPtr) + VPSHELL_MMLIVE_OFFSET))
+
 // ---- The EXE's modal boxes (ticket 5109, K46; research/05-graphics-composition/terrain-bake-slow-first-use.md 7.8) -------
 // A modal box of the EXE (seen: "Texture Load Error" for DC45_WorkerPlanner.dds) stops the EXE's main thread in the box's
 // own message loop: no Present, no read, until the player presses OK. Stock waits for the player; the server's install

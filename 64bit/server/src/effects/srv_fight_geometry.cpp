@@ -463,7 +463,7 @@ bool FightGeometry::plan(const TriggerIn& t, const std::string& effect, const fl
 	if(names_)
 	{
 		names_->children(effect, tv, out.children);
-		out.child_scale = w->child_scale;
+		out.child_scale = c5r::effects::childScaleOf(*w, projectileChildScale_);   // 5095: NULL -> the EXE's 0.14
 		std::string hn;
 		const NameResult r = w->hit_effect.empty() ? NameResult::NotDefined : names_->resolve(w->hit_effect, tv, hn);
 		if(r == NameResult::Exact || r == NameResult::Fallback)

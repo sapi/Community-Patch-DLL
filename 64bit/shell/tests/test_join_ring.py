@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 import shellrun
-from test_lockstep import (EXACT, EXE_TAPS_OFF, HOST, INI, LsRun, check_bound, check_misses_justified, decode_shot,
-                           qpc_freq, release_setting, uv_rows)
+from test_lockstep import (EXACT, EXE_TAPS_OFF, HOST, INI, INI_EXACT, LsRun, check_bound, check_misses_justified,
+                           decode_shot, exact_counts, hung_lines, qpc_freq, release_setting, uv_rows)
 
 # Ticket 0627: the taps that read the real EXE are off on the stand-in (0490's EXE_TAPS_OFF, as in test_lockstep).
 # This file's own synth tap stays on. Without it, water_tap (1 by default since 3608) refused the fake EXE with a
@@ -169,3 +169,78 @@ def test_server_ring_killed_composite_goes_on(jrun, rhost):
     tail = rows[-200:]
     assert tail and not any(x["kind"] == EXACT for x in tail), "exact frames after the server was killed"
     assert sum(1 for x in tail if x["wait_off"]) > 100, "no give-up after the server was killed"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Ticket 5167 (K55, fork #40): a frame whose CPU-sync GPU wait passes its limit. The ring runs CPU sync (a driver that
+# refuses the shared fence: VMware SVGA 3D); render_test_cpu_wait_* (TEST ONLY, srv_render_host.cpp) stands in for the
+# slow GPU, so no slow GPU is needed. The 200th wait: well after the composite publishes at UpdateViews (the start-up's
+# frames are not waited for).
+CPU_WAIT_AT = 200
+GPU_WAIT_FAILED = "ring sink: GPU wait for frame %d failed"
+
+
+def cpu_wait_run(jrun, rhost, mode, **keys):
+    """The joined path with ring_sync=cpu, lockstep in `mode` (exact: lockstep_hung_ms=3000, the hung route logged by
+    hung_sink_test), the render host with the test key; returns the composite's lines, the server's log, the frame the
+    key hit and the render summary."""
+    ini = dict(INI_EXACT if mode == "exact" else INI, **JR_TAPS, tap_test="synth", depth_write="1", handover="ring",
+               ring_sync="cpu", hung_sink_test="1")
+    if mode == "exact":
+        ini["lockstep_hung_ms"] = "3000"
+    jrun.set_ini(**ini)
+    srv, out = start_render_host(jrun, rhost, seconds=22, render_sync="cpu", **keys)
+    jrun.start_host(*HOST, seconds=12)
+    lines = jrun.finish()
+    assert wait_exit(srv) == 0, out.read_text(errors="replace")[-2000:]
+    rl = jrun.server_log.read_text(errors="replace")
+    m = re.search(r"ring sink: TEST: render_test_cpu_wait at frame (\d+)", rl)
+    assert m, rl[-2000:]
+    return lines, rl, int(m.group(1)), render_summary(out)
+
+
+def frame_row(jrun, f):
+    rows = [x for x in uv_rows(jrun.rows(), skip=0) if x["pub_f"] == f]
+    assert len(rows) == 1, (f, rows)
+    return rows[0]
+
+
+def test_cpu_wait_timeout_redraws_the_frame(jrun, rhost):
+    """K55 (fork #40): the sink's CPU-sync wait reports its timeout at frame F (render_test_cpu_wait_fail_at), so the sink
+    abandons F. Before the fix the scene had already marked F drawn and never drew it again: the exact wait for F ran into
+    lockstep_hung_ms (one LOUD hung line, hung_ends 1: the game ended in a live run). Fixed: the host marks the scene
+    dirty, the same camera is drawn again and published, the composite takes F exactly, no hung end."""
+    lines, rl, f, s = cpu_wait_run(jrun, rhost, "exact", render_test_cpu_wait_fail_at=CPU_WAIT_AT)
+    assert (GPU_WAIT_FAILED % f) in rl, rl[-2000:]
+    assert not hung_lines(lines), hung_lines(lines)
+    ls, n = exact_counts(jrun)
+    assert n["hung_ends"] == 0 and n["dead_ends"] == 0, n
+    redraw = [ln for ln in rl.splitlines() if "host: frame %d was not published" % f in ln]
+    assert len(redraw) == 1 and "drawn again" in redraw[0], redraw
+    assert re.search(r"host: frame %d published after 1 unpublished attempt" % f, rl), rl[-2000:]
+    row = frame_row(jrun, f)
+    assert row["kind"] == EXACT and row["taken_f"] == f and row["wait0_qpc"], row
+    assert s["sink errors"] == 1 and s["not published"] == 1 and s["exceptions"] == 0 and s["state"] == "STOPPED", s
+
+
+@pytest.mark.parametrize("mode", ["exact", "bounded"])
+def test_cpu_wait_slow_gpu_under_lockstep(jrun, rhost, mode):
+    """K55 part 2: frame F's GPU takes 2.5 s (render_test_cpu_wait_slow_at, slow_ms 2500), past the CPU wait's 2 s limit.
+    exact: the wait runs to the camera's deadline (publish + lockstep_hung_ms = 3 s), so F is published, not abandoned: no
+    failed wait, no sink error, F taken exactly after a wait of about 2.5 s, no hung end. bounded (the composite waits at
+    most the bound): the 2 s limit stays: one failed wait, one sink error, and the camera drawn again (part 1)."""
+    lines, rl, f, s = cpu_wait_run(jrun, rhost, mode, render_test_cpu_wait_slow_at=CPU_WAIT_AT,
+                                   render_test_cpu_wait_slow_ms=2500)
+    if mode == "exact":
+        assert (GPU_WAIT_FAILED % f) not in rl and s["sink errors"] == 0, (s, rl[-2000:])
+        assert not hung_lines(lines), hung_lines(lines)
+        ls, n = exact_counts(jrun)
+        assert n["hung_ends"] == 0 and n["dead_ends"] == 0, n
+        row = frame_row(jrun, f)
+        assert row["kind"] == EXACT and row["taken_f"] == f and row["wait0_qpc"], row
+        waited = (row["wait1_qpc"] - row["wait0_qpc"]) * 1000.0 / qpc_freq(jrun)
+        assert 2300.0 <= waited <= 2990.0, waited
+    else:
+        assert rl.count(GPU_WAIT_FAILED % f) == 1 and s["sink errors"] == 1, (s, rl[-2000:])
+        assert "host: frame %d was not published" % f in rl, rl[-2000:]
+    assert s["exceptions"] == 0 and s["state"] == "STOPPED", s

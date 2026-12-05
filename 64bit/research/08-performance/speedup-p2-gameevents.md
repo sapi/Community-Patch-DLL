@@ -554,7 +554,7 @@ renumber. Sections 13.1-13.6 below are the record; "the build" means that branch
 impl-4812 (worker of lead-0504), 2026-11-18 17:26-18:10 EST, workstation, account A. Brief:
 `tracker/issues/4812-speedups-p15-gameevents-no-listener-local.md`; the design is section 12 as changed by the
 Architect's review `../07-architecture-decisions/architect-2026-11-17-p15-review.md` (eight changes; where they differ
-the review wins). Probe run: windowed S4 on Goldberg instance `c5h-e` (pool claim on 0504), the batch-4 pin layout
+the review wins). Probe run: windowed S4 on test instance `c5h-e` (pool claim on 0504), the batch-4 pin layout
 `x64-c29442e8-p58724e0` (proxy `3DFD7521...`, server `FC73E60E...`, DLL `2B56A1CD...`; no `[Performance]` option),
 `TS0438-M-T150` (`98fc454a...`, cp, vp, eui), 2 autoplay turns through `perf/profilekit/acceptance.py`
 (`perf/evidence/0504/4812/probe_arm.sh`); read-only Lua through the harness Lua channel at turn 150

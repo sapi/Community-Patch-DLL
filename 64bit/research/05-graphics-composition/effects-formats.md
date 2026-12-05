@@ -6,7 +6,7 @@ sections 5 and 7, item N8 of 1a). Knowledge base only (D83): nothing of the game
 evidence folder holds our own scripts and their outputs (counts and names). Marks: `[C]` read in the files, the
 database, the DLL source or the EXE's bytes; `[L]` seen live (here only by citing earlier issues); `[I]` inferred.
 
-Inputs: the Goldberg install copy of instance c5h-b (`%USERPROFILE%/c5-instances/c5h-b/install`, read only), its
+Inputs: the test install copy of instance c5h-b (`%USERPROFILE%/c5-instances/c5h-b/install`, read only), its
 `CivilizationV_DX11.exe` (SHA-256 `04cfdc71...`, the analysed one), a copy of its `Civ5DebugDatabase.db` (cp+vp+eui,
 2026-11-15 01:55, copy SHA-256 `90075fa4...`), the MODS folder of that instance (Community Patch, Vox Populi, EUI
 compatibility files), and the 3100 extraction kept on D: for the unit `.ftsxml` examples. Scripts and outputs:
@@ -476,7 +476,7 @@ arithmetic (addresses only, D83).
   module, as observed, different in every run. The fault addresses (0x004FF454, 0x0091F874, 0x007EF5DC) all look like
   heap addresses of a 32-bit process, which fits (2) better than (1) [I].
 - **No dump to read** [C, 2026-11-20 08:35]: the three kept crash folders (`<instance>\run\crash\20261120_052553_pid7888`,
-  `..._054545_pid69044`, `..._075258_pid46852`) hold the Goldberg `crashes.txt` (code and address only), the EXE's
+  `..._054545_pid69044`, `..._075258_pid46852`) hold the test copy's crash log (code and address only), the EXE's
   `instruments.log` and a manifest with `wer_dump: no_wer` (the game had ended without a box, so no WER dump was taken);
   the proxy's `exe-crash.txt` records code, address, thread and time only (no registers, stack or memory, by its design
   under D83); no `.dmp` exists under the instance or in the user's CrashDumps folder for these times. So EIP is the only
@@ -1073,7 +1073,7 @@ build (`kLayoutVerified` lists 4390913 only)".)
 
 #### 15.7.7 Live smoke on c5h-a (2026-11-20 15:31-16:01 EST) [L where marked]
 
-Configuration as 15.7.6 (c5h-a on C:, Goldberg, EXE stamp 0x546CD0A8 checked, claim w26-0042 15:26, released 16:03).
+Configuration as 15.7.6 (c5h-a on C:, EXE stamp 0x546CD0A8 checked, claim w26-0042 15:26, released 16:03).
 Run folders `C:/c5-64bit-work/0042/w26/s4727/live-r1..r4`, pictures `.../s4727/pics/h5` (DIAGNOSTIC, D112, outside git).
 
 - **r1, r2: no launch.** r1's prep stopped at `provision.py set-proxy --pdb` (the C: layout copy had left out the .pdb

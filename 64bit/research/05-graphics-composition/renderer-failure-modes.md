@@ -101,7 +101,7 @@ check. Results: section 5.
 
 **Module tests [C, 2026-11-20, workstation].** Build `server/tests/render/build_render_tests.py --out
 C:/c5-64bit-work/0600/rt` (clang-cl x64 /O2) at branch `task-0600-render-init-fail-popup`; `C5R_EXE` = the EXE of the
-Goldberg instance c5h-i (build 4390913, read only). First run 04:57-05:00 EST (-k selection, 47 tests): 41 passed, 6
+test instance c5h-i (build 4390913, read only). First run 04:57-05:00 EST (-k selection, 47 tests): 41 passed, 6
 failed, all six in-play or READY-reaching hook tests: with the hook set, the scene's OTHER fatal steps (the fog: no game
 install in the rig, "the cloud planes could not start"; the ice) fired first, and the fog's FAILED state blocks every
 draw. Fixed in the tests by turning those modules off (`OFF = render_fow=0, render_overlay=0, render_ice=0,
@@ -116,7 +116,7 @@ no failure path) timed out waiting for `bake manifest seq 1 applied` inside its 
 instance's align548/verify read F: and C:; run alone at 06:19 it passed (1/1, 6.7 s). A load-bound timing of that test
 [I], not 0600's.
 
-**Live check [L, 2026-11-20 05:47-06:17 EST, workstation].** Instance c5h-h (F:, Goldberg, build 4390913, EXE stamp
+**Live check [L, 2026-11-20 05:47-06:17 EST, workstation].** Instance c5h-h (F:, build 4390913, EXE stamp
 0x546CD0A8 checked; MC-B grant #7819), claimed by impl-0600, `provision.py align548` and `verify` (ok) first; F: read
 latency ~0-0.6 ms (diskwatch). Layout: this branch's release build (`server/build_server.py --config release`, DLL pin
 1fd51353e from a `git archive`; server.exe `be46d82f...`, proxy `f0351af3...` "repo 8747242f5 dirty=0"), the composite

@@ -186,7 +186,7 @@ in process through `VirtualQuery` first, so an unreadable page is a mismatch, ne
 
 **Every consumer rebases on the running module's base** [C, code read by the third lead-0590 on the merged state
 f21029f6a, 2026-11-20 05:55 EST; prompted by epic 0042's spike 4798, which saw build 4390913's EXE loaded at base
-0x00970000 on a Goldberg instance and crashed a prototype that used a 0x400000-based VA unrebased]. The table holds VAs
+0x00970000 on a test instance and crashed a prototype that used a 0x400000-based VA unrebased]. The table holds VAs
 at ImageBase 0x400000; the EXE is relocated live, so no table value may be used as a pointer. Checked: `VpExeRebase` /
 `VpExeAddr` (`va - VPEXE_IMAGE_BASE + moduleBase`), `ProxyExe::Addr`, `ShellExeAddr` and `ShellExeLay`, exe_camera.h's
 `VPExeCheckSigs` / `VPExeLaySigs` (own constant `VPCAM_IMAGE_BASE`; corrected 2026-11-24, ticket 0603: that constant and
@@ -1076,7 +1076,7 @@ branch at 02:40 (not used).
 
 ### Not verified (2026-11-20)
 
-- No live run on either build: the taps ran only on fake images and the stand-in hosts (the end smoke on a Goldberg
+- No live run on either build: the taps ran only on fake images and the stand-in hosts (the end smoke on a test
   instance is optional and MC-B's).
 - `shell/tests/unit_filter_host.cpp` (`--fake-exe`) still lays out a build-4390913 image of its own; making it table-driven
   needs 4964's camera conversion (the composite validates the fake image with `exe_camera.h`'s patterns first).
@@ -1389,3 +1389,21 @@ Until ticket 0603 two headers did the same work: `shell/common/exe_camera.h` (`V
   its ASan unit), `test_build_settings` 4/4 on this proxy build; `render/build.py --test` 109 of 109, 0 skipped, with
   each build's golden EXE as `C5R_EXE`; under ASan (`shell/build.cmd asan`) test_camera, test_farm_guard, test_cut_tap,
   test_unit_filter and test_ice_tap 179 passed with no ASan report.
+
+## 19. The force-resync flag (ticket 5125) [C, impl-5125, 2026-12-02 06:0x-06:1x EST, golden copies, workstation]
+
+Two proxy rows for `Exe.Can/TryScheduleResync` on the product route (`proxy/src/proxy_resync.h`, the D228 data write;
+the behaviour is `research/03-dll-engine-boundary/multiplayer-missing-dlc.md` 4):
+
+| name | kind | anchor (4390913) | source of the anchor | carry to 26577625 |
+|---|---|---|---|---|
+| `pxr_want_force_resync` | data | 0x2DD2F68 | VP 5.4.8's `CvDllGame::InitExeStuff` (DX11), and the abs32 at +0x13 of the clear site's one signature hit | `xrefs`, high, 7 of 7 votes |
+| `pxr_netreset_clear_resync` | code | 0x525BD3 | the only hit in `.text` of upstream #13379's signature `A1 ?? ?? ?? ?? 89 2D ?? ?? ?? ?? 89 1D ?? ?? ?? ?? 88 1D` | `back16`, high, 1 vote |
+
+Both carried values equal an independent byte scan of build 26577625's golden copy for the same signature (one hit; its
+abs32 the flag) and upstream's DX11 column of `CvExeAddresses.h` (which is that build's); no value of that build is
+written here (D202). The pattern row (`proxy/src/proxy_resync.h`, listed in `exebuild/patterns.txt`) is the signature
+followed by `R(pxr_want_force_resync)`, so one row checks both the site and the flag's address on every build.
+`gen_table.py --identity` and the carry each: patterns 300 of 300 OK, symbols 462 of 462, unresolved 0, catalogue hash
+`a48955e649d081fe` (both tables written under `exe_tables`, nothing committed). The flag lies in `.data` beyond the
+section's raw data (zero-initialised) on both builds, so a fresh process starts with 0.

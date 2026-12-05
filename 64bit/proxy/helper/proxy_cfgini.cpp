@@ -455,14 +455,23 @@ std::wstring SidePath(const std::wstring& configIni)
 
 bool ConfigIniPath(std::wstring* out)
 {
+	int source = 0;
+	return ConfigIniPath(out, &source);
+}
+
+bool ConfigIniPath(std::wstring* out, int* source)
+{
 	out->clear();
+	*source = 0;
 	wchar_t env[MAX_PATH * 2];
 	DWORD n = GetEnvironmentVariableW(L"VPPROXY_TEST_CONFIG_INI", env, MAX_PATH * 2);
 	if (n > 0 && n < MAX_PATH * 2)
 	{
 		*out = env;
+		*source = kFromTestVar;
 		return true;
 	}
+	*source = kFromDocuments;
 	n = GetEnvironmentVariableW(L"C5_DOCUMENTS", env, MAX_PATH * 2);
 	if (n > 0 && n < MAX_PATH * 2)
 	{
@@ -477,6 +486,55 @@ bool ConfigIniPath(std::wstring* out)
 	if (!f || f(NULL, 0x0005 /* CSIDL_PERSONAL */, NULL, 0, w) != S_OK) return false;
 	*out = std::wstring(w) + L"\\My Games\\Sid Meier's Civilization 5\\config.ini";
 	return true;
+}
+
+namespace
+{
+// Ticket 5198: a path for comparing: lower case (ASCII letters), / as \, no trailing separator.
+std::wstring PathKey(const std::wstring& p)
+{
+	std::wstring k(p);
+	for (size_t i = 0; i < k.size(); ++i)
+	{
+		if (k[i] == L'/') k[i] = L'\\';
+		else if (k[i] >= L'A' && k[i] <= L'Z') k[i] = (wchar_t)(k[i] - L'A' + L'a');
+	}
+	while (k.size() > 1 && k[k.size() - 1] == L'\\') k.erase(k.size() - 1);
+	return k;
+}
+}  // namespace
+
+bool InCopyTree(const std::wstring& dir)
+{
+	static const wchar_t* const kTrees[] = {L"c5-instances", L"c5-64bit-work", L"c5-testbed"};
+	const std::wstring k = PathKey(dir);
+	size_t start = 0;
+	while (start <= k.size())
+	{
+		size_t end = k.find(L'\\', start);
+		if (end == std::wstring::npos) end = k.size();
+		const std::wstring part = k.substr(start, end - start);
+		for (size_t t = 0; t < sizeof(kTrees) / sizeof(kTrees[0]); ++t)
+			if (part == kTrees[t]) return true;
+		start = end + 1;
+	}
+	return false;
+}
+
+bool UnderDir(const std::wstring& dir, const std::wstring& base)
+{
+	if (base.empty()) return false;
+	const std::wstring d = PathKey(dir), b = PathKey(base);
+	if (b.empty() || d.size() < b.size() || d.compare(0, b.size(), b) != 0) return false;
+	return d.size() == b.size() || d[b.size()] == L'\\' || b[b.size() - 1] == L'\\';
+}
+
+bool InstalledFor(const std::wstring& helperDir, const std::wstring& configIni, const std::wstring& gameDir)
+{
+	if (InCopyTree(helperDir)) return false;
+	const size_t s = configIni.find_last_of(L"\\/");
+	if (s != std::wstring::npos && UnderDir(helperDir, configIni.substr(0, s) + L"\\MODS")) return true;
+	return UnderDir(helperDir, gameDir);
 }
 
 Result On(const std::wstring& configIni)
@@ -1324,5 +1382,398 @@ State RendererStatus(const std::wstring& optionsIni, Result* detail)
 	}
 	if (v != 1) d.keys.push_back(kOptKey);
 	return v == 1 ? State::On : State::Partial;
+}
+
+// ---- GraphicsSettingsDX11.ini's [GraphicsDetailSettings] Terrain64Chunks (ticket 0984) ---------------------------------
+// The contract is in proxy_cfgini.h. The reading rules are config.ini's (Parse above): ; and # comments, section and key
+// names without regard to case, the value trimmed of spaces and tabs, LF or CRLF kept as found, a UTF-8 byte-order mark
+// skipped. Only the value bytes of the one line change. Knowledge base:
+// research/02-exe-internals/terrain-detail-0-interface-icons.md section 6.
+namespace
+{
+const char* const kGfxSection = "GraphicsDetailSettings";
+const char* const kGfxSideHeader =
+	"; vp64-graphics-side.ini: the player's own value of GraphicsSettingsDX11.ini's Terrain64Chunks, which the Vox Populi";
+const char* const kGfxSideMagic = "[PlayerValues]";
+const size_t kGfxMaxBytes = 64 * 1024;
+
+struct GfxParsed
+{
+	std::string text;
+	std::vector<Line> lines;
+	bool section;        // a [GraphicsDetailSettings] section exists
+	size_t count;        // lines of the key in that section (sections of that name taken together)
+	size_t line, vb, ve; // the first such line, and its value's bytes [vb, ve) (trimmed)
+	std::string value;
+};
+
+// 0 ok; 1 no file; 2 unreadable or not a file this routine edits (err).
+int GfxParse(const std::wstring& path, GfxParsed* p, std::string* err)
+{
+	int r = ReadAll(path, &p->text, err);
+	if (r) return r;
+	const std::string& t = p->text;
+	if (t.size() > kGfxMaxBytes)
+	{
+		*err = "larger than 64 KB, not the game's settings file";
+		return 2;
+	}
+	if (t.size() >= 2 && ((unsigned char)t[0] == 0xFF && (unsigned char)t[1] == 0xFE ||
+	                      (unsigned char)t[0] == 0xFE && (unsigned char)t[1] == 0xFF))
+	{
+		*err = "saved as UTF-16; this routine edits only single-byte text";
+		return 2;
+	}
+	if (t.find('\0') != std::string::npos)
+	{
+		*err = "holds NUL bytes; not a text file";
+		return 2;
+	}
+	size_t bom = (t.size() >= 3 && (unsigned char)t[0] == 0xEF && (unsigned char)t[1] == 0xBB &&
+	              (unsigned char)t[2] == 0xBF) ? 3 : 0;
+	p->lines = SplitLines(t);
+	p->section = false;
+	p->count = p->line = p->vb = p->ve = 0;
+	p->value.clear();
+	bool in = false;
+	for (size_t i = 0; i < p->lines.size(); ++i)
+	{
+		const Line& l = p->lines[i];
+		std::string name;
+		if (SectionName(t, l, i == 0 ? bom : 0, &name))
+		{
+			in = IEq(name.data(), name.size(), kGfxSection);
+			if (in) p->section = true;
+			continue;
+		}
+		if (!in) continue;
+		size_t b = l.begin + (i == 0 ? bom : 0);
+		while (b < l.end && IsSpace(t[b])) ++b;
+		if (b == l.end || t[b] == ';' || t[b] == '#') continue;
+		size_t eq = t.find('=', b);
+		if (eq == std::string::npos || eq >= l.end) continue;
+		size_t ke = eq;
+		while (ke > b && IsSpace(t[ke - 1])) --ke;
+		if (!IEq(t.data() + b, ke - b, kTerrainCapKey)) continue;
+		size_t vb = eq + 1, ve = l.end;
+		while (vb < ve && IsSpace(t[vb])) ++vb;
+		while (ve > vb && IsSpace(t[ve - 1])) --ve;
+		if (p->count++ == 0)
+		{
+			p->line = i;
+			p->vb = vb;
+			p->ve = ve;
+			p->value = t.substr(vb, ve - vb);
+		}
+	}
+	return 0;
+}
+
+// A whole number of 1 to 9 decimal digits (leading zeros allowed); anything else is not one.
+bool GfxNumber(const std::string& v, unsigned long* n)
+{
+	if (v.empty() || v.size() > 9) return false;
+	unsigned long x = 0;
+	for (size_t i = 0; i < v.size(); ++i)
+	{
+		if (v[i] < '0' || v[i] > '9') return false;
+		x = x * 10 + (unsigned long)(v[i] - '0');
+	}
+	*n = x;
+	return true;
+}
+
+std::string GfxWithValue(const GfxParsed& p, const std::string& v)
+{
+	return p.text.substr(0, p.vb) + v + p.text.substr(p.ve);
+}
+
+std::string GfxSideText(const std::string& v)
+{
+	return std::string(kGfxSideHeader) + "\r\n; 64-bit patch set to 16 (ticket 0984). Written by the patch; read by "
+	       "\"vp64helper terrain-cap off\". Do not edit.\r\n" + kGfxSideMagic + "\r\n" + kTerrainCapKey + "=" + v + "\r\n";
+}
+
+// The side file: 0 ok (*v the recorded value, a whole number); 1 none; 2 unreadable, not ours or incomplete (err).
+int ReadGfxSide(const std::wstring& path, std::string* v, std::string* err)
+{
+	std::string t;
+	int r = ReadAll(path, &t, err);
+	if (r) return r;
+	if (t.size() > kGfxMaxBytes)
+	{
+		*err = "side file larger than 64 KB";
+		return 2;
+	}
+	bool magic = false, have = false;
+	std::vector<Line> lines = SplitLines(t);
+	for (size_t i = 0; i < lines.size(); ++i)
+	{
+		std::string l = t.substr(lines[i].begin, lines[i].end - lines[i].begin);
+		if (l.empty() || l[0] == ';') continue;
+		if (l == kGfxSideMagic && !magic)
+		{
+			magic = true;
+			continue;
+		}
+		size_t eq = l.find('=');
+		unsigned long n = 0;
+		if (!magic || eq == std::string::npos || have || l.substr(0, eq) != kTerrainCapKey ||
+		    !GfxNumber(l.substr(eq + 1), &n))
+		{
+			*err = "side file line " + Num(i + 1) + " not understood";
+			return 2;
+		}
+		*v = l.substr(eq + 1);
+		have = true;
+	}
+	if (!have)
+	{
+		*err = std::string("side file without ") + kTerrainCapKey;
+		return 2;
+	}
+	return 0;
+}
+
+std::string GfxError(int r, const std::wstring& path, const std::string& err)
+{
+	return r == 1 ? "no GraphicsSettingsDX11.ini at " + Narrow(path)
+	              : "GraphicsSettingsDX11.ini: " + err + ": " + Narrow(path);
+}
+
+// Removes the side file; "" when it is gone, else one line for an error.
+std::string GfxDropSide(const std::wstring& side)
+{
+	if (DeleteFileW(side.c_str())) return std::string();
+	DWORD e = GetLastError();
+	if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return std::string();
+	return WinErr("the side file cannot be removed", e) + ": " + Narrow(side);
+}
+}  // namespace
+
+std::wstring GraphicsIniPath(const std::wstring& configIni)
+{
+	size_t s = configIni.find_last_of(L"\\/");
+	return (s == std::wstring::npos ? std::wstring() : configIni.substr(0, s + 1)) + L"GraphicsSettingsDX11.ini";
+}
+
+std::wstring GraphicsSidePath(const std::wstring& graphicsIni)
+{
+	size_t s = graphicsIni.find_last_of(L"\\/");
+	return (s == std::wstring::npos ? std::wstring() : graphicsIni.substr(0, s + 1)) + L"vp64-graphics-side.ini";
+}
+
+Result TerrainCapOn(const std::wstring& graphicsIni)
+{
+	Result res = {false, std::string(), std::vector<std::string>()};
+	const std::wstring side = GraphicsSidePath(graphicsIni);
+	GfxParsed p;
+	std::string err;
+	int r = GfxParse(graphicsIni, &p, &err);
+	if (r == 1)
+	{
+		res.ok = true;
+		res.note = GfxError(r, graphicsIni, err) + ": nothing written (the game writes the file at its first start; run "
+		           "\"vp64helper terrain-cap on\" after it)";
+		return res;
+	}
+	if (r)
+	{
+		res.error = GfxError(r, graphicsIni, err) + "; nothing changed";
+		return res;
+	}
+	if (p.count > 1)
+	{
+		res.error = std::string("GraphicsSettingsDX11.ini has ") + kTerrainCapKey + " more than once in [" + kGfxSection +
+		            "]: " + Narrow(graphicsIni) + "; nothing changed";
+		return res;
+	}
+	std::string rec, oldSide;
+	int sr = ReadGfxSide(side, &rec, &err);
+	if (sr == 2)
+	{
+		res.error = "the side file " + Narrow(side) + " cannot be used (" + err + "); nothing changed. Run \"vp64helper "
+		            "terrain-cap off\" first (it leaves GraphicsSettingsDX11.ini as it is and moves the side file aside) or "
+		            "delete it";
+		return res;
+	}
+	if (sr == 0) ReadAll(side, &oldSide, &err);
+	if (p.count == 0)
+	{
+		res.ok = true;
+		res.note = std::string("no ") + kTerrainCapKey + " line in [" + kGfxSection + "] of " + Narrow(graphicsIni) +
+		           ": nothing written";
+		return res;
+	}
+	unsigned long n = 0;
+	const bool num = GfxNumber(p.value, &n);
+	if (sr == 0 && num && n == (unsigned long)kTerrainCap)
+	{
+		res.ok = true;
+		res.note = std::string(kTerrainCapKey) + " = " + p.value + " already; the player's own value " + rec +
+		           " is recorded in " + Narrow(side);
+		return res;
+	}
+	if (!num || n <= (unsigned long)kTerrainCap)
+	{
+		// not above the cap: the line holds the player's own value; a record left from an earlier cap is out of date
+		res.ok = true;
+		res.note = std::string(kTerrainCapKey) + " = " + p.value + " in " + Narrow(graphicsIni) +
+		           (num ? ": not above 16, nothing written" : ": not a whole number, nothing written");
+		if (sr == 0)
+		{
+			std::string e2 = GfxDropSide(side);
+			res.note += e2.empty() ? "; the out-of-date side file was removed" : "; " + e2;
+		}
+		return res;
+	}
+	if (ReadOnly(graphicsIni))
+	{
+		res.error = "GraphicsSettingsDX11.ini is read-only: " + Narrow(graphicsIni) + "; nothing changed";
+		return res;
+	}
+	if (!WriteAtomic(side, GfxSideText(p.value), &err))
+	{
+		res.error = "cannot write the side file: " + err + "; nothing changed";
+		return res;
+	}
+	char cap[16];
+	_snprintf_s(cap, sizeof(cap), _TRUNCATE, "%d", kTerrainCap);
+	if (!WriteAtomic(graphicsIni, GfxWithValue(p, cap), &err))
+	{
+		std::string e2;
+		if (sr == 0) WriteAtomic(side, oldSide, &e2);
+		else DeleteFileW(side.c_str());
+		res.error = "cannot write GraphicsSettingsDX11.ini: " + err +
+		            (sr == 0 ? "; the side file was put back as it was" : "; the side file was removed again");
+		return res;
+	}
+	res.keys.push_back(kTerrainCapKey);
+	res.note = std::string(kTerrainCapKey) + " " + p.value + " -> " + cap + " in " + Narrow(graphicsIni) +
+	           "; the player's value recorded in " + Narrow(side);
+	res.ok = true;
+	return res;
+}
+
+Result TerrainCapOff(const std::wstring& graphicsIni)
+{
+	Result res = {false, std::string(), std::vector<std::string>()};
+	const std::wstring side = GraphicsSidePath(graphicsIni);
+	std::string rec, err;
+	int sr = ReadGfxSide(side, &rec, &err);
+	if (sr == 1)
+	{
+		res.ok = true;
+		res.note = "no side file " + Narrow(side) + ": nothing to put back";
+		return res;
+	}
+	if (sr == 2)
+	{
+		res.ok = true;
+		res.note = "side file " + Narrow(side) + " unusable (" + err + "): GraphicsSettingsDX11.ini left as it is";
+		const std::wstring aside = side + L".unusable";
+		if (MoveFileExW(side.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+			res.note += "; the side file moved to " + Narrow(aside);
+		else
+			res.note += "; " + WinErr("the side file could not be moved aside", GetLastError());
+		return res;
+	}
+	GfxParsed p;
+	int r = GfxParse(graphicsIni, &p, &err);
+	if (r == 2)
+	{
+		res.error = GfxError(r, graphicsIni, err) + "; the side file is kept";
+		return res;
+	}
+	if (r == 0 && p.count > 1)
+	{
+		res.error = std::string("GraphicsSettingsDX11.ini has ") + kTerrainCapKey + " more than once in [" + kGfxSection +
+		            "]: " + Narrow(graphicsIni) + "; the side file is kept";
+		return res;
+	}
+	unsigned long n = 0;
+	if (r == 1 || p.count == 0)
+	{
+		res.note = (r == 1 ? "no GraphicsSettingsDX11.ini at " + Narrow(graphicsIni)
+		                   : std::string("no ") + kTerrainCapKey + " line in " + Narrow(graphicsIni)) +
+		           ": nothing put back (the player's value was " + rec + ")";
+	}
+	else if (!GfxNumber(p.value, &n) || n != (unsigned long)kTerrainCap)
+	{
+		res.keys.push_back(std::string("kept:") + kTerrainCapKey);
+		res.note = std::string(kTerrainCapKey) + " = " + p.value + " (changed since the cap): kept; the recorded value " +
+		           rec + " not written";
+	}
+	else
+	{
+		if (ReadOnly(graphicsIni))
+		{
+			res.error = "GraphicsSettingsDX11.ini is read-only: " + Narrow(graphicsIni) + "; the side file is kept";
+			return res;
+		}
+		if (!WriteAtomic(graphicsIni, GfxWithValue(p, rec), &err))
+		{
+			res.error = "cannot write GraphicsSettingsDX11.ini: " + err + "; the side file is kept";
+			return res;
+		}
+		res.keys.push_back(kTerrainCapKey);
+		res.note = std::string(kTerrainCapKey) + " " + p.value + " -> " + rec + " (the player's own value) in " +
+		           Narrow(graphicsIni);
+	}
+	std::string e2 = GfxDropSide(side);
+	if (!e2.empty())
+	{
+		res.error = res.note + "; but " + e2;
+		return res;
+	}
+	res.ok = true;
+	return res;
+}
+
+State TerrainCapStatus(const std::wstring& graphicsIni, Result* detail)
+{
+	Result tmp = {true, std::string(), std::vector<std::string>()};
+	Result& d = detail ? *detail : tmp;
+	d.ok = true;
+	d.error.clear();
+	d.keys.clear();
+	d.note.clear();
+	GfxParsed p;
+	std::string err, rec;
+	int r = GfxParse(graphicsIni, &p, &err);
+	int sr = ReadGfxSide(GraphicsSidePath(graphicsIni), &rec, &err);
+	if (r)
+	{
+		d.ok = false;
+		d.error = GfxError(r, graphicsIni, err);
+		return State::NoFile;
+	}
+	if (sr == 2)
+	{
+		d.error = "side file unusable: " + err;
+		d.keys.push_back(kTerrainCapKey);
+		return State::Partial;
+	}
+	if (p.count > 1) d.error = std::string(kTerrainCapKey) + " more than once in [" + kGfxSection + "]";
+	if (p.count == 0)
+	{
+		d.note = std::string("no ") + kTerrainCapKey + " line in [" + kGfxSection + "]";
+		if (sr == 0) d.keys.push_back(kTerrainCapKey);
+		return sr == 0 ? State::Partial : State::Off;
+	}
+	unsigned long n = 0;
+	const bool num = GfxNumber(p.value, &n);
+	if (sr == 1)
+	{
+		const bool above = num && n > (unsigned long)kTerrainCap;
+		d.note = std::string(kTerrainCapKey) + " = " + p.value +
+		         (above ? " (above 16, not capped: Terrain Detail Minimum would run the game out of texture slots)" : "");
+		if (above) d.keys.push_back(std::string("uncapped:") + kTerrainCapKey);
+		return State::Off;
+	}
+	d.note = std::string(kTerrainCapKey) + " = " + p.value + "; the player's own value " + rec + " recorded";
+	if (num && n == (unsigned long)kTerrainCap && p.count == 1) return State::On;
+	d.keys.push_back(kTerrainCapKey);
+	return State::Partial;
 }
 }  // namespace cfgini

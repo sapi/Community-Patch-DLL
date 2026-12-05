@@ -197,7 +197,7 @@ c5m::FileInfo makeClip(const char* name, float duration, bool yup, bool front, u
         tt.position = k32(1, knots, pos);
         tt.orientation = k32(2, knots, rot);
         tt.scale_shear = identityCurve();
-        if (static_cast<uint32_t>(i) == badFormatOn) tt.orientation.format = 13;
+        if (static_cast<uint32_t>(i) == badFormatOn) tt.orientation.format = 19;   // no Granny format (5211: 0-18 decode)
         g.transform_tracks.push_back(tt);
     }
     c5m::Animation a;
@@ -208,7 +208,7 @@ c5m::FileInfo makeClip(const char* name, float duration, bool yup, bool front, u
         p.name = "Point01";
         c5m::TransformTrack tt = g.transform_tracks[0];
         tt.name = "Point01";
-        tt.orientation.format = 13;   // undecodable, but no bone of any skeleton: never decoded
+        tt.orientation.format = 19;   // undecodable (no Granny format), but no bone of any skeleton: never decoded
         p.transform_tracks.push_back(tt);
         f.track_groups.push_back(p);
         a.track_groups.push_back(0);

@@ -103,7 +103,7 @@ lookup does what the DLL's does (`CvLuaUnit::Push`: four table reads); the live 
 
 ## 6. Live run on the product route `[L, impl-0576, 2026-11-19]`
 
-Instance c5h-f (F:, Goldberg, mods cp/vp/eui), `provision.py set-proxy` with impl-0576's layout
+Instance c5h-f (F:, mods cp/vp/eui), `provision.py set-proxy` with impl-0576's layout
 `C:/c5-64bit-work/0576/layout` (the pin's x64 DLL `2B56A1CD...` and libraries; server.exe `012795d6...` and proxy
 `576c1cd8...` from this branch at d99318d88, built with `server/build_server.py --deps` of impl-0576's own build_all of
 the pin; server.log says dirty=1 because a test-only file was uncommitted at the build). F: before the launch: 12

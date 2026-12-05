@@ -144,6 +144,10 @@ public:
 	// spanState: the input of the decals in force, one line); no state: a gap note (scenebundle::kFarmNote). A production
 	// put in force inside the span is a kFarmNote as well (the line holds the first frame's). No member: format 8 stays.
 	void setFarm(std::function<const FarmFieldsProducer*()> get) { m_farmGet = std::move(get); }
+	// Ticket 5203 (epic 0377, format version 12): the server's minimap (set only with render_minimap=1). At the span's end
+	// the member minimap.c5mm holds the C5MM bytes the getter gives (the inputs of the newest picture the pass drew); none
+	// yet: a gap note (scenebundle::kMinimapNote).
+	void setMinimap(std::function<bool(std::vector<uint8_t>*)> get) { m_minimapGet = std::move(get); }
 	// Ticket 4934 (epic 0454): FixRoadLayout's producer (null while render_roadlayout=0), as the farm's: at the span's first
 	// frame render_roadlayout "1" and render_roadlayout_state (SceneRoads::spanState) when the scene has one, nothing when it
 	// has none (a bundle without the road layout keeps its keys); no state, or new road decals inside the span: a kRoadNote.
@@ -341,6 +345,7 @@ private:
 	// ticket 4852: the farm producer's span input (render_config)
 	void takeFarm();
 	std::function<const FarmFieldsProducer*()> m_farmGet;
+	std::function<bool(std::vector<uint8_t>*)> m_minimapGet;   // ticket 5203
 	bool m_farmOnAtSpan = false;
 	uint64_t m_farmVersion0 = 0;
 	std::string m_farmNote;

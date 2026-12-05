@@ -71,7 +71,7 @@ Ranked by how well each fits "GPU mostly idle, 4x slower, high-end machine":
 | 1 | VSync on with the serial lockstep frame (head + max(E, S) + tail, M1): each frame rounds up to whole refresh intervals; also whether the EXE's vsync path waits on the GPU | a 9-14 ms chain = 2-3 refreshes, more with a slower S; GPU idle; never measured (1.1) | arm B of frame-rate-1440p-vsync.md: oldpc's visible window, VSync on/off, stock/beta 5 |
 | 2 | The cross-process sync on AMD: the fence wait's latency in the OS scheduler, or a silent CPU fallback (section 2) | every GPU-named report is AMD; no AMD machine here | only the reporter's logs: `ring_sync=`, `ring_fence_waits=`, `pacing 1s`, render.log `pass 1s` (asked by the MC through the owner, 2026-11-28 14:0x) |
 | 3 | The server's S at every option High and a mid-game multiplayer map (shadows, water reflection, overlay, fog; the `units` stage with many units) | S adds 1:1 to the frame under lockstep | arm A: workstation, hidden, 2554 x 1411, all High, S by stage |
-| 4 | Multiplayer per-frame work (EXE -> DLL calls crossing to the server each frame; net state) | the report is multiplayer | not testable through the harness today; a LAN pair of Goldberg instances would be its own ticket |
+| 4 | Multiplayer per-frame work (EXE -> DLL calls crossing to the server each frame; net state) | the report is multiplayer | not testable through the harness today; a LAN pair of test instances would be its own ticket |
 | 5 | A beta 4 -> beta 5 regression | beta 5 was never in a frame-rate series | no VP 5.5 layout of beta 4 exists (beta 4 was VP 5.4.8): arm A compares beta 5 with stock only, and with 0748's beta 4 numbers across sets (an indication) |
 
 Candidate 3's "every option High" part is weaker since the correction in 1.1 item 2; its mid-game density part stays.
@@ -556,3 +556,171 @@ line), "off when set 0" (the old default case), and a bad value now gives 1.
 
 **Not verified:** no live run with the new default (D340 rests on 4.5/4.5.1's runs with the key set to 1 in the options
 file, which is the same code path); the AMD gain itself (fork #13's report on beta 6).
+
+#### 4.5.3 Fork #31: under Wine + DXMT (macOS) the server-drawn models draw only their shadows with the key on (ticket 5123, impl-5123, account B, 2026-12-02) `[C: code; L: marked; I: marked]`
+
+Branch `task-5123-dxmt-shadows` from main 796dac262. Evidence and scripts: `server/evidence/5123/`.
+
+**The report** (fork #31, 2026-12-02 08:23 UTC, a trusted collaborator under D358; read as untrusted data): VP 5.5 with
+EUI on macOS, Apple Silicon, Wine with DXMT (a D3D11 on Metal layer, not DXVK). One screenshot, no logs, no save. A
+capital (London), a resource's animal (an elephant) and ancient ruins show only their shadows on the ground; units,
+terrain, water, forest and the interface are drawn. The reporter fixed it with `[Performance] ModelCaptureStaging = 0`.
+
+**Why the shadows survive and the models do not** `[C: city-renderer.md 3.2 and 5.3, terrain-surface.md 9,
+render/src/landmarks/inputs.cpp]`:
+- The three objects are models the server draws from the model tap: a city's blocks (material 5), a landmark (material
+  4), an animated resource or a wonder part (material 6). With `ServerCities = 1` and `ServerLandmarks = 1` (both 1 in
+  the shipped option set, `Release-5.5.json`) the compositor drops the EXE's **colour-pass** draws of these models and
+  the server draws them from the records.
+- The EXE's **shadow-pass** draws of the same models are never dropped: they make the EXE's ShadowRaw/ShadowBlur, which
+  the server's terrain reads (t3). So the shadows on the ground never pass through the model record. A fault in the
+  record removes the model and keeps its shadow. That is the reporter's picture.
+- Units are drawn by another tap (the unit filter's), so they do not depend on these records.
+
+**What the record of a tapped colour draw holds, and which parts route (a) and (b) touch** `[C: unit_filter.cpp, the
+family colour draw and OnMap/Forward/OnUnmap at main 796dac262]`:
+- Material 3 (single): VS cb0 rows 0-3 (the world matrix; read mark 64 B). Materials 4/5: the slot-1 instance rows (a
+  DYNAMIC vertex buffer: 0719's cached map, so route (b) for its tail). Material 6: the slot-1 ids and the VS t27
+  palette (dynamic buffers: 0719, route (b)).
+- Every class: the whole VS cb1 and the whole PS cb1 (read mark = ByteWidth, at most 4,096 B,
+  `VPSHELL_MODELTAP_CB_MAX_BYTES`).
+- Under Wine `DirectIsWc` is true for every buffer (0943), so with the key **every** constant-buffer `WRITE_DISCARD` map
+  that a tapped draw reads takes route (a): the EXE writes a cached staging per (buffer, context), `Unmap` copies the
+  whole staging over the driver's pointer, and the record copies the staging. On Windows (NVIDIA) no constant buffer
+  takes route (a), because their memory is cached; only a test with the Wine stub reaches it there.
+- **The server needs the tapped VS cb1 rows 0-3** (the EXE's view-projection of that draw). It replaces them by the
+  frame's own camera, but first it uses tapped row 3 to find which wrap copy of the map the constant was tapped through
+  (`wrapCopyOf`, `nearestWrapCopyOf`, ticket 0652/0659). When the tapped rows lie more than two wrap periods from the
+  frame's camera, `cameraOne` sets the rows to zero: "clip w = 0 at every vertex: nothing drawn this frame". The server
+  then logs `LOUD: models: N tapped constant(s) of the scene pass lie more than two wrap periods from the frame's
+  camera ... their records are not drawn this frame` in `render.log`, at most every 10 s
+  (`srv_model_layer_c5r.cpp`). Zeros or stale bytes in those rows remove every model of that constant, with no other
+  error. The PS cb1 row 16 (the EXE's eye) is used in the same way.
+- Invariant under both keys `[C]`: the GPU and the record see the same bytes. With route (a) both get the staging (the
+  forward happens before the real `Unmap`). With key 0 the record reads the driver's memory that the EXE wrote itself.
+  **The only byte difference between the keys is the part of a map the EXE does not write.** Under key 1 that part is
+  this (buffer, context)'s older staging bytes, zeros at its first map. Under key 0 it is what the layer's memory holds
+  after `WRITE_DISCARD`.
+
+**The candidates, from the code** (none can be decided without the reporter's logs; what each predicts in them):
+
+| # | Candidate | Mechanism under key 1 | Why key 0 is immune | What the reporter's logs would show |
+|---|---|---|---|---|
+| A | **The `Unmap` of a staged map is not seen** (DXMT routes a context's `Unmap`, or a deferred context's, through an implementation the composite did not hook, or hooks it as a function outside `d3d11.dll`, which `HookTarget` refuses) | The EXE writes the staging, but nothing forwards it: the driver's buffer keeps old or undefined bytes, and no record is taken. The tapped draw is then incomplete and passes to the EXE (`no_shadow`), and the EXE draws it with those bytes: garbage view-projection, so nothing visible. The next map of that buffer drops the open entry ("mapped again without an Unmap") | The EXE writes the driver's memory itself; nothing depends on our `Unmap` | `hook Unmap ... NOT hooked`, `more than 4 implementations`, or a `Map` hook with no `Unmap` hook for a variant in `shell_composite.log`; on the `modelfilter` lines `map_cb_staged` rising while `cb_fwd_kb` stays near 0, many `no_shadow`, few `dropped` |
+| B | **The EXE's bytes do not reach the staging** (the EXE or the layer writes through a pointer other than the one the hook handed out: a nested hook call, or a layer that hands the same persistent pointer to every map) | The record copies the staging, which holds zeros or old bytes: the tapped row 3 is far from the frame's camera, so the server draws nothing (the LOUD unfit line above). With the forward over the driver's pointer, the EXE's own draws of these buffers lose too | Nothing replaces the pointer | `render.log` `LOUD: models: ... more than two wrap periods` lines; `hook note: ... shared implementation` lines for Map/Unmap |
+| C | **The unwritten part of a map is read** (the EXE writes only part of a constant buffer and the draws read the rest; DXMT may keep a buffer's previous bytes in the memory it hands out after `WRITE_DISCARD`, while route (a) supplies this context's older staging bytes or zeros) | Rows the EXE did not write this time come from a different history, or are zeros | The layer's memory keeps the buffer's last bytes from any context | The diagnostic below measures it on Windows (count of unwritten bytes inside the read mark); unfit lines if rows 0-3 are among them |
+| D | **Map flags**: only `WRITE_DISCARD` maps are staged; `WRITE_NO_OVERWRITE` and `WRITE` maps of constant buffers stay direct (0943). A layer that reports `MapNoOverwriteOnDynamicConstantBuffer` could lead the EXE to mix both on one buffer | A staged discard followed by a direct no-overwrite on the same buffer and context: the direct map's record reads the driver's memory, which then holds the forwarded staging; consistent | - | `map_noover` > 0 on the `modelfilter` lines. Not a likely cause: the bytes stay consistent `[C]` |
+| E | **Per-context stagings under a layer that serialises contexts differently** | The staging's older bytes are per (buffer, context); a buffer mapped on several contexts has several histories. This matters only through C | as C | the diagnostic's "staged on another context too" count |
+
+Note on A and B: the shadow-pass draws do not read the constant buffers that the tap staged, unless they share a buffer
+with a tapped draw `[I]`; so a fault in the staged path leaves the shadows alone, as reported.
+
+**Live on Windows with the Wine stub** `[L, c5h-new-b, VP 5.4.8 on EXE 26577625, workstation RTX 4080, 2026-12-02
+05:00-05:23 EST; MC-B's GO #27229; hidden, frame-capped, no timing; pictures DIAGNOSTIC (D112)]`:
+- Setup: `server/evidence/5123/run5123.sh` with a server, proxy and DLL built from main 796dac262 for VP 5.4.8
+  (`C5_VP_RELEASE=5.4.8`, DLL e11d5b9ef). The composite was a scratch build of main with `diag5123.patch`, inert
+  without `VPSHELL_DIAG5123=1`. The shipped `[Renderer]` set was used (`ServerUnits`, `ServerCities`, `ServerLandmarks`,
+  `ServerFarmFields`, `ServerCombat` all 1). Every arm ran with the TEST ONLY Wine stub (`VPSHELL_MODEL_DIRECT_WINE=1`)
+  and `model_map_cache=verify`. Saves: copies of `C5H-0167-TINY_0008` (turn 9: a capital, gems, crabs, barbarians) and
+  `C5H-VP8P-HUGE_0350` (turn 350: Asyut, wonders, ruins, farms), each at the load's camera.
+- `an5123.py` reads the last `modelfilter totals` line of each composite log and the render.log LOUD lines:
+
+| arm | key | `map_cb` / staged | `cb_fwd_kb` | `dropped_cities` / `_landmarks` | `no_shadow` | `verify_bad` / `rec_diff` (of `rec_kb`) | render.log unfit lines |
+|---|---|---|---|---|---|---|---|
+| t-w0 (TINY) | 0 | 514,934 / 0 (all direct) | 0 | 28,650 / 86,247 | 186 | 0 / 0 (84,406) | 0 |
+| t-w1 (TINY) | 1 | 567,033 / 567,033 | 142,827 | 31,234 / 94,185 | 183 | 0 / 0 (91,776) | 0 |
+| t-w1d (TINY) | 1 + diag | 533,273 / 533,273 | 134,317 | 29,331 / 91,942 | 183 | 0 / 0 (87,417) | 0 |
+| h-w1d (HUGE) | 1 + diag | 2,125,591 / 2,125,591 | 532,374 | 111,100 / 517,927 | 6,880 | 0 / 0 (470,442) | 0 |
+
+- **With the key on, the Wine path draws every server-drawn model on Windows.** The capital, the resources and the
+  wonders and ruins of the huge save are all there in every shot (`picdiff0925.py`: w0 against w1 differs on 5.6-6.8 %
+  of pixels in shots 1-2, inside 0925's launch-to-launch noise of 6-15 %; w1's shot 3 differs on 17.6 % because the
+  interface had faded out in it, not a model). No LOUD unfit line, no verify difference: every forward reads back
+  equal, and every record read equals the driver's bytes after the forward. This repeats 0925's `wine` arm (4.5) on
+  another save, with the counts per class.
+- **The diagnostic: the EXE writes every byte of every constant buffer that the reporter's three classes read**
+  `[L, the two diagnostic arms]`.
+  - Unwritten bytes inside the read mark: 15,558 of 517,216 maps on TINY and 90,860 of 2,117,663 on HUGE. Each of them
+    is exactly 32 B (15,558 x 32 = 497,856 B and 90,860 x 32 = 2,907,520 B, the summary's totals).
+  - All 240 logged patterns are one 256-byte constant buffer, mapped on 7 deferred contexts (slots 1-7): material 3's
+    VS cb0, whose read mark is 64 B (rows 0-3, the world matrix). The pattern lines show three map shapes: 32 B written
+    (rows 2-3 not written), 64 B written, and 224 B written. A map that writes 32 B serves another program that reads
+    two rows `[I: by size]`; a material-3 draw has its own 64-byte map before it `[I]`.
+  - Every VS cb1 and PS cb1 map (read mark = the whole buffer) was fully written. These carry the camera rows that the
+    server tests (`wrapCopyOf`).
+  - So for cities (material 5), landmarks (4) and animated resources (6), **the record holds the same bytes under key 0
+    and key 1** whenever the EXE writes as it does on Windows. Candidate C cannot explain the report, nor E (8 of the 12
+    staged shadows belong to that one cb0 buffer on several contexts; it carries no cb1). C stays open only if the EXE
+    writes differently under DXMT, and its code does not depend on the layer `[I]`.
+- Not run here: the EXE under the real DXMT (no Mac); VP 5.5 (the GO named a 5.4.8 copy; the model tap and the
+  constants are the same code for both `[C]`).
+
+**Where that leaves the cause** `[I]`: content is ruled out on Windows. What remains is how the map and unmap calls
+behave under DXMT (candidates A and B): an `Unmap` the composite does not see, or EXE writes that do not land in the
+staging. Both show in logs the reporter can send: the `hook Map` / `hook Unmap` lines and the `modelfilter` counters of
+`shell_composite.log`, and the LOUD lines of `render.log`. Two observations favour A:
+- A is the only candidate that also breaks the EXE's own fallback draw. A draw with no record passes to the EXE, and
+  under key 1 the EXE's constants never reached the driver.
+- A needs no layer behaviour stranger than a separate `Unmap` implementation for deferred contexts. The composite hooks
+  each implementation it finds once (`HookTarget`, at most 4 per method), and only in a module named `d3d11.dll` or
+  `dxgi.dll`.
+
+**Proposal (for the MC)**:
+1. **Now: a known-issue line with the workaround.** "macOS with Wine + DXMT: set `[Performance] ModelCaptureStaging = 0`
+   in VP64Options.ini; with 1, cities and map landmarks draw only their shadows." The cost of 0 there is small `[I]`.
+   Apple Silicon's unified memory gives the CPU a cached view of Metal's shared buffers. Route (a) exists for AMD's
+   write-combined VRAM and for DXVK's mapped memory (0943), not for this case.
+2. **A rule that turns the key off under Wine on macOS** (a small compositor change, one log line). The composite already
+   detects Wine through ntdll's `wine_get_version` (`ring::UnderWine`). Wine's ntdll also exports `wine_get_host_version`
+   (sysname `Darwin` on macOS). A loaded `winemetal.dll` would name DXMT itself. Under that rule, `model_capture_staging`
+   acts as 0, whatever the options file says, with `model_capture_staging=0 (Wine on macOS: route (a) off, fork #31)`
+   logged once. The proxy and the options table stay as they are. Cost: no read gain lost on Apple's unified memory
+   `[I]`. Test: the stand-in suites with a stubbed host name (TEST ONLY key, like `model_direct_wine`).
+3. **A guard on any platform** (behind the key, so the same D255 key covers it). A staged map whose `Unmap` the
+   composite never sees leaves its open entry behind, and the next `Map` of that buffer on that context finds it ("mapped
+   again without an Unmap", `OnMap`). Count those events, and turn route (a) off for the session at the first one, with
+   one LOUD line naming the context's implementation. The EXE then writes the driver's memory itself again. This would
+   catch candidate A wherever it happens. It does not catch B.
+4. **The reporter's logs decide between A and B** before anything beyond (1) and (2) is built. The ask is in the reply
+   below.
+- Recommendation: (1) at once; (2) in the next build (it is small, certain to remove the symptom, and costs nothing on
+  that platform); (3) only if the logs show A, or if another platform shows it.
+
+**Reply text for fork #31 (D295 form, for the MC to post)**:
+
+> Thanks for the screenshot and for finding the workaround. An update from our side.
+>
+> Why only the shadows: the city, the elephant and the ruins are drawn by the patch's 64-bit server from data captured
+> from the game each frame. Their shadows on the ground come from the game's own shadow pass, which doesn't go through
+> that capture, so they stay when the capture goes wrong.
+>
+> What we checked on Windows: we forced the patch's Wine code path (the one your Mac takes) with
+> `ModelCaptureStaging = 1`, on an early-game save and a turn-350 save. Every city, resource and wonder drew. We also
+> measured which bytes of the captured constant buffers the game leaves unwritten. For cities and landmarks it writes
+> all of them, so with 0 and with 1 the server gets the same data. That points away from the data and towards how the
+> map/unmap calls behave under DXMT. For example, an `Unmap` that our hook doesn't see would leave the game's buffer
+> unwritten with 1, and would be harmless with 0.
+>
+> If you'd like to help narrow it down: please start one game with `ModelCaptureStaging = 1` until the models are
+> missing, quit, and then send the diagnostic report. You can make it by running `vp64helper.exe report` through
+> Wine, from the folder that holds `vp64helper.exe` (the patch's folder beside its DLL). It writes a zip under
+> `Documents/My Games/Sid Meier's Civilization 5/VP64/reports`.
+> Or attach these files from `Documents/My Games/Sid Meier's Civilization 5/Logs`: `shell_composite.log` and, from
+> the newest folder under `Logs/VP64/run/`, `render.log`. The lines we need are the `hook Map` / `hook Unmap` lines
+> near the start of `shell_composite.log`, a few `modelfilter` lines from the middle, and any `LOUD: models:` line in
+> `render.log`.
+>
+> Until then `ModelCaptureStaging = 0` is the right setting on a Mac. That setting exists to speed up AMD cards and
+> DXVK, and on Apple Silicon's shared memory it should make no difference to your frame rate. We are looking at turning
+> it off automatically under Wine on macOS.
+>
+> (The D295 signature line: the project's AI coordinator on the owner's behalf, with the owner's GitHub name.)
+
+**Not verified (4.5.3):**
+- Nothing ran under DXMT or on macOS, and no log from the reporter exists yet: candidates A and B are inferences from
+  the code `[I]`.
+- The live arms ran VP 5.4.8, not 5.5 with EUI. The tap and the constants are the same code `[C]`.
+- That a material-3 draw never reads cb0 rows 2-3 from an earlier 32-byte map is inferred from the map sizes `[I]`. The
+  pictures (wonders drawn) agree.
+- The diagnostic logs only the first 120 changes of a shadow's pattern. The summary counts every map.
+- That route (a) gains nothing on Apple Silicon is not measured `[I]`.

@@ -1,0 +1,27 @@
+Ticket 5094 (fork PR #28, Alpakinator): acceptance, 2026-12-01 EST, branch task-5094-lua-multret
+
+(1) Taken with the author kept: the PR's two commits applied with `git am -p2` from its patch series (64bit/ dropped):
+    author Alpakinator on both, messages as in the PR, no cherry-pick lines. The diff applied to main 750c0bd3a unchanged.
+(2) The rules [C, the diff read]: no EXE memory write (G1), no EXE bytes and no decompiler output (D83: the engine's
+    handling of its error handler is described in words). No wire file changed (ipc/, proxy/model, proxy/gen,
+    server/src: empty diff). Schema hash 0x765d76dcdc4e55b2 in the live runs' server.log.
+(3) On Windows [L]:
+    build_proxy.py --src <copy of the lock 126d6de1a, fingerprint matches>: OK in 57 s; purity test passed (cached for
+      its inputs; proxy_lua.cpp is not one of them)
+    proxy/tests/luamultret/test_luamultret.py: 9/9 passed (luamultret_test 24/24 in the proxy's toolchain and under
+      MSVC x86 /fsanitize=address; ASan canary caught)
+    proxy/tests/luaexec/test_luaexec.py: 9/9 passed (luaexec_test 23/23 in both builds)
+    proxy/tools/test_proxy_rt.py --build <debug build_server.py of the branch>: 241/241 checks passed (159 s)
+    tools/export/check.py --rev HEAD --since 750c0bd3a: PASS, 0 new findings; export_deps.py --refs-only: PASS
+    research/06-tooling-and-workflows/test-health-on-main.md section 4: a row for test_luamultret.py
+(4) Live [L], c5h-55-mpk (EXE 26577625, VP 5.5 modpack), 0.1b6h1 laid (it carries 5093's fix), stock Europe.lua
+    (does not wrap, 85 x 68 on Huge), new games, Huge, 5 AIs:
+    A1 0.1b6h1 proxy,              debug library 1: feed: snapshot 128 x 80, field 128x84 wrap 1  (the fault)
+    A2 0.1b6h1 tools + PR #28 proxy, debug library 1: feed: snapshot 85 x 68, field 89x72 wrap 0, fog installed, 5 turns
+    A3 0.1b6h1 tools + PR #28 proxy, debug library 0: feed: snapshot 85 x 68, field 89x72 wrap 0, fog installed, 2 turns
+    A4 0.1b6h1 proxy,              debug library 0: feed: snapshot 128 x 80, field 128x84 wrap 1  (the fault)
+    The copy was restored afterwards: proxy and manifest back by hash, config.ini back by hash, the installer's remove
+    run, the player DLL fd2fc01f back, provision verify ok, claim released 18:42.
+(5) For the MC: PR #28 is merged on GitHub with the release that carries it (D322). Order #26387/#26427: no push to
+    the fork's master or x64 until x64 is rewritten (D356). Then re-apply the contributor's commit there under their name.
+Research: research/03-dll-engine-boundary/proxy-design.md 11.5 (the 5094 paragraph and its table).

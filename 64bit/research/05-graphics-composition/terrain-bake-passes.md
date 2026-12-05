@@ -4,7 +4,7 @@ Written 2026-11-13 from 03:05 EST by worker W3 of team-3400 (epic 3400, bake sta
 of the DX11 EXE (Ghidra 12.1.4 headless on a read-only copy of `D:/c5-64bit-work/2900/2903/ghidra`, decompiles of
 0x694A60, 0x627810, 0x6CF830, 0x515630, 0x63CCD0 and helpers) or from the shader blobs' own token stream (`c5r::shaders`
 reflection and the D3DDisassemble text of task 2902, `D:/c5-64bit-work/2900/2902/dump/asm/`); `[L]` read from the
-RenderDoc 1.47 capture `D:/c5-64bit-work/3023/captures/c5h-c_20261113-000224_frame380.rdc` (3023 run 3: Goldberg
+RenderDoc 1.47 capture `D:/c5-64bit-work/3023/captures/c5h-c_20261113-000224_frame380.rdc` (3023 run 3: test
 instance c5h-c, stock, DLL `i0ship-bbfacca1-ia`, save copy `C5H-3023-TINY`, load screen, RTX 4080, shader level 10 = set
 5_0); `[I]` inferred. Addresses are VAs at ImageBase 0x400000. Following D83 the behaviour is given in words and tables;
 no decompiler output, EXE bytes or game data are committed. Shader blobs are named by their VA in the EXE's `.shader`
@@ -258,7 +258,7 @@ tiles carry a near pair depends on the camera's history and the pool sizes**, no
 
 #### 3.5.2 Live counts at 3601's cameras [L, 2026-11-15 01:26-01:32 EST]
 
-Goldberg instance c5h-a (claimed, standard set backed up by SHA-256 and restored by hash, provision verify --quick 0),
+Test instance c5h-a (claimed, standard set backed up by SHA-256 and restored by hash, provision verify --quick 0),
 stock: 32-bit pin `i0ship-26234371-ia` (3c2f47da...), `darkred.py --arm stock`, no proxy, no server; Tiny save copy
 `C5H-0306-TINY_0009V` of c5h-c's `C5H-3600-TINY_0009V` (27420a41..., removed after); 2554 x 1411, RTX 4080, VT present.
 Driver `render/evidence/0306/live_0306.py` (cdb `-pv` attach, read, detach, 4-9 s per read; the game went on; ended by
@@ -439,7 +439,7 @@ frames are its own draws of the EXE's frames (the composite's lockstep), so a fr
 counted at all. Counted per second in `near 1s:` (`cam_moving_frames`, `cam_settled_frames`).
 
 **Mip 0 of a 512 pair against the EXE [L, 2026-11-17 03:17-03:47 EST].** Stock capture (RenderDoc 1.47 preloaded, 0302's
-`capture --frames 3`), Goldberg c5h-c, 32-bit pin `i0ship-26234371-ia`, `darkred.py --arm stock`, Tiny `C5H-0371-TINY_0009V`
+`capture --frames 3`), c5h-c, 32-bit pin `i0ship-26234371-ia`, `darkred.py --arm stock`, Tiny `C5H-0371-TINY_0009V`
 (copy of `C5H-3600-TINY_0009V`, 27420a41...), RTX 4080 driver 32.0.16.1088, 2554 x 1411, VT present (D94); driver
 `render/evidence/0371/capture_0371.py`: the load view, two wheel ticks out (zoom 18.26: the tiles that held a 512 pair ask
 for 256 and give it back), 15 s, then the capture request and four wheel ticks in at once (zoom 11: the tiles want 512 with
@@ -760,7 +760,7 @@ The arrays are short-lived: 0x5118E0 allocates them, the jobs fill them and the 
 frame. `shell/tools/layer_probe.py --grid-arrays DIR` sweeps every tile's +0x304/+0x308 (the tile records lie in a few
 heap runs, so one read per run: about 70 sweeps a second on Tiny, 30 on the huge map) and keeps a pair only when two
 back-to-back reads agree with the pointers unchanged, or (marker `single_read`) one read of a complete 24-byte array
-taken while the pointers were still set. Sessions on Goldberg instance c5h-e, CP/VP/EUI, stock `config.ini`, DLL
+taken while the pointers were still set. Sessions on test instance c5h-e, CP/VP/EUI, stock `config.ini`, DLL
 `i0ship-bbfacca1-ia` (SHA-256 E589306E...5C54, the current i0-ship pin), sweeping from the launch through the load and
 while `UI.LookAt` moved the camera over the slope places and the map's x edges:
 
@@ -883,7 +883,7 @@ allows. **The size class is camera-dependent; the content per texel is not.** Se
 class of every cache 3204 read at the load view, and D88's default); a camera-driven server may apply the same four
 thresholds to its own projected tile size.
 
-**Live check on the Huge save** [L, 2026-11-13 07:25 EST]: Goldberg instance c5h-c (claimed, backed up by SHA-256 and
+**Live check on the Huge save** [L, 2026-11-13 07:25 EST]: test instance c5h-c (claimed, backed up by SHA-256 and
 restored), stock config, DLL `i0ship-bbfacca1-ia` (E589306E..., the current i0-ship pin), save copy `C5H-3406-HUGE_0350`
 of `C5H-VP8P-HUGE_0350` (deleted after), in game at turn 350, read by PID (`D:/c5-64bit-work/3400/w6/probe.py`, read
 only) and through the Lua channel; data in `D:/c5-64bit-work/3400/w6/live/` and the test's `ref/`:

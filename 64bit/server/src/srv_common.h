@@ -183,6 +183,7 @@ ICvEngineUtility4* SrvEngine();
 ICvUserInterface2* SrvUI();
 ICvEngineScriptSystem1* SrvScriptSystem();
 void SrvLogFilesClose();
+std::string SrvLogFilesSummary();	// ticket 5126: the DLL's log files asked for / open / failed, the stream limit
 int SrvResolveSlots();
 void SrvSetContext(ICvGameContext1* pContext);	// the DLL's context (net handler, game) for the loopback
 

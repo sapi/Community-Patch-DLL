@@ -261,7 +261,7 @@ Test in step 2:
   a save or a sync checksum. So it cannot desync `[C for the code paths; I for a live session]`.
   - **No multiplayer test set-up is known in the project** (searched `research/` on 2026-11-18: none, and multiplayer between
     patched and unpatched clients is a non-goal: decision log, "Correction 2026-11-10 04:17"). Step 2 says "multiplayer not tested" unless the MC
-    names a set-up. The Goldberg instances might host a LAN game; that is the MC's call (a separate ticket).
+    names a set-up. The test instances might host a LAN game; that is the MC's call (a separate ticket).
 - **Autoplay** (tests only): the autoplay observer sees every plot, so nothing is held back unless it follows player 0
   (`observer_follow 0`, 4676). With the observer override, the copy of the visibility state does not pass
   `changeVisibilityCount` `[I]`; the sweep catches it, as a missed reveal at the turn end. This matters only in test arms.

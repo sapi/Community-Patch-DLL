@@ -11,8 +11,8 @@ the disassembly were read on a copy of the Ghidra project and in scratch (`C:/c5
 - 2026-11-16, instance c5h-g, save copy `C5H-0404P-HUGE_0350` (of `C5H-VP8P-HUGE_0350`, c499d3c6..., turn 350), D33
   product path (ServerRenderer = 1, the composite, Overlay kept on), builds of main e76257f7 (server.exe 9a65b2e4...,
   proxy b3381fff..., x64 DLL 74588135..., composite 917b8f70...), the control arm without back-buffer dumps.
-- The EXE (pid 47048, launched 05:16:54 EST) ended at **05:20:16 EST** with 0xC0000005 at **0x00F1C6DA**: Goldberg's
-  crash printer (`<instance>/run/gbe/crashes.txt`, "10:20:16" UTC) is the only record. The composite's log put the EXE
+- The EXE (pid 47048, launched 05:16:54 EST) ended at **05:20:16 EST** with 0xC0000005 at **0x00F1C6DA**: the test instance's
+  crash line (section 4; "10:20:16" UTC) is the only record. The composite's log put the EXE
   image at 0x00BA0000, so the RVA is 0x37C6DA and the **VA 0x77C6DA**. (The ticket's title says "image 0x00BA0000 +
   0x1DC6DA"; that sum is 0xD7C6DA. The RVA is 0x37C6DA; the VA 0x77C6DA is right.)
 - When: in the load, 6.4 s after the proxy's view-mask watcher saw `GameViewState::StartupGame` set the view bits again
@@ -25,7 +25,7 @@ the disassembly were read on a copy of the Ghidra project and in scratch (`C:/c5
   process ended` at 05:20:25; no box at any poll.
 - The game's own logs of that launch were still on c5h-g on 2026-11-16 05:50 and are kept in
   `F:/c5-64bit-work/0410/run5nd_gamelogs/` (APP, Database, Localization, Lua, modding, net_message_debug, stopwatch,
-  system_init, xml, xml-perf, the instance's `crashlogs/instruments.log` and `run/gbe/crashes.txt`).
+  system_init, xml, xml-perf, the instance's `crashlogs/instruments.log` and its crash line).
 
 ## 2. Where: the weld loop of the farm-field layout graph [C]
 
@@ -93,7 +93,7 @@ nodes that still name it; a node left naming a freed (and later reused) endpoint
 
 ## 3. Reproduction (2026-11-16) [L]
 
-**Setup.** Instance c5h-e (Goldberg, F:, EXE `04cfdc71...`), workstation under other teams' load (a functional run,
+**Setup.** Instance c5h-e (F:, EXE `04cfdc71...`), workstation under other teams' load (a functional run,
 no quiet lock). Save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0410P-HUGE_0350` (product) and
 `C5H-0410S-HUGE_0350` (stock). Product arm = 0404's recipe (run_0404.py / run_3308.py prep and restore imported
 unchanged): D33 with Overlay kept on, ServerRenderer = 1, the composite; builds of main 5b5af9fd by 0404's recipe
@@ -123,8 +123,8 @@ are the EXE's own and not the composite's guarded reads.
 
 **What this says.** 0404's run5nd stays the only crash at this address: across 0401's 4, 0404's 9 and these loads,
 **1 crash in 31 product loads** (0401's 4, 0404's 9, these 18; 12 of them under cdb) and **0 in 5 stock loads**; no
-gbe crash line, no WER record and no inconsistent graph after any of 0410's 23 loads. No address in any crash record
-of the instances or of the owner's Steam install ends in ...C6DA other than run5nd's (all `run/gbe/crashes.txt` and
+test-instance crash line, no WER record and no inconsistent graph after any of 0410's 23 loads. No address in any crash record
+of the instances or of the owner's Steam install ends in ...C6DA other than run5nd's (all test-instance crash lines and
 `crashlogs/` searched 2026-11-16). The rate is too low for 5 stock loads to show whether stock does it too (at 1 in 31,
 5 loads see no crash with probability 0.85); the code is the stock EXE's and nothing of the product path writes the
 layout's data [C: the taps only read, `shell/composite/decal_tap.cpp` header; the view-mask watcher writes only
@@ -148,21 +148,22 @@ unloaded twice during the start [L]. Neither the proxy nor the composite install
 `SetUnhandledExceptionFilter` / vectored handler in `proxy/src`, `shell/composite`, `shell/common`; only the server and
 the proxy's own test loader have one) [C, 2026-11-16]. **Corrected 2026-11-16 (ticket 0419):** the proxy now installs a
 chained top-level filter at its boot (`proxy/src/proxy_crash_filter.cpp`): it writes `<run>\exe-crash.txt` (code,
-module + RVA, the VA at the EXE's ImageBase, thread) and hands on to the filter it replaced, so the EXE's filter and
-Goldberg's printer below still run and still show no box; the server's report (0418) quotes the record
+module + RVA, the VA at the EXE's ImageBase, thread) and hands on to the filter it replaced, so the EXE's filter below
+(and, on the test instances, their crash line) still run and still show no box; the server's report (0418) quotes the record
 (`03-dll-engine-boundary/error-report-exe-crash.md` 10). The composite still has none. Was: "Neither the proxy nor the
 composite installs an exception filter".
 
-What is left in the EXE [C]: the Goldberg emulator's crash printer (`crash_printer/win.cpp` of gbe_fork e5df46e:
-`SetUnhandledExceptionFilter` at its settings parse; on a crash it appends `[UTC time] Unhandled exception: code,
-@address` to `crashes.txt` and calls the filter it replaced), and under it the EXE's own filter 0x42DEA0 (installed by
-the static initialiser at 0x9C4ED0: `SteamAPI_SetMiniDumpComment`, `SteamAPI_WriteMiniDump` - an empty function in gbe
-- then the filter that was there before it, else `EXCEPTION_CONTINUE_SEARCH`). On a Steam install the same EXE filter
+What is left in the EXE [C]: the EXE's own filter 0x42DEA0 (installed by the static initialiser at 0x9C4ED0:
+`SteamAPI_SetMiniDumpComment`, `SteamAPI_WriteMiniDump`, then the filter that was there before it, else
+`EXCEPTION_CONTINUE_SEARCH`). On the test instances the test copy's own steam_api.dll puts a filter above it that
+appends one line (UTC time, code, exception address) to a file in the instance and calls the filter it replaced; a
+player's install, with Valve's steam_api.dll, has no such line. "Crash line" in these notes means that test-instance
+record. On a Steam install the same EXE filter
 writes Steam's `.mdmp`; neither shows a box. Windows did not either: for run5nd there is **no** Application event 1000,
 no folder in `C:/ProgramData/Microsoft/Windows/WER/ReportArchive` (the last `AppCrash_CivilizationV_DX_*` is 0089's of
 2026-11-11 01:52) and no `%LOCALAPPDATA%/CrashDumps` file [L, read 2026-11-16]; why WER was not reached is not
-established [I: the earlier gbe-instance crash of 2026-11-10 18:06 left no record either, run-and-drive-the-game.md 9].
-So on the product path **any** EXE crash is silent: no box, no dump; the gbe line exists only on test instances.
+established [I: the earlier test-instance crash of 2026-11-10 18:06 left no record either, run-and-drive-the-game.md 9].
+So on the product path **any** EXE crash is silent: no box, no dump; the crash line exists only on test instances.
 
 **The D118/D119 error report did not catch it [L, C].** The report (`proxy/src/proxy_report.*`, issue 3521) is written
 by the proxy, inside the EXE, at a failure the proxy detects (pack check, server start, handshake, a server that dies or
@@ -183,8 +184,8 @@ crash code without a box like a fatal box, `06-tooling-and-workflows/run-and-dri
       outlives the EXE, so this path cannot be taken down by the crash.
    b. The proxy: a top-level exception filter (`SetUnhandledExceptionFilter`, installed at the proxy's boot; data
       only, no EXE code bytes, D4) that records the code, the faulting address as module + RVA and the EXE's base into a
-      small file or the shared section for (a), then chains to the filter it replaced and returns its answer (Goldberg's
-      printer and the EXE's own filter keep working). It must not write a dump of the EXE into the report (D119:
+      small file or the shared section for (a), then chains to the filter it replaced and returns its answer (the EXE's
+      own filter and the test instances' crash line keep working). It must not write a dump of the EXE into the report (D119:
       privacy) and must do nothing that allocates on the crashed heap beyond one file write.
    c. The harness: `dialogwatch.py` and the drivers treat "process ended with an NTSTATUS exit code and no box" as a
       crash (the watcher's `dialog_watch_end` line records the exit code and posts the owner as for a fatal box), so a
@@ -284,7 +285,7 @@ Read on a scratch copy of the instances' EXE (`04cfdc71...`, `.text` as section 
 - The EXE (pid 12200, launched 20:28:41) ended in the load gap after StartupGame, before the server had a field,
   with **0xC0000005 at CivilizationV_DX11.exe+0x136580 (VA 0x00536580), a read of 0x51B82000 (a page start), on the
   EXE's main thread** (the proxy's boot thread 13176), EXE image at 0x00E40000, at 20:31:02.039 (the proxy's
-  `exe-crash.txt`; gbe's `crashes.txt` line `0x00F76580` = the same address). The server logged `peer pid 12200 hung:
+  `exe-crash.txt`; the test instance's crash line `0x00F76580` = the same address). The server logged `peer pid 12200 hung:
   no heartbeat for 5020 ms` at 82.1 s and nothing more before the logs were copied.
 - **Windows' error reporting showed its box on the laptop**: WerFault.exe's "Sid Meier's Civilization V" with the one
   button "Close program" (the dialog watcher, 20:31:12; WER's `Report.wer`: APPCRASH, exception offset 0x00136580,
@@ -466,7 +467,7 @@ records are not in it, so everything below comes from the registers, the stack f
 (`C:/c5-64bit-work/0547`, D83). Addresses are VAs at ImageBase 0x400000; the EXE sat at 0x00AC0000 in this process (VA =
 live - 0x6C0000). Times EST.
 
-**The run [L].** c5h-h (Goldberg, F:), stock route (no proxy), DLL `Release-5.4.8-44-g39f17f7545+ia440878983` (pin batch
+**The run [L].** c5h-h (F:), stock route (no proxy), DLL `Release-5.4.8-44-g39f17f7545+ia440878983` (pin batch
 3's instance-aware build `i0ship-39f17f75-ia`, CP v151), mods cp, vp, eui, save `HI-KIT-ATOMIC-HUGE-T350` (turn 350, map
 size not read from the save), epic 0398's HI sweep `era-atomic` (impl-4608; `F:/c5-64bit-work/0398/phase/i2-rc1/sweeps/stock/era-atomic/`).
 EXE pid 50196, launched 07:40:40; **the crash was in the process's 9th load of this save**: the harness log's setups and

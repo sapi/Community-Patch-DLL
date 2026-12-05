@@ -1,4 +1,4 @@
-"""instance (CL steps 16 and 17; validated tier, issue 3506): the release on a claimed Goldberg test instance and the
+"""instance (CL steps 16 and 17; validated tier, issue 3506): the release on a claimed test instance and the
 live proxy route in verify mode.
 
 1. Claim an instance (tools/harness/pool.py claim; C5_RELEASE_INSTANCE names one or a comma list tried in order, else

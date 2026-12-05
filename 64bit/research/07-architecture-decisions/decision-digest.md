@@ -37,14 +37,14 @@ How to read it:
 | D6 | 2026-11-09 | The server is built from the design of the headless game host, and the x64 DLL is produced by replacing the closed-library symbols the DLL needs. | in force |
 | D7 | 2026-11-10 | Terrain in increment 2 first keeps the EXE's terrain system running without drawing it; skipping the EXE's bake and having the server supply the heights comes later as its own package. | in force |
 | D8 | 2026-11-10 | This repository holds the server, proxy, compositor, tooling, tracker and research, while DLL changes live on a branch of the Community Patch DLL fork and are pinned from here. | in force |
-| D9 | 2026-11-10 | DLL logic is tested in the headless host, EXE-touching tests run in the real game through the no-focus launcher, and parallel instances use the Goldberg install, never Steam. | in force |
+| D9 | 2026-11-10 | DLL logic is tested in the headless host, EXE-touching tests run in the real game through the no-focus launcher, and parallel instances use the test instances, never Steam. | in force |
 | D10 | 2026-11-10 | Save compatibility is a hard gate: the x64 and x86 DLLs must write byte-identical saves for the same state, and the EXE's save container stays untouched. | in force; amended by D18, D24 |
 | D11 | 2026-11-10 | &lt;internal operations decision&gt; | replaced by D76 |
 | D12 | 2026-11-10 | &lt;internal operations decision&gt; | in force; amended by D14, D39, D68 |
 | D13 | 2026-11-10 | The server parses static assets from the game files itself and takes from the EXE only what the EXE computes, and the terrain renderer is rebuilt as a vertex-ID grid over a height texture. | in force |
 | D14 | 2026-11-10 | &lt;internal operations decision&gt; | in force; amended by D39 |
 | D15 | 2026-11-10 | The x64 DLL and the server are built with clang-cl x64 against the MSVC 14.4x STL, sharing one CRT heap, while the 32-bit proxy keeps the older VC9 ABI. | in force |
-| D16 | 2026-11-10 | The Goldberg Steam emulator may be built from its upstream source and modified for parallel testing, used only in test-instance copies and never in the Steam install or the shipped patch. | in force |
+| D16 | 2026-11-10 | &lt;internal test-tooling decision&gt; | in force |
 | D17 | 2026-11-10 | Instead of a slot-poll lock fix in increment 0, epic 1300 measures how long the UI thread waits on the game-core lock and recommends whether any change is needed. | done |
 | D18 | 2026-11-10 | The three save containers written in hash-table order are written in sorted key order on both x86 and x64 builds, so byte identity holds between builds carrying the change. | in force |
 | D19 | 2026-11-10 | The server goes straight to x64 with a host that loads the x64 DLL and runs a fixed-seed headless game, dropping the intermediate 32-bit server step. | in force |

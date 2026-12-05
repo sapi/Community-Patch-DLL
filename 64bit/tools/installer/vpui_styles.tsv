@@ -1,0 +1,7 @@
+# Vox Populi's interface files (Assets\DLC\VPUI\Core\Highlights.xml) per Vox Populi release: the number of highlight styles
+# that release's file defines, a style name only that release's file has (empty: none needed), and the place a player
+# meets the crash an older file causes (empty: no sentence). Ticket 5096; checked against a Community-Patch-DLL clone with
+# python -I tools/installer/vpui_check.py --fork <clone> --check
+# version	styles	marker	where
+5.4.8	43
+5.5	60	WorkerPlanSelected	for example when you open the Worker Planner

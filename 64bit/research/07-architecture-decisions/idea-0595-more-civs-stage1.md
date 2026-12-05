@@ -304,12 +304,12 @@ Each is filed ready or blocked with a blocker (D274), priority 1 (D275), `answer
 0595 (or the epic the MC opens for the idea). Hours [I].
 
 **C0b. Load the community's VP-compatible custom civilisations on VP 5.5, and count what loads** (blocked; blocker: "the
-owner's word to download third-party civilisation mods (CivFanatics, Steam Workshop) onto a Goldberg test-instance copy,
+owner's word to download third-party civilisation mods (CivFanatics, Steam Workshop) onto a test-instance copy,
 and which lists to take (section 4.3)"; machines: workstation, game-instance).
 - title: "Idea 0595, step C0b: how many VP-compatible custom civilisations load together on VP 5.5 with distinct colours"
 - touches: the study (section 4), the ticket, an evidence folder (a list of names, versions and hashes only; no mod file
   committed, D83).
-- acceptance: the lists of 4.3 reduced to one list without overlap; each mod fetched from its author's page onto a Goldberg
+- acceptance: the lists of 4.3 reduced to one list without overlap; each mod fetched from its author's page onto a test
   copy (never the owner's install), loaded with VP 5.5 in the front end; for each, loads yes or no, its `Playable` /
   `AIPlayable` flags and its colour (a duplicate default colour named); a headless database of VP 5.5 plus every mod that
   loads (run_server.py takes it with `--db`) and one 10-turn headless game on the m62 build (section 1, with the lux4 map
@@ -330,7 +330,7 @@ and which lists to take (section 4.3)"; machines: workstation, game-instance).
 - acceptance: as 0334's Part B for 43 (`player-limits.md` 8.1-8.4): the x64 m62 and its 32-bit twin built from the pins;
   the parity proof x64 62 = x86 62 over a whole game (`tools/d10`, the 43 recipe); the purity list kept; the save test
   passes; cross-variant loads fail at once (0354's refusal); one 61-AI-major game of 200 turns on the product path on a
-  Goldberg copy of the new build, with the leader-scene check of 8.4 for a leader above slot 21; the front end's major and
+  test copy of the new build, with the leader-scene check of 8.4 for a leader above slot 21; the front end's major and
   city-state sliders with 62 majors (VP's `AdvancedSetup.lua` reads `GameDefines`, `player-limits.md` 3.2); turn time and
   memory against the 43 game of section 2. Not in it: the installer and a release (the owner decides whether a 62 variant
   ships, D150); the choice of value (62 is the mark; 50 would leave 13 city states) is the owner's, asked with the result.

@@ -26,6 +26,11 @@ struct MotionRig
 	bool withGrid = true;
 	bool rush = false;     // 5066: TestEnvCombat's mounted (rush) combat row
 	bool posExe = false;   // 5066: mode exe (render_units_positions=exe, the product's), set before the first batch
+	std::vector<uint8_t> fog;   // 5129: the fog scene's plot states on Grid()'s 10 x 8 (0 visible); empty: no filter
+	bool fightKeepsFogged = true;   // 5138: UnitsOptions::fightKeepsFogged (the product's default; fights and open walks);
+	                                // false: the filter before 5138
+	FogFilterResult fogLast;        // 5138: the last frame's filter result
+	std::set<int64_t> fogWalking;   // 5138: FightKeysOf's units walking at its last call
 	bool ok = false;
 	std::string why;
 	MotionRig() : core(port, Log) {}
@@ -73,6 +78,13 @@ struct MotionRig
 	bool frame()
 	{
 		core.build(nullptr, &g, t, bf, id);
+		if(!fog.empty())   // 5129, 5138: as UnitsHost::filterByFog
+		{
+			std::set<int64_t> keep;
+			if(fightKeepsFogged)
+				FightKeysOf(core, bf, keep, fogWalking);
+			fogLast = FilterByFog(bf, core.players(), core.width(), fog.data(), fog.size(), 10, 8, fightKeepsFogged ? &keep : nullptr);
+		}
 		if(!af.started())
 			af.start();
 		runner.setGrid(withGrid ? &g : nullptr);   // H4's call

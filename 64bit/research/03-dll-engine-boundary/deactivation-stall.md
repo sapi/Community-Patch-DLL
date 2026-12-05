@@ -14,7 +14,7 @@ Inputs (all read by impl-0821 on 2026-11-27 00:20-01:10 EST, no game launched):
 - Dump `F:/c5-64bit-work/0812/dumps/end-stuck/c5h-55-a-x86-51160-20261126-234915.dmp`: a full dump, `cdb -pv` +
   `.dump /ma` through `tools/harness/dump.py`, written by impl-0812. It is a 32-bit view of the WOW64 process, and its
   debug session time is 23:49:39 EST.
-- The game: instance c5h-55-a (on F:, Goldberg), EXE build 26577625 (loaded away from its preferred base, so
+- The game: instance c5h-55-a (on F:), EXE build 26577625 (loaded away from its preferred base, so
   every address in the dump is relocated), pid 51160. This was 0812's live leg: one EXE, 10 proxy loads, then a final BACK out of the
   mods. The base 32-bit DLL from `Assets\DLC\Expansion2` was loaded. The proxy had been unloaded in order at 23:41.
   `shell_composite.dll` was still mapped.

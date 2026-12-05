@@ -4,10 +4,12 @@
 // research/05-graphics-composition/evidence/3100/playback/curves.py (tests/test_anim.cpp), except the two decoders
 // marked below.
 //
-// Formats 3 (DaConstant32f) and 17 (D3I1K16uC16u) are translated from LSLib:
+// Formats 3 (DaConstant32f) and 17 (D3I1K16uC16u) (issue 4151), and 0 (DaKeyframes32f), 6 (DaK16uC16u), 7 (DaK8uC8u),
+// 12-15 (D9I1K16uC16u, D9I3K16uC16u, D9I1K8uC8u, D9I3K8uC8u) and 16 (D3I1K32fC32f) (ticket 5211, 2026-12-04: Future
+// Age for VP's Beyond Earth art uses 7) are translated from LSLib:
 //   origin: https://github.com/Norbyte/lslib, commit 6f5f6987d10d8485876b8368431c948e4dea4f83,
-//           files LSLib/Granny/Model/CurveData/DaConstant32f.cs and LSLib/Granny/Model/CurveData/D3I1K16uC16u.cs
-//   (the knot scale of format 17 also follows LSLib/Granny/Model/CurveData/AnimationCurveData.cs,
+//           files LSLib/Granny/Model/CurveData/<format name>.cs
+//   (the knot scale of the K16u/K8u formats also follows LSLib/Granny/Model/CurveData/AnimationCurveData.cs,
 //   ConvertOneOverKnotScaleTrunc). Their licence notice, kept as the MIT licence requires:
 //
 //   The MIT License (MIT)
@@ -146,6 +148,81 @@ bool decode_d3(const Curve& c, DecodedCurve& o, AnimError* err) {
     return true;
 }
 
+// formats 6, 7 (ticket 5211; translated from LSLib DaK16uC16u.cs / DaK8uC8u.cs, see above): any dimension, given by
+// the curve itself as half the length of ControlScaleOffsets (dim scales, then dim offsets); n = len / (dim + 1);
+// knots first, then dim values per knot: P[i][c] = KC[n + dim * i + c] * Scale[c] + Offset[c]. A quaternion's controls
+// are kept as decoded (not normalised one by one); eval_curve normalises its result.
+bool decode_dak(const Curve& c, uint32_t dim, DecodedCurve& o, AnimError* err) {
+    const bool k16 = c.format == 6;
+    const auto* tr = scalar(c, "OneOverKnotScaleTrunc", 1);
+    const CurveArray* so = array(c, "ControlScaleOffsets", MemberType::Real32);
+    const CurveArray* kc = array(c, "KnotsControls", k16 ? MemberType::UInt16 : MemberType::UInt8);
+    if (!tr || !so || !kc)
+        return fail(err, AnimErr::MissingMember, c.format_name + ": OneOverKnotScaleTrunc, ControlScaleOffsets or KnotsControls");
+    if (so->count == 0 || so->count % 2) return fail(err, AnimErr::ArrayMismatch, c.format_name + ": ControlScaleOffsets length");
+    if (so->count / 2 != dim)
+        return fail(err, AnimErr::DimensionMismatch,
+                    c.format_name + ": dimension " + std::to_string(so->count / 2) + " in a slot of " + std::to_string(dim));
+    if (kc->count == 0 || kc->count % (dim + 1)) return fail(err, AnimErr::ArrayMismatch, c.format_name + ": KnotsControls length");
+    const size_t n = kc->count / (dim + 1);
+    const float inv = trunc_to_float((uint32_t)(*tr)[0]);
+    if (!(inv > 0) || !std::isfinite(inv)) return fail(err, AnimErr::NonFinite, c.format_name + ": knot scale");
+    o.knots.resize(n);
+    o.controls.resize(n * dim);
+    for (size_t i = 0; i < n; ++i) {
+        o.knots[i] = (float)element(*kc, i) / inv;
+        for (size_t j = 0; j < dim; ++j)
+            o.controls[dim * i + j] = (float)element(*kc, n + dim * i + j) * real(*so, j) + real(*so, dim + j);
+    }
+    return true;
+}
+
+// formats 12-15 (ticket 5211; translated from LSLib D9I1K16uC16u.cs, D9I1K8uC8u.cs, D9I3K16uC16u.cs, D9I3K8uC8u.cs):
+// scale/shear as a diagonal 3x3. I1: one value per knot, ControlScale / ControlOffset, the same on all three diagonal
+// entries; I3: three values per knot, ControlScales[3] / ControlOffsets[3], one per diagonal entry. Off-diagonal 0.
+bool decode_d9(const Curve& c, DecodedCurve& o, AnimError* err) {
+    const bool k16 = c.format == 12 || c.format == 13;
+    const bool one = c.format == 12 || c.format == 14;
+    const auto* tr = scalar(c, "OneOverKnotScaleTrunc", 1);
+    const auto* sc = one ? scalar(c, "ControlScale", 1) : scalar(c, "ControlScales", 3);
+    const auto* of = one ? scalar(c, "ControlOffset", 1) : scalar(c, "ControlOffsets", 3);
+    const CurveArray* kc = array(c, "KnotsControls", k16 ? MemberType::UInt16 : MemberType::UInt8);
+    if (!tr || !sc || !of || !kc) return fail(err, AnimErr::MissingMember, c.format_name + ": scalars or KnotsControls");
+    const size_t per = one ? 2 : 4;
+    if (kc->count == 0 || kc->count % per) return fail(err, AnimErr::ArrayMismatch, c.format_name + ": KnotsControls length");
+    const size_t n = kc->count / per;
+    const float inv = trunc_to_float((uint32_t)(*tr)[0]);
+    if (!(inv > 0) || !std::isfinite(inv)) return fail(err, AnimErr::NonFinite, c.format_name + ": knot scale");
+    o.knots.resize(n);
+    o.controls.assign(n * 9, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        o.knots[i] = (float)element(*kc, i) / inv;
+        for (size_t j = 0; j < 3; ++j) {
+            const float q = (float)element(*kc, one ? n + i : n + 3 * i + j);
+            o.controls[9 * i + 4 * j] = one ? q * (*sc)[0] + (*of)[0] : q * (*sc)[j] + (*of)[j];
+        }
+    }
+    return true;
+}
+
+// format 16 (ticket 5211; translated from LSLib D3I1K32fC32f.cs): as 17 and 18 with float knots (seconds, no knot
+// scale) and one float per knot, scaled per component
+bool decode_d3i1_f32(const Curve& c, DecodedCurve& o, AnimError* err) {
+    const auto* sc = scalar(c, "ControlScales", 3);
+    const auto* of = scalar(c, "ControlOffsets", 3);
+    const CurveArray* kc = array(c, "KnotsControls", MemberType::Real32);
+    if (!sc || !of || !kc) return fail(err, AnimErr::MissingMember, c.format_name + ": scalars or KnotsControls");
+    if (kc->count == 0 || kc->count % 2) return fail(err, AnimErr::ArrayMismatch, c.format_name + ": KnotsControls length");
+    const size_t n = kc->count / 2;
+    o.knots.resize(n);
+    o.controls.resize(n * 3);
+    for (size_t i = 0; i < n; ++i) {
+        o.knots[i] = real(*kc, i);
+        for (size_t j = 0; j < 3; ++j) o.controls[3 * i + j] = real(*kc, n + i) * (*sc)[j] + (*of)[j];
+    }
+    return true;
+}
+
 // formats 8, 9: quaternions from three 15-bit or 7-bit values per knot (model-reader.md 6.2, "D4n encoding")
 bool decode_d4n(const Curve& c, DecodedCurve& o, AnimError* err) {
     const bool k16 = c.format == 8;
@@ -199,6 +276,35 @@ bool decode_impl(const Curve& c, CurveSlot slot, DecodedCurve& o, AnimError* err
     if (c.degree > 3) return fail(err, AnimErr::BadDegree, c.format_name + ": degree " + std::to_string(c.degree));
     bool ok = true;
     switch (c.format) {
+    case 0: {   // DaKeyframes32f (ticket 5211; translated from LSLib DaKeyframes32f.cs): Int16 Dimension, n x dim float
+                // controls, knot i at i (LSLib's reading; no file of the game or of the mods seen so far holds one)
+        const auto* dm = scalar(c, "Dimension", 1);
+        const CurveArray* p = array(c, "Controls", MemberType::Real32);
+        if (!dm || !p) return fail(err, AnimErr::MissingMember, c.format_name + ": Dimension or Controls");
+        if ((*dm)[0] != (float)dim) return fail(err, AnimErr::DimensionMismatch, c.format_name + ": dimension");
+        if (p->count == 0 || p->count % dim) return fail(err, AnimErr::ArrayMismatch, c.format_name + ": Controls not n x dim");
+        const size_t n = p->count / dim;
+        o.knots.resize(n);
+        o.controls.resize(p->count);
+        for (size_t i = 0; i < n; ++i) o.knots[i] = (float)i;
+        for (size_t i = 0; i < p->count; ++i) o.controls[i] = real(*p, i);
+        break;
+    }
+    case 6:
+    case 7:   // DaK16uC16u / DaK8uC8u (Civilization: Beyond Earth art, ticket 5211)
+        ok = decode_dak(c, dim, o, err);
+        break;
+    case 12:
+    case 13:
+    case 14:
+    case 15:   // D9I1K16uC16u / D9I3K16uC16u / D9I1K8uC8u / D9I3K8uC8u: scale/shear only
+        if (dim != 9) return fail(err, AnimErr::DimensionMismatch, c.format_name + ": dimension");
+        ok = decode_d9(c, o, err);
+        break;
+    case 16:   // D3I1K32fC32f
+        if (dim != 3) return fail(err, AnimErr::DimensionMismatch, c.format_name + ": dimension");
+        ok = decode_d3i1_f32(c, o, err);
+        break;
     case 1: {   // DaK32fC32f: float knots, n x dim float controls
         const CurveArray* k = array(c, "Knots", MemberType::Real32);
         const CurveArray* p = array(c, "Controls", MemberType::Real32);
@@ -252,7 +358,8 @@ bool decode_impl(const Curve& c, CurveSlot slot, DecodedCurve& o, AnimError* err
         break;
     default:
         return fail(err, AnimErr::UnsupportedFormat,
-                    "curve format " + std::to_string(c.format) + " (" + c.format_name + ") not supported");
+                    "curve format " + std::to_string(c.format) + " (" + c.format_name +
+                        ") not supported: no Granny curve format (0-18 all decode, ticket 5211)");
     }
     if (!ok) return false;
     if (!finite_all(o.controls)) return fail(err, AnimErr::NonFinite, c.format_name + ": control not finite");

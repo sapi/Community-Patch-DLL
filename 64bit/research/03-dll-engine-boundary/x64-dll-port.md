@@ -1383,6 +1383,281 @@ value, this repository's `fork` key, both tools' `FORK` following the setting an
 the default is read at import), no fork clone path in either file, no user path in `run_d10.py`.
 `tools/d10/tests/test_run_d10.py`'s D18 class runs only where `run_d10.FORK/.git` exists, as before.
 
+## 14. The DLL's heap: where its blocks go, and the tactical simulator's large blocks (ticket 5177, 2026-12-04)
+
+Question (an outside report the owner passed on, 2026-12-03): in another 64-bit build of the VP DLL every new/delete goes
+to the Windows process heap, and blocks above 16 KB, such as the plot table each tactical search position reserves,
+miss the low-fragmentation heap (LFH) and take the heap's back end and its lock. Does that hold for our x64 DLL, and
+what does it cost? Pin `deps/dll.lock` d351d20b3 (Release-5.5-45), source and release-pgo build of take 5087 (DLL
+SHA-256 `250d5509...`). The server headless in direct mode (`server/run_server.py`). Evidence `server/evidence/5177/`.
+
+### 14.1 Where each allocation goes `[C]` unless marked
+
+- The x64 DLL imports `malloc`, `free`, `realloc`, `calloc`, `_aligned_malloc`, `_aligned_free` from
+  `api-ms-win-crt-heap-l1-1-0.dll` (ucrtbase) (`llvm-readobj --coff-imports` of the pin's DLL). Global `operator
+  new`/`delete` are linked statically from the VC runtime (`new_scalar.cpp`, seen in the symbolized stacks) and call
+  `malloc`/`free` through that import. ucrtbase's heap is the process heap; the hook read it live: process heap with
+  `HeapCompatibilityInformation` 2 = LFH `[L]`. `server.exe` (6 of the same imports) and `CvGameDatabase_x64.dll` (3) use
+  the same heap; `lua51_x64.dll` calls only `realloc`/`free` and almost never in a turn (2-4 calls per turn `[L]`).
+- `HeapAlloc`/`HeapFree` of KERNEL32 serve only `CvDllGameContext`'s private heap (`CvDllContext.cpp`:231-241:
+  `HeapCreate(0, 0, 0)` and LFH on): 10-13 k calls per turn, 0.03 % of a turn `[L]`.
+- The MSVC STL allocates a buffer of 4,096 B or more with 39 B extra (32-byte alignment and the saved pointer,
+  `_Allocate_manually_vector_aligned`, `xmemory`:191 in the stacks), so a plot table of 255 x 72 B is a request of
+  **18,399 B** `[L, the counted request size]`.
+- The NT heap's LFH serves requests up to 16,368 B on x64 (16 KB blocks with a 16-byte header); larger ones go to the
+  back end (its free lists, coalescing and the heap lock); from 1,040,384 B (0xFE000) to `VirtualAlloc` `[I:
+  documented behaviour; the cycle counts below fit it]`.
+- **Threads.** The DLL starts none (no `CreateThread`, `_beginthread`, `std::thread` or parallel loop in the pin
+  source, grep). In the headless server the turn's DLL work runs on the core thread (`srv_main.cpp` `CoreThread`); the
+  main thread runs only while the core thread waits (`OneUpdate` waits for its event). Counted per thread `[L]`: the
+  core thread made 99.8 % of the heap calls; the main thread 13.7 k (G) and 3.0 k (L) per turn, between Updates; a third
+  thread 2-3 per turn. **So the tactical simulator runs on one thread and nothing contends for the heap lock in a
+  headless turn.** The product path (the server's render thread allocating beside the core thread) was not measured.
+
+### 14.2 The tactical simulator's plot tables at the pin `[C]`
+
+- `CvTacticalPosition` holds `SCoWField<vector<CvTacticalPlot>> tactPlots` and `SCoWField<vector<pair<unsigned
+  short, unsigned char>>> tactPlotLookup` (4 B entries: 1,020 B at 255, an LFH size) (`CvTacticalAI.h`:1336-1338).
+  `reservePlotStorage` reserves `MAX_TACT_PLOTS` = 255 on the root (1391-1408); a child copies on its first write with
+  `reserve(src.capacity())` (`CopyFromCoWParent`, 1119-1121), so every table has the root's capacity:
+  255 x `sizeof(CvTacticalPlot)` = 255 x 72 B on x64 (+ 39 B, 14.1). The outside report's 20,400 B = 255 x 80 B is
+  another layout of the same structure.
+- The pool `CvTactPosStorage(6000)` recycles tables within a player's simulations: `releaseScratch` moves an expanded
+  position's table to `spareTactPlots`, `peekNext` hands a spare to the next slot (1539-1660). On a player change
+  (`FindBestUnitAssignments`, `eLastTactSimPlayer != ePlayer`, `CvTacticalAI.cpp`:12361) `reset(true)` wipes every slot
+  and clears the spare lists (13040-13063): every table is freed and the next player's first simulations allocate again.
+- The 5.4.8 package P3's MB2 (keep these buffers across a player change, `../08-performance/speedup-p3-tactical.md`
+  section 2) is **not in the 5.5 pin**: no `VP64_SPEED_P3` in the d351d20b3 source (grep); neither are its A5 and TA14.
+
+### 14.3 Method: a counting allocator hook in a test server build
+
+- `server/evidence/5177/heapcount_hook.cpp`, included into `srv_main.cpp` by `srv_main.patch` only for the build
+  (`sh server/evidence/5177/build_hc.sh [OUT]`: applies the patch, `server/build_server.py --config release --offline
+  --no-proxy` against 5087's d351d20b3 deps through quietlock, reverts the file; 2-4 min). It does nothing unless
+  `VP64_HEAPCOUNT=1`. It points the heap imports of the DLL, Lua, the database library and `server.exe` at wrappers
+  (`SrvPatchImport`); each reads the TSC around the real call and adds count, bytes and cycles by thread, module, kind
+  and size class; blocks above 16,368 B get their DLL call stack (8 return addresses), and every 1,024th small `malloc`
+  too (second build). Writes `heapcount-turns.tsv` (per turn), `heapcount-sites.tsv`, `heapcount-info.txt` into the run.
+- Runs: `sh server/evidence/5177/run_hc.sh G|L <name> [BIN] [1|0]` (`run_server.py --load`, AI logging off, no
+  statistics database, `C5_RELEASE=Release-5.5`; G = `VP55-HUGE_0350-B` 350 -> 355, L = `HI-0771-LC21B55-T200` 200 ->
+  210, the pin's PGO and identity windows; about 30-35 s each). Analysis: `analyze_hc.py <run> --dll <DLL>` (shares,
+  classes, large-block owners), `smallsites.py <run> <DLL>` (who makes the small blocks), `inlines.py` (a site's
+  inlined frames); llvm-symbolizer with the DLL's PDB, at return address - 1. The first turn (load) is left out.
+- The hook's own cost: hooked against unhooked, one run each (workstation, shared): G 5.22 and 6.19 s/turn hooked
+  against 4.68 unhooked, L 3.13 and 3.29 against 2.67 (+12 to +32 %) `[L, indication]`. So "% of turn" below is of the
+  hooked turn, a lower bound; against the unhooked turn the shares are about 1.15-1.2 times larger.
+- **Counts are exact and repeat**: both rounds made the same number of heap calls per turn to the call (G 8,631,700,
+  L 7,380,571), the same game.
+
+### 14.4 Results `[L, 2026-12-04 00:0x-00:1x EST, workstation (Windows 11 26100), shared; times are indications (COMMON 23), counts exact]`
+
+Rounds 1 (G1, L1, stacks of large blocks only) and 2 (G2, L2, with the small-block samples); ranges are the two rounds.
+
+| per turn | G (huge, turns 351-354) | L (Large, 21 majors, turns 201-209) |
+|---|---|---|
+| heap calls, all modules | 8.63 M (DLL `malloc`+`free` 8.36 M) | 7.38 M (DLL 7.13 M) |
+| time inside heap calls | 437-502 ms | 377-386 ms |
+| share of the hooked turn / of the unhooked turn | **8.1-8.4 % / 9.3-10.7 %** | **11.7-12.0 % / 14.1-14.5 %** |
+| requests of at most 256 B | 7.73 M calls, 6.5-6.7 % of the turn | 6.98 M calls, 9.9-10.2 % |
+| all LFH sizes (<= 16,368 B), `malloc` / `free` cycles per call | 8.57 M calls, 164-190 / 146-166 | 7.34 M calls, 161-165 / 151-154 |
+| larger than 16,368 B (back end) | 31.9 k calls, 17.7-21.6 ms, **0.34-0.35 %** | 16.2 k calls, 16.4 ms, **0.50-0.52 %** |
+| of them the tactical plot tables (18,399 B) | 3,632 `malloc` + 3,631 `free`, 11.2-12.7 ms, **0.21 %** | 5,929 + 5,893, 13.1-13.2 ms, **0.40-0.42 %** |
+| plot table cycles per call, `malloc` / `free` | 3,500-3,700 / 6,300-7,500 | 2,600-2,700 / 4,400-4,500 |
+| other large blocks | the homeland worker directives (`GetWeightedDirectives`, 18-28 KB, 9.3 k pairs, 550-675 cycles a call), other tactical buffers (1.9 k pairs), the rest | other tactical buffers (1.6 k pairs), the rest |
+
+- The plot tables are allocated by `CopyFromCoWParent`'s `reserve` in `SCoWField::write` (`findTactPlotMutable`
+  10844, `addTacticalPlot` 10896): a child's first write while the spare list is empty. They are freed from inside a
+  call of `FindBestUnitAssignments` (call sites `FindAndExecuteBestUnitAssignments` 12259, `PerformRangedOpportunityAttack`
+  5916): the hard reset at a player change `[I: by code; the stack walk does not show frames inside that call]`.
+- A back-end call costs 15-45 times an LFH call, but there are few: the large blocks are a third to a half of a
+  percent of the turn, the plot tables 0.2-0.4 %.
+- **Who makes the small blocks** (`smallsites.py`, 1 in 1,024 sampled; share of the small `malloc`s):
+
+| G | L |
+|---|---|
+| `CvGlobals::getInfoTypeForString` 21.4 % (from `CvUnit::visibilityRange` 14.3 %) | `getInfoTypeForString` 14.5 % (`visibilityRange` 9.5 %) |
+| `CvPathFinder::GetMultiplePaths` 18.4 % (from `CvGameTrade::UpdateTradePathCache`) | `CvDiplomacyAI::GetWarAllies` 9.2 % |
+| `CvString::CvString` 5.3 %, `YieldAndGPPList` 5.3 %, `CvCity::HasAccessToArea` 4.2 % | `GetMultiplePaths` 7.5 %, `SCoWField<map>::wipe` 6.6 %, `CvDeal::BlockTemporaryForPermanentTrade` 5.6 % |
+| `SCoWField<map>::wipe` 3.8 %, `AddCityConnectionRiverConnections` 3.3 % | `CvExplorationPlotSet::append` 4.1 %, `CopyFromCoWParent` 3.3 %, `IsCapitalCapturedBy` 3.2 % |
+
+  `visibilityRange` (`CvUnit.cpp`:14706) calls `GC.getInfoTypeForString("UNITCOMBAT_RECON", true)` on every call;
+  `m_infosMap.find(szType)` (`CvGlobals.cpp`:7969) builds a `std::string` key, and 16 characters exceed the STL's
+  15-character inline buffer, so each call allocates and frees: about 0.6 M (G) / 0.34 M (L) pairs per turn from this
+  one line `[C for the code, L for the counts]`. `SCoWField<map>::wipe` (`T().swap(localData)`) allocates the new empty
+  map's head node, once per wiped tactical position (`CvBasePosition::wipe`, `plotScores`). The tactical simulator's
+  own small blocks (those two, `CopyFromCoWParent`, `AddSupportMoves`, the `CvTacticalPlot` constructor) are about 8 %
+  (G) and 13 % (L) of the small `malloc`s.
+
+### 14.5 The arms and the recommendation `[L for the numbers, I for the reading]`
+
+- **(a) The Segment Heap for `server.exe`**: already measured by ticket 5037 on oldpc, grade A (5.4.8 pins):
+  +2.7 % per H turn and about +3.3 % per M turn, no-go (`../08-performance/server-allocator.md` 5). Not re-run. These
+  counts say why it could not win much: the heap's time is in blocks of at most 256 B that the LFH already serves in
+  150-190 cycles; a heap that is faster for the large blocks can gain at most their 0.3-0.5 %.
+- **(b) A pool or free list for the plot tables**: it can save at most what the tables cost now, 0.21 % (G) and
+  0.40-0.42 % (L) of a hooked turn (about 0.25 / 0.5 % of an unhooked one), less the pool's own cost. 5.4.8's MB2 (the
+  same idea) measured no significant change on H (-0.043 s, detectable 0.11 s) and was a small part of M's -10 %. The
+  value floor of the speedup lists is 0.3 % and a 6-run oldpc series detects about 0.2-0.5 %. **Not worth a ticket of
+  its own.** If the P3 package (A5, TA14, MB2) is ported to 5.5, MB2 brings it.
+- **Where the heap's time is**: small blocks, 6.5-10 % of the AI turn, and a handful of call sites make most of them.
+  **The chosen arm is to remove allocations at the top small-block sites (exact, the allocator unchanged), first
+  `getInfoTypeForString`'s key string**: about 0.6 M (G) / 0.34 M (L) `malloc`+`free` pairs per turn from
+  `visibilityRange` alone, about 0.95 M / 0.53 M from all callers, at 310-350 cycles a pair: roughly 95-105 ms of heap
+  time per G turn and 50-55 ms per L turn on the workstation (about 2 % of the unhooked turn in both), plus the key string's
+  construction and the map's compares `[I]`. An allocator swap (mimalloc, 5037's trial two) only if the small-block
+  share stays high after that. The follow-up draft is in `tracker/issues/5177-tactsim-large-blocks-process-heap.md`.
+
+### 14.6 Not verified
+
+- Every time and share is from the shared workstation and from hooked runs; one hooked/unhooked pair per window. No
+  oldpc series: no arm was built, by 14.5.
+- The product path (the render thread in `server.exe` allocating beside the core thread; there the heap lock can be
+  contended) and Windows 10's heap (oldpc) were not measured.
+- The giant stress map (D157) was not run; G and L are the pin's PGO and identity windows.
+- The plot tables' frees are put on the hard reset by code reading (the stack walk shows no frames inside
+  `FindBestUnitAssignments`).
+- The small-block samples' per-turn estimates include the load turn (the count tables do not).
+
+## 15. Fewer small heap blocks at the top call sites: `VP64_SPEED_SMALLHEAP` (ticket 5181, 2026-12-04)
+
+The arm 14.5 chose: remove allocations at the call sites that make most of the DLL's small blocks, exactly, with the
+allocator unchanged. Fork branch `perf/speed-infokey-5181` (from the pin d351d20b3, the x64 line; D344: nothing goes
+upstream), commit 9e9366d2f. Evidence and scripts `server/evidence/5181/`.
+
+### 15.1 The change `[C]`
+
+- **One define, `VP64_SPEED_SMALLHEAP`**, marker header `CvGameCoreDLL_Expansion2/VP64SpeedSmallHeap.h` (it lists the
+  sites; nothing includes it). For the product build `tools/x64-dll/build.py` `MARKER_DEFINES` needs the entry
+  `('VP64SpeedSmallHeap.h', ('VP64_SPEED_SMALLHEAP',))` at the pin change. 150 lines inserted, none removed: every
+  original line stays in an `#if !defined(...)` branch under its own `#line`, every block is followed by `#line N`
+  (`server/evidence/5181/scripts/check_lines.sh`: every pin line at its own number in all nine files). The x86 build
+  never defines it.
+- **No kept value**: nothing is cached between calls, so the speed kit's verify and spoil modes (for kept values,
+  `perf/speedkit/README.md` item 2) do not apply; identity is the check.
+- **`CvGlobals::getInfoTypeForString`** (`CvGlobals.cpp`:7969). `m_infosMap` is a `stdext::hash_map<std::string, int>`
+  and the DLL compiles under `/std:c++14`: no lookup by `const char*` (heterogeneous lookup of unordered containers is
+  C++20; `stdext::hash_map` has none), so a transparent comparator or hash is not available without changing the
+  container. The key is copied into a `static thread_local std::string` that keeps its capacity, and that string is
+  looked up: the same key and the same `find`, no heap call once the buffer has the longest key's size. Per thread, so
+  the core thread and the main thread never share it; `find` calls nothing that could re-enter. The only iteration of
+  the map (`CvLuaGameInfo::pRegisterTypesInfo`) sorts the pairs first, so even a container change would not have moved a
+  result; it was not needed. This covers all 879 literal call sites, `CvUnit::visibilityRange` (`"UNITCOMBAT_RECON"`,
+  16 characters) first. A per-game id cache at the hot sites (the ticket's other route) was not taken: the generic fix
+  covers every caller and keeps no state.
+- **`CvPathFinder::GetMultiplePaths`** (`CvAStar.cpp`:3597, 3611; reached from `CvGameTrade::UpdateTradePathCache` and
+  `CvMilitaryAI::GetArmyPathsFromCity`): the node count of a path is counted first with the loop's own stop rules and
+  `vPlots` reserved once (it grew 1, 2, 3, 4, 6, 9 ... node by node); the finished `SPath` is moved into the result map
+  instead of copied (it is not read again).
+- **`AddCityConnectionRiverConnections`** (`CvAStar.cpp`:2270): `CvRiver::GetPlots` returns `const vector<CvPlot*>&`
+  under the define (`CvMap.h`:147, `CvMap.cpp`:862; its only caller) and the caller reads it in place.
+- **`SCoWField<T>::wipe`** (`CvTacticalAI.h`:1155): a new `WipeCoWData` overload clears a `std::map` (`plotScores`)
+  instead of swapping it with a new empty map, whose head node was a new block each time; every other type (the
+  vectors, whose capacity `wipe` gives back) still swaps.
+- **`CvCity::getYieldRateTimes100`** (`CvCity.cpp`:23107): the tooltip divider (25 characters, past the inline
+  buffer) is a `const char*` literal; it is only ever appended to the tooltip.
+- **`CvCity::HasAccessToArea`** (`CvCity.cpp`:16254): `CvPlot::getAllAdjacentAreas`' returned reference (a static list
+  it refills) is read in place by the `std::find` that follows, not copied.
+- **`CvDiplomacyAI`**: a team's member list (`CvTeam::getPlayers`, a reference to `m_members`) is read in place in nine
+  copies of const queries: `GetWarAllies` (1331, 1332, 1401, 1663), `IsUntrustworthy` (5111), `IsCapitalCapturedBy`
+  (7269), `IsHolyCityCapturedBy` (7335), `AvoidExchangesWithPlayer` (22877, 22878). Nothing in these queries changes a
+  team's members. The other 96 such copies of the source (`= GET_TEAM(...).getPlayers();`) were left: not measured hot,
+  and some sit in code that changes teams.
+- **`CvDeal::BlockTemporaryForPermanentTrade`** (`CvDealClasses.cpp`:1433, 1453): the prohibited-item list is reserved
+  once (at most 9 items) and `ContainsItemTypes` takes it by `const&` (`CvDealClasses.h`:211, `.cpp`:3115; it only
+  reads it).
+- Not taken (no plain exact rewrite): `YieldAndGPPList` (two vectors per object, copied by value through the citizen
+  scorers: a redesign, not a rewrite), the `push_back` growth of `GetWarAllies`' result lists, `CopyFromCoWParent`'s
+  copies and the `SCoWField<map>` constructor's head node (the data's own).
+
+### 15.2 The hook's counts before and after `[L, 2026-12-04 01:3x EST, workstation, shared; counts exact, times indications]`
+
+Before: 5177's sampling runs G2 and L2 (pin release-pgo DLL 250d5509, 14.4). After: the same hooked server.exe (5177's
+`srv-hc2` build) with the branch's release-pgo DLL **3944c2d2** (fork 9e5b62b06, `VP64_SPEED_SMALLHEAP` plus the pin's
+marker defines, the pin's profile `vp64-126d6de1a`; `server/evidence/5181/scripts/buildpgo.sh`, 442 s), the same windows
+(`scripts/count.sh`). Exact per-turn counts by `analyze_hc.py`, per site by `smallsites.py --top 400`, side by side by
+`server/evidence/5181/compare_sites.py`; output `server/evidence/5181/counts.txt`.
+
+| per turn | G before | G after | L before | L after |
+|---|---|---|---|---|
+| heap calls, all modules | 8,631,700 | **4,055,734 (-53.0 %)** | 7,380,571 | **3,646,993 (-50.6 %)** |
+| DLL `malloc` (= `free` removed) | 4,177,414 | 1,889,431 (-2,287,983) | 3,565,569 | 1,698,780 (-1,866,789) |
+| requests of at most 256 B | 7,728,246 | 3,472,612 (-55.1 %) | 6,977,582 | 3,304,198 (-52.6 %) |
+| time inside heap calls (hooked) | 437 ms, 8.4 % | 255 ms, 4.9 % | 386 ms, 11.7 % | 193 ms, 7.0 % |
+
+Per site, estimated small `malloc`s per played turn (1 in 1,024 sampled, load turn included), G / L before -> after:
+
+| site | G | L |
+|---|---|---|
+| 1 `getInfoTypeForString` | 951 k -> 0 | 526 k -> 0 |
+| 2 `GetMultiplePaths` (+ `SPath::operator=`) | 814 k + 73 k -> 155 k + 0 | 270 k + 28 k -> 59 k + 0 |
+| 3 river plot list (`CvRiver::GetPlots` copy) | 26 k -> 0 | 5 k -> 0 |
+| 4 `SCoWField<map>::wipe` | 169 k -> 0 | 240 k -> 0 |
+| 5 `getYieldRateTimes100` divider | 190 k -> 0 | 81 k -> 0 |
+| 6 `HasAccessToArea` | 187 k -> 0 | 88 k -> 0 |
+| 7 diplomacy team lists (5 functions) | 86 k -> 21 k | 681 k -> 166 k |
+| 8 `BlockTemporaryForPermanentTrade` | 6 k -> 0.4 k | 202 k -> 27 k |
+| all eight | 2.65 M -> 0.17 M | 2.14 M -> 0.27 M |
+
+- What stays at the sites is the data's own: one block per path (the reserve) and the result map's node in
+  `GetMultiplePaths`; `GetWarAllies`' result and candidate lists growing by `push_back`; the one reserved prohibited-item
+  list. The river function's other blocks (its caller's `out` vector, `CvAStar.cpp`:2279, 147 k on G) were not changed.
+- The counts drop by more than the sites' sampled estimate on G (2.29 M exact `malloc`s against 2.48 M sampled): the
+  estimate includes the load turn (14.6).
+- Hooked turn times (indications; the workstation was building the define-off pair beside the runs): G 5.22 -> 5.21 s,
+  L 3.29 -> 2.76 s. The timing claim is the oldpc series (15.4), not these.
+
+### 15.3 Identity and the define-off check `[L, 2026-12-04 01:1x-01:40 EST, workstation]`
+
+- **Define off: IDENTICAL-EXCEPT-BUILD-ID.** The branch 9e5b62b06 and the pin d351d20b3 built the same way
+  (`perf/speedkit/build_as_pin.py`, release, the pin's version string, one `SOURCE_DATE_EPOCH`, the same stubs, the pin's
+  four marker defines in `CL`, `VP64_SPEED_SMALLHEAP` not given; `server/evidence/5181/scripts/defineoff.sh`): branch
+  99422357..., pin 9d1c7d8f..., both 16,681,472 B; only the PE and debug time stamps and the PDB GUID differ
+  (`server/evidence/5181/defineoff/dllcmp.txt`). So without the define the DLL is the pin's.
+- **Identity G/L/S** (the 5.5 sets replace idjob's 5.4.8 M/H/E; the MC's answer, entry 29475) with
+  `tools/x64-dll/pgo/identity.py` in take 5087's pin layout, the pin's release-pgo DLL 250d5509 against: the fast
+  define-on build d21db006 (G 56,752 rows, L 64,684, S 20,249: IDENTICAL) and the release-pgo candidate 3944c2d2
+  (the same three: IDENTICAL; the pin's runs reused) (`server/evidence/5181/id-fast/`, `id-pgo/`).
+- **D24 PASS** (`tools/d10/run_d10.py` with `C5_RELEASE=Release-5.5`, tiny and standard, all three parts, against the
+  32-bit pin i0-vp55 fa720bb48 = `deps/i0.lock` `release` 8ad03b11; huge not run, `--allow-subset` as 0964/0976; 01:39-01:51,
+  737 s; `server/evidence/5181/d24-report.txt`, `scripts/d24.sh`).
+
+### 15.4 The oldpc series: grade A, G -3.5 %, L -4.5 % `[L, 2026-12-04 01:33-01:52 EST, oldpc]`
+
+Job 20261204-013153-67e0 (MC-B's grant #29484), quiet, alone; oldpc i7-6700K 4.0 GHz, Windows 10. `perf/tbjobs/series.py`
+through `server/evidence/5181/job5181.py` (0976's form): arms `pinpgo` (take 5087's bin: server.exe e5b6f7b0, the pin's
+release-pgo DLL 250d5509) and `shpgo` (the same bin with 3944c2d2), 12 interleaved rounds per arm with the order rotated,
+AI logging off, timed turns 351-354 (G) and 201-209 (L); round 1's stats.db of the two arms compared: same in every
+table. Statistics `perf/tbjobs/analyze.py`, quiet check `perf/quietlock/windowcheck.py` (`server/evidence/5181/oldpc-67e0/`).
+
+| window | pinpgo s/turn (cv) | shpgo s/turn (cv) | difference, 95 % CI | flagged runs out |
+|---|---|---|---|---|
+| G, huge, 350 -> 355 | 4.131 (0.75 %) | 3.985 (0.40 %) | **-0.146 s, -3.52 %** (-4.05 .. -3.00 %), detectable 0.028 s | -3.33 % (-3.62 .. -3.03 %), pinpgo n=11 |
+| L, Large 21 majors, 200 -> 210 | 2.320 (0.37 %) | 2.216 (0.39 %) | **-0.105 s, -4.51 %** (-4.83 .. -4.19 %), detectable 0.010 s | -4.43 % (-4.70 .. -4.15 %), pinpgo n=11 |
+
+- The window check flagged two windows (other processes 0.34 and 0.20 cores: Defender, Explorer, search); one pinpgo
+  run in each window overlaps one. Without them the differences are -3.33 % and -4.43 %: the result does not rest on them.
+- Every turn of both windows is faster in `shpgo` (per-turn means in `analyze-G.txt`, `analyze-L.txt`); boot and load
+  and the peak working set are unchanged (G 2.20/2.14 s, 221/220 MB; L 1.98/1.97 s, 185/185 MB).
+
+**Why the numbers moved** `[I, from the counts of 15.2]`: the change removes heap calls and nothing else (identity,
+15.3). Per turn it removes 4.58 M heap calls on G and 3.73 M on L (exact, 15.2). The time saved on oldpc is 0.137-0.146 s
+per G turn and 0.103-0.105 s per L turn: about 30 ns (G) and 28 ns (L) per removed call, about 120 cycles at 4.0 GHz.
+That is the size of one LFH `malloc` or `free` (the hooked workstation measured 130-140 cycles a call after the timer
+pair, 14.4) plus the work around it that went too (building and copying the `std::string` key, the vector copies, the
+map's head node). The share fits 14.5's estimate: the expected "about 2 % from (1) alone" was for the key string's 0.95 M
+/ 0.53 M pairs; all eight sites remove 2.3 M / 1.9 M pairs, and L, with a smaller turn and more of its heap time in the
+diplomacy and deal sites, gains the larger share. The allocator itself is unchanged; the small-block share of the turn
+falls from 6.7 % to 3.4 % (G) and from 9.9 % to 5.1 % (L) of the hooked turn (15.2), so an allocator swap (14.5) would
+now have about half the room it had.
+
+### 15.5 Not verified
+
+- The product path (the render thread beside the core thread) and the giant stress map (D157) were not run.
+- D24's huge game was not run (`--allow-subset`, as 0964 and 0976).
+- No PGO retrain: both timed arms use the profile trained on 126d6de1a (`deps/dll.lock`); the branch's changed
+  functions run with the old profile's counts (the release take retrains, `speedup-p1-pgo.md` 11).
+- The 32-bit build: the define is never set there; not built by this ticket (its compile line is unchanged).
+
 ## Open items
 
 - ~~No trial x64 compile: the real error count is unknown.~~ Resolved 2026-11-10: 29 errors, 30 casts, 794 implicit

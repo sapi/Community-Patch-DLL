@@ -1,11 +1,11 @@
 // c5models/anim.h - pose sampler for Civilization V's unit animations (epic 0327, issue 4151; layer L2 of the
-// increment 3 sheet). Own code, GPL-3.0-or-later like the rest of the repository, except the two curve decoders
+// increment 3 sheet). Own code, GPL-3.0-or-later like the rest of the repository, except the curve decoders
 // named in src/anim_curves.cpp that are translated from LSLib (MIT, notice kept there).
 //
 // What it does (research/05-graphics-composition/model-reader.md 6.1-6.5, unit-playback.md 1 and 5):
 //   1. decode_curve()     a Curve as read_gr2() keeps it (format, degree, scalars, raw arrays) -> knots (seconds)
-//                         and controls (dim floats each). Formats 1, 2, 3, 4, 5, 8, 9, 10, 11, 17, 18; the others
-//                         (0, 6, 7, 12-16) are refused with AnimErr::UnsupportedFormat.
+//                         and controls (dim floats each). Every Granny curve format 0-18 (0, 6, 7, 12-16 since
+//                         ticket 5211); a number above 18 is refused with AnimErr::UnsupportedFormat.
 //   2. eval_curve()       de Boor of degree 0-3 on the clamped knot vector of nwn2mdk (the stored knots padded:
 //                         T = [0 x (k+1), K2 .. K(n-1), K(n-1) x k]); quaternions blended by nlerp with the
 //                         hemisphere fix at every step and normalised; positions and scale/shear linearly.
@@ -30,7 +30,7 @@ namespace c5m {
 
 enum class AnimErr {
     None = 0,
-    UnsupportedFormat,    // a curve format the sampler does not decode (0, 6, 7, 12-16, or unknown)
+    UnsupportedFormat,    // a curve format number that is no Granny format (above 18; 0-18 all decode, ticket 5211)
     BadDegree,            // degree above 3
     MissingMember,        // a scalar or array the format needs is absent or has the wrong element type / size
     ArrayMismatch,        // array length does not fit the format (not a multiple of 4 / 2, controls not n x dim)

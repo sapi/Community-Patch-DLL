@@ -30,13 +30,47 @@ c5m::FtsTrigger trig(int32_t ec, float time, int32_t id) {
     return t;
 }
 
-// anim_testkit's Rig (idle machine: idle 1 takes 1100 into attack 9, back on EC(1100)) with a trigger file and two units.
+// 5085: the idle machine with a combat-ready entry (0321 5.2's state 5 -> 10): 1 idle -> 5 entry (1600, a 1.0 s clip)
+// on P4==1600 -> 4 combat ready on EC(1600); 4 -> 9 attack on P4==1100, 9 -> 4 on EC(1100); 1 -> 9 on P4==1100. The
+// entry state reads no request, so an attack request made while it plays waits in P4 (a level) for its end.
+c5m::StateMachine entryMachine() {
+    c5m::StateMachine m;
+    m.fsm = "FGrannyStateMachine";
+    m.default_state = 2;
+    m.states = {state(1, "idle.dge", 1000), state(2, ""), state(4, "cready.dge"), state(5, "ready.dge", 1600),
+                state(9, "attack.dge", 1100)};
+    m.sockets = {
+        socket(2, 1, {}),
+        socket(1, 5, {checkPath(4, 1600), setPath(4, 0)}),
+        socket(1, 9, {checkPath(4, 1100), setPath(4, 0)}),
+        socket(5, 4, {ecComplete(1600)}),
+        socket(4, 9, {checkPath(4, 1100), setPath(4, 0)}),
+        socket(4, 1, {checkPath(4, 1000)}),
+        socket(9, 4, {ecComplete(1100)}),
+    };
+    return m;
+}
+
+// anim_testkit's Rig (idle machine: idle 1 takes 1100 into attack 9, back on EC(1100)) with a trigger file and two units;
+// 5085: `entry` puts entryMachine() and a 1.0 s combat-ready entry clip (1600) in its place.
 struct LiveRig {
     Rig r;
     CombatArtTables tables;
-    void open(int figures = 4) {
+    void open(int figures = 4, bool entry = false) {
         r.open(figures);
         c5r::units::MemberArt& m = r.art.rows["W"].members[0];
+        if (entry) {
+            c5m::ResolvedAnimation ready;
+            ready.file.name = "w_ready.gr2";
+            ready.file.found = true;
+            ready.ec = {1600};
+            ready.ec_text = "1600";
+            m.files.animations.push_back(ready);
+            r.graphs.info[1600] = ClipInfo{1.0f, false};
+            CHECK_ANIM(r.c.logic()->putMachine("omni.fsmxml", entryMachine()), AnimCode::Ok);
+            r.c.logic()->putGraph("ready.dge", dag({1600}));
+            r.c.logic()->putGraph("cready.dge", dag({1000}));
+        }
         c5m::ResolvedTrigger rt;
         rt.file.name = "w.ftsxml";
         rt.file.found = true;
@@ -93,6 +127,71 @@ public:
         return false;
     }
 };
+
+// 5085: one live fight on the entry machine, every frame kH except one frame of `hitch` seconds (none for 0) that starts
+// `after` seconds (fight clock) after the attacker's first 1600. The controller's figure clock takes min(dt, 0.2) of it
+// (K6, ControllerOptions::clock.max_dt), the fight's clock the whole dt (srv_units_fights.cpp).
+struct HitchFight {
+    double ready = -1;               // the attacker's first 1600 (fight clock)
+    double request = -1;             // its first attack request (1100)
+    bool request_in_entry = false;   // a figure of it still played the entry clip when the request was made
+    double sent = -1;                // the end (fight clock) of the frame that delivered that request to the controller
+    double played = -1;              // the first frame (fight clock) after which a figure of it plays the attack clip
+    double first_hit = -1;           // the attacker's first hit's trigger (launch, fight clock)
+    CombatResult r;
+};
+
+HitchFight hitchFight(double hitch, double after) {
+    HitchFight h;
+    LiveRig lr;
+    lr.open(4, true);
+    std::map<std::string, float> d = durations();
+    d["w_ready.gr2"] = 1.0f;
+    auto clips = lr.r.c.combatClips([&](const std::string& c) { return d.count(c) ? d[c] : 0.f; });
+    CombatUnitFigures a, b;
+    CHECK_ANIM(lr.r.c.combatFigures(0, 1, lr.tables, a), AnimCode::Ok);
+    CHECK_ANIM(lr.r.c.combatFigures(63, 2, lr.tables, b), AnimCode::Ok);
+    ControllerFeedback fb(lr.r.c);
+    CombatRun run;
+    CombatParams p;
+    p.seed = 9;
+    CHECK(run.start(record(25, 50), a, b, *clips, p, &fb).ok());
+    uint64_t seq = 10;
+    double t = 0;
+    bool end = false, hitched = false;
+    for (int k = 0; k < 900 && !end; ++k) {
+        double dt = kH;
+        if (hitch > 0 && !hitched && h.ready >= 0 && t + 1e-9 >= h.ready + after) {
+            dt = hitch;
+            hitched = true;
+        }
+        t += dt;
+        std::vector<TimedEvent> events;
+        end = run.advance(dt, events);
+        for (auto& e : events) {
+            if (e.ev.player != 0 || e.ev.kind != EventKind::Action) continue;
+            if (e.ev.action == ActionKind::CombatReady && h.ready < 0) h.ready = e.time;
+            if (e.ev.action == ActionKind::Attack && h.request < 0) {
+                h.request = e.time;   // the core's step time inside the frame
+                h.sent = t;
+                for (uint16_t fi = 0; fi < 4; ++fi)   // the controller as of the last frame, as the run read it
+                    if (lr.r.c.playing(0, 1, fi, 1600)) h.request_in_entry = true;
+            }
+        }
+        TimelineFrame f = Rig::frame(++seq, dt);
+        for (auto& e : events) f.events.push_back(e.ev);
+        CHECK_ANIM(lr.r.c.apply(f), AnimCode::Ok);
+        for (auto& s : lr.r.c.statuses()) CHECK_ANIM(s.status, AnimCode::Ok);
+        if (h.request >= 0 && h.played < 0)
+            for (uint16_t fi = 0; fi < 4; ++fi)
+                if (lr.r.c.playing(0, 1, fi, 1100)) h.played = t;
+    }
+    CHECK(end);
+    h.r = run.result();
+    for (auto& x : h.r.hits)
+        if (x.player == 0 && (h.first_hit < 0 || x.launch < h.first_hit)) h.first_hit = x.launch;
+    return h;
+}
 
 std::string dump(const CombatResult& r) {
     std::ostringstream o;
@@ -256,6 +355,46 @@ C5R_TEST(accepts_and_clip_instances) {
     kf.events.push_back(kill);
     CHECK_ANIM(lr.r.c.apply(kf), AnimCode::Ok);
     CHECK(!lr.r.c.accepts(0, 1, 2, 1100));
+}
+
+// 5085 (0988's live row, ut_gatling +0.487 s; unit-combat-server.md, 5085's section): a host hitch during a crew's
+// combat-ready entry. The fight clock takes the whole long frame and reaches the entry's end (ready_at) in it, so the
+// attack request goes out while the entry clip still plays (the figure clock took only 0.2 s of the frame); the machine
+// holds it to the clip's end, and the strike's clock starts when the attack clip plays (4782): the first hit comes later
+// than in the same fight without the hitch by the time the cap dropped, dt - 0.2 s, to a frame.
+C5R_TEST(a_hitch_in_the_entry_moves_the_strike_by_the_time_the_figure_clock_drops) {
+    const double hitch = 0.688, after = 0.5;   // S0988p's frame 7087 (dt 0.688 s), here 0.5 s into the 1.0 s entry
+    const double drop = hitch - ClockParams().max_dt;   // 0.488
+    CHECK_NEAR(ClockParams().max_dt, 0.2, 1e-12);
+    const HitchFight base = hitchFight(0, 0), hit = hitchFight(hitch, after);
+    for (const HitchFight* h : {&base, &hit}) {
+        CHECK(h->r.status.ok());
+        CHECK(!h->r.at_limit);
+        CHECK(h->ready >= 0 && h->request >= 0 && h->first_hit >= 0);
+    }
+    // the same fight up to the hitch: the 1600 at the same time
+    CHECK_NEAR(hit.ready, base.ready, 1e-9);
+    // without a hitch the request meets the entry's end (ready_at; the clip, which took the 1600 a frame later, ends in
+    // the next frame) and the attack clip plays within two frames of the frame that sent it
+    CHECK(base.request >= base.ready + 1.0 - kH - 1e-6 && base.request <= base.ready + 1.0 + kH + 1e-6);
+    CHECK(base.played >= base.sent && base.played <= base.sent + 2 * kH + 1e-6);
+    // with it: the core's step at ready_at falls inside the hitch frame (the fight clock passed the entry's 1.0 s there),
+    // so the request is sent with that frame while the figures still play the entry (0.5 + 0.2 s of it): the machine
+    // holds it for the 0.3 s the clip has left, plus the frame the clip took the 1600 late
+    CHECK_NEAR(hit.request, base.request, 1e-9);
+    CHECK(hit.sent >= base.ready + 1.0 - 1e-9 && hit.sent <= base.ready + after + hitch + kH + 1e-6);
+    CHECK(hit.request_in_entry);
+    CHECK(hit.played - hit.sent >= 0.3 - 1e-6 && hit.played - hit.sent <= 0.3 + 2 * kH + 1e-6);
+    // the strike follows the figure: the first hit later by the dropped time, to a frame
+    CHECK_NEAR(hit.first_hit - base.first_hit, drop, kH + 1e-6);
+    // the fight's outcome is the same
+    CHECK_EQ(hit.r.defender.died, base.r.defender.died);
+    CHECK_EQ(hit.r.attacker.died, base.r.attacker.died);
+    // a short frame (under the cap) drops nothing: the first hit at the same time, to a frame
+    const HitchFight small = hitchFight(0.15, after);
+    CHECK(small.r.status.ok() && !small.r.at_limit);
+    CHECK(small.played >= small.sent && small.played <= small.sent + 2 * kH + 1e-6);
+    CHECK_NEAR(small.first_hit, base.first_hit, kH + 1e-6);
 }
 
 C5R_TEST_MAIN

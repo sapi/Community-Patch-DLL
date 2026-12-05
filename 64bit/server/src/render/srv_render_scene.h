@@ -272,6 +272,11 @@ struct SceneOptions
 	bool farmKeepTap = false;
 	double farmIdsWaitMs = 20000;
 	bool farmThreaded = true;   // false: the offline player (every production inside poll(), before the frame needing it)
+	// ticket 5175 (fork #45, [Extras] FixFieldsOverRoads; srv_farmfields.h FieldPriorityCap): render_farm_fields_under_routes
+	// (1: every farm field at or above the routes' priority 0.7, VP's rice paddies at 0.8, is drawn at 0.65, under the
+	// roads; on the composed set, so on either render_farmfields path; 0: the priorities as the game gives them). false
+	// here (tools, tests); server.exe takes the key's effect, the offline player the bundle's key (absent: 0)
+	bool farmFieldsUnderRoutes = false;
 	// ticket 4934 (epic 0454): render_roadlayout (1: FixRoadLayout, the server lays out the roads itself, srv_extra_roads.h,
 	// composed before the farm's; 0: the tap's route curves as they are). server.exe takes it from FixRoadLayout's effective
 	// state unless server.cfg names it; the offline player from the bundle's render_config or --option. roadThreaded: as
@@ -970,17 +975,28 @@ private:
 	// the decal set the residency gets: the tap's with the server's farm fields (FarmFieldsProducer::composeDecals, the
 	// tap's own farm records dropped) and the forest's Tree_Shadow decals (SceneForest::composeDecals)
 	std::shared_ptr<const c5r::decal::DecalSet> composedDecals(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
-	{   // ticket 4934: roads -> farm -> forest (the roads' set drops the tap's route curves first)
+	{   // ticket 4934: roads -> farm -> (5175: the fields' priority cap) -> forest (the roads' set drops the tap's route curves first)
 		const std::shared_ptr<const c5r::decal::DecalSet> withRoads = m_roads && tap ? m_roads->composeDecals(tap) : tap;
 		const std::shared_ptr<const c5r::decal::DecalSet> withFarms = m_farm && withRoads ? m_farm->composeDecals(withRoads) : withRoads;
-		return m_forest && withFarms ? m_forest->composeDecals(withFarms) : withFarms;
+		const std::shared_ptr<const c5r::decal::DecalSet> capped = m_fieldCap.apply(withFarms);   // the input itself when off
+		return m_forest && capped ? m_forest->composeDecals(capped) : capped;
 	}
+	// ticket 5175: [Extras] FixFieldsOverRoads (SceneOptions::farmFieldsUnderRoutes), set by init; its cache keeps one set
+	FieldPriorityCap m_fieldCap;
+public:
+	const FieldPriorityCap& fieldCap() const { return m_fieldCap; }   // tests: the cap's counters
+	void setFieldsUnderRoutes(bool on) { m_fieldCap.setOn(on); }       // tests (init sets it from SceneOptions)
+private:
 	void forestDecalPoll();   // the forest's decal changes: the composed set to the residency, then the change (P13)
 	void farmDecalPoll();     // ticket 4852: the farm producer's finished production and changes, as forestDecalPoll
 	// ticket 4934: FixRoadLayout's producer (null: render_roadlayout=0); made once, its worker kept across device rebuilds
 	std::unique_ptr<srvextras::SceneRoads> m_roads;
 	uint64_t m_roadsCutSeen = 0;
 	void roadsDecalPoll();    // its finished production and changes, as farmDecalPoll
+	// ticket 4934 W1 (extras.md X3.9a): decalPoll held a new tap set from the residency (and its changes in the reader's
+	// queue) while the roads' compose of it ran on the producer's worker; the set goes in when the compose does
+	bool m_decalRoadsHeld = false;
+	bool roadsHoldTap(const std::shared_ptr<const c5r::decal::DecalSet>& cur) { return srvextras::RoadsHoldTap(m_roads.get(), cur); }
 	// epic 0454, ticket 4938: the extras (null: no extra in effect, or server/src/extras/ not linked); made once by
 	// configureExtras, kept across device rebuilds
 	std::unique_ptr<srvextras::SceneExtras> m_extras;

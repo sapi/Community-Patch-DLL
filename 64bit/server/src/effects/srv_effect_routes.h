@@ -55,6 +55,17 @@ struct RouteParams
 	// identity orientation, scale 1, which drew every unit projectile about seven times stock's size).
 	// TriggerStreamConfig::routes; host key render_units_projectile_pose.
 	bool projectilePose = true;
+	// Ticket 5095 (rule A; effects-server.md 1.1.1): a unit projectile's ProjectileEnd children start at the EXE's scale
+	// for a NULL ProjectileChildEffectScale, 0.14 (the weapon record's constructor value; c5r::effects::childScaleOf).
+	// False: the rule before 5095 (NULL -> 1.0, a bomber's impact about seven times stock's size).
+	// TriggerStreamConfig::routes -> FightGeometry::setProjectileChildScale; host key render_units_projectile_child_scale.
+	bool projectileChildScale = true;
+	// Ticket 5106 (rule A; effects-server.md 1.1.1): a landing starts ONE entry of its projectile's ProjectileEnd event
+	// (picked at random when it has several), at the identity rotation with the end point as its translation, as the
+	// EXE does; for every flight of this class's ProjectileSet (a unit's and a city volley's). False: the rule before
+	// 5106 (every entry, oriented by the flight's last frame). EffectRoutes -> ProjectileSet::setEndAsExe; host key
+	// render_units_projectile_end_one.
+	bool projectileEndOne = true;
 	// Ticket 0742 (rule A; unit-combat-server.md 18.43): a city volley flies from each shot's LAUNCH (the core's
 	// CombatResult::launches, handed over by launches()), so the projectile travels its flight and lands with the core's
 	// landing; the landing's hit then adds no second flight. The projectile and its ProjectileEnd children fly at
@@ -105,7 +116,7 @@ class EffectRoutes
 {
 public:
 	EffectRoutes(TriggerEmitter& emitter, c5r::effects::EffectNames& names, const RouteParams& p = RouteParams())
-		: em_(emitter), names_(names), p_(p) {}
+		: em_(emitter), names_(names), p_(p) { set_.setEndAsExe(p.projectileEndOne); }   // 5106
 	void setSubstitutions(Substitutions* s) { subs_ = s; }                 // not owned; the emitter's own object
 	void setPositions(FigurePositions* p) { pos_ = p; }                    // not owned; for held starts
 	void setHeld(const c5r::effects::HeldEffects* h) { held_ = h; }        // not owned; null = no hand-over

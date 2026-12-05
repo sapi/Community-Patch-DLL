@@ -7,7 +7,7 @@ the knowledge base's first description of the EXE's audio system (before it: `di
 
 Sources and marks: `[C]` read by hand with llvm-objdump in the analysis copy of the **old build** (4390913, PE stamp
 0x546CD0A8, checked before reading), strings and immediates only, written here as behaviour (D83: no decompiler
-output); `[D]` read from the install's own files at run time on the Goldberg instance copy c5h-b (`install\` and its
+output); `[D]` read from the install's own files at run time on the test instance copy c5h-b (`install\` and its
 `Documents\My Games` mods; counts and names only, no content committed); `[L]` measured live (section 9, with its run);
 `[I]` inferred. Addresses are VAs of the old build at ImageBase 0x400000. No address of build 26577625 is written here
 (D202); the entries epic 0590 must carry are named in section 8.
@@ -242,7 +242,7 @@ hooks the stand-in's one matching slot (`PeekMessageW`), finds the main thread a
 ## 6. ASK-1 / premise A3: StopSound rows [D, C]
 
 - **Count [D, 2026-11-20 03:50 EST]:** `proxy/evidence/0042/4797/trigger_census.py` over the instance copy c5h-b
-  (Goldberg, build 4390913): 673 `.ftsxml` files in the install (archives under `Resource/` and loose files): 18,737
+  (build 4390913): 673 `.ftsxml` files in the install (archives under `Resource/` and loose files): 18,737
   `FTimedTriggerSound`, 7,049 `FTimedTriggerEffect`, 1,278 `FTimedTriggerAction`, 603 `FTimedTriggerTransfer`, **0 rows
   of any stop type**, and no file contains `FTimedTriggerStopSound`, `StopSound` or `SoundStop`. The 18 `.ftsxml`
   files in the instance's mods (`Documents\My Games`): 604 Sound, 732 Effect, 107 Action, 14 Transfer, **0 stop**.
@@ -297,7 +297,7 @@ the proxy.
 
 ## 9. The live check [L]
 
-**Run.** 2026-11-20 04:34-05:19 EST on the workstation, Goldberg instance c5h-f (F:, build 4390913, stamp 0x546CD0A8
+**Run.** 2026-11-20 04:34-05:19 EST on the workstation, test instance c5h-f (F:, build 4390913, stamp 0x546CD0A8
 checked, F: read latency 5.4 ms max), claimed by w5-0042 on MC-B's grant (thread 0042 #7728). Stock: the instance's
 32-bit DLL `i0ship-26234371-ia` (`3c2f47da...`), mods cp, vp, eui, no 64-bit patch; config.ini `[DisableSystems]` with
 only OverlayDebug and ColorKeyEdit set (Combat, Particle, Audio on); Quick Combat off (read back false). Save
@@ -406,7 +406,7 @@ camera is put back on the fight's plot for 10 s (a loop held while off screen wo
 Miles log as a 3D `start_sample`/`resume_sample` with no end long after `EndCombatSim`, or as repeated starts of one
 file after it (section 5's reading).
 
-**Run.** 2026-11-20 from 12:55 EST on the workstation, Goldberg instance c5h-c (C:, build 4390913, stamp 0x546CD0A8
+**Run.** 2026-11-20 from 12:55 EST on the workstation, test instance c5h-c (C:, build 4390913, stamp 0x546CD0A8
 checked), claimed by w23-0042 on MC-B's grant (thread 0042, 12:45). Stock: the current pin's 32-bit DLL
 `i0ship-e96457fd-ia` (Release-5.4.8-49-ge96457fd51) put in for the run by `provision.py set-dll` and taken out after
 (`--previous`), mods cp, vp, eui, no 64-bit patch; config.ini `[DisableSystems]` with only OverlayDebug and ColorKeyEdit
@@ -580,7 +580,7 @@ sha256 `383fd453ea1bba9953881720028fb7f69c45680a2ddbb25baf7f23e7dbe2a6db` and it
 
 Written 2026-11-21 from 11:17 EST by w37-0042 (team-0042, account B), branch `w37-4734`, offline. `[C]` read by hand
 with llvm-objdump in the analysis copy of the old build (PE stamp 0x546CD0A8 checked before reading), written here as
-behaviour (D83); `[D]` read from the files of the Goldberg instance copies at run time (counts and names only);
+behaviour (D83); `[D]` read from the files of the test instance copies at run time (counts and names only);
 `[L]` the recorded runs named; `[I]` inferred.
 
 ### 12.1 The rules (`FAudioManager` 0x908260, thiscall, (script data, is-3D byte), returns a bool; `ret 8`) [C]

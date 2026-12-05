@@ -912,7 +912,7 @@ Code on `task-4853-farm-builder-option` (from `epic-0528-farm-fields` 2c94a47e8)
 
 Set-up as 0527 (`shell/evidence/0527/run_0527.py`: 0410's load, 3308's prep and restore; D33 product path, Overlay on,
 `ServerRenderer = 1`, saves copied under our own names and removed at the restore), on oldpc through
-`tools/testbed/tb.py` (D106; quiet submits with `--expect-min`), on a Goldberg instance (D177: `frontend.py dismiss`,
+`tools/testbed/tb.py` (D106; quiet submits with `--expect-min`), on a test instance (D177: `frontend.py dismiss`,
 `turns.py`), the dialog watcher's marker at every turn (COMMON 29), the GPU driver named (D175). Arms:
 `ServerFarmFields = 1` (on) and 0 (off: 0527's path). The job: `shell/evidence/0528/live_4853.py` (0420's
 `forest_t0.py` with 4553's cut watcher; per launch the option after product_path's prep, `layout_peek.py`, the newest decal
@@ -936,7 +936,7 @@ check of 14.2 cell by cell: `rule_check_4853.py --dtap <arm off>/decals_after_lo
   farm types (expected 0: no farm records are posted with the builder retired).
 - **Item 8**: one windowed identity pair (D164), on against off, the game state equal (the layout is a picture only).
 
-### 14.7 Live results [L, oldpc, RTX 2080 with NVIDIA 32.0.16.1088 (held, D175; quiet-testbed.md 25), instance tb1, Goldberg]
+### 14.7 Live results [L, oldpc, RTX 2080 with NVIDIA 32.0.16.1088 (held, D175; quiet-testbed.md 25), instance tb1]
 
 **Stage 1, functional (job 20261118-062830-ec40, 06:28-06:42 EST; server.exe 5d0316cf, proxy 36cf7ff4, composite
 e9f039dc, built at 6ce04c283 with the centre rule; layout bin x64-c29442e8-p58724e0; raw `F:/c5-64bit-work/0528/4853/jobs/
@@ -1659,3 +1659,82 @@ The farmfields, layout, footprint and buildings tests 4/4 passed (ctest).
 Rule A: every bundle of the scene library (17, C: copy, 2026-11-29) carries `render_farmfields` "0", so no recorded scene
 runs the server's farm layout and the library's pictures cannot change [C, the manifests]; the change shows only with
 `ServerFarmFields = 1` live.
+
+## 19. "Rice farms" drawn over the roads that cross them: Vox Populi's Crops_Asia priority (ticket 5174, fork #45, impl-5174, account B, 2026-12-03 from 17:53 EST)
+
+The report (fork #45, 2026-12-03 17:32 EST, one picture): rice farms are drawn on top of the roads that cross them,
+other farms are not; the reporter believes it is the unpatched game's fault; maize unchecked.
+
+### 19.1 The cause, from the files [C]
+
+- **What a "rice farm" is.** The field texture of a farm comes from its record's **continent** (the plot's continent
+  art: 1 America, 2 Asia, 3 Africa, 4 Europe; 4.2 step 5), or `Crops_Wheat` when the farm's resource is wheat. **VP's
+  DLL sets that art when a farm is made** (`CvPlot::setImprovementType`, the block commented "new farm resources",
+  Community-Patch-DLL commit e3759df358 of 2022-07-31, present at tag `Release-5.5` [C]): a farm on the **rice** resource
+  gets Asian art (2), on **maize** American art (1), and a farm without a resource on Asian or American art gets art + 2
+  (African or European), so that only rice and maize farms show the two new textures. `Plot:SetContinentArtType` from
+  Lua therefore does not hold on a farm plot: the farm's creation sets it again [L, 2026-12-03]. Vox Populi's `farm_types.xml` (`MODS/(2) Vox Populi/Core Files/Core Changes/`, SHA-256
+  `ccef55f7fcae5fa74dcffe1039abeaa93a4a4ab28d9549f42f9c2e3339e18f8c`, read on c5h-55-c 2026-12-03) gives `Crops_Asia`
+  **one** child, albedo `crops_rice_d.dds` (rice paddies), at **priority 0.8**, and `Crops_America` one child,
+  `crops_maize_d.dds`, at 0.5. So every farm on the rice resource is a rice paddy, the "rice farm" of the report.
+- **The order.** Terrain decals are drawn in ascending priority (`terrain-decals.md` 1.4; the server's `DrawLess`,
+  `render/src/decal/decal_set.cpp`). Roads and railroads (the route curves) are 0.7 (`decal_filenames.xml`
+  `Main_Road`, `terrain-decals.md` 1.3), farm tracks 0.6, every other field 0.5 (Africa, America = maize, Europe,
+  Wheat, half-built), the pillage overlay 0.51. **So the rice fields (0.8) draw over the roads, and every other farm
+  under them.**
+- **Unpatched Civilization V** (no Vox Populi): the game's own `farm_types.xml` (`Resource/Common/MiscData.fpk`,
+  7,150 B) has `Crops_Asia` with 8 children (`Crops_Asia_01..08_D.dds`), every one at 0.5, as all its categories but
+  `Crops_Damage` (0.51). The fault is Vox Populi's data, present in unpatched Vox Populi.
+- Print both files: `python -I -X utf8 server/evidence/5174/stock_priorities.py <install> [<VP farm_types.xml>]`.
+- **Who draws it in each arm** [C]: stock: the EXE's farm manager adds each field with its variant's priority (4.2
+  step 6), the EXE's decal draw sorts by it. Patch, `ServerFarmFields = 0`: the EXE makes the same decals; the decal
+  tap copies them with their priorities and the server's decal pass sorts as the EXE (same order). Patch,
+  `ServerFarmFields = 1`: the server's producer gives each field its variant's priority from the same file (0891,
+  section 17, commit cec4f15ef, in beta 6's cut ce806d321 and so in 0.1b6, h1, h2): same order. `RoadLayout` 1 or 2:
+  the server's own route curves are made at 0.7 too (`render/src/extras/c5r/extras/roads.h`, `priority = 0.7f`): same
+  order. Before 0891 (0.1b5h3 and older) the patch with `ServerFarmFields = 1` drew every field at 0.5, under the
+  roads: the stock look of this fault appeared in the patch only with beta 6.
+- Correction to `terrain-decals.md` 2.2 (its [I] that the 0.8 keys of the huge save are model grounds): see there.
+
+### 19.2 Live: stock against the patch's arms [L, workstation, c5h-55-c, VP 5.5 mods form, EXE 26577625, 2026-12-03 18:01-19:0x EST]
+
+Driver `server/evidence/5174/drv5174.sh` (a copy of 5168's: rest record and the auto-only save snapshot by SHA-256, the
+0.1b6h2 installer laid and removed, `opt` one key over the installed options file and back by hash, `new` a fresh Tiny
+Continents game cp,vp,eui, `sites` the Lua site and the pictures), site script `site5174.lua`: four sites near the
+start, each three flat dry feature-free land plots in a row with a road on all three and a farm in the middle, on the
+rice resource, the maize resource, the wheat resource and none; built on the main thread after a reveal flushed with
+`Map.UpdateDeferredFog()`. One fresh game per arm (each a different map); DIAGNOSTIC pictures in the Visual Checks feed,
+issue 5174 (never in git). The arms (the patch arms with ServerRenderer 1, ServerCities 1, ServerLandmarks 1):
+
+| Arm | Rice farm (Asian art, 0.8) | Maize (American art, 0.5) | Wheat (0.5) | No resource (0.5) | Pictures |
+|---|---|---|---|---|---|
+| stock: no patch, vp55-ia DLL | road **hidden** under the fields | road over the fields | road over | road over | vc-20261203-182533-workstation-bcb2 (rice), -181856-...-1d91 (rice, first map), -182908-...-011f (maize), -182555-...-1401, -182147-...-9ccc (wheat), -182158-...-58ab (plain) |
+| 0.1b6h2, ServerFarmFields 1, RoadLayout 0 (installed defaults) | **hidden** | over | over | over | vc-20261203-183622 ... -183658 |
+| 0.1b6h2, ServerFarmFields 0 | **hidden** | over | over | over | vc-20261203-184241 ... -184347 |
+| 0.1b6h2, ServerFarmFields 1, EnableVisualAdditions 1, RoadLayout 1 (the server's straight roads) | **hidden** | over | over | over | vc-20261203-185349 ... -185427 |
+
+**Ours equals stock** in every arm: the rice fields cover the road, no other farm does. Not a patch fault. Restore at the
+end [L]: options file back by hash after each arm, installer removed (tree diff: 0 rows outside the run outputs), DLL and
+VP64Options.ini equal to the rest record by SHA-256, the auto saves back to the 18:01:20 snapshot, `provision.py verify
+--quick` ok; claim released 18:55:59.
+
+The fix question (D255: the patch would change stock's picture) went to the MC on thread 5174 (#29204) with a draft,
+`server/evidence/5174/fix-draft.txt`: an `[Extras]` key that draws a farm field at or above the routes' 0.7 at 0.65
+(over the tracks, under every road) on both ServerFarmFields paths; or an upstream one-line change of VP's
+`farm_types.xml` (Crops_Asia 0.8 -> 0.65); or no change. Reply draft for fork #45: `server/evidence/5174/reply.txt`.
+
+Traps met (each cost a re-run, now handled in the scripts):
+- Lua plot changes made from the channel's thread without a fog flush: the EXE never learned of the reveal; the farm
+  then got no fields (the event carries the revealed improvement) and `UI.LookAt` ignored the plot (runbook 3.6's
+  trap). Reveal on the main thread (a one-shot `Events.LocalMachineAppUpdate` handler) and call
+  `Map.UpdateDeferredFog()`, as 0552's `mm_block.lua`.
+- In stock, a forest removed by Lua (`SetFeatureType(-1)`) left the terrain tiles of that plot stale for minutes (the
+  old tree shadows, no fields, no road) while the farm building showed; and a tile next to a fresh farm can stay half
+  stale until the camera goes away and comes back. Sites without a feature, a minute's wait, and a pan away and back
+  before a retake [L, 3 sites, 2026-12-03 18:15-18:28].
+- The Lua reveal can find a natural wonder: its popup covers the map (D114); the driver closes it by its Close button
+  (0.4996, 0.644) when `UI.IsPopupTypeOpen(ButtonPopupTypes.BUTTONPOPUP_NATURAL_WONDER_REWARD)` is true
+  (`UI.IsPopupOpen` does not exist in this state). That check answered false twice while the popup was up (VP/EUI shows
+  its own popup type): look at the first picture of each arm and retake (the `shots` phase alone) after a click on
+  Close. The reveal can also meet an AI: its leader screen holds `CvGame::update`, the channel answers "never picked
+  up" and a main-thread handler waits until Goodbye (EUI layout `cli.py click 0.944 0.953`).

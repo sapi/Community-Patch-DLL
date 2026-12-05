@@ -520,6 +520,8 @@ bool IsCanonHandle(vpipc::Handle h)
 	return g_canonHandles.count(std::make_pair(h.type, h.id)) != 0;
 }
 
+bool PlotWrapReleaseLocked(const void* p);  // ticket 5111, in the plot block's section below
+
 int Release(const void* pInterface, uint32_t destroyMethod)
 {
 	if (!g_ready) return 0;
@@ -537,11 +539,21 @@ int Release(const void* pInterface, uint32_t destroyMethod)
 		return 2;
 	}
 	LocalWrapper lw;
+	bool plotWrap;
 	{
 		CsLock l(g_cs);
-		std::map<const void*, LocalWrapper>::iterator g = g_local.find(pInterface);
-		if (g == g_local.end()) return 0;
-		lw = g->second;
+		plotWrap = PlotWrapReleaseLocked(pInterface);  // ticket 5111: a plot's own wrapper back to its record
+		if (!plotWrap)
+		{
+			std::map<const void*, LocalWrapper>::iterator g = g_local.find(pInterface);
+			if (g == g_local.end()) return 0;
+			lw = g->second;
+		}
+	}
+	if (plotWrap)
+	{
+		ProxyRtInt::NoteLocal(destroyMethod);
+		return 2;
 	}
 	// A local wrapper released on another thread than the one that made it: the lock it stands for belongs to the
 	// making thread's count, which this thread cannot change. The wrapper is left alone (not reused).
@@ -785,6 +797,13 @@ namespace ProxyLocal
 {
 namespace
 {
+// Ticket 5111: a plot's pooled wrapper (out = lent to the EXE). Never freed, as every wrapper; found by its address at
+// the release (g_plotWraps), and by its plot's record (PlotRec::pw) while that record lives.
+struct PlotWrap
+{
+	void* p;
+	bool out;
+};
 struct PlotRec
 {
 	vpipc::Handle h;
@@ -794,16 +813,18 @@ struct PlotRec
 	bool vals;      // the values are set (for the epoch above)
 	int32_t terrain, feature, improvement, fog, revArg;  // revArg = team * 2 (+1 debug), the one IsRevealed kept
 	bool river, revealed;
+	PlotWrap* pw;   // ticket 5111: the wrapper over h (NULL until the first local GetPlot of the plot)
 };
+template <typename V>
 struct U64Map  // open addressing, no deletion; key 0 is unused (callers add 1)
 {
-	struct Slot { uint64_t k; PlotRec* v; };
+	struct Slot { uint64_t k; V* v; };
 	std::vector<Slot> t;
 	size_t n;
 	U64Map() : n(0) {}
 	void clear() { t.clear(); n = 0; }
 	static size_t Home(uint64_t k, size_t m) { return (size_t)((k * 0x9E3779B97F4A7C15ULL) >> 32) & m; }
-	PlotRec* find(uint64_t k) const
+	V* find(uint64_t k) const
 	{
 		if (t.empty()) return NULL;
 		const size_t m = t.size() - 1;
@@ -813,7 +834,7 @@ struct U64Map  // open addressing, no deletion; key 0 is unused (callers add 1)
 			if (t[i].k == 0) return NULL;
 		}
 	}
-	void put(uint64_t k, PlotRec* v)
+	void put(uint64_t k, V* v)
 	{
 		if ((n + 1) * 2 > t.size())
 		{
@@ -834,7 +855,8 @@ struct U64Map  // open addressing, no deletion; key 0 is unused (callers add 1)
 	}
 };
 volatile LONG g_plotGen = 1, g_plotInflight = 0;
-U64Map g_plotXY, g_plotById;         // under g_cs
+U64Map<PlotRec> g_plotXY, g_plotById;  // under g_cs
+U64Map<PlotWrap> g_plotWraps;          // under g_cs; ticket 5111: every plot wrapper by its address, never cleared
 std::vector<PlotRec*> g_plotRecs;    // owned, under g_cs
 volatile LONG g_lastRevArg = 0;      // the IsRevealed(team, debug) arg the EXE used last: what a batch prefetches
 volatile LONG g_nPlotBatch = 0, g_nPlotBatchPlots = 0, g_nPlotBatchFail = 0, g_nPlotDropped = 0, g_nPlotHits = 0,
@@ -843,10 +865,113 @@ volatile LONG g_nPlotBatch = 0, g_nPlotBatchPlots = 0, g_nPlotBatchFail = 0, g_n
 // in a row had it. The batch follows the step, ramped (1, 4, 32 plots), so a random access pattern pays one plot.
 __declspec(thread) int t_gpX = 0, t_gpY = 0, t_gpDX = 1, t_gpDY = 0, t_gpRun = 0, t_gpHave = 0;
 __declspec(thread) int t_plotSkip = 0;  // getter misses to leave alone after a batch whose values were dropped
-const int kPlotRamp1 = 2, kPlotRamp2 = 4, kPlotBatchPlots = 32;
+// Ticket 5111: the first batch of a run that starts after a jump reads this many plots (0: the ramp). A jump after a run
+// of at least kPlotRamp2 plots predicts that the new run is as long as that one (the soundscape walks the view in rows
+// of about equal length, proton-focus-hitch.md 8.3), plus kPlotPredictMargin, at most vpw::kPlotBatchMax; the ramp
+// cost 4-5 batches a row.
+__declspec(thread) int t_gpPredict = 0;
+const int kPlotRamp1 = 2, kPlotRamp2 = 4, kPlotBatchPlots = 32, kPlotPredictMargin = 4;
+// Ticket 5111: the map handle this thread last found canonical (g_canonHandles only grows, so it stays canonical).
+__declspec(thread) uint32_t t_plotMapType = 0;
+__declspec(thread) int32_t t_plotMapId = 0;
+__declspec(thread) bool t_plotMapOk = false;
+
+// Ticket 5111: the per-second counter line of the plot block ("local: plot block 1s: ..."), per EXE thread, no lock and
+// no interlocked operation (the soundscape asks on the EXE's main thread). A burst is a series of GetPlot calls of one
+// thread with less than kPlotBurstGapMs between two of them; its span is the time from its first to its last GetPlot (the
+// last plot's getters come after it). The window runs from the first GetPlot after the previous line to the start of the
+// first burst at least one second later, so a window holds whole bursts and the getters that followed them; the line is
+// written there, before that burst's first stamp (its own cost is outside every span). Lines only for windows with a
+// batch or a burst of at least kPlotLineMinBurst GetPlot. Answers are unchanged: the line only reads the clock and counts.
+struct PlotSecond
+{
+	LONG64 win0;                          // QPC at the window's start (0: no window yet)
+	LONG getPlot, hits, batches, plots;   // this window
+	LONG64 batchQpc;                      // this window: ticks inside kRt_PlotBatch (Begin to End)
+	LONG bursts;                          // bursts ended in this window
+	LONG64 bFirst, bLast;                 // the current burst: first and last GetPlot
+	LONG bN, bBatches0;                   // its GetPlot count; the window's batches at its start
+	LONG64 bBatchQpc0;                    // the window's batch ticks at its start
+	LONG64 maxSpan, maxBatchQpc;          // the window's largest burst (by span)
+	LONG maxN, maxBatches;
+};
+__declspec(thread) PlotSecond t_ps;  // zero-initialised per thread
+const int kPlotBurstGapMs = 2, kPlotLineMinBurst = 32;
+LONG64 g_plotQpcFreq = 0;
+
+inline LONG64 PlotQpc()
+{
+	LARGE_INTEGER q;
+	QueryPerformanceCounter(&q);
+	return q.QuadPart;
+}
+
+inline LONG64 PlotQpcFreq()
+{
+	if (!g_plotQpcFreq)
+	{
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		g_plotQpcFreq = f.QuadPart > 0 ? f.QuadPart : 1;  // the same value on every thread: a plain store is enough
+	}
+	return g_plotQpcFreq;
+}
+
+inline double PlotUs(LONG64 ticks) { return (double)ticks * 1e6 / (double)PlotQpcFreq(); }
+
+void PlotBurstEnd(PlotSecond& s)
+{
+	const LONG64 span = s.bLast - s.bFirst;
+	++s.bursts;
+	if (span >= s.maxSpan || s.maxN == 0)
+	{
+		s.maxSpan = span;
+		s.maxN = s.bN;
+		s.maxBatches = s.batches - s.bBatches0;
+		s.maxBatchQpc = s.batchQpc - s.bBatchQpc0;
+	}
+	s.bN = 0;
+}
+
+void PlotSecondEmit(PlotSecond& s, LONG64 now)
+{
+	if (s.batches > 0 || s.maxN >= kPlotLineMinBurst)
+		ProxyRtInt::Log("local: plot block 1s: GetPlot %ld, hits %ld, batches %ld, plots %ld, batch us %.0f, burst span us "
+		                "%.0f (the largest of %ld bursts: GetPlot %ld, batches %ld, batch us %.0f), window ms %.0f",
+		                s.getPlot, s.hits, s.batches, s.plots, PlotUs(s.batchQpc), PlotUs(s.maxSpan), s.bursts, s.maxN,
+		                s.maxBatches, PlotUs(s.maxBatchQpc), PlotUs(now - s.win0) / 1000.0);
+	s.getPlot = s.hits = s.batches = s.plots = s.bursts = 0;
+	s.batchQpc = s.maxSpan = s.maxBatchQpc = 0;
+	s.maxN = s.maxBatches = 0;
+}
+
+// At every GetPlot the plot block sees (before its answer).
+void PlotSecondOnGetPlot()
+{
+	PlotSecond& s = t_ps;
+	LONG64 now = PlotQpc();
+	if (s.bN > 0 && now - s.bLast > PlotQpcFreq() * kPlotBurstGapMs / 1000) PlotBurstEnd(s);
+	if (s.bN == 0)
+	{
+		if (s.win0 == 0) s.win0 = now;
+		else if (now - s.win0 >= PlotQpcFreq())
+		{
+			PlotSecondEmit(s, now);
+			s.win0 = now;
+			now = PlotQpc();
+		}
+		s.bFirst = now;
+		s.bBatches0 = s.batches;
+		s.bBatchQpc0 = s.batchQpc;
+	}
+	s.bLast = now;
+	++s.bN;
+	++s.getPlot;
+}
 
 inline uint64_t PlotKeyXY(int x, int y) { return (((uint64_t)(uint32_t)y << 32) | (uint32_t)x) + 1; }
 inline uint64_t PlotKeyH(vpipc::Handle h) { return (((uint64_t)h.type << 32) | (uint32_t)h.id) + 1; }
+inline uint64_t PlotKeyP(const void* p) { return (uint64_t)(uintptr_t)p + 1; }
 
 // Under g_cs.
 void PlotClearLocked()
@@ -859,7 +984,11 @@ void PlotClearLocked()
 
 bool PlotUsable() { return ProxyLocal::On() && g_plotInflight == 0 && g_genInflight == 0; }
 
-int PlotCount() { return t_gpRun < kPlotRamp1 ? 1 : (t_gpRun < kPlotRamp2 ? 4 : kPlotBatchPlots); }
+int PlotCount()
+{
+	if (t_gpRun == 0 && t_gpPredict > 0) return t_gpPredict;  // ticket 5111
+	return t_gpRun < kPlotRamp1 ? 1 : (t_gpRun < kPlotRamp2 ? 4 : kPlotBatchPlots);
+}
 
 void PlotValue(const PlotRec* rec, int field, int32_t& value)
 {
@@ -889,6 +1018,7 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 	const LONG revArg = g_lastRevArg;
 	if (count < 1) count = 1;
 	if (count > vpw::kPlotBatchMax) count = vpw::kPlotBatchMax;
+	const LONG64 q0 = PlotQpc();  // ticket 5111: the batch's time, Begin to End
 	vpipc::Channel& ch = ProxyRt::Chan();
 	vpipc::Writer& w = ProxyRt::Begin(ch, vpw::kRt_PlotBatch);
 	w.u32((uint32_t)gen0);
@@ -899,7 +1029,9 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 	w.i32(count);
 	w.i32(revArg >> 1);
 	vpipc::Reader r;
-	if (!ProxyRt::End(ch, vpw::kRt_PlotBatch, r))
+	const bool sent = ProxyRt::End(ch, vpw::kRt_PlotBatch, r);
+	t_ps.batchQpc += PlotQpc() - q0;  // every crossing's time; the count below is that of the shutdown line's "batches"
+	if (!sent)
 	{
 		InterlockedIncrement(&g_nPlotBatchFail);
 		return false;
@@ -930,6 +1062,7 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 	MemoryBarrier();
 	bool keep = clean && g_epoch == epoch0 && g_inflight == 0 && EngineCalls() == engine0;
 	InterlockedIncrement(&g_nPlotBatch);
+	++t_ps.batches;
 	CsLock l(g_cs);
 	if (g_plotGen != gen0 || g_plotInflight != 0 || g_genInflight != 0) return false;  // a plot generation passed
 	if (keep && (g_epoch != epoch0 || g_inflight != 0)) keep = false;
@@ -951,6 +1084,7 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 		{
 			rec->h = a[i].h;
 			rec->vals = false;
+			rec->pw = NULL;  // ticket 5111: a wrapper over the old handle is never lent for the new one
 			g_plotById.put(PlotKeyH(a[i].h), rec);
 			g_canonHandles.insert(std::make_pair(a[i].h.type, a[i].h.id));
 		}
@@ -969,6 +1103,7 @@ bool PlotFill(int x, int y, int dx, int dy, int count)
 		}
 	}
 	InterlockedExchangeAdd(&g_nPlotBatchPlots, n);
+	t_ps.plots += n;
 	if (!keep) t_plotSkip = 64;
 	return true;
 }
@@ -991,6 +1126,16 @@ bool PlotGenBefore(uint32_t method)
 	return true;
 }
 
+// Ticket 5111: under g_cs. A plot wrapper of PlotAnswer's own pool goes back to its record (or, if its record was
+// dropped by a plot generation, stays unused). false: not a plot wrapper of that pool.
+bool PlotWrapReleaseLocked(const void* p)
+{
+	PlotWrap* pw = g_plotWraps.find(PlotKeyP(p));
+	if (!pw) return false;
+	pw->out = false;
+	return true;
+}
+
 void PlotGenAfter(bool changed)
 {
 	if (!changed) return;
@@ -1002,10 +1147,18 @@ void PlotGenAfter(bool changed)
 
 void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 {
-	if (!PlotUsable() || !IsCanonHandle(mapH)) return kCross;
+	if (!PlotUsable()) return kCross;
+	if (!t_plotMapOk || t_plotMapType != mapH.type || t_plotMapId != mapH.id)  // ticket 5111: once per thread and map
+	{
+		if (!IsCanonHandle(mapH)) return kCross;
+		t_plotMapType = mapH.type;
+		t_plotMapId = mapH.id;
+		t_plotMapOk = true;
+	}
 	uint32_t chan = 0;
 	if (!ProxyRtInt::ThreadChannel(chan)) return kCross;
 	InterlockedIncrement(&g_nPlotGetPlot);
+	PlotSecondOnGetPlot();  // ticket 5111
 	// the run: the step from this thread's last GetPlot
 	if (t_gpHave)
 	{
@@ -1020,26 +1173,64 @@ void* PlotAnswer(uint32_t method, vpipc::Handle mapH, int x, int y)
 				t_gpRun = 1;
 			}
 		}
-		else if (dx || dy) t_gpRun = 0;
+		else if (dx || dy)
+		{
+			// ticket 5111: a new run along the last step, predicted as long as the one that ended here (t_gpPredict)
+			const int len = t_gpRun + 1;
+			t_gpPredict = len < kPlotRamp2 ? 0 : (len + kPlotPredictMargin < vpw::kPlotBatchMax ? len + kPlotPredictMargin
+			                                                                                   : vpw::kPlotBatchMax);
+			t_gpRun = 0;
+		}
 	}
 	t_gpHave = 1;
 	t_gpX = x;
 	t_gpY = y;
 	vpipc::Handle h = {0, 0};
+	void* lent = NULL;  // ticket 5111: the plot's own pooled wrapper, lent out by this call
+	bool attach = false;  // ticket 5111: the plot has no pooled wrapper yet: the one made below becomes it
 	for (int pass = 0; pass < 2; ++pass)
 	{
 		{
 			CsLock l(g_cs);
-			const PlotRec* rec = g_plotXY.find(PlotKeyXY(x, y));
+			PlotRec* rec = g_plotXY.find(PlotKeyXY(x, y));
 			if (rec && rec->gen == g_plotGen && (rec->h.type || rec->h.id))
 			{
 				h = rec->h;
+				if (!rec->pw) attach = true;
+				else if (!rec->pw->out)
+				{
+					rec->pw->out = true;
+					lent = rec->pw->p;
+				}
 				break;
 			}
 		}
 		if (pass == 1 || !PlotFill(x, y, t_gpDX, t_gpDY, PlotCount())) return kCross;
 	}
 	ProxyRtInt::NoteLocal(method);
+	if (lent)
+	{
+		InterlockedIncrement(&g_nReused);
+		return lent;
+	}
+	if (attach)
+	{
+		// Ticket 5111: the plot's own wrapper, kept on its record (PlotRec::pw) and known by its address in g_plotWraps,
+		// so the next GetPlot of the plot and its release each cost one lock and one hash lookup, no std::map insert or
+		// erase. Never freed (as every wrapper); a record dropped by a plot generation leaves it to be released only.
+		void* p = ProxyRt::Wrap(h);
+		if (!p) return kCross;
+		PlotWrap* pw = new PlotWrap();
+		pw->p = p;
+		pw->out = true;
+		CsLock l(g_cs);
+		g_plotWraps.put(PlotKeyP(p), pw);
+		PlotRec* rec = g_plotXY.find(PlotKeyXY(x, y));
+		if (rec && rec->gen == g_plotGen && !rec->pw && rec->h.type == h.type && rec->h.id == h.id) rec->pw = pw;
+		InterlockedIncrement(&g_nLocalWrappers);
+		return p;
+	}
+	// The plot's wrapper is out (the EXE holds it, or another thread does): this thread's pool, as before.
 	ThreadLocal& tl = TL();
 	std::vector<void*>& fl = tl.freeByHandle[std::make_pair(h.type, h.id)];
 	if (!fl.empty())
@@ -1082,6 +1273,7 @@ bool PlotRead(uint32_t method, vpipc::Handle h, int field, int32_t arg, int32_t&
 			if (field == kPlotRevealed && rec->revArg != arg) return false;  // another team: cross
 			PlotValue(rec, field, value);
 			InterlockedIncrement(&g_nPlotHits);
+			++t_ps.hits;
 			ProxyRtInt::NoteLocal(method);
 			return true;
 		}
@@ -1102,12 +1294,21 @@ bool PlotRead(uint32_t method, vpipc::Handle h, int field, int32_t arg, int32_t&
 		return false;
 	PlotValue(rec, field, value);
 	InterlockedIncrement(&g_nPlotHits);
+	++t_ps.hits;
 	ProxyRtInt::NoteLocal(method);
 	return true;
 }
 
 void PlotReport()
 {
+	// Ticket 5111: the calling thread's open window (the shutdown thread; the soundscape's thread writes its own lines)
+	PlotSecond& s = t_ps;
+	if (s.win0)
+	{
+		if (s.bN > 0) PlotBurstEnd(s);
+		PlotSecondEmit(s, PlotQpc());
+		s.win0 = 0;
+	}
 	ProxyRtInt::Log("local: plot block (ticket 0951): GetPlot calls %ld, getter hits %ld, batches %ld (%ld plots, dropped "
 	                "by the bracket %ld, failed %ld, refused %ld), plot generation %ld",
 	                g_nPlotGetPlot, g_nPlotHits, g_nPlotBatch, g_nPlotBatchPlots, g_nPlotDropped, g_nPlotBatchFail,

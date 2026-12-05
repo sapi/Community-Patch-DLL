@@ -2,6 +2,7 @@
 // Knowledge base: research/03-dll-engine-boundary/save-mod-mismatch.md.
 #include "srv_remote_savemods.h"
 #include "srv_civ5save.h"
+#include "../common/sqlite_api.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -262,40 +263,33 @@ std::wstring ModsDbPath()
 	return docs + L"\\My Games\\Sid Meier's Civilization 5\\cache\\Civ5ModsDatabase.db";
 }
 
-// The activated mods with their names and AffectsSavedGames, through System32's winsqlite3.dll (read-only).
+// The activated mods with their names and AffectsSavedGames, read-only, through the one SQLite binder of ticket 5172
+// (server/src/common/sqlite_api.h: the bundled amalgamation; before 5172 System32's winsqlite3.dll, which Proton 10.0
+// lacks, K56).
 bool ReadActiveMods(std::vector<Mod>& out, std::string& why)
 {
 	out.clear();
-	typedef int(__cdecl * FnOpen)(const char*, void**, int, const char*);
-	typedef int(__cdecl * FnClose)(void*);
-	typedef int(__cdecl * FnPrepare)(void*, const char*, int, void**, const char**);
-	typedef int(__cdecl * FnStep)(void*);
-	typedef int(__cdecl * FnFinalize)(void*);
-	typedef const unsigned char*(__cdecl * FnText)(void*, int);
-	typedef long long(__cdecl * FnInt64)(void*, int);
-	HMODULE m = LoadLibraryExW(L"winsqlite3.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-	if(!m)
-		return why = "winsqlite3.dll not loadable from System32", false;
-	FnOpen open = (FnOpen)(void*)GetProcAddress(m, "sqlite3_open_v2");
-	FnClose close = (FnClose)(void*)GetProcAddress(m, "sqlite3_close");
-	FnPrepare prepare = (FnPrepare)(void*)GetProcAddress(m, "sqlite3_prepare_v2");
-	FnStep step = (FnStep)(void*)GetProcAddress(m, "sqlite3_step");
-	FnFinalize finalize = (FnFinalize)(void*)GetProcAddress(m, "sqlite3_finalize");
-	FnText text = (FnText)(void*)GetProcAddress(m, "sqlite3_column_text");
-	FnInt64 i64 = (FnInt64)(void*)GetProcAddress(m, "sqlite3_column_int64");
-	if(!open || !close || !prepare || !step || !finalize || !text || !i64)
-		return why = "winsqlite3.dll lacks a function", false;
+	const c5sqlite::Api& a = c5sqlite::Get();
+	if(!a.ok)
+		return why = "SQLite is not available: " + a.why, false;
+	const auto open = a.open_v2;
+	const auto close = a.close;
+	const auto prepare = a.prepare_v2;
+	const auto step = a.step;
+	const auto finalize = a.finalize;
+	const auto text = a.column_text;
+	const auto i64 = a.column_int64;
 	const std::wstring path = ModsDbPath();
 	if(path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES)
 		return why = "cache\\Civ5ModsDatabase.db not found", false;
-	void* db = NULL;
-	if(open(Utf8(path).c_str(), &db, 0x00000001 /* SQLITE_OPEN_READONLY */, NULL) != 0)
+	sqlite3* db = NULL;
+	if(open(Utf8(path).c_str(), &db, c5sqlite::kOpenReadOnly, NULL) != 0)
 	{
 		if(db)
 			close(db);
 		return why = "cache\\Civ5ModsDatabase.db could not be opened read-only", false;
 	}
-	void* st = NULL;
+	sqlite3_stmt* st = NULL;
 	const char* q = "SELECT m.ModID, m.Version, (SELECT p.Value FROM ModProperties p WHERE p.ModID = m.ModID AND p.Version = "
 	                "m.Version AND p.Name = 'Name'), (SELECT p.Value FROM ModProperties p WHERE p.ModID = m.ModID AND "
 	                "p.Version = m.Version AND p.Name = 'AffectsSavedGames') FROM Mods m WHERE m.Activated = 1 ORDER BY "

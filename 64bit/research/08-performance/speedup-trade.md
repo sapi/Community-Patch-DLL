@@ -391,7 +391,7 @@ Memory on the 43-civ variant: part one's estimate for the prototype's form was 1
 
 ### 4.7 The client: windowed S4 pair and the soak (the two-thread items of the Architect's review section 2)
 
-**Windowed S4 pair, M 150 -> 160: IDENTICAL** `[L, 2026-11-23 02:10-02:26 EST, workstation, Goldberg instance c5h-a
+**Windowed S4 pair, M 150 -> 160: IDENTICAL** `[L, 2026-11-23 02:10-02:26 EST, workstation, test instance c5h-a
 (EXE build 4390913, claimed by 4808, MC #11090 / MC-B #11093), no-focus launch through perf/profilekit/acceptance.py,
 dialog watcher: no box]`: `perf/evidence/0504/4808/winpair.sh` (4807's winpair/winarm, unchanged method): per arm
 `provision.py set-proxy c5h-a --bin <arm bin> --proxy <the 0.1b pin's proxy>`, `TS0438-M-T150` loaded, 10 AI turns,

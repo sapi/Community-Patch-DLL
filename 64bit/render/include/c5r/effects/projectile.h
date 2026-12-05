@@ -56,12 +56,13 @@ constexpr float kDropLeadMax = 16.0f;          // a dropped bomb's lead, world u
 constexpr float kAirSpeedFactor = 1.1f;        // against a flying target the speed is at least its MoveRate x this
 constexpr float kNullSpeed = 2.0f;             // ProjectileSpeed NULL: 2.0 plots per second [L, effects-server.md 2.4:
                                                // 12 archer arrows and 11 thrown torches of stock, 2026-11-20]
-constexpr float kChildScaleFloor = 0.14f;      // ProjectileChildEffectScale 0 or below
+constexpr float kChildScaleFloor = 0.14f;      // ProjectileChildEffectScale 0 or below, and NULL (the record's
+                                               // constructor value, effects-server.md 1.1.1 [C], ticket 5095)
 constexpr uint32_t kProjectileMarkerHash = 0xC89BA0ADu;   // the CRC of "PROJECTILE" (the marker ID; effects-server 1.1)
 
 // ---------------------------------------------------------------------------------------------- weapon rows
 // One ArtDefine_UnitMemberCombatWeapons row with the EXE reader's rules (effects-server.md 1.1 item 1). `has_*` false =
-// the column was NULL (the record's constructor value applies; not known, see kNullSpeed).
+// the column was NULL (the record's constructor value applies: effects-server.md 1.1.1, kNullSpeed, childScaleOf).
 struct ProjectileWeapon {
     std::string member;          // UnitMemberType
     int index = 0, sub_index = 0;
@@ -74,8 +75,8 @@ struct ProjectileWeapon {
     bool has_hit_effect_scale = false;   // false: NULL, 0 or below -> the firing member's own scale (hitScaleOf)
     float hit_radius = 0;        // HitRadius (below 0: 0)
     float miss_slop = 0;         // MissTargetSlopRadius (below 0: 0)
-    float child_scale = 1.0f;    // ProjectileChildEffectScale (0 or below: 0.14; NULL: 1.0 [I])
-    bool has_child_scale = false;
+    float child_scale = 1.0f;    // ProjectileChildEffectScale (0 or below: 0.14; NULL: 1.0 here, the EXE's 0.14
+    bool has_child_scale = false;   // through childScaleOf, ticket 5095)
     float area_damage_delay = -1.0f;   // AreaDamageDelay (below 0: -1)
     bool continuous_fire = false, wait_for_effect = false, target_ground = false, dropped = false;
     std::string weapon_tag;      // WeaponTypeTag (fills $(WEAPON) for sounds and deaths, not used here)
@@ -94,6 +95,14 @@ const ProjectileWeapon* pickWeapon(const std::vector<ProjectileWeapon>& rows, co
 inline float hitScaleOf(const ProjectileWeapon& w, float member_scale) {
     if (w.has_hit_effect_scale && w.hit_effect_scale > 0 && w.hit_effect_scale < 1e6f) return w.hit_effect_scale;
     return member_scale > 0 && member_scale < 1e6f ? member_scale : 1.0f;
+}
+// The scale of a weapon's ProjectileEnd children (ticket 5095). `exe_null` on (the product key
+// render_units_projectile_child_scale, default 1): a NULL ProjectileChildEffectScale takes the EXE's 0.14, the weapon
+// record's constructor value (effects-server.md 1.1.1 [C]; an absolute value, not the member's scale); off: the rule
+// before 5095 (NULL -> 1.0, about 7 x stock's size). A written value keeps the reader's rules (0 or below: 0.14).
+inline float childScaleOf(const ProjectileWeapon& w, bool exe_null) {
+    if (!w.has_child_scale && exe_null) return kChildScaleFloor;
+    return w.child_scale;
 }
 
 // ---------------------------------------------------------------------------------------------- the path
@@ -203,6 +212,9 @@ struct ProjectileSpec {
 };
 struct ProjectileCounts {
     size_t launched = 0, landed = 0, removed = 0, records = 0, children = 0, hits = 0;
+    // 5106 (setEndAsExe on): landings whose ProjectileEnd event had several entries (one picked), and the entries
+    // those picks left out
+    size_t child_picks = 0, children_left = 0;
 };
 enum class ModelMode : uint8_t {
     EffectOnly = 0,   // B (lead-0042 #7986, the product default): the VisEffect draws model and trail (stage A)
@@ -213,11 +225,19 @@ class ProjectileSet {
 public:
     void setModelMode(ModelMode m) { mode_ = m; }
     ModelMode modelMode() const { return mode_; }
+    // Ticket 5106 (effects-server.md 1.1.1 [C]): a landing's ProjectileEnd children as the EXE starts them: ONE entry of
+    // the event, picked at random when it has several (this set's own generator, not the EXE's draws: not
+    // frame-exact), at the identity rotation with the end point as its translation. Off (this class's default, and
+    // RouteParams::projectileEndOne = false in the server): every entry, oriented by the flight's last frame (pathFrame
+    // at the end), the rule before 5106. The weapon's HitEffect is the same either way.
+    void setEndAsExe(bool on) { end_as_exe_ = on; }
+    bool endAsExe() const { return end_as_exe_; }
     // Adds a flight. False with `why` for a path that does not evaluate or an empty effect name; returns the handle.
     bool add(const ProjectileSpec& spec, uint32_t& handle, std::string* why);
     // Advances to time t: for each flight started by t (t >= t0): its EffectStart at the start (once), then an
     // EffectMove at its point at t; a flight whose time is over (t - t0 > duration) sends its end: the children
-    // (ChildStart, scale child_scale) and the hit effect (HitStart) at the end point, no stop (the effect ends by its
+    // (ChildStart, scale child_scale; all of them, or one at the identity rotation with setEndAsExe) and the hit effect
+    // (HitStart) at the end point, no stop (the effect ends by its
     // own duration, effects-server.md 1.4), and leaves the set. `models` (may be null) gets the live flights' models
     // in ServerModel mode. Records come in handle order within a frame.
     void frame(double t, std::vector<ProjectileRecord>& out, std::vector<ModelInstance>* models);
@@ -238,6 +258,8 @@ private:
     uint32_t next_ = 1;
     ModelMode mode_ = ModelMode::EffectOnly;
     ProjectileCounts counts_;
+    bool end_as_exe_ = false;               // 5106
+    FlightRandom pick_{0x5106u};            // 5106: the pick among a ProjectileEnd event's entries
 };
 
 }}  // namespace c5r::effects

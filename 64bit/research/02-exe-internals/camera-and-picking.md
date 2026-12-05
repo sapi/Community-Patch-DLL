@@ -277,7 +277,7 @@ inside UpdateViews' wrap-copy test.
 ## 9. Runtime values (read live 2026-11-11, epic 3000, issue 3004) [L]
 
 Read by `shell/tools/gt_reader.py` (ReadProcessMemory by PID, rebased on the EXE's module base, TimeDateStamp
-0x546CD0A8 checked) on Goldberg instance c5h-b, DLL `i2-shell-test` b92373aeb, all world systems on (instance
+0x546CD0A8 checked) on test instance c5h-b, DLL `i2-shell-test` b92373aeb, all world systems on (instance
 config), windowed 2554 x 1411. Huge save `C5H-VP8P-HUGE_0350` t350 (128 x 80, wraps) and Tiny `C5H-3000-TINY-SETUP`
 t18 (56 x 36, wraps). Dumps, screenshots and a README: `D:/c5-64bit-work/i2-ground-truth/` (not committed).
 

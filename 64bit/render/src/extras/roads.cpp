@@ -639,7 +639,12 @@ Status buildNetwork(const MapIn& m, Network& out, Connect connect)
                 }
                 const uint64_t fewer = static_cast<uint64_t>(2 - c.t);
                 const uint64_t h = mix(c.p, static_cast<uint32_t>(d), 0x52D0ADu);
-                c.key = (straight << 46) | (city << 44) | (kind << 42) | (fewer << 38) | (h & 0xFFFFFFFFull);
+                // ticket 5173 (fork #44): a city's edges (its spokes) rank above everything, the straight runs included,
+                // so that in a triangle cluster every route plot next to a city keeps its spoke and the link between two
+                // of the city's neighbours is the edge that gives way (the triangle with the city in it is empty). Until
+                // 5173 the city bit sat below the straight run (bit 44, round 2's "straight first", X3.5a): a ring plot on
+                // a straight run kept the run and lost its spoke. Without a city mark every key is as before.
+                c.key = (city << 50) | (straight << 46) | (kind << 42) | (fewer << 38) | (h & 0xFFFFFFFFull);
                 cands.push_back(c);
             }
         }
@@ -822,20 +827,57 @@ Pt isoCentre(int x, int y)
     return Pt{sx, sy * kIsoY};
 }
 
+// Ticket 5169: whether band b is a city connection drawn in a look of its own (wider or two lanes, ticket 0807). Only then
+// does a plot of it draw its branches off the connection plain (connectionEdges, pieceBand); at the defaults (stock's
+// connection band, RoadConnectionLook / RailConnectionLook 0) every piece keeps the plot's band, as stock draws it.
+bool connectionLookSplits(Band b, const LayoutOptions& o)
+{
+    if (b == kBandRoadTrade) return o.connectionWidth[0] != 1.0f || o.connectionLanes[0];
+    if (b == kBandRailTrade) return o.connectionWidth[1] != 1.0f || o.connectionLanes[1];
+    return false;
+}
+
+// Ticket 5169: the drawn edges of plot (x, y) that lead on along a city connection: to a plot in a connection band (road
+// or railroad) or to a city (the DLL's connection set holds no city plot, CvCityConnections.cpp 586-600, so a
+// connection's last edge always ends on one). 0 unless the plot itself is a connection drawn in a look of its own.
+uint8_t connectionEdges(const Ctx& c, int x, int y)
+{
+    if (!connectionLookSplits(static_cast<Band>(c.m.plots[static_cast<size_t>(y) * c.m.width + x].band), c.o)) return 0;
+    const uint8_t e = edgesOf(c, x, y);
+    uint8_t out = 0;
+    for (int d = 0; d < kDirs; ++d) {
+        int nx, ny;
+        if (!(e & (1u << d)) || !neighbour(c.m, x, y, d, nx, ny)) continue;
+        const PlotIn& q = c.m.plots[static_cast<size_t>(ny) * c.m.width + nx];
+        if (q.band == kBandRoadTrade || q.band == kBandRailTrade || q.city) out = static_cast<uint8_t>(out | (1u << d));
+    }
+    return out;
+}
+
 // The through pair of a plot with two or more drawn edges: the two directions farthest apart (3 = opposite), ties by a
-// railroad on both neighbours, then by a fixed hash. -1, -1 with fewer than two edges.
+// railroad on both neighbours, then by a fixed hash. -1, -1 with fewer than two edges. Ticket 5169: on a connection plot
+// drawn in a look of its own with two or more edges along the connection (connectionEdges), a pair of those edges first,
+// so the through-line follows the connection and a branch off it is a spur (drawn plain, pieceBand); elsewhere as before.
 void throughPair(const Ctx& c, int x, int y, int& d1, int& d2)
 {
     d1 = d2 = -1;
     // a city is a hub: every edge a spoke to its centre, no road through it (a U-turn inside the city otherwise)
     if (c.m.plots[static_cast<size_t>(y) * c.m.width + x].city) return;
     const uint8_t e = edgesOf(c, x, y);
+    const uint8_t ce = connectionEdges(c, x, y);
+    int nce = 0;
+    for (int d = 0; d < kDirs; ++d) nce += (ce >> d) & 1;
     int bestSep = -1;
     uint32_t bestTie = 0;
+    bool bestAlong = false;
     for (int a = 0; a < kDirs; ++a) {
         if (!(e & (1u << a))) continue;
         for (int b = a + 1; b < kDirs; ++b) {
             if (!(e & (1u << b))) continue;
+            const bool along = nce >= 2 && (ce & (1u << a)) && (ce & (1u << b));
+            if (bestAlong && !along) continue;
+            if (along && !bestAlong) bestSep = -1;   // the first pair along the connection beats every pair before it
+            bestAlong = bestAlong || along;
             const int sep = (std::min)(b - a, 6 - (b - a));
             int ax, ay, bx, by;
             neighbour(c.m, x, y, a, ax, ay);
@@ -924,7 +966,21 @@ void resample(const std::vector<Pt>& in, float step, std::vector<Pt>& out, std::
 
 struct Piece {
     std::vector<Pt> pts;   // iso
+    uint8_t dirs = 0;      // ticket 5169: the edges (bit d = direction d) whose middle the piece ends on; 0: a stub or a ring
 };
+
+// Ticket 5169: the band piece `pc` of plot (x, y) is drawn in. A plot of a city connection drawn in a look of its own
+// (connectionLookSplits) that has an edge along the connection (connectionEdges): a piece ending on such an edge keeps
+// the connection band (the look's own rule for a connection ending: up to the edge's middle), a piece ending only on
+// edges that leave the connection (a branch, a dead end, a through-line crossing a connection's end) is drawn in the
+// plain band of its kind. Every other plot and piece: the plot's band (as before; at the defaults always).
+Band pieceBand(const Ctx& c, int x, int y, Band band, const Piece& pc)
+{
+    if (!pc.dirs || !connectionLookSplits(band, c.o)) return band;
+    const uint8_t ce = connectionEdges(c, x, y);
+    if (!ce || (pc.dirs & ce)) return band;
+    return band == kBandRoadTrade ? kBandRoad : kBandRail;
+}
 
 // The point `dist` along the polyline `line` from its vertex nearest `from`, walking the way that runs with `dir`.
 Pt alongFrom(const std::vector<Pt>& line, Pt from, Pt dir, float dist)
@@ -982,6 +1038,7 @@ void junctionPieces(const Ctx& c, Pt P, uint8_t e, const Pt* mid, std::vector<Pi
             const int o = d + 3;
             if (!(e & (1u << d)) || !(e & (1u << o))) continue;
             Piece pc;
+            pc.dirs = static_cast<uint8_t>((1u << d) | (1u << o));
             // P itself a point of every line: they cross in it. A line bent at P (lineJitter moved the pass points) is
             // rounded through P: straight to A, a cubic Hermite A -> P -> B with P's tangent halfway between the legs,
             // then straight on, so the turn per step stays small and the lines still meet in P exactly (part 1b)
@@ -1013,6 +1070,7 @@ void junctionPieces(const Ctx& c, Pt P, uint8_t e, const Pt* mid, std::vector<Pi
         for (int d = 0; d < kDirs; ++d) {
             if (!(e & (1u << d)) || used[d]) continue;
             Piece pc;
+            pc.dirs = static_cast<uint8_t>(1u << d);
             appendLine(pc, mid[d], P, legSteps, false);
             pieces.push_back(pc);
         }
@@ -1024,6 +1082,7 @@ void junctionPieces(const Ctx& c, Pt P, uint8_t e, const Pt* mid, std::vector<Pi
         for (int d = 0; d < kDirs; ++d) {
             if (!(e & (1u << d))) continue;
             Piece pc;
+            pc.dirs = static_cast<uint8_t>(1u << d);
             appendLine(pc, mid[d], ringPoint(P, R, d * (kRingSteps / kDirs)), legSteps, false);
             pieces.push_back(pc);
         }
@@ -1045,6 +1104,7 @@ void junctionPieces(const Ctx& c, Pt P, uint8_t e, const Pt* mid, std::vector<Pi
             float t = phi > 1e-3f ? c.o.filletRadius * std::tan((std::min)(phi, 3.0f) / 2) : 0.0f;
             t = (std::min)(t, kRosetteLegShare * legs);
             Piece pc;
+            pc.dirs = static_cast<uint8_t>((1u << ds[i]) | (1u << ds[(i + 1) % nd]));
             if (t <= 0) {
                 appendLine(pc, m1, P, legSteps, false);
                 appendLine(pc, P, m2, legSteps, true);
@@ -1065,22 +1125,26 @@ void junctionPieces(const Ctx& c, Pt P, uint8_t e, const Pt* mid, std::vector<Pi
     }
 }
 
-// The pieces of plot (x, y). C = its unwrapped centre (iso).
-void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
+// The pieces of plot (x, y). C = its unwrapped centre (iso). shift (ticket 4936, the clearance rule): the plot's own pass
+// point (and a stub's centre) moved by it; the edges' middles stay (halfEdge reads the unmoved pass points), so the
+// neighbours' pieces do not change. (0, 0): exactly the layout without the rule.
+void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces, Pt shift = Pt{0.0f, 0.0f})
 {
     pieces.clear();
     const int nCurve = curveSteps(c);
+    const bool moved = shift.x != 0.0f || shift.y != 0.0f;
     const Pt C = isoCentre(x, y);
-    const Pt P = passPoint(c, x, y, C);
+    const Pt P = moved ? passPoint(c, x, y, C) + shift : passPoint(c, x, y, C);
     const uint8_t e = edgesOf(c, x, y);
     const int steps = 24;
     std::vector<Pt> a, b;
     if (!e) {   // a stub through the centre along one of the three axes (fixed per plot)
         const int axis = static_cast<int>(mix(static_cast<uint32_t>(y) * c.m.width + x, 3u, 0x5707u) % 3u);
         const Pt dir = unit(Pt{kOffX[axis], kOffY[axis]});
+        const Pt S = moved ? C + shift : C;
         Piece pc;
         // centred on the plot's centre, not the (jittered) pass point: its ends stay stubLength / 2 from the centre
-        for (int i = 0; i <= 8; ++i) pc.pts.push_back(C + dir * (c.o.stubLength * (static_cast<float>(i) / 8 - 0.5f)));
+        for (int i = 0; i <= 8; ++i) pc.pts.push_back(S + dir * (c.o.stubLength * (static_cast<float>(i) / 8 - 0.5f)));
         pieces.push_back(pc);
         return;
     }
@@ -1112,6 +1176,7 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
         halfEdge(c, x, y, C, d1, steps, a);
         halfEdge(c, x, y, C, d2, steps, b);
         Piece pc;
+        pc.dirs = static_cast<uint8_t>((1u << d1) | (1u << d2));
         if (c.o.style == Style::Straight || lineStyle) {
             // straight legs with the turn rounded: a quadratic arc from A to B with its corner at the pass point
             const Pt m1 = a.back(), m2 = b.back();
@@ -1147,6 +1212,7 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
         a.clear();
         halfEdge(c, x, y, C, d, steps, a);
         Piece pc;
+        pc.dirs = static_cast<uint8_t>(1u << d);
         if (lineStyle) {
             const Pt m = a.back();
             const Pt u = unit(hub - m);   // heading into the plot
@@ -1205,7 +1271,8 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
                 Pt J = hub + endDir * (legs * endScale);
                 // a branch merging into a through-line that lineJitter bent (part 1b): its end on the line itself, the
                 // same distance along it, not on the hub's tangent, which leaves the line where it bends
-                if (c.o.lineJitter > 0 && d1 >= 0 && !pieces.empty() && (hubDir.x != 0 || hubDir.y != 0))
+                // (ticket 4936: so does a pass point the clearance rule moved)
+                if ((c.o.lineJitter > 0 || moved) && d1 >= 0 && !pieces.empty() && (hubDir.x != 0 || hubDir.y != 0))
                     J = alongFrom(pieces[0].pts, hub, endDir, legs * endScale);
                 for (int i = 0; i <= 12; ++i) pc.pts.push_back(m + (A - m) * (static_cast<float>(i) / 12));
                 for (int i = 1; i <= nCurve; ++i) {
@@ -1228,6 +1295,7 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
         std::vector<Piece> cut;
         for (const Piece& pc : pieces) {
             Piece cur;
+            cur.dirs = pc.dirs;   // ticket 5169: each part keeps its piece's edges
             for (const Pt& p : pc.pts) {
                 if (len(p - P) >= c.o.cityStop) cur.pts.push_back(p);
                 else if (cur.pts.size() >= 2) {
@@ -1241,6 +1309,350 @@ void piecesOf(const Ctx& c, int x, int y, std::vector<Piece>& pieces)
         }
         pieces.swap(cut);
     }
+}
+
+// Ticket 5169: the band plot (x, y)'s piece on edge d is drawn in (pieceBand of the piece ending on that edge's middle;
+// a connection piece if more than one does). The plot's band wherever the connection look draws every piece alike.
+Band edgeBand(const Ctx& c, int x, int y, int d)
+{
+    const Band band = static_cast<Band>(c.m.plots[static_cast<size_t>(y) * c.m.width + x].band);
+    const uint8_t ce = connectionEdges(c, x, y);
+    if (!ce || (ce & (1u << d))) return band;
+    std::vector<Piece> pieces;
+    piecesOf(c, x, y, pieces);
+    Band out = band;
+    bool seen = false;
+    for (const Piece& pc : pieces) {
+        if (!(pc.dirs & (1u << d))) continue;
+        const Band pb = pieceBand(c, x, y, band, pc);
+        if (!seen || pb == band) out = pb;
+        seen = true;
+    }
+    return out;
+}
+
+// ---- ticket 4936: the clearance rule (RoadClearance) ----
+
+// One footprint as the rule sees it: its points (iso, counter-clockwise) moved into the plot's unwrapped frame, its box.
+struct Hull {
+    std::vector<Pt> p;
+    float x0, y0, x1, y1;
+    uint8_t kind;   // HullKind
+};
+
+float distPointSeg(Pt p, Pt a, Pt b)
+{
+    const Pt ab = b - a;
+    const float l2 = ab.x * ab.x + ab.y * ab.y;
+    float t = l2 > 0 ? ((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / l2 : 0.0f;
+    t = (std::max)(0.0f, (std::min)(1.0f, t));
+    return len(p - (a + ab * t));
+}
+
+// The signed distance from p to a convex counter-clockwise polygon: the distance to its boundary, negative inside.
+float signedDist(const Hull& h, Pt p)
+{
+    bool inside = true;
+    float best = (std::numeric_limits<float>::max)();
+    const size_t n = h.p.size();
+    for (size_t i = 0; i < n; ++i) {
+        const Pt a = h.p[i], b = h.p[(i + 1) % n];
+        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) < 0) inside = false;
+        best = (std::min)(best, distPointSeg(p, a, b));
+    }
+    return inside ? -best : best;
+}
+
+bool segsCross(Pt a, Pt b, Pt c, Pt d)
+{
+    auto cr = [](Pt o, Pt p, Pt q) { return (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x); };
+    const float d1 = cr(c, d, a), d2 = cr(c, d, b), d3 = cr(a, b, c), d4 = cr(a, b, d);
+    return ((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0));
+}
+
+// The signed distance between a segment and a convex polygon: the deeper end's when an end is inside, 0 when it crosses
+// the polygon, else the least distance between them.
+float segDist(const Hull& h, Pt a, Pt b)
+{
+    const float sa = signedDist(h, a), sb = signedDist(h, b);
+    if (sa < 0 || sb < 0) return (std::min)(sa, sb);
+    const size_t n = h.p.size();
+    float d = (std::min)(sa, sb);
+    for (size_t i = 0; i < n; ++i) {
+        if (segsCross(a, b, h.p[i], h.p[(i + 1) % n])) return 0.0f;
+        d = (std::min)(d, distPointSeg(h.p[i], a, b));
+    }
+    return d;
+}
+
+// How far the pieces' strips (centre line + w either side) reach into the hulls: per hull the deepest reach
+// (w - distance, when positive), summed per kind: model (kHullModel) and city (kHullCity). 0: clear of every hull of that
+// kind. slack: the least distance - w over the model hulls (> 0 when clear of them). Past `bound` (model + city) the sum
+// stops early (the caller has a better one; the result is then only known to be above it). depth: per hull its reach (0
+// when clear; 0 too for the hulls after an early stop).
+void clearanceCost(const std::vector<Piece>& pieces, const std::vector<Hull>& hulls, float w, float& model, float& city,
+                   float* slack, float bound = (std::numeric_limits<float>::max)(), std::vector<float>* depth = nullptr)
+{
+    model = city = 0;
+    if (depth) depth->assign(hulls.size(), 0.0f);
+    size_t hi = 0;
+    float least = (std::numeric_limits<float>::max)();
+    for (const Hull& h : hulls) {
+        if (model + city > bound) break;
+        float worst = -(std::numeric_limits<float>::max)();
+        for (const Piece& pc : pieces) {
+            for (size_t i = 0; i + 1 < pc.pts.size(); ++i) {
+                const Pt a = pc.pts[i], b = pc.pts[i + 1];
+                // far from the hull's box: the distance is at least the box's
+                if ((std::min)(a.x, b.x) > h.x1 + w || (std::max)(a.x, b.x) < h.x0 - w || (std::min)(a.y, b.y) > h.y1 + w ||
+                    (std::max)(a.y, b.y) < h.y0 - w) {
+                    worst = (std::max)(worst, -w);
+                    continue;
+                }
+                worst = (std::max)(worst, w - segDist(h, a, b));
+            }
+        }
+        if (worst > 0) (h.kind == kHullCity ? city : model) += worst;
+        if (h.kind != kHullCity) least = (std::min)(least, -worst);
+        if (depth && worst > 0) (*depth)[hi] = worst;
+        ++hi;
+    }
+    if (slack) *slack = least;
+}
+
+// The hulls that bear on plot (x, y): its own and the neighbours' that reach within `reach` of its centre, in the plot's
+// unwrapped frame (around isoCentre(x, y)).
+void hullsNear(const Ctx& c, const Clearance& cl, int x, int y, float reach, std::vector<Hull>& out)
+{
+    out.clear();
+    const Pt C = isoCentre(x, y);
+    auto take = [&](int px, int py, Pt delta) {
+        uint32_t h0, h1;
+        if (!cl.hullsOf(static_cast<uint32_t>(py) * c.m.width + static_cast<uint32_t>(px), h0, h1)) return;
+        for (uint32_t h = h0; h < h1; ++h) {
+            Hull hl;
+            hl.kind = h < cl.hullKind.size() ? cl.hullKind[h] : static_cast<uint8_t>(kHullModel);
+            hl.x0 = hl.y0 = (std::numeric_limits<float>::max)();
+            hl.x1 = hl.y1 = -(std::numeric_limits<float>::max)();
+            for (uint32_t k = cl.hullStart[h]; k < cl.hullStart[h + 1]; ++k) {
+                const Pt q{cl.points[2 * k] + delta.x, cl.points[2 * k + 1] + delta.y};
+                hl.p.push_back(q);
+                hl.x0 = (std::min)(hl.x0, q.x);
+                hl.y0 = (std::min)(hl.y0, q.y);
+                hl.x1 = (std::max)(hl.x1, q.x);
+                hl.y1 = (std::max)(hl.y1, q.y);
+            }
+            if (hl.x0 > C.x + reach || hl.x1 < C.x - reach || hl.y0 > C.y + reach || hl.y1 < C.y - reach) continue;
+            out.push_back(std::move(hl));
+        }
+    };
+    take(x, y, Pt{0.0f, 0.0f});
+    for (int d = 0; d < kDirs; ++d) {
+        int nx, ny;
+        if (!neighbour(c.m, x, y, d, nx, ny)) continue;
+        // the neighbour's hulls lie around its own centre; across a wrapped seam that is a period away from C + offset
+        const Pt delta = (C + Pt{kOffX[d], kOffY[d]}) - isoCentre(nx, ny);
+        take(nx, ny, delta);
+    }
+}
+
+const int kClearAngles = 24;   // pass points tried per ring (every 15 degrees; odd rings turned by half a step)
+const float kClearRing = 2.0f; // iso samples between rings
+
+// How far the pieces reach out of the plot's hexagon (centre C, edge middles 32 out in the six directions): the largest
+// distance past an edge's line, 0 or less when every point is inside. A moved pass point may not take a piece (a branch's
+// merging curve, a hook) farther out than the unmoved one does, so it never runs into a neighbour's pieces.
+float hexExcess(const std::vector<Piece>& pieces, Pt C)
+{
+    float worst = -(std::numeric_limits<float>::max)();
+    for (const Piece& pc : pieces)
+        for (const Pt& p : pc.pts)
+            for (int d = 0; d < kDirs; ++d) {
+                const float nx = kOffX[d] / 64.0f, ny = kOffY[d] / 64.0f;   // unit normals (the offsets are 64 long)
+                worst = (std::max)(worst, (p.x - C.x) * nx + (p.y - C.y) * ny - 32.0f);
+            }
+    return worst;
+}
+
+// Crossings between a plot's own pieces away from their shared points (checkLines' test, its 1e-2 tolerance). A moved pass
+// point may not make more of them than the unmoved one.
+uint32_t ownCrossings(const std::vector<Piece>& pieces)
+{
+    auto cr = [](Pt o, Pt p, Pt q) { return (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x); };
+    uint32_t n = 0;
+    for (size_t i = 0; i < pieces.size(); ++i)
+        for (size_t j = i + 1; j < pieces.size(); ++j) {
+            const std::vector<Pt>& a = pieces[i].pts;
+            const std::vector<Pt>& b = pieces[j].pts;
+            for (size_t s = 0; s + 1 < a.size(); ++s)
+                for (size_t t = 0; t + 1 < b.size(); ++t) {
+                    const float d1 = cr(b[t], b[t + 1], a[s]), d2 = cr(b[t], b[t + 1], a[s + 1]);
+                    const float d3 = cr(a[s], a[s + 1], b[t]), d4 = cr(a[s], a[s + 1], b[t + 1]);
+                    const float eps = 1e-2f;
+                    if (((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) && ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps)))
+                        ++n;
+                }
+        }
+    return n;
+}
+
+Pt searchShift(const Ctx& c, int x, int y, std::vector<Piece>& pieces, const std::vector<Hull>& hulls, float w, ClearanceStats& st,
+               bool& hit, bool& unresolved);
+
+// ClearanceMemo's key of plot (x, y): everything its pieces and the search read. Its index (the pass points' jitter and
+// stub axis are per plot), band, city mark and edges; per direction whether the neighbour is on the map, its band and its
+// city mark (the through pair's railroad tie and, ticket 5169, its connection rule; a hook's side; the pass point across
+// the edge); the map's width and wrap; every option
+// piecesOf, drawnHalfWidth and the search read; the footprints near it (their kinds and points in its frame).
+uint64_t memoKey(const Ctx& c, int x, int y, Band band, const std::vector<Hull>& hulls)
+{
+    uint64_t h = kFnvBasis;
+    const uint32_t i = static_cast<uint32_t>(y) * c.m.width + static_cast<uint32_t>(x);
+    const uint8_t own[4] = {static_cast<uint8_t>(band), c.m.plots[i].city, c.n.edges[i], static_cast<uint8_t>(c.m.wrapX ? 1 : 0)};
+    h = fnvAdd(h, &i, sizeof(i));
+    h = fnvAdd(h, own, sizeof(own));
+    h = fnvAdd(h, &c.m.width, sizeof(c.m.width));
+    h = fnvAdd(h, &c.m.height, sizeof(c.m.height));
+    for (int d = 0; d < kDirs; ++d) {
+        int nx, ny;
+        uint8_t nb = 0xFF;
+        if (neighbour(c.m, x, y, d, nx, ny)) {
+            const PlotIn& q = c.m.plots[static_cast<size_t>(ny) * c.m.width + nx];
+            nb = static_cast<uint8_t>(q.band | (q.city ? 0x80u : 0u));   // ticket 5169: a city leads on along a connection
+        }
+        h = fnvAdd(h, &nb, 1);
+    }
+    const LayoutOptions& o = c.o;
+    const uint8_t oe[6] = {static_cast<uint8_t>(o.style), static_cast<uint8_t>(o.junction), o.junctionMin,
+                           static_cast<uint8_t>(o.connectionLanes[0] ? 1 : 0), static_cast<uint8_t>(o.connectionLanes[1] ? 1 : 0),
+                           static_cast<uint8_t>(o.connect)};
+    const float of[13] = {o.ringRadius, o.filletRadius, o.tension, o.jitter, o.lineJitter, o.stubLength, o.cityStop, o.mergeLength,
+                          o.leafCurve, o.connectionWidth[0], o.connectionWidth[1], o.clearanceMargin, o.clearanceMaxShift};
+    h = fnvAdd(h, oe, sizeof(oe));
+    h = fnvAdd(h, of, sizeof(of));
+    for (const Hull& hl : hulls) {
+        h = fnvAdd(h, &hl.kind, 1);
+        const uint32_t n = static_cast<uint32_t>(hl.p.size());
+        h = fnvAdd(h, &n, sizeof(n));
+        if (n) h = fnvAdd(h, hl.p.data(), hl.p.size() * sizeof(Pt));
+    }
+    return h;
+}
+
+// The clearance rule's pass-point move for route plot (x, y) of band `band` (ClearanceStats counted into st). (0, 0)
+// when nothing needs to move or no move does better.
+Pt clearanceShift(const Ctx& c, int x, int y, Band band, std::vector<Piece>& pieces, ClearanceStats& st)
+{
+    const Clearance& cl = *c.o.clearance;
+    const float w = drawnHalfWidth(band, c.o) + c.o.clearanceMargin;
+    std::vector<Hull> hulls;
+    hullsNear(c, cl, x, y, 37.0f + w, hulls);   // 37: the hex's circumradius (36.95)
+    bool models = false;
+    for (const Hull& h : hulls) models = models || h.kind != kHullCity;
+    if (!models) return Pt{0.0f, 0.0f};   // city blocks alone are never a reason to move
+    if (c.m.plots[static_cast<size_t>(y) * c.m.width + x].city) {
+        ++st.skippedCity;
+        return Pt{0.0f, 0.0f};
+    }
+    if (c.o.style != Style::Line && c.o.style != Style::Straight) {
+        ++st.skippedStyle;
+        return Pt{0.0f, 0.0f};
+    }
+    ++st.plots;
+    // the memo: a move found before for exactly this neighbourhood (ClearanceMemo's key)
+    ClearanceMemo* memo = c.o.clearanceMemo.get();
+    uint64_t key = 0;
+    if (memo) {
+        key = memoKey(c, x, y, band, hulls);
+        const auto it = memo->moves.find(key);
+        if (it != memo->moves.end()) {
+            ++memo->hits;
+            ++st.memoHits;
+            const ClearanceMemo::Entry& e = it->second;
+            if (e.hit) ++st.hit;
+            if (e.unresolved) ++st.unresolved;
+            const Pt m{e.sx, e.sy};
+            if (m.x != 0.0f || m.y != 0.0f) {
+                ++st.moved;
+                st.maxShift = (std::max)(st.maxShift, len(m));
+            }
+            return m;
+        }
+        ++memo->misses;
+    }
+    bool hit = false, unresolved = false;
+    const Pt m = searchShift(c, x, y, pieces, hulls, w, st, hit, unresolved);
+    if (hit) ++st.hit;
+    if (unresolved) ++st.unresolved;
+    if (m.x != 0.0f || m.y != 0.0f) {
+        ++st.moved;
+        st.maxShift = (std::max)(st.maxShift, len(m));
+    }
+    if (memo) {
+        if (memo->moves.size() >= memo->maxEntries) {
+            memo->moves.clear();
+            ++memo->clears;
+        }
+        ClearanceMemo::Entry e;
+        e.sx = m.x;
+        e.sy = m.y;
+        e.hit = hit;
+        e.unresolved = unresolved;
+        memo->moves[key] = e;
+    }
+    return m;
+}
+
+// The search of clearanceShift for a plot with a model footprint near (hulls in its frame, w = the half width + margin):
+// the move, whether the unmoved pieces came within w of a model (hit) and whether the move still does (unresolved).
+Pt searchShift(const Ctx& c, int x, int y, std::vector<Piece>& pieces, const std::vector<Hull>& hulls, float w, ClearanceStats& st,
+               bool& hit, bool& unresolved)
+{
+    piecesOf(c, x, y, pieces);
+    float model0, city0;
+    std::vector<float> depth0, depth;
+    clearanceCost(pieces, hulls, w, model0, city0, nullptr, (std::numeric_limits<float>::max)(), &depth0);
+    if (model0 <= 0) return Pt{0.0f, 0.0f};
+    hit = true;
+    const Pt C = isoCentre(x, y);
+    const float outLimit = (std::max)(0.0f, hexExcess(pieces, C)) + 0.05f;
+    const uint32_t crossLimit = ownCrossings(pieces);
+    // rings of 2, 4, ... iso samples out. A pass point is taken only when its pieces stay in the hexagon, cross each other
+    // no more than before and reach no farther into city models than before. The first ring with one that clears every model
+    // ends the search (the least move), and in it the one with the most room; otherwise the least reach (models and city
+    // models together) anywhere, then the least move, then the first tried.
+    Pt best{0.0f, 0.0f};
+    float bestModel = model0, bestTotal = model0 + city0, bestSlack = -(std::numeric_limits<float>::max)();
+    bool clear = false;
+    for (int k = 1; !clear && kClearRing * k <= c.o.clearanceMaxShift + 1e-3f; ++k) {
+        const float r = kClearRing * k;
+        for (int a = 0; a < kClearAngles; ++a) {
+            const float ang = (static_cast<float>(a) + ((k & 1) ? 0.5f : 0.0f)) * (6.2831853f / kClearAngles);
+            const Pt s{r * std::cos(ang), r * std::sin(ang)};
+            piecesOf(c, x, y, pieces, s);
+            ++st.candidates;
+            if (hexExcess(pieces, C) > outLimit) continue;
+            float slack, model, city;
+            // while nothing clears, a pass point that reaches farther than the best so far is of no use: the sum stops there
+            clearanceCost(pieces, hulls, w, model, city, &slack, clear ? (std::numeric_limits<float>::max)() : bestTotal, &depth);
+            bool cityWorse = false;   // no city model reached farther into than before (each one, not only their sum)
+            for (size_t h = 0; h < hulls.size() && !cityWorse; ++h)
+                cityWorse = hulls[h].kind == kHullCity && depth[h] > depth0[h] + 1e-4f;
+            if (cityWorse) continue;
+            const bool takes = model <= 0 ? (!clear || slack > bestSlack + 1e-4f) : (!clear && model + city < bestTotal - 1e-4f);
+            // the crossing test (the dearest) only for a pass point that would be taken
+            if (!takes || ownCrossings(pieces) > crossLimit) continue;
+            best = s;
+            bestModel = model > 0 ? model : 0.0f;
+            bestTotal = (model > 0 ? model : 0.0f) + city;
+            if (model <= 0) {
+                clear = true;
+                bestSlack = slack;
+            }
+        }
+    }
+    unresolved = bestModel > 0;
+    return best;
 }
 
 // The strip of one piece: three vertex rows (edge, centre, edge) in the band's v rows; u from u1 to u0 over each texture
@@ -1553,8 +1965,26 @@ Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDeca
         !(o.leafCurve >= 0 && o.leafCurve <= 32) || static_cast<int>(o.style) > static_cast<int>(Style::Line) ||
         static_cast<int>(o.junction) > static_cast<int>(Junction::Rosette) || o.junctionMin < 3 || o.junctionMin > 6 ||
         !(o.ringRadius >= 4 && o.ringRadius <= 24) || !(o.lineJitter >= 0 && o.lineJitter <= 7) || static_cast<int>(o.connect) > static_cast<int>(Connect::All) ||
-        !(o.connectionWidth[0] >= 1 && o.connectionWidth[0] <= 2) || !(o.connectionWidth[1] >= 1 && o.connectionWidth[1] <= 2))
+        !(o.connectionWidth[0] >= 1 && o.connectionWidth[0] <= 2) || !(o.connectionWidth[1] >= 1 && o.connectionWidth[1] <= 2) ||
+        !(o.clearanceMargin >= 0 && o.clearanceMargin <= 8) || !(o.clearanceMaxShift >= 2 && o.clearanceMaxShift <= 24))
         return Status::fail(Err::BadLayout, "layOut: an option outside its range");
+    if (o.clearance) {   // ticket 4936: a table of this map, consistent (buildClearance makes such tables)
+        const Clearance& cl = *o.clearance;
+        bool ok = cl.width == m.width && cl.height == m.height && cl.firstHull.size() == cl.plots.size() + 1 &&
+                  (cl.plots.empty() ? cl.hullStart.size() <= 1 : cl.hullStart.size() >= 2) && cl.points.size() % 2 == 0 &&
+                  cl.hulls() <= kMaxClearanceHulls && cl.hullKind.size() == cl.hulls();
+        for (size_t h = 0; ok && h < cl.hullKind.size(); ++h) ok = cl.hullKind[h] <= kHullCity;
+        for (size_t i = 0; ok && i < cl.plots.size(); ++i)
+            ok = cl.plots[i] < m.plots.size() && (i == 0 || cl.plots[i] > cl.plots[i - 1]) && cl.firstHull[i] < cl.firstHull[i + 1] &&
+                 cl.firstHull[i + 1] <= cl.hulls();
+        ok = ok && (cl.plots.empty() || (cl.firstHull[0] == 0 && cl.firstHull.back() == cl.hulls()));
+        for (size_t h = 0; ok && h < cl.hulls(); ++h)
+            ok = cl.hullStart[h + 1] >= cl.hullStart[h] + 3 && cl.hullStart[h + 1] - cl.hullStart[h] <= kMaxHullPoints &&
+                 static_cast<size_t>(cl.hullStart[h + 1]) * 2 <= cl.points.size();
+        ok = ok && (cl.hullStart.empty() || (cl.hullStart[0] == 0 && static_cast<size_t>(cl.hullStart.back()) * 2 == cl.points.size()));
+        for (size_t k = 0; ok && k < cl.points.size(); ++k) ok = std::isfinite(cl.points[k]);
+        if (!ok) return Status::fail(Err::BadLayout, "layOut: the clearance table is not this map's or not well formed");
+    }
     for (uint32_t i = 0; i < m.plots.size(); ++i) {
         const uint8_t e = n.edges[i];
         if (e && m.plots[i].band == kBandNone) return Status::fail(Err::BadLayout, "layOut: an edge on a plot without a route");
@@ -1572,15 +2002,27 @@ Status layOut(const MapIn& m, const Network& n, const LayoutOptions& o, RoadDeca
     const float worldX1 = 64.0f * m.width - 1, worldY1 = 64.0f * (m.height + 4) - 1;
     std::vector<Piece> pieces;
     std::vector<float> tri;
+    const bool clearing = o.clearance && !o.clearance->plots.empty();   // ticket 4936: null or empty: as without the rule
     for (uint32_t y = 0; y < m.height; ++y)
         for (uint32_t x = 0; x < m.width; ++x) {
             const uint32_t i = y * m.width + x;
             const Band band = static_cast<Band>(m.plots[i].band);
             if (band == kBandNone) continue;
-            piecesOf(c, static_cast<int>(x), static_cast<int>(y), pieces);
-            // one decal per piece (as the recorded route curves: one per plot and direction of travel)
+            Pt shift{0.0f, 0.0f};
+            if (clearing) {
+                shift = clearanceShift(c, static_cast<int>(x), static_cast<int>(y), band, pieces, r.clearance);
+                if (shift.x != 0.0f || shift.y != 0.0f) {
+                    r.movedPlots.push_back(i);
+                    r.moves.push_back(shift.x);
+                    r.moves.push_back(shift.y);
+                }
+            }
+            piecesOf(c, static_cast<int>(x), static_cast<int>(y), pieces, shift);
+            // one decal per piece (as the recorded route curves: one per plot and direction of travel); ticket 5169: a
+            // connection plot's branch off the connection in the plain band (pieceBand)
             const Pt C = isoCentre(static_cast<int>(x), static_cast<int>(y));
-            for (const Piece& pc : pieces) C5R_TRY(emitPiece(pc, band, o, i, C, worldX1, worldY1, tri, r));
+            for (const Piece& pc : pieces)
+                C5R_TRY(emitPiece(pc, pieceBand(c, static_cast<int>(x), static_cast<int>(y), band, pc), o, i, C, worldX1, worldY1, tri, r));
         }
     r.lineStart.push_back(static_cast<uint32_t>(r.lines.size() / 2));
     for (decal::Decal& d : r.decals) d.hash = contentHash(d, r.textures, r.vertices);
@@ -1593,6 +2035,138 @@ Status produce(const MapIn& m, const LayoutOptions& o, Network& net, RoadDecals&
     out = RoadDecals();
     C5R_TRY(buildNetwork(m, net, o.connect));
     return layOut(m, net, o, out);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// ticket 4936: the clearance table
+
+bool Clearance::hullsOf(uint32_t plot, uint32_t& first, uint32_t& last) const
+{
+    const auto it = std::lower_bound(plots.begin(), plots.end(), plot);
+    if (it == plots.end() || *it != plot) return false;
+    const size_t k = static_cast<size_t>(it - plots.begin());
+    if (k + 1 >= firstHull.size()) return false;
+    first = firstHull[k];
+    last = firstHull[k + 1];
+    return first < last;
+}
+
+uint64_t Clearance::hash() const
+{
+    uint64_t h = kFnvBasis;
+    h = fnvAdd(h, &width, sizeof(width));
+    h = fnvAdd(h, &height, sizeof(height));
+    if (!plots.empty()) h = fnvAdd(h, plots.data(), plots.size() * sizeof(uint32_t));
+    if (!firstHull.empty()) h = fnvAdd(h, firstHull.data(), firstHull.size() * sizeof(uint32_t));
+    if (!hullStart.empty()) h = fnvAdd(h, hullStart.data(), hullStart.size() * sizeof(uint32_t));
+    if (!hullKind.empty()) h = fnvAdd(h, hullKind.data(), hullKind.size());
+    if (!points.empty()) h = fnvAdd(h, points.data(), points.size() * sizeof(float));
+    return h;
+}
+
+void convexHull(const float* xy, size_t n, std::vector<float>& out)
+{
+    out.clear();
+    std::vector<Pt> p;
+    p.reserve(n);
+    for (size_t i = 0; i < n; ++i) p.push_back(Pt{xy[2 * i], xy[2 * i + 1]});
+    std::sort(p.begin(), p.end(), [](const Pt& a, const Pt& b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
+    p.erase(std::unique(p.begin(), p.end(), [](const Pt& a, const Pt& b) { return a.x == b.x && a.y == b.y; }), p.end());
+    if (p.size() < 3) {
+        for (const Pt& q : p) {
+            out.push_back(q.x);
+            out.push_back(q.y);
+        }
+        return;
+    }
+    auto cr = [](const Pt& o, const Pt& a, const Pt& b) {
+        return static_cast<double>(a.x - o.x) * (b.y - o.y) - static_cast<double>(a.y - o.y) * (b.x - o.x);
+    };
+    std::vector<Pt> h(2 * p.size());
+    size_t k = 0;
+    for (size_t i = 0; i < p.size(); ++i) {   // lower chain
+        while (k >= 2 && cr(h[k - 2], h[k - 1], p[i]) <= 0) --k;
+        h[k++] = p[i];
+    }
+    for (size_t i = p.size() - 1, t = k + 1; i > 0; --i) {   // upper chain
+        while (k >= t && cr(h[k - 2], h[k - 1], p[i - 1]) <= 0) --k;
+        h[k++] = p[i - 1];
+    }
+    h.resize(k - 1);
+    for (const Pt& q : h) {
+        out.push_back(q.x);
+        out.push_back(q.y);
+    }
+}
+
+Status buildClearance(uint32_t width, uint32_t height, const std::vector<FootprintIn>& in, Clearance& out)
+{
+    out = Clearance();
+    if (!width || !height || width > kMaxPlotsPerAxis || height > kMaxPlotsPerAxis)
+        return Status::fail(Err::BadLayout, "buildClearance: a map size of " + std::to_string(width) + " x " + std::to_string(height));
+    struct Entry {
+        uint32_t plot;
+        uint8_t kind;
+        std::vector<float> pts;
+    };
+    std::vector<Entry> es;
+    es.reserve(in.size());
+    std::vector<float> h;
+    for (const FootprintIn& f : in) {
+        if (f.plot >= width * height)
+            return Status::fail(Err::BadLayout, "buildClearance: plot " + std::to_string(f.plot) + " is outside the map");
+        if (f.points.size() % 2)
+            return Status::fail(Err::BadLayout, "buildClearance: a footprint of plot " + std::to_string(f.plot) + " has half a point");
+        for (float v : f.points)
+            if (!std::isfinite(v))
+                return Status::fail(Err::BadLayout, "buildClearance: a footprint of plot " + std::to_string(f.plot) + " has a point not finite");
+        convexHull(f.points.data(), f.points.size() / 2, h);
+        const size_t n = h.size() / 2;
+        if (n < 3) continue;
+        double area = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = (i + 1) % n;
+            area += static_cast<double>(h[2 * i]) * h[2 * j + 1] - static_cast<double>(h[2 * j]) * h[2 * i + 1];
+        }
+        if (area * 0.5 < 0.01) continue;
+        Entry e;
+        e.plot = f.plot;
+        e.kind = f.kind == kHullCity ? static_cast<uint8_t>(kHullCity) : static_cast<uint8_t>(kHullModel);
+        if (n > kMaxHullPoints) {   // every k-th point (a slightly smaller polygon, still convex)
+            const size_t step = (n + kMaxHullPoints - 1) / kMaxHullPoints;
+            for (size_t i = 0; i < n; i += step) {
+                e.pts.push_back(h[2 * i]);
+                e.pts.push_back(h[2 * i + 1]);
+            }
+        } else {
+            e.pts = h;
+        }
+        es.push_back(std::move(e));
+    }
+    std::sort(es.begin(), es.end(), [](const Entry& a, const Entry& b) {
+        return a.plot != b.plot ? a.plot < b.plot : a.kind != b.kind ? a.kind < b.kind : a.pts < b.pts;
+    });
+    es.erase(std::unique(es.begin(), es.end(), [](const Entry& a, const Entry& b) { return a.plot == b.plot && a.kind == b.kind && a.pts == b.pts; }),
+             es.end());
+    if (es.size() > kMaxClearanceHulls)
+        return Status::fail(Err::BadLayout, "buildClearance: " + std::to_string(es.size()) + " footprints (more than " +
+                                                std::to_string(kMaxClearanceHulls) + ")");
+    Clearance c;
+    c.width = width;
+    c.height = height;
+    c.hullStart.push_back(0);
+    for (size_t i = 0; i < es.size(); ++i) {
+        if (i == 0 || es[i].plot != es[i - 1].plot) {
+            c.plots.push_back(es[i].plot);
+            c.firstHull.push_back(static_cast<uint32_t>(c.hullStart.size() - 1));
+        }
+        c.points.insert(c.points.end(), es[i].pts.begin(), es[i].pts.end());
+        c.hullKind.push_back(es[i].kind);
+        c.hullStart.push_back(static_cast<uint32_t>(c.points.size() / 2));
+    }
+    c.firstHull.push_back(static_cast<uint32_t>(c.hullStart.size() - 1));
+    out = std::move(c);
+    return Status::Ok();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1639,19 +2213,20 @@ Status composeRoadSet(const decal::DecalSet& tap, bool removeTapRoutes, const Ro
         return Status::fail(Err::BadLayout, "composeRoadSet: the tap's world rectangle is not finite or empty");
     const size_t nr = roads.decals.size();
     if (roads.owner.size() != nr) return Status::fail(Err::BadLayout, "composeRoadSet: owner table length");
+    // ticket 4934 W1: the error text is built only when a check fails (was a std::string per road decal per compose)
+    const auto at = [](size_t k) { return "composeRoadSet: road decal " + std::to_string(k); };
     for (size_t k = 0; k < nr; ++k) {
         const decal::Decal& d = roads.decals[k];
-        const std::string at = "composeRoadSet: road decal " + std::to_string(k);
         if (!d.vertexCount || d.vertexCount % 3 || d.vertexCount > 0xFFFEu / 3 * 3 ||
             static_cast<uint64_t>(d.firstVertex) + d.vertexCount > roads.vertices.size())
-            return Status::fail(Err::BadLayout, at + " has a vertex run outside its vertices");
+            return Status::fail(Err::BadLayout, at(k) + " has a vertex run outside its vertices");
         for (int t = 0; t < 3; ++t)
             if (d.texture[t] != decal::kNoTexture && d.texture[t] >= roads.textures.size())
-                return Status::fail(Err::BadLayout, at + " names a texture outside its table");
+                return Status::fail(Err::BadLayout, at(k) + " names a texture outside its table");
         const float* r = d.rect;
         if (!finite4(r) || !(r[0] < r[2] && r[1] < r[3]) || r[0] < w[0] - 1 || r[1] < w[1] - 1 || r[2] > w[2] + 1 ||
             r[3] > w[3] + 1)
-            return Status::fail(Err::BadLayout, at + " has a rectangle not finite, empty or outside the tap's world");
+            return Status::fail(Err::BadLayout, at(k) + " has a rectangle not finite, empty or outside the tap's world");
     }
     std::vector<uint8_t> drop(tap.decals.size(), 0);
     size_t removed = 0;
@@ -1922,8 +2497,16 @@ LineCheck checkLines(const MapIn& m, const RoadDecals& r, float tol, const Netwo
             const uint32_t i = r.owner[e.decal];
             float sx, sy;
             plotCentre(static_cast<int>(i % m.width), static_cast<int>(i / m.width), sx, sy);
+            Pt ref{sx, sy * kIsoY};
+            {   // ticket 4936: a pass point the clearance rule moved
+                const auto mv = std::lower_bound(r.movedPlots.begin(), r.movedPlots.end(), i);
+                if (mv != r.movedPlots.end() && *mv == i && r.moves.size() >= 2 * r.movedPlots.size()) {
+                    const size_t k = static_cast<size_t>(mv - r.movedPlots.begin());
+                    ref = ref + Pt{r.moves[2 * k], r.moves[2 * k + 1]};
+                }
+            }
             // the pass point, or a stub's end (18 from the pass point by default), with the jitter (4 by default)
-            if (len(e.p - Pt{sx, sy * kIsoY}) <= tol + 23.0f) continue;
+            if (len(e.p - ref) <= tol + 23.0f) continue;
             // across the seam of a wrapped map the neighbour's end lies one wrap period (64 x width) away
             bool met = false;
             const float period = 64.0f * static_cast<float>(m.width);
@@ -2357,9 +2940,11 @@ BridgePlacement placeBridge(const MapIn& m, const Network& n, const LayoutOption
     // ticket 0807: a city connection drawn wider (or as two lanes, as wide together) gets a deck as much wider: the mesh
     // scaled across our heading, about our crossing, by the larger of the two plots' drawn half width over the band's own
     // (1 for every plain band and for the defaults: the rows as before, bit for bit)
+    // (ticket 5169: each plot's band as its piece on this edge is drawn: a branch off a connection is plain)
     float k = 1.0f;
-    const Band ba = static_cast<Band>(m.plots[static_cast<size_t>(by) * m.width + xw].band);
-    const Band bb = static_cast<Band>(m.plots[static_cast<size_t>(qy) * m.width + qx].band);
+    const Ctx bc{m, n, o};
+    const Band ba = edgeBand(bc, xw, by, bd);
+    const Band bb = edgeBand(bc, qx, qy, (bd + 3) % 6);
     for (Band b : {ba, bb})
         if (bandLook(b).halfWidth > 0) k = (std::max)(k, drawnHalfWidth(b, o) / bandLook(b).halfWidth);
     if (k != 1.0f) {

@@ -3,7 +3,7 @@
 Community report, unconfirmed (the owner, 2026-11-18, decision D187 [reworded for privacy]: to be investigated with caution, as unconfirmed). The report:
 cities on some coastal tiles are drawn about three times smaller than a land city of the same population.
 
-Timebox: about 1 h of reproduction on Goldberg instances, stock route first, then the product route of the current
+Timebox: about 1 h of reproduction on test instances, stock route first, then the product route of the current
 pins (batch 4). Work 2026-11-18 from 15:32 EST (first launch 15:36), on the workstation, pool instance `c5h-b`
 (profile mods548, mods cp, vp, eui exclusive, so Squads was off). Implementer impl-0555 (account B).
 
@@ -29,7 +29,7 @@ find it); the mechanism itself is still [I] (section 4).
 
 ## 2. Stock route (2026-11-18 15:36-16:02 EST) [L]
 
-Set-up: the instance's Steam DX11 EXE, the Goldberg wrapper route, the frame cap on, the dialog watcher on (`hold`),
+Set-up: the instance's Steam DX11 EXE, the harness wrapper route, the frame cap on, the dialog watcher on (`hold`),
 and no proxy. The DLL in the CP folder was the instance's base `i0ship-26234371-ia` (batch 2, instance-aware,
 SHA-256 `3c2f47da...`). This is a comparison arm by COMMON 18: the EXE draws the cities, and the batch makes no
 difference to the save's state as loaded.

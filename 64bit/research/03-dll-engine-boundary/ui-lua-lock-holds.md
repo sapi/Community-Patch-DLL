@@ -38,7 +38,7 @@ only (D106):** the attribution (which Lua) is the result; the absolute times are
   release deps, `server/build_server.py --config release --offline`; 0 warnings, proxy `4232eb3a...`, server
   `f08fca95...`) and `make_layout.sh` (the pin layout `x64-4f4daac7-pf8e9f42`, DLL `2D737BD5...`, with that server and
   proxy).
-- **Runs.** Windowed S4 on Goldberg instance `c5h-a` (pool claim on 0518), `TS0438-M-T150`, autoplay 10 turns through
+- **Runs.** Windowed S4 on test instance `c5h-a` (pool claim on 0518), `TS0438-M-T150`, autoplay 10 turns through
   `perf/profilekit/acceptance.py` (`proxy/evidence/0518/arm.sh`), `VP64_TURN_BUDGET=1`; `VP64Options.ini`
   `[Performance]` backed up and restored by SHA-256 (run on 1b1a57281 unless named):
   - r1 `d165`: `GameEventsOneCrossing = 1`, `AiUpdateTickMs = 0`, `AiSkipVisualDrain = 1`, `AiDrainUnordered = 1` (4811's arms);
@@ -194,7 +194,7 @@ impl-0522 (account B), 2026-11-17. Brief: `tracker/issues/0522-ai-lua-wait-with-
 
 - **Run.** 0518's measuring layout reused by hash (proxy `f8788323...`, server `ff1c63fe...`, DLL `2d737bd5...` =
   scratch branch `scratch-0518-luaattr` 1b1a57281 on the batch-3 pin layout `x64-4f4daac7-pf8e9f42`), windowed S4 on
-  Goldberg instance `c5h-a`, save `TS0438-M-T150` (SHA-256 `98fc454a...`), turns 151-160, `VP64_TURN_BUDGET=1`,
+  test instance `c5h-a`, save `TS0438-M-T150` (SHA-256 `98fc454a...`), turns 151-160, `VP64_TURN_BUDGET=1`,
   `VP64Options.ini` `[Performance]` as 0518's r-d165 (`GameEventsOneCrossing = 1`, `AiUpdateTickMs = 0`,
   `AiSkipVisualDrain = 1`, `AiDrainUnordered = 1`; backed up and restored by SHA-256). **No autoplay**: the save's
   player 0 stays the active player (`IsHuman` true, `IsObserver` false, observer override -1 at the load and at the

@@ -3,7 +3,7 @@
 Community report, unconfirmed (the owner, 2026-11-18, decision D187 [reworded for privacy]: to be investigated with caution, as the reports are unverified). Report:
 melee combat is sometimes stuck: one side stays in combat for a long time doing nothing.
 
-Timebox: about 1 h of reproduction on Goldberg instances, stock route first, then the product route of the current
+Timebox: about 1 h of reproduction on test instances, stock route first, then the product route of the current
 pins (batch 4). Work 2026-11-18 from 15:49 EST (first launch 15:56:44), workstation, pool instance `c5h-g` (F:,
 profile mods548, mods cp, vp, eui), implementer on account B.
 
@@ -29,7 +29,7 @@ profile mods548, mods cp, vp, eui), implementer on account B.
 
 ## 2. Set-up
 
-- Instance `c5h-g` (F:, short-run place), the instance's Steam DX11 EXE, Goldberg wrapper route, frame cap 30, dialog
+- Instance `c5h-g` (F:, short-run place), the instance's Steam DX11 EXE, harness wrapper route, frame cap 30, dialog
   watcher on (`hold`). **Stock route:** the 32-bit pin `i0ship-e96457fd-ia` (batch 4) put in with `provision.py set-dll`,
   no proxy layout. Mods cp, vp, eui. The first launch took 12 min to the load screen (15:56:44 -> 16:09, the instance
   on the USB SSD F: with the mods database built on first start).

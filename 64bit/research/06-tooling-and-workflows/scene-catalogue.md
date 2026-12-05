@@ -329,7 +329,7 @@ Setup as section 8. Scenario `tools/scenario/scenarios/scenes_tiny.json`: four n
 ## 11. Landmarks and wonders (3910)
 
 Written by the implementer of 3910 (account B, Opus 5.5, lead-0301), 2026-11-15. Setup of every measurement here:
-instance c5h-d (Goldberg, on F:), 32-bit DLL `i0ship-26234371-ia` (deps/i0.lock 26234371e, SHA-256 3C2F47DA...EA06C)
+instance c5h-d (on F:), 32-bit DLL `i0ship-26234371-ia` (deps/i0.lock 26234371e, SHA-256 3C2F47DA...EA06C)
 named on the command line, CP/VP/EUI, Vibrant Textures present (`install/Assets/DLC/VT`), RenderDoc 1.47 preloaded,
 save `C5H-0301-CAT2_0009` (a copy of `c5h-9029-tiny-t0008`, SHA-256 b2ceb663...dcc29163, Tiny 56x36, turn 9, the same
 bytes as 3907's source), studios of `tools/scenario/layouts/tiny_cat_0009.json`. Times are workstation indications
@@ -454,7 +454,7 @@ refused keeps its shot (Visual Checks) and is captured again in a later batch.
 ## 12. The exit crash of RenderDoc runs is the `-ia` DLL, not RenderDoc (ticket 0483, 2026-11-17)
 
 **Symptom.** 0371's two stock runs on c5h-c (pids 47460, 70296, 2026-11-17 03:09 and 03:13) with RenderDoc 1.47
-preloaded ended 0xC0000005 shortly after `UI.ExitGame()` over the Lua channel, with no box, no Goldberg crash line, no
+preloaded ended 0xC0000005 shortly after `UI.ExitGame()` over the Lua channel, with no box, no crash line of the test copy, no
 `crashlogs` record and no Windows Error Reporting record; the captures and the run's work were written. The preload
 looked guilty: of 114 preloaded launches in the instances' `harness.log` (2026-11-11 to 2026-11-17,
 `server/evidence/0483/preload_exits.txt`, `preload_exits.py`), the 108 ended by the harness stop (a terminate,
@@ -476,7 +476,7 @@ change) of a stock game with an `-ia` DLL ends this way, with or without RenderD
 has no MemoryImports (0164 s2, 0484) and is not affected. A first guess that the fault happens during DLL shutdown (where
 the unhandled-exception filters are skipped) is not what cdb shows: the EXE unloads the game DLL itself while the process
 still runs (`Unload module ... CvGameCore_Expansion2.dll` before the fault, threads still alive); why its own filter and
-Goldberg's record nothing is as in 0164 (the EXE's filter does not record a plain AV).
+the test copy's crash line record nothing is as in 0164 (the EXE's filter does not record a plain AV).
 
 **Harmless, and named [L].** The run's work is on disk before the exit (saves, captures, logs). Nothing to change in the
 capture route: RenderDoc runs may end by `UI.ExitGame()` or by the harness stop; use the stop (`cli.py -i NAME stop`,
@@ -488,7 +488,7 @@ EXCEPTION_ACCESS_VIOLATION at the game DLL's unload after UI.ExitGame (-ia Memor
 request for that pid is at most 300 s old; an `-ia` DLL without a recorded request gets a hint only and the old
 signature. Run B's watcher note carried the new signature [L, 04:42:02]. The earlier signature `exe-crash: 0xC0000005
 EXCEPTION_ACCESS_VIOLATION (no proxy crash record)` (3 sightings) mixes two of these exits with c5h-mpk's unrelated
-crash of 01:16 (pid 35632, no preload, 56 s after launch, during the start-up; Goldberg's `crashes.txt` recorded
+crash of 01:16 (pid 35632, no preload, 56 s after launch, during the start-up; the test copy's crash line recorded
 `@address = 0x010F9612`, no stack; cause not investigated, no ticket unless it repeats, MC #3682). (Corrected 2026-11-18 by the MC from ticket 0534: its cause is in `installer-notes.md` 14.9 item 4: the EXE loaded the x64 DLL from the DLC folder, fixed by 2606's rename; `crash-ledger-audit.md` row 7.)
 
 **Not verified.** That 0306's runs (2026-11-15, `-ia` pin, `UI.ExitGame()`) crashed the same way: no exit code was

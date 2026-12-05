@@ -38,6 +38,8 @@
 // liveness in the frame section's server block, the main header's magic and serverPid 0; --stale-until applies to it).
 // --tailread ROUNDS [--tr-adapter N] (ticket 0758): only the tail read's offline cases (TailReadBench), then exit.
 // --directread ROUNDS [--tr-adapter N] (ticket 0878): only the direct maps' read cases (DirectReadBench), then exit.
+// --race N (ticket 5221, with --models): a worker thread records the skinned cells N times on a second deferred context
+// while this thread maps their ids on the immediate context (MRace); one "R <f> draws= maps=" line per frame.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -114,6 +116,7 @@ static struct
 	int cpuStop = -1;                // ticket 0597: --cpu-stop F (see g_cStopped)
 	int cpuLate = 0;                 // ticket 0597: --cpu-late F: cell 1 is drawn only from frame F
 	int cpuPad = 0;                  // ticket 0597: --cpu-pad N: cell 1's vertex buffer is 60 + N bytes (3 vertices used)
+	int race = 0;                    // ticket 5221: --race N (with --models): see MRace
 	bool cpuFrag = false;            // ticket 0597: --cpu-frag: cell 0's vertex buffer is 112 bytes, its last 16 chosen so that the
 	                                 // compositor copies it before the index buffer (lower table slot: unit_filter.cpp GeomSlot)
 	// ticket 0719 (the composite's cached map): --map-mode whole|split|noover: how the slot-1 instance buffer is written each
@@ -719,6 +722,70 @@ static void MDrawCells(ID3D11DeviceContext* c, int firstCell, int f, int ctxIdx)
 	c->IASetVertexBuffers(0, 2, nb, z, z);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Ticket 5221 (fork #50): --race N. The EXE records its deferred contexts on worker threads while its render thread maps
+// the instance buffers on the immediate context. Each frame from frame 1, after the frame's own lists are executed and
+// before its Present, a worker thread records the two skinned cells
+// (3 and 4) N times on a second deferred context of its own (which never maps the ids, so its draws read the immediate
+// context's copy of them: a pending copy), while this thread maps the ids 2N times on the immediate context. The list is
+// finished and released, never executed (its records are never placed; the frame's own cells and checks are as without
+// --race). With the composite's TEST ONLY keys model_test_copy_move=1 (every Unmap copy moves the copy to fresh memory and
+// releases the old one) and model_test_read_spin, a draw that reads the immediate context's copy without the copy lock
+// reads released memory: an access violation in the draw detour, the filters off (filterState 0x302), as in fork #50.
+// ---------------------------------------------------------------------------------------------------------------------
+static ID3D11DeviceContext* g_def2;
+static volatile LONG g_raceDraws;
+
+static DWORD WINAPI MRaceWorker(void*)
+{
+	ID3D11DeviceContext* c = g_def2;
+	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	c->IASetInputLayout(nullptr);
+	ID3D11Buffer* cbs[2] = { g_mCb0, g_mCb1 };
+	c->VSSetConstantBuffers(0, 2, cbs);
+	c->PSSetConstantBuffers(1, 1, &g_mCb1);
+	ID3D11ShaderResourceView* env[3] = { g_mSrv[3], g_mSrv[4], g_mSrv[5] };
+	c->PSSetShaderResources(2, 3, env);
+	c->PSSetShaderResources(1, 1, &g_mSrv[2]);
+	c->OMSetRenderTargets(1, &g_mRtv, g_mDsv);
+	D3D11_VIEWPORT vp = { 0, 0, (float)kCellPx, (float)kCellPx, 0, 1 };
+	c->RSSetViewports(1, &vp);
+	c->VSSetShaderResources(27, 1, &g_mPalSrv);
+	for (int k = 0; k < O.race; ++k)
+		for (int i = 3; i <= 4; ++i)
+		{
+			const MCell& m = kMCellsT[i];
+			c->VSSetShader(g_vsObj[MSH0 + m.vsM], nullptr, 0);
+			c->PSSetShader(g_psObj[MSH0 + m.psM], nullptr, 0);
+			c->IASetIndexBuffer(g_mIb[m.mesh], DXGI_FORMAT_R16_UINT, 0);
+			c->PSSetShaderResources(0, 1, &g_mSrv[m.tex0]);
+			const UINT stride0 = 16, off0 = 0, stride1 = 4, off1 = i == 3 ? 0u : 4u;
+			c->IASetVertexBuffers(0, 1, &g_mVb[m.mesh], &stride0, &off0);
+			c->IASetVertexBuffers(1, 1, &g_mIds, &stride1, &off1);
+			c->DrawIndexedInstanced(3, i == 3 ? 1 : 2, 1, 0, 0);
+			InterlockedIncrement(&g_raceDraws);
+		}
+	ID3D11Buffer* nb[2] = {};
+	const UINT z[2] = {};
+	c->IASetVertexBuffers(0, 2, nb, z, z);
+	ID3D11CommandList* cl = nullptr;
+	if (SUCCEEDED(c->FinishCommandList(FALSE, &cl)) && cl) cl->Release();
+	return 0;
+}
+
+// false: the worker could not be started
+static bool MRace(int f)
+{
+	HANDLE t = CreateThread(nullptr, 0, MRaceWorker, nullptr, 0, nullptr);
+	if (!t) { Log("R %d worker thread failed %u", f, GetLastError()); return false; }
+	int maps = 0;   // at least 2N maps, and on while the worker records
+	do { MMap(g_imm, g_mIds, g_idsData, sizeof(g_idsData)); ++maps; } while (maps < 2 * O.race || WaitForSingleObject(t, 0) == WAIT_TIMEOUT);
+	WaitForSingleObject(t, INFINITE);
+	CloseHandle(t);
+	Log("R %d draws=%ld maps=%d", f, g_raceDraws, maps);
+	return true;
+}
+
 static void MClassify(const uint8_t* row, int firstCell, char* out)
 {
 	for (int i = 0; i < kMCells; ++i)
@@ -1187,6 +1254,7 @@ static int Run()
 	// ticket 4874: the model meshes and textures are created after the composite's hooks are in place (as the EXE's game
 	// load comes after the composite), so their creations are hashed
 	if (O.models && ((!O.early && !MResources()) || !MMakeSet())) { Log("model resources or set section failed"); return 4; }
+	if (O.race && (!O.models || FAILED(g_dev->CreateDeferredContext(0, &g_def2)))) { Log("--race: needs --models and a second deferred context"); return 4; }   // ticket 5221
 	if (O.models)
 	{
 		// one Present before frame 0, so the composite's control block exists and the server's set and want bits are in
@@ -1235,6 +1303,9 @@ static int Run()
 		if (FAILED(g_def->FinishCommandList(FALSE, &cl))) { Log("FinishCommandList failed"); return 4; }
 		g_imm->ExecuteCommandList(cl, FALSE);
 		cl->Release();
+		// ticket 5221: after the frame's own lists are placed, so the race's records (never placed) take only the record
+		// budget the frame's cells left (Reserve: half the tap slot per Present); the frame's drops and checks stay as without it
+		if (O.race && f >= 1 && !MRace(f)) return 4;
 		if (O.models && O.mapCheck) MCheckBuffers(f);   // ticket 0719
 		g_imm->CopyResource(g_stage, g_rt);
 		if (O.models) g_imm->CopyResource(g_mStage, g_mRt);
@@ -1569,6 +1640,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--map-mode")) { O.mapMode = pick(kMapModeNames, MM_COUNT); ++i; if (O.mapMode < 0) return 2; }
 		else if (!wcscmp(a, L"--map-pad")) { O.mapPad = _wtoi(v); ++i; if (O.mapPad < 0 || O.mapPad > (1 << 22) || (O.mapPad & 15)) return 2; }
 		else if (!wcscmp(a, L"--map-def")) O.mapDef = true;
+		else if (!wcscmp(a, L"--race")) { O.race = _wtoi(v); ++i; if (O.race < 1 || O.race > 100000) return 2; }   // ticket 5221
 		else if (!wcscmp(a, L"--map-check")) O.mapCheck = true;
 		else if (!wcscmp(a, L"--tailread")) { O.tailRead = _wtoi(v); ++i; if (O.tailRead < 1 || O.tailRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--directread")) { O.directRead = _wtoi(v); ++i; if (O.directRead < 1 || O.directRead > 100000) return 2; }

@@ -332,24 +332,27 @@ void Redraw(DWORD bits)
 	}
 }
 
-// The active block, or base 0 when the active slot has none yet. False (refused) when a check fails.
-bool FindBlock(Block* out)
+// The active block of the list at (slotA, blocksA, wrapA), or base 0 when the active slot has none yet. False with the
+// failed check's name and why (ticket 5203: shared by the fix, which refuses on it, and the box reader, which has its own
+// refusal).
+bool FindBlockAt(ULONG_PTR slotA, ULONG_PTR blocksA, ULONG_PTR wrapA, Block* out, const char** check, char* why, size_t whyN)
 {
 	memset(out, 0, sizeof(*out));
 	DWORD slot = 0, sentinel = 0, node = 0;
-	if (!ReadDword(g_slot, &slot) || !ReadDword(g_blocks, &sentinel))
-		return Refuse("minimap-data", "the active slot or the block list cannot be read");
+#define MMF_FAIL(name, ...) do { *check = name; _snprintf_s(why, whyN, _TRUNCATE, __VA_ARGS__); return false; } while (0)
+	if (!ReadDword(slotA, &slot) || !ReadDword(blocksA, &sentinel))
+		MMF_FAIL("minimap-data", "the active slot or the block list cannot be read");
 	if ((int)slot < 0 || (int)slot > kMaxSlot)
-		return Refuse("minimap-slot", "the active slot is %ld (the EXE keeps it in 0..%d)", (long)(int)slot, kMaxSlot);
+		MMF_FAIL("minimap-slot", "the active slot is %ld (the EXE keeps it in 0..%d)", (long)(int)slot, kMaxSlot);
 	if (!sentinel || !ReadDword(sentinel + kNodeOffNext, &node))
-		return Refuse("minimap-list", "the block list's sentinel node cannot be read");
+		MMF_FAIL("minimap-list", "the block list's sentinel node cannot be read");
 	out->slot = (int)slot;
 	for (int i = 0; i < kMaxNodes; ++i)
 	{
 		if (node == sentinel) return true;  // no block for this slot yet
 		DWORD s = 0, next = 0;
 		if (!node || !ReadDword(node + kNodeOffSlot, &s) || !ReadDword(node + kNodeOffNext, &next))
-			return Refuse("minimap-list", "node %d of the block list cannot be read", i);
+			MMF_FAIL("minimap-list", "node %d of the block list cannot be read", i);
 		if (s == slot)
 		{
 			out->base = node + kNodeOffBlock;
@@ -357,21 +360,20 @@ bool FindBlock(Block* out)
 		}
 		node = next;
 	}
-	if (!out->base) return Refuse("minimap-list", "the block list does not end after %d nodes", kMaxNodes);
+	if (!out->base) MMF_FAIL("minimap-list", "the block list does not end after %d nodes", kMaxNodes);
 	const ULONG_PTR b = out->base;
 	if (!Readable(b, kBlkSize) || !Writable(b, kBlkSize))
-		return Refuse("minimap-block", "the active block (slot %d) is not readable and writable memory", out->slot);
+		MMF_FAIL("minimap-block", "the active block (slot %d) is not readable and writable memory", out->slot);
 	const volatile int* f = reinterpret_cast<const volatile int*>(b);
 	out->w = f[kBlkOffWidth / 4];
 	out->h = f[kBlkOffHeight / 4];
 	if (out->w < 1 || out->w > kCellsPerRow || out->h < 1 || out->h > kMaxRows)
-		return Refuse("minimap-block", "the active block's size is %d x %d (1..%d x 1..%d)", out->w, out->h, kCellsPerRow,
-		              kMaxRows);
+		MMF_FAIL("minimap-block", "the active block's size is %d x %d (1..%d x 1..%d)", out->w, out->h, kCellsPerRow, kMaxRows);
 	const BYTE wrapCells = *reinterpret_cast<const volatile BYTE*>(b + kBlkOffWrap);
 	BYTE wrapBox = 0;
-	if (wrapCells > 1 || !ReadByte(g_wrap, &wrapBox) || wrapBox > 1)
-		return Refuse("minimap-wrap", "the wrap bytes are %u (block) and %u (handler) (0 or 1)", (unsigned)wrapCells,
-		              (unsigned)wrapBox);
+	if (wrapCells > 1 || !ReadByte(wrapA, &wrapBox) || wrapBox > 1)
+		MMF_FAIL("minimap-wrap", "the wrap bytes are %u (block) and %u (handler) (0 or 1)", (unsigned)wrapCells,
+		         (unsigned)wrapBox);
 	out->wrapCells = wrapCells != 0;
 	out->wrapBox = wrapBox != 0;
 	// The transform must take the cube coordinates (x, y, -x-y) to (q, r) = (x, y): (column, row) of a plot is then its own
@@ -379,11 +381,26 @@ bool FindBlock(Block* out)
 	// identity: build 26577625's blocks hold q = -y - z, r = -x - z (live, 2026-11-25), which is (x, y) for z = -x-y.
 	const volatile int* m = reinterpret_cast<const volatile int*>(b + kBlkOffTransform);
 	if (m[0] - m[8] != 1 || m[4] - m[8] != 0 || m[12] != 0 || m[1] - m[9] != 0 || m[5] - m[9] != 1 || m[13] != 0)
-		return Refuse("minimap-transform", "the active block's hex transform does not take (x, y, -x-y) to (x, y) (q row "
-		                                   "%d %d %d %d, r row %d %d %d %d)",
-		              m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13]);
+		MMF_FAIL("minimap-transform", "the active block's hex transform does not take (x, y, -x-y) to (x, y) (q row %d %d %d %d, "
+		                              "r row %d %d %d %d)",
+		         m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13]);
+#undef MMF_FAIL
 	return true;
 }
+
+// The fix's walk: a failed check refuses the fix for this proxy load.
+bool FindBlock(Block* out)
+{
+	const char* check = "";
+	char why[500];
+	if (FindBlockAt(g_slot, g_blocks, g_wrap, out, &check, why, sizeof(why))) return true;
+	return Refuse(check, "%s", why);
+}
+
+// ---- ticket 5203: the box reader's own state (armed apart from the fix: it works with FixMinimapUnexplored off) -------
+volatile LONG g_rState = kOff;
+ULONG_PTR g_rSlot = 0, g_rBlocks = 0, g_rWrap = 0;
+volatile LONG g_rReads = 0, g_rNoBlock = 0, g_rNotMap = 0;
 }  // namespace
 
 // ---- arming ------------------------------------------------------------------------------------------------------------
@@ -433,6 +450,88 @@ void Disarm()
 	}
 }
 
+// ---- ticket 5203: the box reader --------------------------------------------------------------------------------------
+bool ArmReader(const Target& t)
+{
+	EnsureInit();
+	const char* why = NULL;
+	char buf[400];
+	if (t.build == kVpExeBuildUnknown)
+	{
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "not an EXE build the patch knows (PE timestamp 0x%08lX, SizeOfImage 0x%08lX)",
+		            (unsigned long)t.stamp, (unsigned long)t.sizeOfImage);
+		why = buf;
+	}
+	else if (!LayoutVerified(t.build))
+	{
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "the Minimap system's layout is not verified on %s", BuildLabel(t.build));
+		why = buf;
+	}
+	else if ((t.notCarried && *t.notCarried) || !t.slot || !t.blocks || !t.wrap)
+		why = t.notCarried && *t.notCarried ? t.notCarried : "a symbol is not carried";
+	else if (!Readable(t.slot, 4) || !Readable(t.blocks, 4) || !Readable(t.wrap, 1))
+		why = "the Minimap system's .data cannot be read";
+	if (why)
+	{
+		InterlockedExchange(&g_rState, kRefused);
+		Log(true, "LOUD: minimap box reader: OFF: %s; the server's minimap cannot follow the EXE's box (the EXE draws its own)",
+		    why);
+		return false;
+	}
+	g_rSlot = t.slot;
+	g_rBlocks = t.blocks;
+	g_rWrap = t.wrap;
+	InterlockedExchange(&g_rState, kActive);
+	Log(false, "minimap box reader: on (%s): the EXE's explored box of the active slot is read on the main thread",
+	    BuildLabel(t.build));
+	return true;
+}
+
+State ReaderState() { return (State)g_rState; }
+
+int ReadActiveBox(ActiveBox* out, int mapW, int mapH)
+{
+	memset(out, 0, sizeof(*out));
+	if (g_rState != kActive) return g_rState == kRefused ? kBoxRefused : kBoxOff;
+	Block b;
+	const char* check = "";
+	char why[500];
+	if (!FindBlockAt(g_rSlot, g_rBlocks, g_rWrap, &b, &check, why, sizeof(why)))
+	{
+		InterlockedExchange(&g_rState, kRefused);
+		Log(true, "LOUD: minimap box reader: OFF, check %s failed: %s; the server's minimap cannot follow the EXE's box (the "
+		          "EXE draws its own)",
+		    check, why);
+		return kBoxRefused;
+	}
+	out->slot = b.slot;
+	if (!b.base)
+	{
+		InterlockedIncrement(&g_rNoBlock);
+		return kBoxNoBlock;
+	}
+	InterlockedIncrement(&g_rReads);
+	const volatile int* box = reinterpret_cast<const volatile int*>(b.base + kBlkOffFirst);
+	out->w = b.w;
+	out->h = b.h;
+	out->wrap = b.wrapBox ? 1 : 0;
+	out->firstCol = box[0];
+	out->firstRow = box[1];
+	out->lowCol = box[2];
+	out->lowRow = box[3];
+	out->highCol = box[4];
+	out->highRow = box[5];
+	out->none = *reinterpret_cast<const volatile BYTE*>(b.base + kBlkOffNone) ? 1 : 0;
+	// Ticket 5206 (a): a block of another size than the loaded map's is not the map's box (a slot that was not the human's
+	// at the load: 256 x 256, 5204 live); not a refusal (the next slot or load is read again).
+	if (mapW > 0 && mapH > 0 && (b.w != mapW || b.h != mapH))
+	{
+		InterlockedIncrement(&g_rNotMap);
+		return kBoxNotMap;
+	}
+	return kBoxOk;
+}
+
 #if !defined(VP_MINIMAP_FOG_OFFLINE) || defined(VP_MINIMAP_FOG_BINDING)
 // ---- the binding: the only reader of the build table ---------------------------------------------------------------------
 Target TargetOf(ULONG_PTR base)
@@ -460,6 +559,13 @@ bool SetEnabled(bool on)
 		return true;
 	}
 	return Arm(TargetOf(reinterpret_cast<ULONG_PTR>(GetModuleHandleA(NULL))));
+}
+
+bool EnableReader()
+{
+	if (g_rState == kActive) return true;
+	if (g_rState == kRefused) return false;
+	return ArmReader(TargetOf(reinterpret_cast<ULONG_PTR>(GetModuleHandleA(NULL))));
 }
 #endif
 
@@ -600,6 +706,9 @@ void Reset()
 	g_noted = g_outOfRange = g_forgotten = g_frames = g_deferred = g_noBlock = g_applied = g_marked = g_already = g_outside =
 	    g_boxes = g_emptyBoxes = g_logged = 0;
 	g_chained = NULL;
+	g_rState = kOff;   // ticket 5203: the box reader
+	g_rSlot = g_rBlocks = g_rWrap = 0;
+	g_rReads = g_rNoBlock = g_rNotMap = 0;
 }
 long Noted() { return g_noted; }
 long Pending() { return g_pendingCount; }
@@ -611,6 +720,7 @@ long NoBlock() { return g_noBlock; }
 long Boxes() { return g_boxes; }
 long EmptyBoxes() { return g_emptyBoxes; }
 long Frames() { return g_frames; }
+long ReaderNotMap() { return g_rNotMap; }
 }  // namespace Test
 
 // ---- the product glue ----------------------------------------------------------------------------------------------------

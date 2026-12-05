@@ -719,7 +719,7 @@ pack.py`; tests `proxy/tools/test_proxy_pack.py`, `proxy/tools/rt_tests/pack_uni
   is 262aee88c5312c4bd4e899da1d8b413c000bc996fa57abfe8d04b87fd37df16e = the tag's committed DLL: the side finding of
   section 1 holds for the owner's install.
 
-### W3.3 Live runs on c5h-d (Goldberg, D26) [L, 2026-11-13]
+### W3.3 Live runs on c5h-d (test instance, D26) [L, 2026-11-13]
 
 Instance c5h-d (claim owner 3500-w3), `provision.py set-proxy` with the server and proxy of this branch and
 `--fallback-dll` = deps/i0.lock's `i0ship-26234371-ia` (3c2f47da...); `pack=1` set with `set_ini.py`; `manifest.json`
@@ -852,7 +852,7 @@ Job `20261114-022913-eb2a`, arm 1 (`a`): `config.ini` the instance's own (Overla
 landed 69.6 s after the launch, at the proxy's boot, before any `LoadScreen:` line in `Lua.log`: config `0xFFEFFFF7 ->
 0xFF440767`, view `0xFFEFFFF6 -> 0xFFAFFEF6`. The proxy's watcher then cleared Combat (0x800, set again by GameView::Startup)
 and Terrain during the load (`vpproxy.log` 56.8 s and 71.6 s). **The EXE crashed in the load at 02:38:46-47 EST**
-(after the composite had read the grid constants): gbe crash printer `0xC0000005 @ 0x00A9D80D`, EXE base 0x00890000,
+(after the composite had read the grid constants): the test copy's crash line `0xC0000005 @ 0x00A9D80D`, EXE base 0x00890000,
 so **VA 0x60D80D** (WER APPCRASH, exception offset 0x20D80D; no minidump kept). 0x60D790 is a world-to-grid transform
 (thiscall). It reads the world matrix 0xD91030.. and then `[ecx+0xA8]`, `[ecx+0xAC]` and `[ecx+0xB4]`, and the fault is on
 the first of those reads, so ECX was not a live object [C]. It has 20+ callers; 0x6EA9DA in the FluidFOW cull 0x6EA7A0
@@ -876,7 +876,7 @@ single-key FluidFOW result again (section 2 of `disable-systems-and-masks.md`): 
 
 Job `20261114-024408-cd76`, arm 0 (`a1`: own `config.ini` + `FluidFOW = 1`, the rest written at run time: config
 `0xFFEF7FF7 -> 0xFF440767`, 68.9 s after the launch, before the load screen) crashed in the load with the **same fault**:
-gbe `0xC0000005 @ 0x00A9D80D`, base 0x00890000, VA 0x60D80D, WER offset 0x20D80D (inspect job `20261114-024729-b3a7`).
+crash line `0xC0000005 @ 0x00A9D80D`, base 0x00890000, VA 0x60D80D, WER offset 0x20D80D (inspect job `20261114-024729-b3a7`).
 So **the run-time config write crashes 2 of 2** (arms a and a1), and FluidFOW is not the cause: it was off at boot in a1.
 [I] One of the systems that app Startup started (stock `config.ini`) and whose per-game start the write skipped leaves an
 object that 0x60D790 reads; candidates are Decal, Forest, FOW, Waves, MovementPath, Particle, Projectile, Combat and Minimap
@@ -1190,7 +1190,7 @@ switches it off as the old default did. The MC approved the design (#10729, #107
   config.ini; no side file), every stage but two and look-alike stage names stay on, exe-build and off-switch switch
   off, deadline, no report folder, the engine-exception case, usage (`retry` refused on both verbs, `remove` refused on
   `popup`).
-- **Live check** [L, 2026-11-22 21:54-22:03 EST, workstation, Goldberg instance c5h-new-a, EXE build 26577625]. Layout:
+- **Live check** [L, 2026-11-22 21:54-22:03 EST, workstation, test instance c5h-new-a, EXE build 26577625]. Layout:
   this branch's release build (runbook 1.2, the pins-0.1b deps, repo 05338f1c0), its shell build, and a TEST pack with
   pack=1, laid by `server/evidence/0600/lay.py`. The failure was forced with vpproxy.ini `server_cfg_extra` (TEST ONLY)
   `render_test_init_fail=device`: the server's renderer failed at init, the proxy reported stage server-death, then the

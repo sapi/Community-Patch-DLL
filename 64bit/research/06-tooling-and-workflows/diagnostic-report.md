@@ -67,6 +67,15 @@ files name each other). Never read or copied: saves, config.ini itself (its patc
 The [system] lines are `SystemText`'s without the EXE-process lines (address space, the process's memory): the helper
 is not the EXE.
 
+**helper.log follows the same rule** (ticket 0998, 2026-12-01, `[C]` source, `[L]` unit test on the workstation): the
+`failed` verb appends one line per step to `<error report folder>\helper.log`, a folder the player hands in. Until 0998
+every line was written raw, so the report, config.ini, vpproxy.ini, VP64Options.ini and side-file paths carried the
+player's user name (seen in fork issue #22's report, ticket 0994 section 6). Now `Log::operator()` in
+`proxy/helper/vp64helper.cpp` passes each line through `ScrubText` before writing it: a path under the profile reads
+`%USERPROFILE%\Documents\My Games\...`, a path outside the profile is written whole, user and computer names become
+`<user>` / `<computer>`. The console's `failed: ` lines (not handed in, and read by the tests) keep the full path.
+The rule for any new file the helper or the proxy writes into a report folder: write it through the scrub.
+
 ## 4. An in-game key: not worth it now (decided 2026-11-28, from the error report's code) [C]
 
 `ProxyReport::Write` runs inside the EXE (the proxy DLL) and its `Input` is filled by the boot and failure paths of
@@ -109,6 +118,12 @@ user32, gdi32, shell32. The installer: `test_installer.py -k test_finished_page`
 new paragraph), and a scratch check of the same fixture's finished page found the new paragraph's words.
 Not verified: the double-click's message boxes and the Explorer call (no window on the workstation, COMMON rule 14),
 and a report on a real player install.
+
+helper.log (ticket 0998) [L, 2026-12-01, workstation, `--asan`]: `test_vp64helper: 701/701 checks passed`; 6 checks
+per build (`helper_log_cases`): under a fake `%USERPROFILE%` with fake user and computer names, `failed` with
+`--no-ui-choice remove` writes the report, config.ini and vpproxy.ini as `%USERPROFILE%\...`, no user name, computer
+name or profile path in any line; a vpproxy.ini outside the profile is written whole; the console line keeps the full
+path. Negative control: with the one-line fix reverted, 3 of the 6 fail (`350/353`).
 
 ## 7. The HAGS line in both reports (ticket 0869, 2026-11-28)
 

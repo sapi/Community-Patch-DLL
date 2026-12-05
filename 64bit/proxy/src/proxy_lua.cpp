@@ -22,6 +22,7 @@
 #include "proxy_ui_bridge_rt.h"
 #include "proxy_session.h"  // ticket 0765: the Exe table's GetBuildName
 #include "proxy_uidraw.h"   // ticket 0765: the Exe table's UI draw-list answers
+#include "proxy_resync.h"   // ticket 5125: the Exe table's Force Resync answers
 #include "vp_luaraise.h"  // ticket 4804: kRtE_LuaRaise
 // Issue 3518: the Lua 5.1 C API is included here, not taken from the DLL's precompiled header. Lua/CvLuaSupport.h
 // included <lua.h>, <lualib.h> and <lauxlib.h> up to Release-5.4.8; on upstream master it no longer does.
@@ -1587,12 +1588,15 @@ int ProxyLua_InertImage(lua_State* L)
 //   GetBuildName: "DX11" on a build of the EXE registry (the product runs only the DX11 Steam EXE), else "Unknown".
 //   Can/TryGrowUICommandStream, Can/TryGetUICommandStreamUsage: ProxyUiDraw's state (proxy_uidraw.h LuaCanGrow ...):
 //     the bridge's frame hook grows the streams, the Lua call never does, so no stream is grown twice.
-//   Can/TryScheduleResync, Can/TryDisableEngineYieldIconManager, Can/TryEnableTunerInMultiplayer: "not_implemented"
-//     (each acts on EXE objects; no port yet). Single player, the product's game: stock hides the resync button too
-//     (it answers "not_network_game"), and the tuner key is not asked outside multiplayer. The engine's own
+//   Can/TryScheduleResync (ticket 5125, D228 data write): proxy_resync.h, upstream's conditions and write: the EXE
+//     image checked once through the build table (else "unsupported_exe", one log line), then "not_network_game",
+//     "not_host"; Try writes 1 to the EXE's force-resync byte and sends upstream's chat line to every player.
+//   Can/TryDisableEngineYieldIconManager, Can/TryEnableTunerInMultiplayer: "not_implemented" (each acts on EXE objects;
+//     no port yet). The tuner key is not asked outside multiplayer. The engine's own
 //     YieldIconManager keeps raising Events.ShowHexYield, which VP 5.5's own YieldIconManager.lua does not listen to.
 // Off the EXE's main thread (the thread of the ui channel's registrations) every function answers "not_ui_thread", as
 // upstream's do on the game-core thread. A registration without an Exe table (VP 5.4.8's DLL) is left as it is.
+extern "C" ICvGameContext1* DllGetGameContext();  // proxy_rt.cpp: after the boot, the context wrapper (ticket 5125)
 namespace
 {
 volatile LONG g_exeUiThread = 0;   // the thread of the ui channel's RegisterScriptLibraries (the EXE's main thread)
@@ -1630,8 +1634,71 @@ int ExeGetBuildName(lua_State* L)
 	lua_pushstring(L, ProxySession::IsKnownExe(GetModuleHandleW(NULL), &stamp) ? "DX11" : "Unknown");
 	return 1;
 }
-int ExeCanScheduleResync(lua_State* L) { return ExeReply(L, 1, "CanScheduleResync", ExeNotImplemented()); }
-int ExeTryScheduleResync(lua_State* L) { return ExeReply(L, 2, "TryScheduleResync", ExeNotImplemented()); }
+// Ticket 5125: what proxy_resync.h's answers read in the product. All of it is the EXE's or the DLL's own: the module
+// base, the thread, the DLL's pregame (isNetworkMultiplayerGame, mirrored or one crossing), the engine utility's IsHost
+// and sendChat, the EXE's Locale.ConvertTextKey in the calling Lua state.
+class ResyncEnv : public ProxyResync::Env
+{
+public:
+	explicit ResyncEnv(lua_State* L) : m_L(L) {}
+	uintptr_t ImageBase() { return (uintptr_t)GetModuleHandleW(NULL); }
+	bool OffUiThread() { return ExeOffMainThread(); }
+	bool NetworkMultiplayer()
+	{
+		ICvGameContext1* ctx = DllGetGameContext();
+		ICvPreGame1* pg = ctx ? ctx->GetPreGame() : NULL;
+		if (!pg) return false;
+		const bool b = pg->isNetworkMultiplayerGame();
+		pg->Destroy();
+		return b;
+	}
+	bool IsHost()
+	{
+		ICvEngineUtility1* eu = ProxyRtInt::EngineUtility();
+		return eu != NULL && eu->IsHost();
+	}
+	void SendScheduledChat()
+	{
+		// upstream: GetLocalizedText (the key itself when the text is empty), then sendChat(text, CHATTARGET_ALL, NO_PLAYER)
+		static const char kKey[] = "TXT_KEY_VP_MP_WARNING_RESYNC_SCHEDULED";
+		std::string text;
+		const int top = lua_gettop(m_L);
+		lua_getfield(m_L, LUA_GLOBALSINDEX, "Locale");
+		if (lua_istable(m_L, -1))
+		{
+			lua_getfield(m_L, -1, "ConvertTextKey");
+			if (lua_isfunction(m_L, -1))
+			{
+				lua_pushstring(m_L, kKey);
+				if (lua_pcall(m_L, 1, 1, 0) == 0 && lua_type(m_L, -1) == LUA_TSTRING) text = lua_tostring(m_L, -1);
+			}
+		}
+		lua_settop(m_L, top);
+		if (text.empty()) text = kKey;
+		ICvEngineUtility1* eu = ProxyRtInt::EngineUtility();
+		if (!eu)
+		{
+			ProxyRtInt::Log("resync: no engine utility: the chat line was not sent");
+			return;
+		}
+		eu->sendChat(CvString(text.c_str()), CHATTARGET_ALL, NO_PLAYER);
+	}
+	void Log(const char* line) { ProxyRtInt::Log("%s", line); }
+
+private:
+	lua_State* m_L;
+};
+
+int ExeCanScheduleResync(lua_State* L)
+{
+	ResyncEnv e(L);
+	return ExeReply(L, 1, "CanScheduleResync", ProxyResync::Can(e));
+}
+int ExeTryScheduleResync(lua_State* L)
+{
+	ResyncEnv e(L);
+	return ExeReply(L, 2, "TryScheduleResync", ProxyResync::Try(e));
+}
 int ExeCanDisableYieldIcons(lua_State* L)
 {
 	return ExeReply(L, 3, "CanDisableEngineYieldIconManager", ExeNotImplemented());

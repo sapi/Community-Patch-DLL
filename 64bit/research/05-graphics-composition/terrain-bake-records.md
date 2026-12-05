@@ -7,7 +7,7 @@ inferred. Addresses are VAs at ImageBase 0x400000. Following D83, layouts and be
 tables. No decompiler output is committed. Raw outputs are on the D drive and are not committed, because they hold
 game data: `D:/c5-64bit-work/3023/` (`ghidra-out/`, `run1/`, `run2/`, `run3/`, `captures/`).
 
-Setups of the live runs, all on Goldberg instance c5h-c, CP/VP/EUI, window 2554x1411, RTX 4080:
+Setups of the live runs, all on test instance c5h-c, CP/VP/EUI, window 2554x1411, RTX 4080:
 
 | Run | When (EST) | Config | DLL | Save (copy) |
 |---|---|---|---|---|

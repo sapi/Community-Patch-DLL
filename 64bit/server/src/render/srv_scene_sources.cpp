@@ -3,6 +3,7 @@
 // Written 2026-11-15 for this repository (GPL-3.0-or-later).
 #include "srv_scene_sources.h"
 #include "srv_scene_bundle.h"
+#include "c5r/minimap/minimap.h"   // ticket 5203: minimap.c5mm
 #include <d3d11.h>
 #include <algorithm>
 #include <cmath>
@@ -1011,6 +1012,44 @@ bool ApplyModelTapFrame(Scene& s, const std::wstring& bundleDir, const sb::Manif
 	}
 	t.applied = k;
 	t.loads++;
+	return true;
+}
+
+// ---- ticket 5203 (format version 12): minimap.c5mm ------------------------------------------------------------------------
+bool LoadMinimapMember(const std::wstring& bundleDir, const sb::Manifest& m, c5r::minimap::Inputs* in, bool* present,
+                       std::string* note, std::string* why)
+{
+	*present = false;
+	auto rc = m.renderConfig.find("render_minimap");
+	if(rc == m.renderConfig.end() || rc->second != "1")
+	{
+		if(note)
+			*note = "render_minimap is not 1: the server drew no minimap in this bundle";
+		return true;
+	}
+	auto mem = m.members.find("minimap.c5mm");
+	if(mem == m.members.end())
+	{
+		for(const std::string& n : m.versionNotes)
+			if(n.compare(0, strlen(sb::kMinimapNote), sb::kMinimapNote) == 0)
+			{
+				if(note)
+					*note = n;
+				return true;
+			}
+		SetWhy(why, "render_minimap is 1 and the bundle has neither minimap.c5mm nor a note \"" + std::string(sb::kMinimapNote) + "...\"");
+		return false;
+	}
+	std::vector<uint8_t> b;
+	if(!ReadM(bundleDir, m, "minimap.c5mm", b, why))
+		return false;
+	const c5r::Status st = c5r::minimap::decodeInputs(b.data(), b.size(), *in);
+	if(!st.ok())
+	{
+		SetWhy(why, "minimap.c5mm: " + st.str());
+		return false;
+	}
+	*present = true;
 	return true;
 }
 

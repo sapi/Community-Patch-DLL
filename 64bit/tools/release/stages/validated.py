@@ -5,7 +5,7 @@ defines no run(): it is a registry, not a stage.
 Stages, in order (CL = research/06-tooling-and-workflows/new-vp-release-checklist.md):
   refsave     CL 2   the huge reference save: the descriptor's save loads and plays two turns on the release's x64
                      server (premise P10), else a new fixed-seed huge game played to its turn (hours, headless)
-  instance    CL 16-17  a claimed Goldberg instance gets the release's 32-bit instance-aware DLL, the proxy and a test
+  instance    CL 16-17  a claimed test instance gets the release's 32-bit instance-aware DLL, the proxy and a test
                      pack (VP64\\ with manifest.json, pack=1); 10 AI turns in verify mode on a Tiny save and on the
                      reference save: 0 mismatches, 0 lock errors, no fallback; restored by hash afterwards
   wholegames  CL 14  whole games x64 against x86 on the testbeds (tb.py submit, longgames.py --compare x64:x86,

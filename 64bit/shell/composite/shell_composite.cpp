@@ -67,6 +67,7 @@
 #include "shell_exe.h"       // UI scaling (ui_clip_scale): the UI clip shaders' create sites in the build table
 #include "farm_guard.h"      // ticket 0527: the farm builder guard (the builder's listener word; the free-list check after each call)
 #include "landmark_box.h"    // ticket 0792: the EXE's landmark cull box under the patch (the views listener's node word)
+#include "minimap_copy.h"    // ticket 5200 (epic 0377, R2): the minimap texture probe (minimap_probe, TEST ONLY)
 #include "vp_frame.h"        // issue 3304: the publish block, lockstep
 #include "frame_source.h"    // issue 3304: the hand-over behind vpframe::FrameSource (v3 here, ring in shell/frame)
 #include "ring_source.h"     // issue 3302's ring source, selected by handover=ring
@@ -291,6 +292,10 @@ struct Config
 	// MaxFrameRate. maxFpsNote: 1 = not a number (0 used), 2 = outside 0..kMaxFpsCap (clamped)
 	int maxFps = 0, maxFpsNote = 0;
 	wchar_t maxFpsText[24] = L"";
+	int minimapProbe = 0;       // ticket 5200 (epic 0377, R2; minimap_copy.h): TEST ONLY, 0 off, 1 resolve and log the EXE's
+	                            // minimap texture, 2 also copy a test pattern into it at every Present
+	int minimapServer = 1;      // ticket 5203 (minimap_copy.h part 3): 1 (default) copy the server's minimap when it publishes
+	                            // one (render_minimap=1, ServerMinimap = 1); 0 = never (a kill switch: the EXE draws its own)
 	int ringSlots = VPFRAME_DEFAULT_SLOTS;         // handover=ring: ring_slots, clamped VPFRAME_MIN_SLOTS..VPFRAME_MAX_SLOTS
 	int ringSync = VPSYNC_FENCE;                   // handover=ring: ring_sync=fence|cpu
 	int boundNote = 0, giveupNote = 0, handoverNote = 0, ringSlotsNote = 0, ringSyncNote = 0;   // 1 = not a number/name, 2 = clamped
@@ -547,6 +552,8 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"pacing", v, MAX_PATH) && v[0]) c.pacing = _wtoi(v) != 0;   // ticket 0688
 	if (get(L"max_fps", v, MAX_PATH) && v[0])   // ticket 0959
 		c.maxFps = (int)ParseClampedInt(v, 0, 0, kMaxFpsCap, c.maxFpsNote, c.maxFpsText, _countof(c.maxFpsText));
+	if (get(L"minimap_probe", v, MAX_PATH) && v[0]) c.minimapProbe = std::max(0, std::min(2, _wtoi(v)));   // ticket 5200
+	if (get(L"minimap_server", v, MAX_PATH) && v[0]) c.minimapServer = _wtoi(v) != 0 ? 1 : 0;              // ticket 5203
 	if (get(L"ring_slots", v, MAX_PATH) && v[0])
 		c.ringSlots = (int)ParseClampedInt(v, VPFRAME_DEFAULT_SLOTS, VPFRAME_MIN_SLOTS, VPFRAME_MAX_SLOTS, c.ringSlotsNote, c.ringSlotsText, _countof(c.ringSlotsText));
 	if (get(L"ring_sync", v, MAX_PATH) && v[0])
@@ -858,6 +865,8 @@ static void ReleaseAll(const char* why)
 	ForestTap_Shutdown(why);    // ticket 0420
 	CutTap_Shutdown(why);       // ticket 4553: nothing depends on the device; the worker goes on
 	FowModels_Shutdown(why);    // ticket 0339: the white view and FOWAnim put back
+	MinimapProbe_Shutdown(why); // ticket 5200: the minimap probe's target and pattern
+	MinimapServer_Shutdown(why); // ticket 5203: the server's minimap textures and the target
 	Log("released all composite resources (%s)", why);
 }
 
@@ -5727,6 +5736,16 @@ static void OnPresent(IDXGISwapChain* sc)
 			g_camLastStatus == VPCAM_OK ? 1 : 0, g_sceneThisFrame ? 1 : 0 };
 		OverlayTap_OnPresent(oe);
 	}
+	{   // ticket 5200 (epic 0377, R2): the minimap texture probe (minimap_copy.cpp guards its own EXE reads; 0 = one flag test)
+		MinimapProbeEnv mme = { g_dev, g_ctx, g_hdr, g_exeBase, (int32_t)g_camValidated, g_cfg.minimapProbe, Log };
+		MinimapProbe_OnPresent(mme);
+	}
+	{   // ticket 5203 (epic 0377): the server's minimap copied into the EXE's minimap texture (minimap_copy.cpp part 3; one
+		// read of the live block's server seq while no server minimap publishes; never together with the probe)
+		MinimapServerEnv mse = { g_dev, g_dev1, g_ctx, g_hdr, g_exeBase, (int32_t)g_camValidated,
+			g_cfg.minimapProbe ? 0 : g_cfg.minimapServer, Log };
+		MinimapServer_OnPresent(mse);
+	}
 	{   // epic 0166, issue 4102: the decal tap (decal_tap.cpp guards its own EXE reads; decal_tap=0 only publishes OFF)
 		DecalTapEnv de = { g_hdr, g_exeBase, g_camValidated > 0 ? 1u : 0u, &g_camBlk, g_cfg.decalTap, Log };
 		DecalTap_OnPresent(de);
@@ -7184,6 +7203,8 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("model_tap_passed", "%d", c.modelTapPassed);
 	add("model_tap_slot_kb", "%d", c.modelTapSlotKb);
 	add("max_fps", "%d", c.maxFps);   // ticket 0959
+	add("minimap_probe", "%d", c.minimapProbe);   // ticket 5200 (TEST ONLY)
+	add("minimap_server", "%d", c.minimapServer);   // ticket 5203
 #undef add
 	return n;
 }

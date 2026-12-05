@@ -90,7 +90,7 @@ array TR+0x1AE0 / count TR+0x2318, or a tile constructor):
   28..29) with +0x1CC 60 against +0x1D0 57 and (109..111, 26..28) with 66-67 against 58-60: they were invalidated a few
   frames after their bake during the load and stay that way. Tiny (run A 03:42): 2 of 1,303 cached tiles stale, both in
   state 1 ((6, 7) and (6, 8): +0x1CC 370, +0x1D0 226-227).
-- **[L, live road, 2026-11-13 06:31-06:39 EST]** Goldberg instance c5h-a, current pin `i0ship-bbfacca1-ia`
+- **[L, live road, 2026-11-13 06:31-06:39 EST]** Test instance c5h-a, current pin `i0ship-bbfacca1-ia`
   (E589306E...), stock config (`[DisableSystems] Terrain = 0`, no view-mask marker), CP/VP/EUI, save copy
   `C5H-3407-HUGE_0350` (of `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6...), pid 20684, default zoom. Driver
   `D:/c5-64bit-work/3400/w7/road_check.py` (scratch) with `shell/tools/tilegen_feed.py --period 0.25 --watch-out`:
@@ -307,7 +307,7 @@ path as 4.1 but 90 s still for the bake-ahead; no hold: no timing claim; raw `D:
 
 Written by team-3400 W8. Driver `shell/tools/bake_live.py` (tests `shell/tests/test_bake_live.py`), evidence
 `shell/evidence/3408/` (camera scripts, per-step CSVs; no pictures), raw runs and pictures in
-`D:/c5-64bit-work/3400/w8/` (not committed). Machine: the owner's workstation, RTX 4080, game window 2554 x 1411, Goldberg
+`D:/c5-64bit-work/3400/w8/` (not committed). Machine: the owner's workstation, RTX 4080, game window 2554 x 1411, test
 instance c5h-b, CP/VP/EUI, default zoom. Other teams' builds, suites and games ran on the machine during every run
 (quiet-machine lock not taken: no frame time is claimed; gray frames, bake-ahead durations and counts are not timing
 claims of the PERFORMANCE.md kind).

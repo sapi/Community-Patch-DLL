@@ -13,6 +13,8 @@ shell/composite/cut_tap.cpp
 shell/composite/decal_tap.cpp
 shell/composite/forest_tap.cpp
 shell/composite/fow_models.cpp
+# ticket 5203: the minimap copy reads the same view table
+shell/composite/minimap_copy.cpp
 shell/composite/farm_guard.cpp
 shell/composite/unit_filter.cpp
 proxy/src/proxy_uidraw.cpp
@@ -23,3 +25,5 @@ proxy/src/proxy_effect_player.cpp
 proxy/src/proxy_route_s.cpp
 # ticket 0792: the landmark cull box
 shell/composite/landmark_box.cpp
+# ticket 5125: the force-resync flag's clear site
+proxy/src/proxy_resync.h

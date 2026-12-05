@@ -40,7 +40,7 @@ One named, pagefile-backed section, created by the **client**, which owns it for
 | wake event per channel and side | `<section>.w<ch>.c` (client waits on it), `<section>.w<ch>.s` (server waits on it); auto-reset | client |
 | process handles | each side opens the peer process with `SYNCHRONIZE` (plus `PROCESS_QUERY_LIMITED_INFORMATION`) | each side |
 
-Per-PID names make several game instances on one machine (Goldberg, D9) collision-free by construction.
+Per-PID names make several game instances on one machine (the parallel test instances, D9) collision-free by construction.
 
 The events are only used after a side has spun out its budget (section 6). Nothing else is a kernel
 object; there is no mutex in the section.
@@ -107,7 +107,7 @@ These two statements are part of the protocol, not implementation details; the s
 infrastructure (epic 1100) are designed against them.
 
 1. **Several game instances on one machine never collide.** Every kernel object name carries the client's process id:
-   the section is `Local\VPIpc.<clientPid>.<tag>` and the wake events derive from it. Two EXEs (Goldberg parallel
+   the section is `Local\VPIpc.<clientPid>.<tag>` and the wake events derive from it. Two EXEs (parallel test
    instances, D9) therefore always have distinct sections and events, and a server attaches only to the section named
    on its command line. Nothing in the transport uses a fixed global name.
 2. **The game-core lock is the server's job, per channel.** The transport implements no lock and channels never

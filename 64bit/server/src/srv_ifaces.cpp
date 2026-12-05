@@ -1005,7 +1005,7 @@ private:
 class SrvLogFile : public HostLogFileGen
 {
 public:
-	SrvLogFile(const char* szName, bool bWrite) : m_pFile(NULL)
+	SrvLogFile(const char* szName, bool bWrite) : m_pFile(NULL), m_iOpenErr(0)
 	{
 		strncpy_s(m_szName, szName, _TRUNCATE);
 		MultiByteToWideChar(CP_ACP, 0, m_szName, -1, m_wszName, MAX_PATH);
@@ -1013,9 +1013,15 @@ public:
 		{
 			char szPath[MAX_PATH * 2];
 			sprintf_s(szPath, "%s\\Logs\\%s", SrvRunDir(), m_szName);
-			fopen_s(&m_pFile, szPath, "w");
+			// ticket 5126: a log stays open until the end (CloseAll), one C runtime stream each; the open's error is kept
+			// for the report (EMFILE was the cause when --dll-logs passed the runtime's 512 streams)
+			m_iOpenErr = fopen_s(&m_pFile, szPath, "w");
+			if(!m_pFile && !m_iOpenErr)
+				m_iOpenErr = -1;
 		}
 	}
+	bool IsOpen() const { return m_pFile != NULL; }
+	int OpenError() const { return m_iOpenErr; }
 	void Msg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_Msg); if(m_pFile) { va_list v; va_start(v, format); Write("", format, v); va_end(v); } }
 	void DebugMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_DebugMsg); if(m_pFile) { va_list v; va_start(v, format); Write("[debug] ", format, v); va_end(v); } }
 	void WarningMsg(const TCHAR* format, ...) override { HIT(HI_LOGFILE, HM_HostLogFile_WarningMsg); if(m_pFile) { va_list v; va_start(v, format); Write("[warning] ", format, v); va_end(v); } }
@@ -1053,6 +1059,7 @@ private:
 			SrvSaveMods::OnDllLog(m_szName, sz);
 	}
 	FILE* m_pFile;
+	int m_iOpenErr;
 	char m_szName[MAX_PATH];
 	wchar_t m_wszName[MAX_PATH];
 };
@@ -1081,7 +1088,7 @@ public:
 			it->second->CloseFile();
 		LeaveCriticalSection(&m_cs);
 	}
-	SrvLogFileMgr() { InitializeCriticalSection(&m_cs); }
+	SrvLogFileMgr() : m_nOpenFailed(0) { InitializeCriticalSection(&m_cs); }
 
 private:
 	FILogFile* Get(const char* szName, uint, const char*)
@@ -1106,9 +1113,46 @@ private:
 			                    !_stricmp(szSafe, "gamecore.log") || !_stricmp(szSafe, "custommods.log") || !_stricmp(szSafe, "xml.log");
 			p = new SrvLogFile(szSafe, bWrite);
 			m_logs[szSafe] = p;
+			// ticket 5126: a log that could not be opened is said once in server.log, then counted for the report
+			if(bWrite && !p->IsOpen() && m_nOpenFailed++ == 0)
+			{
+				char szErr[128] = "";
+				if(p->OpenError() > 0)
+					strerror_s(szErr, p->OpenError());
+				SrvLog("server: LOUD: the DLL's log %s could not be opened (error %d, %s); later failures are counted in "
+				       "server-report.txt ('dll log files'; ticket 5126)", szSafe, p->OpenError(), szErr);
+			}
 		}
 		LeaveCriticalSection(&m_cs);
 		return p;
+	}
+public:
+	// Ticket 5126: one line for server-report.txt: the log files the DLL asked for, how many are open now (each is one C
+	// runtime stream until CloseAll), how many could not be opened, and the runtime's stream limit.
+	std::string Summary()
+	{
+		EnterCriticalSection(&m_cs);
+		unsigned nOpen = 0;
+		std::string first;
+		int iFirstErr = 0;
+		for(std::map<std::string, SrvLogFile*>::const_iterator it = m_logs.begin(); it != m_logs.end(); ++it)
+		{
+			nOpen += it->second->IsOpen() ? 1 : 0;
+			if(first.empty() && it->second->OpenError())
+			{
+				first = it->first;
+				iFirstErr = it->second->OpenError();
+			}
+		}
+		char szFirst[MAX_PATH + 64] = "";
+		if(!first.empty())
+			sprintf_s(szFirst, ", the first %s (error %d)", first.c_str(), iFirstErr);
+		char sz[MAX_PATH + 512];
+		sprintf_s(sz, "dll log files: the DLL asked for %u, %u open now, %u could not be opened%s; C runtime stream limit %d "
+		          "(dll_logs=%d; ticket 5126)", (unsigned)m_logs.size(), nOpen, m_nOpenFailed, szFirst, _getmaxstdio(),
+		          SrvKeepDllLogs() ? 1 : 0);
+		LeaveCriticalSection(&m_cs);
+		return sz;
 	}
 public:
 	// Issue 2800: the log files the DLL asked for (its AI and other logs open only while the DLL's logging flags, set by
@@ -1129,11 +1173,13 @@ public:
 		fprintf(f, "dll logs: the DLL asked for %u log files, %u of them written (dll_logs=%d): %s\n", (unsigned)m_logs.size(), nWritten,
 		        SrvKeepDllLogs() ? 1 : 0, names.c_str());
 		LeaveCriticalSection(&m_cs);
+		fprintf(f, "%s\n", Summary().c_str());	// ticket 5126
 	}
 
 private:
 	CRITICAL_SECTION m_cs;
 	std::map<std::string, SrvLogFile*> m_logs;
+	unsigned m_nOpenFailed;	// ticket 5126
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1166,6 +1212,7 @@ ICvEngineUtility4* SrvEngine() { return &s_engine; }
 ICvUserInterface2* SrvUI() { return &s_ui; }
 ICvEngineScriptSystem1* SrvScriptSystem() { return &s_script; }
 void SrvLogFilesClose() { s_logMgr.CloseAll(); }
+std::string SrvLogFilesSummary() { return s_logMgr.Summary(); }  // ticket 5126
 
 static int s_aiEngineSlots[HostEngineUtility_NUM_METHODS];
 static int s_aiUISlots[HostUserInterface_NUM_METHODS];

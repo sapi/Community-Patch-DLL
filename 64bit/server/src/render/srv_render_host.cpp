@@ -8,6 +8,7 @@
 #include "srv_frame_jobs.h"   // ticket 0922: the busy watch
 #include "srv_residency_source.h"
 #include "srv_scene_recorder.h"   // epic 0301, issue 3904
+#include "srv_minimap.h"          // ticket 5203 (epic 0377)
 #include "ring_sink.h"
 #include "feed/srv_feed.h"
 #include "srv_power.h"
@@ -83,6 +84,11 @@ bool g_preventDriverThreading = false;
 bool g_testD3dDebug = false;
 bool g_testRecordAheadAlways = false;
 bool g_testRecordAheadEndOnly = false;   // ticket 0753 (TEST): render_test_record_ahead_end_only = 1: step 1 alone
+// ticket 5167 (K55), TEST ONLY, ring sink with CPU sync: render_test_cpu_wait_fail_at = N: the sink's N-th CPU-sync wait
+// reports its timeout at once (the frame is abandoned, as a GPU past the wait's limit); render_test_cpu_wait_slow_at = N
+// with render_test_cpu_wait_slow_ms = MS (default 2500): that wait's GPU counts as busy for MS ms (a slow GPU; the wait's
+// own limit decides). 0 = off. RingSink::testCpuWait; fail_at wins when both name a wait. Last parse wins.
+int g_testCpuWaitFailAt = 0, g_testCpuWaitSlowAt = 0, g_testCpuWaitSlowMs = 2500;
 // issue 0140, tests only: render_test_bake_cpu_ms = the stand-in baker's busy wait per bake (StandinFaults::cpuMs)
 double g_testBakeCpuMs = 0;
 // issue 0417: render_bake_warm (0 default: first uses inside the bakes, as before 0417) | 1 (the pipeline baker's warm-up at
@@ -171,6 +177,17 @@ uint32_t g_forestSeed = 0;
 int g_farmfields = 0;
 int g_farmKeepTap = 0;
 double g_farmIdsWaitMs = 20000;
+// ticket 5175 (fork #45; research/05 extras.md X3.20): farm fields at or above the routes' priority (VP's rice paddies)
+// drawn under the roads (1) or as the game gives them (0); SceneOptions::farmFieldsUnderRoutes. From VP64Options.ini
+// [Extras] FixFieldsOverRoads in effect (Vp64Opt::Extra(...).on: its own line and EnableBugfixes);
+// render_farm_fields_under_routes=0|1 (a TEST key), when server.cfg names it, wins. Written to render_config as
+// render_farm_fields_under_routes (the value in force; sceneshot replays it, absent = 0: every bundle recorded before 5175
+// drew the game's priorities). g_farmFieldsUnderRoutesWhy: the host start's one line.
+int g_farmFieldsUnderRoutes = 1;
+std::string g_farmFieldsUnderRoutesWhy;
+// ticket 5203 (epic 0377): render_minimap (0, the default | 1: the server draws the minimap, srv_minimap.h; the proxy
+// writes it with [Renderer] ServerMinimap = 1). Last parse wins.
+int g_minimap = 0;
 // ticket 4934 (epic 0454): render_roadlayout (RoadLayout's effective value from the options file unless server.cfg names
 // it; 0 = the tap's roads as they are, the default; 1 the tidy layout; 2 all connections, ticket 4940); ticket 4940:
 // render_roadlayout_junction (0..3) and render_roadlayout_jitter (0..7), RoadJunction's and RoadJitter's effective values
@@ -183,6 +200,9 @@ int g_roadJitter = 0;
 // (road 0..6, railroad 0..6: RoadConnectionLook and RailConnectionLook in effect unless server.cfg names it; both 0 with
 // layout 0). Into the same slot.
 int g_roadConn[2] = {0, 0};
+// ticket 4936: render_roadlayout_clearance (0 | 1): [Extras] RoadClearance in effect unless server.cfg names it; 0 with layout
+// 0. Into the same slot (RoadLayoutChoice::clearance); the bundle records it only when 1.
+int g_roadClearance = 0;
 // ticket 4553 in the forest scene: render_test_cut_wait_ms (no cut grid this long after the field = an install failure;
 // default 20000, 0: no bound) and render_test_cut_fail=1 (the cut reader's install failure on purpose: exit 5, the report).
 double g_forestCutWaitMs = 20000;
@@ -317,6 +337,18 @@ int g_unitsTriggerStrikerMelee = 1;
 // size); unit-combat-server.md 18.39. Into every bundle's render_config; sceneshot replays a bundle without it with 0 (the
 // projectiles are the EXE's effects, no pixel of the server's).
 int g_unitsProjectilePose = 1;
+// ticket 5095 (rule A): render_units_projectile_child_scale (1 default: a unit projectile's ProjectileEnd children start at
+// the EXE's 0.14 when the weapon's ProjectileChildEffectScale is NULL, the weapon record's constructor value,
+// RouteParams::projectileChildScale | 0: the rule before 5095, 1.0, a bomber's impact about seven times stock's size);
+// effects-server.md 1.1.1. Into every bundle's render_config; sceneshot replays a bundle without it with 0 (the children
+// are the EXE's effects, no pixel of the server's).
+int g_unitsProjectileChildScale = 1;
+// ticket 5106 (rule A): render_units_projectile_end_one (1 default: a landing starts ONE entry of its projectile's
+// ProjectileEnd event, picked when it has several, at the identity rotation with the end point as its translation, as
+// the EXE does, RouteParams::projectileEndOne | 0: the rule before 5106, every entry oriented by the flight's last frame);
+// effects-server.md 1.1.1 and 4.1. Into every bundle's render_config; sceneshot and unitfeed take the default (the
+// children are the EXE's effects, no pixel of the server's).
+int g_unitsProjectileEndOne = 1;
 // ticket 0742 (rule A): render_units_city_volley (1 default: a city's volley flies from each shot's launch, so the
 // projectile travels its flight, at the city volley's scale, RouteParams::cityVolley | 0: the rule before 0742, the
 // flight planned at its landing with its start 0.6 s in the past, so it never travels, at scale 1);
@@ -419,6 +451,21 @@ float g_unitsTestOffset[2] = {0, 0};   // ticket 4785: render_test_units_offset=
 // offline player replays it (rule A). g_unitsQuickCombatWhy: the host start's one line ("render host: quick combat ...").
 int g_unitsQuickCombat = 0;
 std::string g_unitsQuickCombatWhy;
+// ticket 4988 (epic 0455 X7; extras-units.md 4988): the air fight cap in seconds (0 off: every air fight at its stock
+// length; UnitsOptions::airAnimMax -> FightClock::setAirCap). From VP64Options.ini [Extras] AirAnimationMaxSeconds as
+// Vp64Opt::AirAnimationMaxSecondsState gives it (0797's rule); render_test_units_air_anim_max=0..20 (TEST ONLY), when
+// server.cfg names it, wins. Written to render_config as render_units_air_anim_max (the value in force; sceneshot replays
+// it, absent = 0: a bundle before 4988). g_unitsAirAnimMaxWhy: the host start's one line ("render host: air fight cap ...").
+int g_unitsAirAnimMax = 0;
+std::string g_unitsAirAnimMaxWhy;
+// ticket 5159 (D255; research/05 unit-combat-server.md 18.83): a hitless city attack (1160: the Mobile SAM) lands at the
+// member's 1100 moments (1, 5121's rule) or holds to the limit as stock (0); CombatParams::hitless_city_strike_lands via
+// UnitsOptions::hitlessCityStrike. From VP64Options.ini [Extras] FixHitlessCityStrike in effect (Vp64Opt::Extra(...).on:
+// its own line and EnableBugfixes); render_units_hitless_city_strike=0|1 (TEST key), when server.cfg names it, wins.
+// Written to render_config as render_units_hitless_city_strike (the value in force; sceneshot replays it, absent = 1:
+// every bundle recorded since 5121 landed). g_unitsHitlessCityStrikeWhy: the host start's one line.
+int g_unitsHitlessCityStrike = 1;
+std::string g_unitsHitlessCityStrikeWhy;
 
 const char* kStateNames[] = {"NONE", "STARTING", "READY", "REBUILDING", "FAILED", "STOPPED"};
 const char* kFailNames[] = {"NONE", "ADAPTER", "DEVICE", "RENDERER", "REBUILDS", "EXCEPTION", "SECTION"};
@@ -451,6 +498,7 @@ struct Host
 	bool unitsFatalDone = false;     // epic 0375, issue 4454
 	bool modelsFatalDone = false;    // epic 0561, ticket 4875
 	bool forestFatalDone = false;    // epic 0431, ticket 4554
+	MinimapPass minimap;             // ticket 5203 (epic 0377): the server's minimap (render_minimap=1)
 	// ticket 0600: the first READY reached (after it a failure is "in play"); the failure came in play; D125's route taken
 	bool initDone = false, failedInPlay = false, failFatalDone = false;
 	std::unique_ptr<vpframe::FrameSink> sink;
@@ -471,6 +519,10 @@ struct Host
 	volatile LONG failReason = 0;
 	int64_t draws = 0, published = 0, busy = 0, notReady = 0, sinkErrors = 0, drawErrors = 0, lost = 0, rebuilds = 0, exceptions = 0;
 	int64_t camerasSkipped = 0, waitsEvent = 0, waitsLegacy = 0, waitTimeouts = 0, busyRetried = 0;
+	// ticket 5167 (K55): frames Scene::draw drew that the sink did not publish (NotPublished): the open episode's first frame
+	// (0: none), its attempts and start, the total, and a pacing wait of 1 ms for the next pass (the first 3 attempts)
+	int64_t unpubFrame = 0, unpubAttempts = 0, unpubQpc = 0, unpubTotal = 0;
+	bool redrawNow = false;
 	int64_t waitsIdle = 0, idleCalls = 0;   // issue 3308: slow waits before the first publish; the source's idle() calls
 	// ticket 0414: the residency's yield checks that found no camera waiting (each is followed by one bake, or ends a slice
 	// that baked: Residency::idle), and the passes that skipped the pacing wait because their slice baked
@@ -858,6 +910,7 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.farmfields = g_farmfields;   // epic 0528, ticket 4852
 	o.farmKeepTap = g_farmKeepTap != 0;
 	o.farmIdsWaitMs = g_farmIdsWaitMs;
+	o.farmFieldsUnderRoutes = g_farmFieldsUnderRoutes != 0;   // ticket 5175 (rule A)
 	o.roadLayout = g_roadLayout;   // ticket 4934
 	o.unitsOpt.passes = g_unitPasses != 0;
 	o.unitsOpt.exe = c.exe;
@@ -892,6 +945,8 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.unitsOpt.triggerStrikerWeapon = g_unitsTriggerStrikerWeapon != 0;   // ticket 5052 (rule A)
 	o.unitsOpt.triggerTerrain = g_unitsTriggerTerrain != 0;               // ticket 5052 (rule A)
 	o.unitsOpt.triggerProjectilePose = g_unitsProjectilePose != 0;        // ticket 5064 (rule A)
+	o.unitsOpt.triggerProjectileChildScale = g_unitsProjectileChildScale != 0;   // ticket 5095 (rule A)
+	o.unitsOpt.triggerProjectileEndOne = g_unitsProjectileEndOne != 0;   // ticket 5106 (rule A)
 	o.unitsOpt.triggerCityVolley = g_unitsCityVolley != 0;               // ticket 0742 (rule A)
 	o.unitsOpt.props = g_unitsProps != 0;   // ticket 0795 (internal, default 0); the tread filter is always on since D316
 	o.unitsOpt.triggerStrikerMelee = g_unitsTriggerStrikerMelee != 0;     // ticket 5055 (rule A)
@@ -902,6 +957,7 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.unitsOpt.type2FootEndAfterDying = g_unitsType2FootEndAfterDying != 0;   // ticket 0849 (rule A)
 	o.unitsOpt.rushDefenderMakesWay = g_unitsRushDefenderMakesWay != 0;       // ticket 5073 (rule A)
 	o.unitsOpt.riderStandByShuffle = g_unitsRiderStandByShuffle != 0;         // ticket 5077 (rule A)
+	o.unitsOpt.hitlessCityStrike = g_unitsHitlessCityStrike != 0;             // ticket 5159 (rule A)
 	o.unitsOpt.attackerStep = g_unitsAttackerStep != 0;                   // ticket 5068 (rule A)
 	o.unitsOpt.attackerStepHold = g_unitsAttackerStepHold != 0;           // ticket 0883 (rule A)
 	o.unitsOpt.answererHolds = g_unitsAnswererHolds != 0;                 // ticket 0886 (rule A)
@@ -913,6 +969,7 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.unitsOpt.testOffset[0] = g_unitsTestOffset[0];
 	o.unitsOpt.testOffset[1] = g_unitsTestOffset[1];
 	o.unitsOpt.quickCombat = g_unitsQuickCombat;   // ticket 0796 (rule A; TEST ONLY)
+	o.unitsOpt.airAnimMax = g_unitsAirAnimMax;     // ticket 4988 (rule A)
 	o.install = c.bakeInstall;   // the game install (water art)
 	o.staleFrames = c.staleFrames;
 	// issue 3308: the tile source
@@ -1009,6 +1066,7 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_test_units_reform_first"] = std::to_string(g_unitsReformFirst);   // tickets 4745 + 4747 (rule A): absent = 0 in the player
 	m["render_test_units_walk_home_in_fight"] = std::to_string(g_unitsWalkHome);   // ticket 4742 (rule A): absent = 0 in the player
 	m["render_test_units_quick_combat"] = std::to_string(g_unitsQuickCombat);   // ticket 0796 (rule A): "0" by default; absent = 0 in the player (a bundle before 0796)
+	m["render_units_air_anim_max"] = std::to_string(g_unitsAirAnimMax);   // ticket 4988 (rule A): the air fight cap in force, "0" by default; absent = 0 in the player
 	m["render_test_units_city_in_place"] = std::to_string(g_unitsCityInPlace);   // ticket 4748 (rule A): absent = 0 in the player
 	m["render_test_units_ready_after_move"] = std::to_string(g_unitsReadyAfterMove);   // ticket 4746 (rule A): absent = 0 in the player
 	m["render_test_units_defend_from_stance"] = std::to_string(g_unitsDefendFromStance);   // ticket 4750 (rule A): absent = 0 in the player
@@ -1026,6 +1084,8 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_test_units_trigger_striker_weapon"] = std::to_string(g_unitsTriggerStrikerWeapon);   // ticket 5052 (rule A): default 1; absent = 0 in the player (no pixel depends on it)
 	m["render_test_units_trigger_terrain"] = std::to_string(g_unitsTriggerTerrain);   // ticket 5052 (rule A): default 1 (MC #11356); absent = 0 in the player (no pixel depends on it)
 	m["render_units_projectile_pose"] = std::to_string(g_unitsProjectilePose);   // ticket 5064 (rule A): default 1; absent = 0 in the player (the projectiles are the EXE's effects)
+	m["render_units_projectile_child_scale"] = std::to_string(g_unitsProjectileChildScale);   // ticket 5095 (rule A): default 1; absent = 0 in the player (the children are the EXE's effects)
+	m["render_units_projectile_end_one"] = std::to_string(g_unitsProjectileEndOne);   // ticket 5106 (rule A): default 1; absent = 0 in the player (the children are the EXE's effects)
 	m["render_units_city_volley"] = std::to_string(g_unitsCityVolley);   // ticket 0742 (rule A): default 1; absent = 0 in the player (the projectiles are the EXE's effects)
 	m["render_units_props"] = std::to_string(g_unitsProps);   // ticket 0795: default 0 (internal); absent = 0 in the player (the props are the EXE's effects)
 	m["render_units_trigger_striker_melee"] = std::to_string(g_unitsTriggerStrikerMelee);   // ticket 5055 (rule A): default 1 (MC #11607); absent = 0 in the player (no pixel depends on it)
@@ -1036,6 +1096,7 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_units_type2_foot_end_after_dying"] = std::to_string(g_unitsType2FootEndAfterDying);   // ticket 0849 (rule A): "1" by default; absent = 0 in the player (a bundle before 0849)
 	m["render_units_rush_defender_makes_way"] = std::to_string(g_unitsRushDefenderMakesWay);   // ticket 5073 (rule A): "1" by default; absent = 0 in the player (a bundle before 5073)
 	m["render_units_rider_stand_by_shuffle"] = std::to_string(g_unitsRiderStandByShuffle);   // ticket 5077 (rule A): "1" by default; absent = 0 in the player (a bundle before 5077)
+	m["render_units_hitless_city_strike"] = std::to_string(g_unitsHitlessCityStrike);   // ticket 5159 (rule A): "1" by default ([Extras] FixHitlessCityStrike in effect); absent = 1 in the player
 	m["render_units_attacker_step"] = std::to_string(g_unitsAttackerStep);   // ticket 5068 (rule A): "1" by default; absent = 0 in the player (a bundle before 5068)
 	m["render_units_attacker_step_hold"] = std::to_string(g_unitsAttackerStepHold);   // ticket 0883 (rule A): "1" by default; absent = 0 in the player (a bundle before 0883)
 	m["render_units_answerer_holds"] = std::to_string(g_unitsAnswererHolds);   // ticket 0886 (rule A): "1" by default; absent = 0 in the player (a bundle before 0886)
@@ -1065,6 +1126,11 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_farmfields"] = std::to_string(g_farmfields);
 	if(g_farmKeepTap)
 		m["render_farmfields_keep_tap"] = "1";
+	m["render_farm_fields_under_routes"] = std::to_string(g_farmFieldsUnderRoutes);   // ticket 5175 (rule A): "1" by default ([Extras] FixFieldsOverRoads in effect); absent = 0 in the player
+	// ticket 5203 (rule A): only when on, so a bundle without the minimap keeps the keys it had; the recorder writes the
+	// pass's inputs as the member minimap.c5mm
+	if(g_minimap)
+		m["render_minimap"] = "1";
 	// ticket 4934: only when on (the recorder adds render_roadlayout_state at the span), so a bundle without the road
 	// layout keeps the keys it had (rule A)
 	if(g_roadLayout)
@@ -1080,6 +1146,8 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 		_snprintf_s(c, sizeof(c), _TRUNCATE, "%d%d", g_roadConn[0], g_roadConn[1]);
 		m["render_roadlayout_connection"] = c;
 	}
+	if(g_roadLayout && g_roadClearance)   // ticket 4936: only when on (a bundle without it keeps the keys it had, rule A)
+		m["render_roadlayout_clearance"] = "1";
 	// ticket 0435: the live device's flag (not a renderer input: the player always creates its device with it); "1" says
 	// the bundle's dumps were drawn byte-stable, so P1 holds at 0:0 for it
 	m["render_prevent_driver_threading"] = g_preventDriverThreading ? "1" : "0";
@@ -1157,6 +1225,8 @@ void StartRecorder(Host& h)
 		ForestPlotTableSlot() = [hp]() { return MakeFeedSourcePlotTable(*hp->recFeed, kPlotsForest); };
 		h.rec->setForest([hp]() -> const SceneForest* { return hp->scene.forest(); });
 		h.rec->setFarm([hp]() -> const FarmFieldsProducer* { return hp->scene.farm(); });   // ticket 4852
+		if(g_minimap)   // ticket 5203 (format version 12): the minimap pass's inputs of its newest picture
+			h.rec->setMinimap([hp](std::vector<uint8_t>* b) { return hp->minimap.lastInputs(b); });
 		h.rec->setRoads([hp]() -> const srvextras::SceneRoads* { return hp->scene.roads(); });   // ticket 4934
 		h.rec->setLiveTerrain([hp]() -> const liveterrain::LiveTerrain* { return hp->scene.liveTerrain(); });   // ticket 4907
 		h.rec->setNearState([hp](std::vector<uint8_t>& st, uint32_t& tx, uint32_t& ty, bool& on, std::vector<scenebundle::NearPairImage>& images) {
@@ -1361,6 +1431,7 @@ void ReleaseDevice(Host& h)
 		h.ctx->Flush();
 	}
 	DrainD3dDebug(h);   // ticket 0753 (TEST ONLY): what the release said
+	h.minimap.releaseDevice();   // ticket 5203: its shared textures belong to this device
 	SafeRelease(h.infoQueue);
 	SafeRelease(h.ctx);
 	SafeRelease(h.dev);
@@ -1447,6 +1518,14 @@ uint32_t CreateDevice(Host& h, std::string& why)
 	{
 		vpframe::RingSink* r = new vpframe::RingSink();
 		r->setLog(&RingLog, nullptr);
+		if(g_testCpuWaitFailAt || g_testCpuWaitSlowAt)   // ticket 5167 (TEST ONLY)
+		{
+			const bool fail = g_testCpuWaitFailAt > 0;
+			r->testCpuWait(fail ? g_testCpuWaitFailAt : g_testCpuWaitSlowAt, fail ? 0u : (uint32_t)g_testCpuWaitSlowMs);
+			RNote("LOUD: TEST SWITCH render_test_cpu_wait_%s=%d%s: the ring sink's CPU-sync wait %d %s (ticket 5167)", fail ? "fail_at" : "slow_at",
+			      fail ? g_testCpuWaitFailAt : g_testCpuWaitSlowAt, fail ? "" : (" slow_ms=" + std::to_string(g_testCpuWaitSlowMs)).c_str(),
+			      fail ? g_testCpuWaitFailAt : g_testCpuWaitSlowAt, fail ? "reports its timeout at once" : "waits for a GPU busy that long");
+		}
 		h.sink.reset(r);
 		h.ring = r;
 	}
@@ -1783,6 +1862,39 @@ void CompositeToFow(Host& h)
 	h.scene.fow().setComposite(c);
 }
 
+// Ticket 5167 (K55, fork #40): a frame Scene::draw drew that the sink did not publish (its end() answered neither Ok nor
+// DeviceLost, or the draw failed). Scene::draw had already marked the camera drawn (m_lastDrawnStamp, m_dirty = false),
+// so decide() never returned it again, and an exact lockstep wait for that frame (the EXE holds still for it, no new
+// camera comes) ran into lockstep_hung_ms and the failure route: the CPU-sync wait's 2 s limit on a slow GPU (VMware SVGA
+// 3D) ended games so. The scene is marked dirty, so the next pass draws the same camera again (SkipRedraw does not skip it:
+// lastDrawnFrameId is still the frame before). One line per episode, one more when a frame is published again.
+void NotPublished(Host& h, const SceneFrame& fr, const char* why)
+{
+	h.scene.markDirty();
+	h.unpubTotal++;
+	if(!h.unpubFrame)
+	{
+		h.unpubFrame = fr.frameId;
+		h.unpubQpc = Qpc();
+		h.unpubAttempts = 0;
+		RNote("host: frame %lld was not published (%s): the scene is marked dirty, its camera is drawn again (ticket 5167)",
+		      (long long)fr.frameId, why);
+	}
+	h.unpubAttempts++;
+	h.redrawNow = h.unpubAttempts <= 3;   // the first redraws without the pacing wait; later ones at the loop's pace
+}
+
+// ticket 5167: a frame published: the episode of NotPublished, if one is open, ends
+void PublishedAgain(Host& h, const SceneFrame& fr)
+{
+	if(!h.unpubFrame)
+		return;
+	RNote("host: frame %lld published after %lld unpublished attempt%s in %.0f ms (the episode's first frame %lld; ticket 5167)",
+	      (long long)fr.frameId, (long long)h.unpubAttempts, h.unpubAttempts == 1 ? "" : "s", QpcToMs(Qpc() - h.unpubQpc),
+	      (long long)h.unpubFrame);
+	h.unpubFrame = h.unpubAttempts = h.unpubQpc = 0;
+}
+
 // One frame: begin, draw, end. False = the device was lost (the caller rebuilds).
 bool DrawFrame(Host& h, const SceneFrame& fr, int64_t wakeQpc)
 {
@@ -1883,6 +1995,8 @@ bool DrawFrame(Host& h, const SceneFrame& fr, int64_t wakeQpc)
 		h.drawErrors++;
 		h.sink->abandon();   // the last published frame stays (shell_server's rule)
 		const HRESULT rr = h.dev->GetDeviceRemovedReason();
+		if(rr == S_OK)
+			NotPublished(h, fr, "the scene's draw failed");   // ticket 5167
 		return rr == S_OK;
 	}
 	vpframe::DrawReport rep;
@@ -1938,6 +2052,7 @@ bool DrawFrame(Host& h, const SceneFrame& fr, int64_t wakeQpc)
 		if(fr.frameId != h.lastDrawnFrameId)
 			h.lastNewFrameQpc = Qpc();   // ticket 0899
 		h.lastDrawnFrameId = fr.frameId;
+		PublishedAgain(h, fr);   // ticket 5167
 		if(h.v3 && !h.dumped && !h.cfg.testDump.empty() && h.published >= h.cfg.testDumpAfter)
 		{
 			h.dumped = true;
@@ -1945,10 +2060,15 @@ bool DrawFrame(Host& h, const SceneFrame& fr, int64_t wakeQpc)
 			RNote("test: dump of frame %lld to '%ls' %s", (long long)fr.frameId, h.cfg.testDump.c_str(), ok ? "written" : "FAILED");
 		}
 	}
-	else if(st == SinkStatus::Busy)
-		h.busy++;
 	else
-		h.sinkErrors++;
+	{
+		if(st == SinkStatus::Busy)
+			h.busy++;
+		else
+			h.sinkErrors++;
+		// ticket 5167 (K55): the scene drew this camera and marked it drawn, the sink did not publish it: draw it again
+		NotPublished(h, fr, st == SinkStatus::Busy ? "sink end: busy" : st == SinkStatus::NotReady ? "sink end: not ready" : "sink end: error");
+	}
 	return true;
 }
 
@@ -2156,6 +2276,9 @@ bool DrainFeed(Host& h, SrvFeed::Batch& batch, int site)
 		h.scene.arcFeed(batch);      // ticket 0199 part 2: the arc's spawn and remove records (nothing with render_arc=0)
 		h.scene.pathFeed(batch);     // ticket 0300 part 2: the path's nodes and show / hide (nothing with render_path=0)
 		h.scene.modelsFeed(batch);   // ticket 4875: a load clears the model bits (nothing with both model keys 0)
+		// ticket 5203: players, cities, plots dirty (nothing with render_minimap=0); the host's feed is the live one or the
+		// recording over it (the player, sceneshot, replays the pass from the bundle's minimap.c5mm instead)
+		h.minimap.feed(batch, true);
 		return true;
 	}
 	return false;
@@ -2191,6 +2314,12 @@ void TakeInputs(Host& h, SrvFeed::Batch& batch, bool prepare, int site)
 	DrainFeed(h, batch, site);
 	PassTo(h, prepare ? vppacing::kStPrepare : vppacing::kStPolls);   // ticket 0688
 	PollScene(h);
+	if(h.minimap.on())   // ticket 5207: the ice tap's mesh and the water tap's River mesh for layers 5 and 6
+	{
+		const WaterTapReader* wr = h.scene.water().reader();
+		h.minimap.meshes(h.scene.iceMesh(), h.scene.iceGeneration(), wr ? &wr->records() : nullptr, wr ? wr->accepted : 0);
+	}
+	h.minimap.tick(h.dev, h.ctx, h.scene.header());   // ticket 5203: inputs, draw on change, publish (one test when off)
 }
 
 void PrepareSecondLine(Host& h)
@@ -2521,6 +2650,10 @@ void Loop(Host& h)
 		// issue 3308: before the first publish the 0.5 ms camera poll runs only while there is a camera to draw (an old
 		// composite that writes camera blocks without the event); otherwise slow waits, ended at once by <base>.Cam
 		const bool idlePace = !eventMode && h.cfg.idlePollMs > 0 && h.scene.state() != 1 /* TS_OK */;
+		// ticket 5167: a frame not published is drawn again at once (NotPublished): no camera comes while the composite waits
+		// for it, so the 100 ms event wait would only delay it (the legacy poll is 0.5 ms anyway)
+		const bool redrawNow = h.redrawNow;
+		h.redrawNow = false;
 		PassTo(h, vppacing::kStWait);   // ticket 0688: not part of the pass's busy time
 		if(eventMode || idlePace)
 		{
@@ -2540,7 +2673,7 @@ void Loop(Host& h)
 			DWORD n = cam ? 2 : 1;
 			if(cam && tap)
 				n = 3;
-			const DWORD ms = noSleep ? 0 : busySource ? 2 : eventMode ? 100 : (DWORD)(h.cfg.idlePollMs + 0.5);
+			const DWORD ms = noSleep ? 0 : redrawNow ? 1 : busySource ? 2 : eventMode ? 100 : (DWORD)(h.cfg.idlePollMs + 0.5);
 			const DWORD w = WaitForMultipleObjects(n, hs, FALSE, ms || noSleep ? ms : 1);
 			PassWoken(h, cam && w == WAIT_OBJECT_0 + 1);   // ticket 0688: the wake delay
 			h.wokeBy = cam && w == WAIT_OBJECT_0 + 1 ? kWokeCamera : n == 3 && w == WAIT_OBJECT_0 + 2 ? kWokeTap : kWokeOther;
@@ -2800,6 +2933,22 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		if(!ParseInt(v, 1, 8, n))
 			return bad("render_msaa_max", v, "1..8 (1 = the world single-sampled at every MSAASamples)");
 		c.msaaMax = (uint32_t)n;
+	}
+	// ticket 5167 (TEST ONLY): g_testCpuWaitFailAt's comment
+	g_testCpuWaitFailAt = g_testCpuWaitSlowAt = 0;
+	g_testCpuWaitSlowMs = 2500;
+	{
+		const struct { const char* key; long long lo, hi; int* dst; } keys[] = {
+			{"render_test_cpu_wait_fail_at", 0, 100000000, &g_testCpuWaitFailAt},
+			{"render_test_cpu_wait_slow_at", 0, 100000000, &g_testCpuWaitSlowAt},
+			{"render_test_cpu_wait_slow_ms", 1, 600000, &g_testCpuWaitSlowMs}};
+		for(const auto& k : keys)
+			if(!(v = get(k.key)).empty())
+			{
+				if(!ParseInt(v, k.lo, k.hi, n))
+					return bad(k.key, v, ("an integer " + std::to_string(k.lo) + ".." + std::to_string(k.hi)).c_str());
+				*k.dst = (int)n;
+			}
 	}
 	if(!(v = get("render_luid")).empty())
 	{
@@ -3097,6 +3246,30 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			return bad("render_farmfields_ids_wait_ms", v, "0..600000");
 		g_farmIdsWaitMs = (double)n;
 	}
+	// ticket 5175: the player's [Extras] FixFieldsOverRoads in effect (1 the fields under the roads, 0 as the game) and
+	// why, then the test key, which wins when server.cfg names it
+	{
+		char fline[300];
+		g_farmFieldsUnderRoutes = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixFieldsOverRoads).on ? 1 : 0;
+		Vp64Opt::DescribeExtra(SrvOptions(), Vp64Opt::kFixFieldsOverRoads, fline, sizeof(fline));
+		g_farmFieldsUnderRoutesWhy = fline;
+	}
+	if(!(v = get("render_farm_fields_under_routes")).empty())
+	{
+		if(v != "0" && v != "1")
+			return bad("render_farm_fields_under_routes", v, "0 or 1");
+		g_farmFieldsUnderRoutes = v == "1" ? 1 : 0;
+		g_farmFieldsUnderRoutesWhy = "render_farm_fields_under_routes=" + v + " (a test key) wins over [Extras] FixFieldsOverRoads";
+	}
+	// ticket 5203: render_minimap (the block comment at g_minimap)
+	g_minimap = 0;
+	if(!(v = get("render_minimap")).empty())
+	{
+		if(v == "1" || v == "0")
+			g_minimap = v == "1" ? 1 : 0;
+		else
+			return bad("render_minimap", v, "0 or 1");
+	}
 	// ticket 4934, 4940: render_roadlayout and its shape (the block comment at g_roadLayout)
 	{
 		const Vp64Opt::ExtraState rl = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadLayout);
@@ -3106,6 +3279,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		const Vp64Opt::Id conn[2] = {Vp64Opt::kRoadConnectionLook, Vp64Opt::kRailConnectionLook};   // ticket 0807
 		for(int k = 0; k < 2; ++k)
 			g_roadConn[k] = Vp64Opt::Extra(SrvOptions(), conn[k]).value;
+		g_roadClearance = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kRoadClearance).on ? 1 : 0;   // ticket 4936
 	}
 	if(!(v = get("render_roadlayout")).empty())
 	{
@@ -3133,10 +3307,17 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		for(int k = 0; k < 2; ++k)
 			g_roadConn[k] = v[(size_t)k] - '0';
 	}
+	if(!(v = get("render_roadlayout_clearance")).empty())
+	{   // ticket 4936
+		if(v == "0" || v == "1")
+			g_roadClearance = v[0] - '0';
+		else
+			return bad("render_roadlayout_clearance", v, "0 or 1");
+	}
 	if(g_roadLayout != 2)
 		g_roadJunction = g_roadJitter = 0;   // the shape belongs to layout 2 only (a bundle of layout 1 never carries it)
 	if(!g_roadLayout)
-		g_roadConn[0] = g_roadConn[1] = 0;   // 0807: drawn by our layout only
+		g_roadConn[0] = g_roadConn[1] = g_roadClearance = 0;   // 0807, 4936: drawn by our layout only
 	{
 		srvextras::RoadLayoutChoice rc;
 		rc.layout = g_roadLayout == 2 ? 2 : 1;
@@ -3145,6 +3326,7 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		rc.roadConn = g_roadConn[0];   // ticket 0807
 		rc.railConn = g_roadConn[1];
 		rc.pillageAtOnce = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixPillageAtOnce).on ? 1 : 0;   // ticket 0892 (D328)
+		rc.clearance = g_roadClearance;   // ticket 4936
 		srvextras::RoadLayoutChoiceSlot() = rc;
 	}
 	// epic 0431, ticket 4554: render_forest and its test keys (the block comment at g_forest)
@@ -3220,6 +3402,8 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	g_unitsTriggerStrikerWeapon = 1;  // ticket 5052 (rule A): default 1, MC #10847
 	g_unitsTriggerTerrain = 1;        // ticket 5052 (rule A): default 1, MC #11356
 	g_unitsProjectilePose = 1;        // ticket 5064 (rule A): default 1
+	g_unitsProjectileChildScale = 1;  // ticket 5095 (rule A): default 1
+	g_unitsProjectileEndOne = 1;      // ticket 5106 (rule A): default 1
 	g_unitsCityVolley = 1;            // ticket 0742 (rule A): default 1
 	g_unitsProps = 0;                 // ticket 0795: default 0 (internal)
 	g_unitsTriggerStrikerMelee = 1;   // ticket 5055 (rule A): default 1, MC #11607
@@ -3426,6 +3610,18 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			return bad("render_units_projectile_pose", v, "0 or 1");
 		g_unitsProjectilePose = v == "1" ? 1 : 0;
 	}
+	if(!(v = get("render_units_projectile_child_scale")).empty())   // ticket 5095 (rule A)
+	{
+		if(v != "1" && v != "0")
+			return bad("render_units_projectile_child_scale", v, "0 or 1");
+		g_unitsProjectileChildScale = v == "1" ? 1 : 0;
+	}
+	if(!(v = get("render_units_projectile_end_one")).empty())   // ticket 5106 (rule A)
+	{
+		if(v != "1" && v != "0")
+			return bad("render_units_projectile_end_one", v, "0 or 1");
+		g_unitsProjectileEndOne = v == "1" ? 1 : 0;
+	}
 	if(!(v = get("render_units_city_volley")).empty())   // ticket 0742 (rule A)
 	{
 		if(v != "1" && v != "0")
@@ -3586,6 +3782,35 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			return bad("render_test_units_quick_combat", v, "0 or 1");
 		g_unitsQuickCombat = v == "1" ? 1 : 0;
 		g_unitsQuickCombatWhy = "render_test_units_quick_combat=" + v + " (a test key) wins over [Extras] QuickCombatAnimations";
+	}
+	// ticket 4988: the player's [Extras] AirAnimationMaxSeconds in force (0 off, 1..20 s) and why, then the test key, which
+	// wins when server.cfg names it
+	{
+		char aline[400];
+		g_unitsAirAnimMax = Vp64Opt::AirAnimationMaxSecondsState(SrvOptions(), aline, sizeof(aline));
+		g_unitsAirAnimMaxWhy = aline;
+	}
+	if(!(v = get("render_test_units_air_anim_max")).empty())
+	{
+		if(!ParseInt(v, 0, 20, n))
+			return bad("render_test_units_air_anim_max", v, "0..20 seconds (0: no cap)");
+		g_unitsAirAnimMax = (int)n;
+		g_unitsAirAnimMaxWhy = "render_test_units_air_anim_max=" + v + " (a test key) wins over [Extras] AirAnimationMaxSeconds";
+	}
+	// ticket 5159: the player's [Extras] FixHitlessCityStrike in effect (1 on, 0 stock's hold) and why, then the test key,
+	// which wins when server.cfg names it
+	{
+		char hline[300];
+		g_unitsHitlessCityStrike = Vp64Opt::Extra(SrvOptions(), Vp64Opt::kFixHitlessCityStrike).on ? 1 : 0;
+		Vp64Opt::DescribeExtra(SrvOptions(), Vp64Opt::kFixHitlessCityStrike, hline, sizeof(hline));
+		g_unitsHitlessCityStrikeWhy = hline;
+	}
+	if(!(v = get("render_units_hitless_city_strike")).empty())
+	{
+		if(v != "0" && v != "1")
+			return bad("render_units_hitless_city_strike", v, "0 or 1");
+		g_unitsHitlessCityStrike = v == "1" ? 1 : 0;
+		g_unitsHitlessCityStrikeWhy = "render_units_hitless_city_strike=" + v + " (a test key) wins over [Extras] FixHitlessCityStrike";
 	}
 	if(!(v = get("render_test_shadow_wait_ms")).empty())
 	{
@@ -3830,6 +4055,17 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 	// ticket 0797 (D270): the one line of [Extras] QuickCombatAnimations: in force or why not (the start log's extras line
 	// names only the extra's own state; this one adds ServerRenderer, ServerUnits and ServerCombat, or the test key)
 	RNote("render host: quick combat %s: %s", g_unitsQuickCombat == 1 ? "V2" : "off", g_unitsQuickCombatWhy.c_str());
+	// ticket 4988: the one line of [Extras] AirAnimationMaxSeconds, by the same rule
+	if(g_unitsAirAnimMax > 0)
+		RNote("render host: air fight cap %d s: %s", g_unitsAirAnimMax, g_unitsAirAnimMaxWhy.c_str());
+	else
+		RNote("render host: air fight cap off: %s", g_unitsAirAnimMaxWhy.c_str());
+	// ticket 5159: the one line of [Extras] FixHitlessCityStrike (lands, or stock's hold) and why
+	RNote("render host: hitless city strike %s: %s", g_unitsHitlessCityStrike == 1 ? "lands" : "holds (stock)",
+	      g_unitsHitlessCityStrikeWhy.c_str());
+	// ticket 5175: the one line of [Extras] FixFieldsOverRoads (the fields under the roads, or as the game) and why
+	RNote("render host: farm fields under routes %s: %s", g_farmFieldsUnderRoutes == 1 ? "on" : "off (as the game)",
+	      g_farmFieldsUnderRoutesWhy.c_str());
 	if(cfg.bindImports)
 	{
 		std::string bwhy;
@@ -3923,6 +4159,13 @@ bool HostStart(const HostConfig& cfg, std::string& why)
 			return StartRefused(cfg, why);   // ticket 0600
 		}
 	}
+	// ticket 5203 (epic 0377): the server's minimap; it needs the game database copy for the player colours (the same copy
+	// the model library asks for at the first load)
+	if(g_minimap)
+	{
+		h->minimap.configure(true, h->cfg.bakeInstall);
+		SrvFeed::SetModelDatabaseWanted(true);
+	}
 	SetState(*h, VPFS_STARTING);
 	h->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	h->thread = h->stop ? CreateThread(nullptr, 8 * 1024 * 1024, ThreadProc, h, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr) : nullptr;
@@ -4006,7 +4249,8 @@ std::string HostSummary()
 	            "render: handover %s, state %s%s%s, draws %lld, published %lld, busy %lld, not ready %lld, sink errors %lld, draw errors %lld, "
 	            "lost devices %lld, rebuilds %lld, exceptions %lld, cameras skipped %lld, waits event %lld legacy %lld idle %lld, "
 	            "pace fallbacks %lld resumes %lld, feed drains %lld events %lld changed plots %lld, prepare passes %lld nothing %lld "
-	            "camera hits %lld camera polls %lld camera drains %lld hold repolls %lld tap yields %lld, redraws skipped %lld redraws drawn %lld%s%s",
+	            "camera hits %lld camera polls %lld camera drains %lld hold repolls %lld tap yields %lld, redraws skipped %lld redraws drawn %lld, "
+	            "not published %lld%s%s",
 	            h->cfg.handover.c_str(), kStateNames[st < 6 ? st : 0], st == VPFS_FAILED ? " " : "",
 	            st == VPFS_FAILED ? kFailNames[(uint32_t)h->failReason < 7 ? h->failReason : 0] : "", (long long)h->draws,
 	            (long long)h->published, (long long)h->busy, (long long)h->notReady, (long long)h->sinkErrors, (long long)h->drawErrors,
@@ -4014,7 +4258,8 @@ std::string HostSummary()
 	            (long long)h->waitsLegacy, (long long)h->waitsIdle, (long long)h->paceFallbacks, (long long)h->paceResumes, (long long)h->feedDrains, (long long)h->feedEvents, (long long)h->feedChanged,
 	            (long long)h->prepPasses, (long long)h->prepNothing, (long long)h->camHits, (long long)h->camPolls, (long long)h->camDrains,
 	            (long long)h->holdRepolls,
-	            (long long)h->tapYields, (long long)h->redrawsSkipped, (long long)h->redrawsDrawn, h->failText.empty() ? "" : "; ", h->failText.c_str());
+	            (long long)h->tapYields, (long long)h->redrawsSkipped, (long long)h->redrawsDrawn, (long long)h->unpubTotal,
+	            h->failText.empty() ? "" : "; ", h->failText.c_str());
 	return b;
 }
 

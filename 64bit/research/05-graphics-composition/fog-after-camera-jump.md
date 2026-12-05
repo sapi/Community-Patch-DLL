@@ -261,7 +261,7 @@ draw nothing, the ocean discards), not a mask lagging behind: a lagging mask wou
 view, not see-through ones. The dump fell on that frame because a dump costs a frame and the jump frame is long
 (section 2, 6).
 
-**Live on main 81baa8966 [L, 2026-11-23 11:02-11:55 EST, c5h-new-a, MC-B's GO #11551].** EXE 26577625, Goldberg, mods form, CP+VP+EUI
+**Live on main 81baa8966 [L, 2026-11-23 11:02-11:55 EST, c5h-new-a, MC-B's GO #11551].** EXE 26577625, mods form, CP+VP+EUI
 5.4.8, Vibrant Textures (D94). This branch's own build of main 81baa8966: server.exe `c22b9b1e...` (`build_server.py`
 on the 0.1b pins, 106 s), composite `d78ef29b...`, laid by `lay.py prep` + `helper on` (not the installer: every
 picture DIAGNOSTIC, D112), the shipped `shell_composite.ini` with `lockstep_csv=1` (`lockstep_mode=exact`, ticket 0691).

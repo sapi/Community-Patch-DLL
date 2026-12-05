@@ -12,10 +12,19 @@
    builds the tests with /fsanitize=address /Zi /Oy- /W4 /WX into DIR/test_feed_asan.exe and a canary (one byte past a
    heap block); the canary must be caught (heap-buffer-overflow), then the tests must pass with no ASan report. Both
    run under shell/tools/memcap.py (2048 MB job cap).
+4. SQLite (ticket 5172, K56): srv_feed_dbcopy.cpp takes SQLite from server/src/common/sqlite_api.cpp and the bundled
+   amalgamation deps/sqlite/sqlite3.c (compiled once per --out by sqlite_bundle.py). test_feed.exe runs three more
+   times: with --no-winsqlite3 (no_winsqlite3.h: every load of System32's winsqlite3.dll refused, as on Proton 10.0;
+   the database copy must pass and winsqlite3.dll must never be in the process); with the TEST key
+   C5_SQLITE_SOURCE=winsqlite3 (the comparison path: the same checks on the system's SQLite); and, as a negative test,
+   with both (the copier must then be unavailable, naming winsqlite3.dll: exit 1 with the db-copy FAIL lines).
+   --dbcopy-src FILE builds with another srv_feed_dbcopy.cpp, for the failing-first check (main's file before 5172 fails
+   the --no-winsqlite3 run).
 Exit 0 when every part passes, 1 when one fails, 2 when a build fails. Python standard library.
 """
 import argparse
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SRC = [REPO / 'server' / 'src' / 'feed' / 'srv_feed.cpp', REPO / 'server' / 'src' / 'feed' / 'srv_feed_dbcopy.cpp',
        HERE / 'test_feed.cpp']   # srv_feed_dbcopy.cpp: issue 4452
+sys.path.insert(0, str(HERE))
+import sqlite_bundle  # noqa: E402  ticket 5172: the bundled SQLite's objects
 VCVARSALL = Path(r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvarsall.bat")
 CANARY = r'''#include <stdio.h>
 #include <stdlib.h>
@@ -44,10 +55,10 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, errors='replace', creationflags=NOWIN, **kw)
 
 
-def clang_build(x64build, env, out, exe, extra):
+def clang_build(x64build, env, out, exe, extra, objs=()):
     cmd = [str(x64build.CLANG_CL), '-m64', '/nologo', '/MD', '/EHsc', '/std:c++14', '/W4', '/WX', '/O2', '/Zi',
            '-fuse-ld=lld', '/D_CRT_SECURE_NO_WARNINGS'] + extra + [f'/Fe{out / exe}', f'/Fo{out}\\'] + \
-          [str(s) for s in SRC] + ['/link', 'kernel32.lib']
+          [str(s) for s in SRC] + [str(o) for o in objs] + ['/link', 'kernel32.lib']
     cp = run(cmd, env=env, cwd=str(out))
     print(f'compile {exe}: rc={cp.returncode}')
     if (cp.stdout + cp.stderr).strip():
@@ -81,8 +92,13 @@ def asan(out):
     # /W4 without /WX here: the clang-cl build above is the warning gate (/W4 /WX); MSVC's own warnings are printed
     flags = ['/nologo', '/EHsc', '/W4', '/utf-8', '/Zi', '/Oy-', '/Od', '/MD', '/std:c++14', '/fsanitize=address',
              '/D_CRT_SECURE_NO_WARNINGS']
+    try:
+        sobjs = sqlite_bundle.objects('asan', cl, env, out)   # ticket 5172
+    except RuntimeError as e:
+        print(f'run_feed_test: ASan: {e}')
+        return 2
     for exe, srcs, fl in (('asan_canary.exe', [out / 'asan_canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address']),
-                          ('test_feed_asan.exe', SRC, flags)):
+                          ('test_feed_asan.exe', SRC + sobjs, flags)):
         cmd = [cl] + fl + [str(s) for s in srcs] + ['/Fe' + str(out / exe), '/Fo' + str(out) + '\\',
                                                       '/Fd' + str(out / (exe + '.pdb'))]
         cp = run(cmd, cwd=str(out), env=env)
@@ -98,13 +114,14 @@ def asan(out):
         print(f'run_feed_test: FAIL: ASan not active (canary exit {cp.returncode})')
         return 1
     print(f'asan canary caught (exit {cp.returncode}, heap-buffer-overflow reported)')
-    cp = run(memcap + [str(out / 'test_feed_asan.exe')], cwd=str(out), env=env)
-    text = cp.stdout + cp.stderr
-    print(text.rstrip()[-4000:])
-    if cp.returncode != 0 or 'AddressSanitizer' in text or ' 0 failed' not in text:
-        print(f'run_feed_test: FAIL: ASan tests exit {cp.returncode}')
-        return 1
-    print('asan tests: OK (exit 0, no AddressSanitizer report)')
+    for flag in ([], ['--no-winsqlite3']):   # ticket 5172: also as on a system without winsqlite3.dll
+        cp = run(memcap + [str(out / 'test_feed_asan.exe')] + flag, cwd=str(out), env=env)
+        text = cp.stdout + cp.stderr
+        print(text.rstrip()[-4000:])
+        if cp.returncode != 0 or 'AddressSanitizer' in text or ' 0 failed' not in text:
+            print(f'run_feed_test: FAIL: ASan tests {" ".join(flag)} exit {cp.returncode}')
+            return 1
+        print(f'asan tests {" ".join(flag)}: OK (exit 0, no AddressSanitizer report)')
     return 0
 
 
@@ -112,7 +129,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--asan', action='store_true')
+    ap.add_argument('--dbcopy-src', type=Path, help='build with this srv_feed_dbcopy.cpp (failing-first check, 5172)')
     a = ap.parse_args()
+    if a.dbcopy_src:
+        SRC[1] = a.dbcopy_src.resolve()
     sys.path.insert(0, str(REPO / 'perf' / 'quietlock'))
     try:
         import gate
@@ -124,16 +144,34 @@ def main():
     x64build = load_x64build()
     env = x64build.load_vcvars_env(lambda m, echo=True: None, out / 'vcvars-env.json')
     fails = 0
-    if not clang_build(x64build, env, out, 'test_feed.exe', []):
+    try:
+        sobjs = sqlite_bundle.objects('clang', x64build.CLANG_CL, env, out)   # ticket 5172
+    except RuntimeError as e:
+        print(f'run_feed_test: BUILD FAILED: {e}')
+        return 2
+    if not clang_build(x64build, env, out, 'test_feed.exe', [], sobjs):
         print('run_feed_test: BUILD FAILED')
         return 2
-    cp = run([str(out / 'test_feed.exe')])
-    print(cp.stdout.rstrip())
-    ok = cp.returncode == 0 and ' 0 failed' in cp.stdout and 'FAIL' not in cp.stdout
-    print(f'test_feed.exe: exit {cp.returncode} -> {"PASS" if ok else "FAIL"}')
-    fails += not ok
+    base_env = {k: v for k, v in os.environ.items() if k.upper() != 'C5_SQLITE_SOURCE'}
+    key_env = dict(base_env, C5_SQLITE_SOURCE='winsqlite3')
+    for label, args, renv in (('', [], base_env), (' --no-winsqlite3', ['--no-winsqlite3'], base_env),
+                              (' C5_SQLITE_SOURCE=winsqlite3', [], key_env)):
+        cp = run([str(out / 'test_feed.exe')] + args, env=renv)
+        print(cp.stdout.rstrip())
+        ok = cp.returncode == 0 and ' 0 failed' in cp.stdout and 'FAIL' not in cp.stdout
+        print(f'test_feed.exe{label}: exit {cp.returncode} -> {"PASS" if ok else "FAIL"}')
+        fails += not ok
+    # ticket 5172, negative: the TEST key on a system without winsqlite3.dll: the copier must be unavailable, named
+    cp = run([str(out / 'test_feed.exe'), '--no-winsqlite3'], env=key_env)
+    neg = (cp.returncode == 1 and 'FAIL db-copy (no winsqlite3)' in cp.stdout and
+           'DbCopyAvailable false: winsqlite3.dll not loadable' in cp.stdout and 'FAIL no-winsqlite3:' not in cp.stdout)
+    print(f'test_feed.exe --no-winsqlite3 C5_SQLITE_SOURCE=winsqlite3 (negative): exit {cp.returncode} -> '
+          f'{"PASS" if neg else "FAIL"}')
+    if not neg:
+        print(cp.stdout[-3000:])
+    fails += not neg
     # negative: an injected failing check must fail the binary
-    if not clang_build(x64build, env, out, 'test_feed_inject.exe', ['/DFEED_TEST_INJECT_FAIL']):
+    if not clang_build(x64build, env, out, 'test_feed_inject.exe', ['/DFEED_TEST_INJECT_FAIL'], sobjs):
         print('run_feed_test: BUILD FAILED (inject)')
         return 2
     cp = run([str(out / 'test_feed_inject.exe')])

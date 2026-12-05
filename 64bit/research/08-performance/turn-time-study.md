@@ -5305,7 +5305,7 @@ under MSVC 2022 x86 `/fsanitize=address`, with the canary caught first: `python 
 the build table that 4963 added. It was not run here, so whether it still compiles is unknown `[I]`. The 0718 runner
 adds the flags.
 
-### Live check on the product path `[L, 2026-11-23 23:41-23:55 EST, workstation (shared), c5h-new-a (C:, Goldberg, EXE build 26577625, mods548 CP+VP+EUI 5.4.8), window hidden by the harness, layout from this branch at 6d637b3e5 built on the 0.1b pins (proxy 4f5190ca..., server.exe 64ddaf7b..., x64 DLL b84aa3e9..., composite 2aeec94f...), laid by lay.py with the helper on; save C5H-0718-KIT_0009 = a copy of the 4980 kit (Tiny, turn 9, a human seat); AiSkipVisualDrain = 1, AiDrainUnordered = 1, AiUpdateTickMs = 0; one run: functional, the times are indications (D106)]`
+### Live check on the product path `[L, 2026-11-23 23:41-23:55 EST, workstation (shared), c5h-new-a (C:, EXE build 26577625, mods548 CP+VP+EUI 5.4.8), window hidden by the harness, layout from this branch at 6d637b3e5 built on the 0.1b pins (proxy 4f5190ca..., server.exe 64ddaf7b..., x64 DLL b84aa3e9..., composite 2aeec94f...), laid by lay.py with the helper on; save C5H-0718-KIT_0009 = a copy of the 4980 kit (Tiny, turn 9, a human seat); AiSkipVisualDrain = 1, AiDrainUnordered = 1, AiUpdateTickMs = 0; one run: functional, the times are indications (D106)]`
 
 Driver `server/evidence/0718/smoke_0718.sh run` (with `arm_0718.py`). Each phase sets the quick modes with the in-game
 options menu's call (`Network.SendGameOptions`) and reads them back. It then ends 4 turns (`turns.py end` + `wait`)

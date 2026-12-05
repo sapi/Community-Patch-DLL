@@ -212,14 +212,14 @@ Each is filed ready or blocked with a blocker (D274), priority 1 (D275), `answer
 0594 (or the epic the MC opens for the idea). Hours [I].
 
 **M0b. The EXE's load wall near 21,000 plots, read on build 26577625** (ready; machines: workstation; static first, a
-Goldberg copy of the new build for one live check; no code write).
+test copy of the new build for one live check; no code write).
 - title: "Idea 0594, step M0b: read the function behind the EXE's load wall at about 21,000 plots, and whether the
   thread's stack size can be raised without a code write"
 - touches: `research/02-exe-internals/allocations-and-memory-map.md` (6.1), the study, the ticket, an evidence folder.
 - acceptance: the faulting function of 9073's crash (old-build VA 0x926937, the stack `+0x8a351 +0x8a3b9 +0x1f2600
   +0x8a42c`) found on build 26577625 by the build table's means; the buffer named and its size per plot computed exactly;
   the thread's creator and its stack-size argument identified; whether an import-slot route (a `CreateThread` /
-  `_beginthreadex` wrapper that raises the stack size for that one thread) moves the wall, checked live on a Goldberg
+  `_beginthreadex` wrapper that raises the stack size for that one thread) moves the wall, checked live on a test
   copy with turn-0 saves of 21,879 and 31,866 plots made headless by `evidence/0594` (the 31,866-plot save is
   `F:/c5-64bit-work/0594/runs/S1.51/M0-T000.Civ5Save`); the next EXE wall after it named if the load goes further
   (D185: a crash root-caused, not closed on a rate). No `.text` write (D228); a code write, if it is the only route, is

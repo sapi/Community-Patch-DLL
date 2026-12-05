@@ -300,12 +300,14 @@ void LogValues()
 	for (int i = 0; i < Vp64Opt::kCount; ++i)
 	{
 		const Vp64Opt::Def& d = Vp64Opt::Definition((Vp64Opt::Id)i);
+		if (!d.key[0]) continue;   // ticket 4931: a reserved id has no key and no line (as DefaultFileText)
 		ProxyRtInt::Log("options: [%s] %s = %d (%s)", d.section, d.key, g_options.value[i],
 		                g_options.fromFile[i] ? "from the file" : "default");
 	}
 	for (int i = 0; i < Vp64Opt::kTextCount; ++i)  // ticket 0680: the text options
 	{
 		const Vp64Opt::TextDef& d = Vp64Opt::TextDefinition((Vp64Opt::TextId)i);
+		if (!d.key[0]) continue;
 		ProxyRtInt::Log("options: [%s] %s = \"%s\" (%s)", d.section, d.key, g_options.text[i],
 		                g_options.textFromFile[i] ? "from the file" : "default");
 	}

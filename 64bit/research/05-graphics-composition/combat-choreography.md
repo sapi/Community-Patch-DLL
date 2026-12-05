@@ -363,7 +363,7 @@ the hold's 6-10 h.
 
 #### 3.5.6 Live check: H1 holds [L, 2026-11-20 04:21-04:39 EST, one run]
 
-- **Configuration.** Instance c5h-c (workstation, C:, Goldberg, EXE stamp 0x546CD0A8 = build 4390913), MC-B's grant #7716;
+- **Configuration.** Instance c5h-c (workstation, C:, EXE stamp 0x546CD0A8 = build 4390913), MC-B's grant #7716;
   layout = 4771's (0585's take: server.exe e85af4a5..., x64 DLL 78355a75... = pin batch 5) with the spike proxy
   34fd764a... (`proxy/evidence/0042/4796/proxy_combat_hold.cpp` + `hooks.patch` on w4-4796 f110257e8, built from the
   pin's source 1fd51353e; never merged); VP64Options.ini ServerRenderer 1, ServerUnits 0; config.ini the product's D33
@@ -463,7 +463,7 @@ returned handled and not failed) and the frame hook chain in `proxy/src/proxy_ui
   (4782/4795), the 12 s limit per fight, a drop of every hold at the proxy's unload (the queue is gone with the game then).
 - **Tests** (`proxy/tests/combat_hold/test_combat_hold.py`, offline, a fake queue B): see the ticket's log for the run;
   the live smoke on an old-build instance is in the ticket too.
-- **Live smoke of the product hold [L, 2026-11-20 10:31-10:38 EST, one launch; W19 of team-0042].** c5h-g (F:, Goldberg,
+- **Live smoke of the product hold [L, 2026-11-20 10:31-10:38 EST, one launch; W19 of team-0042].** c5h-g (F:,
   EXE stamp 0x546CD0A8 checked, F: read latency 1.5 ms), MC-B's grant; claimed 10:31, released 10:38. Proxy 4e61fe3f =
   the team branch with 4773 merged (built from the pin's source 1fd51353e, no spike code), with server e85af4a5, composite
   4a2ad069 and x64 DLL 78355a75 as in 3.5.6 (`F:/c5-64bit-work/0042/w19/layout4773`); 4796's arm h5 and scenes unchanged
@@ -607,7 +607,7 @@ block test and its predicate, the section leave) are instruction for instruction
 every struct displacement and immediate included (`../02-exe-internals/new-exe-build-26577625.md` C.6.2, the method
 in C.6.1). So stride 0x4C, flip +0x20, halves +4/+8, critical section +0x34, dispatched +0x2C, record size/type,
 header words, counter +0x3C, flags +0x40, event id +0x44, visualise byte (payload +0x500) and RunCombatSim 0x59/0x560
-hold there; `kLayoutVerified` lists build 26577625. Live on c5h-new-a (Goldberg, build 26577625), 4773's smoke with
+hold there; `kLayoutVerified` lists build 26577625. Live on c5h-new-a (build 26577625), 4773's smoke with
 `VP64_TEST_COMBAT_HOLD=5000` on 0606's flipped release layout with a proxy carrying the row: 4 takes, 4 drops by
 OwnerEnd, no watchdog drop, Run->End 5.000, 5.001, 1.735 and 4.769 s (4390913's run: 5.003, 4.999, 1.701, 4.820);
 C.6.5 has the run.

@@ -7,7 +7,7 @@ Tools: `tools/stressmap/` (README there). Evidence: `F:/c5-64bit-work/0330/9069/
 
 ## 1. Result
 
-- **Both maps run on stock Vox Populi on a Goldberg instance, fully automated, with no file of either mod changed**
+- **Both maps run on stock Vox Populi on a test instance, fully automated, with no file of either mod changed**
   (`tools/stressmap/`): Hormigas Enhanced Map Pack (43 Civs) v1 (the owner's later choice, evaluated first, works:
   section 3a) and Play The World Extended BNW v3 (the fallback: section 3). 180 x 94 = 16,920 plots, Huge, 21 AI
   majors with true start plots + the observer, 32 city states (pack) or 16 (PTWE), every victory type off, turn limit

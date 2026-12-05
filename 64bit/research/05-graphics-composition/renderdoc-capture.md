@@ -57,7 +57,7 @@ A wrapper built after 9027 already carries the preload; then this step is not ne
      starts a thread on the auto-reset event `Local\C5Capture_<pid>` that calls `TriggerCapture()` once per signal and
      logs the written path; removes the four variables from the process environment; logs `preload: ready pid=N`;
      failures after the handshake end the process (`0xC5F00045` load failed, `46` no API, `47` no trigger thread);
-  3. loads the real `steam_api_gbe.dll` as before.
+  3. loads the instance's real Steam API library as before.
 - `launch()` fails closed (process ended, `LaunchRefused`) unless the shim log holds `preload: ready pid=<pid>` once the
   main window exists. An older wrapper ignores `C5_PRELOAD` and is caught by this check.
 - `trigger_capture(inst)` / `cli.py capture`: signals the event of the recorded process (pid + creation time + exe

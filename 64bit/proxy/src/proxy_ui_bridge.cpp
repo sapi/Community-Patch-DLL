@@ -20,6 +20,7 @@
 //     ("positions only": ConfigurePositions without Configure's enabled), which is the unit option's install (4759).
 #include "proxy_ui_bridge.h"
 #include <windows.h>
+#include "shell_shared.h"   // ticket 5203: VPShellMinimap (WriteMinimapBlock)
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -138,6 +139,14 @@ UiBridge::FogStats g_fogStats;
 uint32_t g_fogCalls = 0;              // main thread: the first whole-map calls log their arguments (as F6)
 bool g_fogAfterWhole = false;         // main thread: a whole-map event was posted in this generation (kind 10 from then on)
 uint8_t g_fogDone[(kFogGridMax * kFogGridMax) / 8];   // main thread: the plots posted as kind 10 since the last whole-map event
+
+// ---- ticket 5200: the minimap texture broadcast to a hook (main thread only, except the switch) ------------------------
+volatile LONG g_minimap = 0;          // ConfigureMinimap(true)
+const char* const kMinimapEvent = "MinimapTextureBroadcastEvent";   // (handle, width, height[, paddingX])
+UiBridge::MinimapFn volatile g_minimapHook = NULL;
+bool g_installedMinimap = false;      // the current generation's install has the listener
+bool g_minimapTried = false;          // the current generation's install was asked for the minimap (not retried in it)
+UiBridge::MinimapStats g_mmStats;
 
 // The units' last positions, for the arrival record: (player, unit) -> x, y, z bits. Open addressing, linear probing;
 // cleared at a new InGame environment and when three quarters full (counted).
@@ -880,6 +889,53 @@ int FogListener(lua_State* L)
 	return 0;
 }
 
+// ---- ticket 5200: MinimapTextureBroadcastEvent(handle, width, height[, paddingX]) (upvalue 1 = generation) -------------
+// One kind-3 record (packed as the generic listener packs it), then the hook with the same values. Plain C: no Lua call
+// that could raise, no C++ object in the frame.
+int MinimapListener(lua_State* L)
+{
+	if (lua_tointeger(L, lua_upvalueindex(1)) != g_gen)
+	{
+		++g_mmStats.staleCalls;
+		InterlockedIncrement((volatile LONG*)&g_stats.staleCalls);
+		return 0;
+	}
+	if (!OnMainThread())
+	{
+		++g_mmStats.wrongThread;
+		InterlockedIncrement((volatile LONG*)&g_stats.wrongThread);
+		return 0;
+	}
+	Record r;
+	memset(&r, 0, sizeof(r));
+	r.kind = kKindMinimapTexture;
+	const int n = lua_gettop(L);
+	for (int i = 0; i < n && i < 4; ++i) PackArg(L, i + 1, i, r);
+	if (n > 4) r.flags |= kFlagMoreArgs;
+	++g_mmStats.broadcasts;
+	const uint32_t bad = (kFlagNotNumber0 * 7u) | kFlagFraction;   // the first three arguments not whole numbers
+	if (n < 3 || (r.flags & bad)) ++g_mmStats.badArgs;
+	Emit(r);   // sets seq and gen
+	UiBridge::MinimapFn hook = g_minimapHook;
+	if (hook)
+	{
+		MinimapBroadcast m;
+		m.handle = r.a[0];
+		m.width = r.a[1];
+		m.height = r.a[2];
+		m.paddingX = r.a[3];
+		m.flags = r.flags;
+		m.gen = r.gen;
+		m.seq = r.seq;
+		++g_mmStats.hooked;
+		hook(m);
+	}
+	if (g_mmStats.broadcasts <= (uint32_t)kArgLogLines)   // F6
+		Logf("ui bridge: %s call %u (gen %u): handle %d, %d x %d, paddingX %d, %d arguments, flags 0x%X%s", kMinimapEvent,
+		     g_mmStats.broadcasts, r.gen, r.a[0], r.a[1], r.a[2], r.a[3], n, r.flags, hook ? ", handed to the hook" : "");
+	return 0;
+}
+
 // Pops one queued raise into out; false when the queue is empty.
 bool PopRaise(Raise& out)
 {
@@ -1099,6 +1155,8 @@ struct InstallCtx
 	bool pathShow;    // the show listener added (or the whole bridge's generic one)
 	bool fog;         // ticket 0865: the HexFOWStateChanged listener
 	bool fogListener;
+	bool minimap;     // ticket 5200: the MinimapTextureBroadcastEvent listener with the hook (replaces the generic one)
+	bool minimapListener;
 	char missingNames[256];
 };
 
@@ -1187,6 +1245,7 @@ int InstallBody(lua_State* L)
 		for (int i = 0; c.full && i < kListenCount; ++i)
 		{
 			if (c.arrows && kListen[i].kind == kKindSpawnArrow) continue;   // ticket 0199: the wrapper posts kind 1
+			if (c.minimap && kListen[i].kind == kKindMinimapTexture) continue;   // ticket 5200: its own listener posts kind 3
 			lua_pushinteger(L, c.gen);
 			lua_pushinteger(L, kListen[i].kind);
 			lua_pushcclosure(L, Listener, 2);
@@ -1223,6 +1282,12 @@ int InstallBody(lua_State* L)
 			lua_pushinteger(L, c.gen);
 			lua_pushcclosure(L, FogListener, 1);
 			c.fogListener = AddListener(L, 1, kFowEvent, c);
+		}
+		if (c.minimap)   // ticket 5200
+		{
+			lua_pushinteger(L, c.gen);
+			lua_pushcclosure(L, MinimapListener, 1);
+			c.minimapListener = AddListener(L, 1, kMinimapEvent, c);
 		}
 		if (c.positions)   // issue 4754
 		{
@@ -1406,6 +1471,153 @@ bool FogOn() { return g_fog != 0; }
 
 FogStats GetFogStats() { return g_fogStats; }
 
+void SetMinimapHook(MinimapFn fn) { g_minimapHook = fn; }
+
+void ConfigureMinimap(bool on)
+{
+	InterlockedExchange(&g_minimap, on ? 1 : 0);
+	Logf("ui bridge: minimap %s (ticket 5200: a listener of the InGame context's Events.%s posts kind 3 and hands handle, "
+	     "size and paddingX to the minimap hook)%s", on ? "on" : "off", kMinimapEvent,
+	     !on ? "" : (g_enabled ? ", with the whole bridge (ui_bridge=1; its generic MinimapTextureBroadcastEvent listener is left out)"
+	                           : ", minimap only: no test table, no UnitMoving replacement, no other listener, no raises"));
+}
+
+bool MinimapOn() { return g_minimap != 0; }
+
+MinimapStats GetMinimapStats() { return g_mmStats; }
+
+// ---- ticket 5203: the broadcast block (proxy_ui_bridge.h) ----------------------------------------------------------------
+bool WriteMinimapBlock(void* mainSection, const MinimapBroadcast& m, uint32_t writerPid, uint32_t broadcasts, int64_t qpc)
+{
+	if (!mainSection) return false;
+	VPShellMinimap* b = VPSHELL_MINIMAP(static_cast<VPShellHeader*>(mainSection));
+	const LONG s = InterlockedIncrement((volatile LONG*)&b->seq);
+	if (!(s & 1)) InterlockedIncrement((volatile LONG*)&b->seq);   // odd: writing
+	MemoryBarrier();
+	b->version = VPSHELL_MINIMAP_VERSION;
+	b->writerPid = writerPid;
+	b->loadGen = m.gen;
+	b->broadcasts = broadcasts;
+	b->handle = (uint32_t)m.handle;
+	b->width = (uint32_t)m.width;
+	b->height = (uint32_t)m.height;
+	b->paddingX = m.paddingX;
+	b->argFlags = m.flags;
+	b->writtenQpc = qpc;
+	MemoryBarrier();
+	InterlockedIncrement((volatile LONG*)&b->seq);   // even: stable
+	return true;
+}
+
+// ---- ticket 5206 (a): the loaded map's plots from the camera block's grid (proxy_ui_bridge.h) ---------------------------
+bool MapSizeFromGrid(uint32_t gridValid, uint32_t samplesX, uint32_t samplesY, int* w, int* h)
+{
+	*w = *h = 0;
+	if (gridValid != 1 || samplesX < 64 || samplesY < 5 * 64 || samplesX % 64 != 0 || samplesY % 64 != 0) return false;
+	const uint32_t cols = samplesX / 64, rows = samplesY / 64 - 4;   // 2 margin rows north and south (4.11)
+	if (cols > 256 || rows > 256) return false;
+	*w = (int)cols;
+	*h = (int)rows;
+	return true;
+}
+
+// ---- ticket 5203: route (a)'s decision (proxy_ui_bridge.h) -------------------------------------------------------------
+MinimapRoute::MinimapRoute() { Reset(); }
+
+void MinimapRoute::Reset()
+{
+	memset(&m_st, 0, sizeof(m_st));
+	m_haveKey = m_cleared = m_inPulse = m_renderedKnown = false;
+	memset(m_key, 0, sizeof(m_key));
+	m_boxGen = m_renderedGen = m_pulseGen = m_waited = m_viewGen = 0;
+	m_boxValGen = m_lag = 0;
+}
+
+MinimapRouteOut MinimapRoute::Step(const MinimapRouteIn& in)
+{
+	MinimapRouteOut out;
+	memset(&out, 0, sizeof(out));
+	m_st.steps++;
+	if (in.boxOk)
+	{
+		const int32_t key[6] = { in.box[0], in.box[1], in.box[2], in.box[3], in.slot, in.none };
+		if (!m_haveKey || memcmp(key, m_key, sizeof(key)) != 0)
+		{
+			const bool values = !m_haveKey || memcmp(key, m_key, 4 * sizeof(int32_t)) != 0;
+			memcpy(m_key, key, sizeof(key));
+			m_haveKey = true;
+			m_boxGen++;
+			if (values) m_boxValGen = m_boxGen;
+			out.boxChanged = true;
+			if (m_cleared) m_st.boxChanges++;
+		}
+	}
+	out.boxGen = m_boxGen;
+	m_st.boxGen = m_boxGen;
+	// A new GameViewState has rendered nothing yet (its rectangle is not the box's).
+	if (in.viewGen != m_viewGen)
+	{
+		m_viewGen = in.viewGen;
+		m_renderedKnown = false;
+	}
+	// Ticket 5206 (b): the server's newest picture is of the current box's values (its draw key holds the values, not the
+	// slot: a slot-only change gets no new picture). While live it may lag for kPulseWaitFrames Steps (the pulse waits that
+	// long); beyond that, or from not live, the route is not live until the picture of the current box is there: the panel
+	// never goes back to the server's picture of another box (5204: box gen 42 for 7 minutes after the observer toggle).
+	const bool picCurrent = in.picValid && (int32_t)(in.picBoxGen - m_boxValGen) >= 0;
+	if (picCurrent)
+		m_lag = 0;
+	else if (m_lag < 0x7FFFFFFFu)
+		m_lag++;
+	const bool picLags = !picCurrent && (!m_cleared || m_lag > (uint32_t)kPulseWaitFrames);
+	const bool live = in.option && in.boxOk && in.compositorLive && !picLags;
+	if (!live)
+	{
+		if (m_cleared && in.option && in.boxOk && in.compositorLive) m_st.picLags++;
+		if (m_cleared) m_st.liveLosses++;
+		m_cleared = false;
+		m_inPulse = false;
+		m_waited = 0;
+		// The bit is set this frame: the EXE renders (its word holds the box change) with this frame's box.
+		m_renderedGen = m_boxGen;
+		m_renderedKnown = in.boxOk;
+		return out;   // clearBit false
+	}
+	m_st.liveSteps++;
+	if (!m_cleared)
+	{
+		m_cleared = true;
+		m_st.wentLive++;
+	}
+	bool wasPulse = false;
+	if (m_inPulse)
+	{
+		// the previous frame was a pulse: the EXE rendered the box of that Step
+		m_renderedGen = m_pulseGen;
+		m_renderedKnown = true;
+		m_inPulse = false;
+		wasPulse = true;
+	}
+	if (!m_renderedKnown || m_renderedGen != m_boxGen)
+	{
+		const bool ready = in.picValid && (int32_t)(in.picBoxGen - m_boxGen) >= 0;
+		if (ready || m_waited >= (uint32_t)kPulseWaitFrames || wasPulse)
+		{
+			if (!ready && !wasPulse) m_st.pulseWaits++;
+			if (wasPulse) m_st.rePulses++;
+			m_inPulse = true;
+			m_pulseGen = m_boxGen;
+			m_waited = 0;
+			m_st.pulses++;
+			out.pulse = true;
+		}
+		else
+			m_waited++;
+	}
+	out.clearBit = !m_inPulse;
+	return out;
+}
+
 void SetFrameHook(void (*onFrame)())
 {
 	g_frameHook = onFrame;
@@ -1437,7 +1649,7 @@ bool OnStateRegistered(lua_State* L)
 
 bool OnLuaEntry(lua_State* L)
 {
-	if ((!g_enabled && !g_positions && !g_arrows && !g_path && !g_fog && !HaveFrameHook()) || !L) return false;
+	if ((!g_enabled && !g_positions && !g_arrows && !g_path && !g_fog && !g_minimap && !HaveFrameHook()) || !L) return false;
 	if (!OnMainThread()) return false;   // the Lua channel's chunks call DLL functions on the core thread: not ours
 	const uint32_t t = NowMs();
 	if (g_checked && t - g_lastCheck < (uint32_t)kCheckMs) return false;
@@ -1471,7 +1683,9 @@ bool OnLuaEntry(lua_State* L)
 	const bool addPath = !otherEnv && !silent && g_path && !g_installedPath && !g_pathTried;
 	// Ticket 0865: the fog was asked for after this environment's install (a failed install is not retried here).
 	const bool addFog = !otherEnv && !silent && g_fog && !g_installedFog && !g_fogTried;
-	if (!otherEnv && !silent && !addPositions && !addArrows && !addPath && !addFog) return false;
+	// Ticket 5200: the minimap was asked for after this environment's install (a failed install is not retried here).
+	const bool addMinimap = !otherEnv && !silent && g_minimap && !g_installedMinimap && !g_minimapTried;
+	if (!otherEnv && !silent && !addPositions && !addArrows && !addPath && !addFog && !addMinimap) return false;
 
 	// Issue 4754: the held positions go out under the generation that made them, before the new one starts; a new
 	// environment (a new game or load) forgets the units' last positions.
@@ -1484,6 +1698,7 @@ bool OnLuaEntry(lua_State* L)
 	c.arrows = g_arrows != 0;   // ticket 0199
 	c.path = g_path != 0;       // ticket 0300
 	c.fog = g_fog != 0;         // ticket 0865
+	c.minimap = g_minimap != 0; // ticket 5200
 	c.gen = InterlockedIncrement(&g_gen);   // closures of every older generation are stale from here on
 	g_pathUpdate = 0;           // ticket 0300: the update numbers start again with the generation
 	g_stats.gen = (uint32_t)c.gen;
@@ -1519,12 +1734,20 @@ bool OnLuaEntry(lua_State* L)
 	}
 	g_fogTried = c.fog;
 	if (c.fogListener) ++g_stats.listenersAdded;
-	const int wantListeners = c.arrows ? kListenCount - 1 : kListenCount;   // ticket 0199: no generic SpawnArrowEvent one
+	g_installedMinimap = c.minimap && c.minimapListener;   // ticket 5200
+	g_minimapTried = c.minimap;
+	if (c.minimapListener) ++g_stats.listenersAdded;
+	// ticket 0199: no generic SpawnArrowEvent one; ticket 5200: no generic MinimapTextureBroadcastEvent one
+	const int wantListeners = kListenCount - (c.arrows ? 1 : 0) - (c.minimap ? 1 : 0);
 	const bool ok = rc == 0 && c.haveEvents && c.drain && (!c.full || (c.listeners == wantListeners && c.replaced)) &&
 	                (!c.positions || c.posListeners == kPosListenCount) && (!c.arrows || g_installedArrows) &&
-	                (!c.path || g_installedPath) && (!c.fog || g_installedFog);
+	                (!c.path || g_installedPath) && (!c.fog || g_installedFog) && (!c.minimap || g_installedMinimap);
 	if (ok) ++g_stats.installs;
 	else ++g_stats.installFailures;
+	if (c.minimap)   // ticket 5200: its own line
+		Logf("ui bridge: gen %ld: minimap: Events.%s listener %s%s, hook %s", c.gen, kMinimapEvent,
+		     c.minimapListener ? "added" : "NOT added", c.full ? " (with the whole bridge)" : " (minimap only)",
+		     g_minimapHook ? "set" : "NOT set (records only)");
 	if (c.fog)   // ticket 0865: its own line
 		Logf("ui bridge: gen %ld: fog: Events.%s listener %s%s", c.gen, kFowEvent, c.fogListener ? "added" : "NOT added",
 		     c.full ? " (with the whole bridge)" : " (fog only)");
@@ -1537,7 +1760,7 @@ bool OnLuaEntry(lua_State* L)
 		     c.arrowWrapped ? "wrapped" : "NOT wrapped", c.arrowUnwrapped ? " (an older generation's wrapper taken off)" : "",
 		     kRemoveArrowsEvent, c.arrowRemove ? "added" : "NOT added", c.full ? " (the whole bridge's)" : " (arrows only)");
 	char posPart[96] = "";
-	if (!c.full && !c.positions && !c.arrows && !c.path && !c.fog)   // ticket 0487: drain only, for the frame hook
+	if (!c.full && !c.positions && !c.arrows && !c.path && !c.fog && !c.minimap)   // ticket 0487: drain only, for the frame hook
 		Logf("ui bridge: gen %ld installed (drain only, for the frame hook) into the %s context (thread %p, environment %p, "
 		     "%d contexts; %s) from a Lua call on thread %lu: Events %s, drain (%s) %s", c.gen, kInGameState, (void*)T,
 		     f.env, f.contexts, otherEnv ? "a new environment" : "the drain was silent", GetCurrentThreadId(),
@@ -1553,7 +1776,8 @@ bool OnLuaEntry(lua_State* L)
 		     otherEnv ? "a new environment" : (silent ? "the drain was silent" : (addPositions ? "the positions were asked for"
 		                                                                     : (addArrows ? "the arrows were asked for"
 		                                                                                  : (addPath ? "the path was asked for"
-		                                                                                             : "the fog was asked for")))),
+		                                                                                             : (addFog ? "the fog was asked for"
+		                                                                                                       : "the minimap was asked for"))))),
 		     GetCurrentThreadId(), c.haveEvents ? "found" : "MISSING", c.listeners, c.full ? wantListeners : 0,
 		     c.missing ? " (missing: " : "", c.missingNames, c.missing ? ")" : "", posPart, kDrainEvent,
 		     c.drain ? "added" : "NOT added", kReplacedGlobal,
@@ -1587,7 +1811,7 @@ bool QueueRaise(const char* eventName, int nargs, const Arg* args)
 
 void OnUpdate()
 {
-	if ((!g_enabled && !g_positions && !g_arrows && !g_path && !g_fog && !HaveFrameHook()) || g_stats.installs == 0) return;
+	if ((!g_enabled && !g_positions && !g_arrows && !g_path && !g_fog && !g_minimap && !HaveFrameHook()) || g_stats.installs == 0) return;
 	const LONG tick = g_drainTick;
 	if (tick != g_seenTick)
 	{
@@ -1672,6 +1896,15 @@ void FormatStats(char* out, size_t cap)
 		            f.wholeMap, f.perPlot, f.plotRecords, f.plotOutside, f.plotBad, f.badArgs, f.wrongThread, f.staleCalls,
 		            (double)f.costUs / 1000.0, f.timedCalls, f.costMaxUs);
 	}
+	if (g_minimap)   // ticket 5200
+	{
+		const MinimapStats m = g_mmStats;
+		const size_t used = strlen(out);
+		if (used + 1 >= cap) return;
+		_snprintf_s(out + used, cap - used, _TRUNCATE,
+		            "; minimap: broadcasts %u (to the hook %u, bad arguments %u), wrong-thread %u, stale calls %u", m.broadcasts,
+		            m.hooked, m.badArgs, m.wrongThread, m.staleCalls);
+	}
 }
 
 void ResetForTest()
@@ -1720,6 +1953,11 @@ void ResetForTest()
 	g_fogCalls = 0;
 	g_fogAfterWhole = false;
 	memset(g_fogDone, 0, sizeof(g_fogDone));
+	g_minimap = 0;                 // ticket 5200
+	g_minimapHook = NULL;
+	g_installedMinimap = false;
+	g_minimapTried = false;
+	memset(&g_mmStats, 0, sizeof(g_mmStats));
 	LastClear();
 }
 }  // namespace UiBridge

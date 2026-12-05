@@ -183,7 +183,7 @@ cannot judge an index rule, the tag window can.
 **Live answers 2026-11-11 (3005/3008, section 9 and shared-texture-and-compositor.md section 8) [L]:** the game clears the
 back buffer in exactly one deferred list per frame (with its D24S8 depth); the 3D lists bind that depth (DXGI 45);
 no list was executed twice (0 untagged); the game's device added no hook targets at adoption (18 targets, "0
-changed"), so there was no freeze at adoption; the Steam overlay is not in these Goldberg instances (not testable).
+changed"), so there was no freeze at adoption; the Steam overlay is not in these test instances (not testable).
 (Was: "Not verified live, open for 3005/3008:") Whether the game clears the back buffer in a deferred list at all (or
 resolves/copies into it: then `clear_bb` never appears and the rule must anchor on a bind), which DSV format the unit
 pass uses, whether lists are executed more than once (`tag_keep`), whether the game's device has implementation

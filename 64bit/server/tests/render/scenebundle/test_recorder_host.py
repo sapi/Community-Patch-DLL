@@ -163,6 +163,11 @@ def test_bundle_from_the_host(rig, tmp_path, checker):
     assert m["render_config"]["render_units_rush_defender_makes_way"] == "1", m["render_config"]
     # ticket 5077 (rule A): a type 2 rider leaves its run by the shuffle, as the live side ran it (default 1)
     assert m["render_config"]["render_units_rider_stand_by_shuffle"] == "1", m["render_config"]
+    # ticket 5159 (rule A): a hitless city attack lands, as the live side ran it ([Extras] FixHitlessCityStrike default 1)
+    assert m["render_config"]["render_units_hitless_city_strike"] == "1", m["render_config"]
+    # ticket 5175 (rule A): farm fields at or above the routes' priority under the roads, as the live side ran it
+    # ([Extras] FixFieldsOverRoads default 1)
+    assert m["render_config"]["render_farm_fields_under_routes"] == "1", m["render_config"]
     # ticket 5065 (rule A): a walking unit's work and fortify after its walk, as the live side ran it (default 1)
     assert m["render_config"]["render_units_orders_after_walk"] == "1", m["render_config"]
     # ticket 5052 (rule A): the trigger names as the live side ran them (striker weapon default 1 since W76, MC #10847;

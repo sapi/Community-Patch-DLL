@@ -431,13 +431,38 @@ void ProjectileSet::frame(double t, std::vector<ProjectileRecord>& out, std::vec
             e.time = s.t0 + s.path.duration;
             e.world = pathFrame(pos, tan);
             e.velocity = V3();
-            for (const std::string& c : s.children) {
-                e.kind = RecordKind::ChildStart;
-                e.effect = c;
-                e.scale = s.child_scale;
-                out.push_back(e);
-                ++counts_.records;
-                ++counts_.children;
+            if (end_as_exe_) {
+                // 5106 (effects-server.md 1.1.1 [C]): the EXE starts one entry of the event, picked at random when it
+                // has several, at the identity rotation with the end point as its translation
+                if (!s.children.empty()) {
+                    size_t k = 0;
+                    if (s.children.size() > 1) {
+                        k = static_cast<size_t>(pick_.unit() * static_cast<float>(s.children.size()));
+                        if (k >= s.children.size()) k = s.children.size() - 1;
+                        ++counts_.child_picks;
+                        counts_.children_left += s.children.size() - 1;
+                    }
+                    ProjectileRecord c = e;
+                    c.kind = RecordKind::ChildStart;
+                    c.effect = s.children[k];
+                    c.scale = s.child_scale;
+                    c.world = M4();
+                    c.world.m[12] = pos.x;
+                    c.world.m[13] = pos.y;
+                    c.world.m[14] = pos.z;
+                    out.push_back(c);
+                    ++counts_.records;
+                    ++counts_.children;
+                }
+            } else {
+                for (const std::string& c : s.children) {
+                    e.kind = RecordKind::ChildStart;
+                    e.effect = c;
+                    e.scale = s.child_scale;
+                    out.push_back(e);
+                    ++counts_.records;
+                    ++counts_.children;
+                }
             }
             if (!s.hit_effect.empty()) {
                 e.kind = RecordKind::HitStart;
@@ -501,6 +526,7 @@ void ProjectileSet::clear() {
     flights_.clear();
     next_ = 1;
     counts_ = ProjectileCounts();
+    pick_ = FlightRandom{0x5106u};   // 5106
 }
 
 }}  // namespace c5r::effects

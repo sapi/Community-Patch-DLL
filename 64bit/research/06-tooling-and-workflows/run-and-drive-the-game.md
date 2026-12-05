@@ -375,7 +375,7 @@ README.md about autosaves.
 **Safety note: a forced stop from a driver's cleanup path (2026-11-10, epic 1100, issue 1114).** [L] At 04:11:21 EST a
 1114 driver script, after `tools/harness/crash.py` raised `PermissionError` while taking its baseline (it opened the
 game's locked `install\CvAssert.log`), ran its `finally` block, which called `launch.stop(force_unsafe=True)`. That
-terminated Goldberg instance `c5h-a` in the front end during mod activation. It was harmless this time because no
+terminated test instance `c5h-a` in the front end during mod activation. It was harmless this time because no
 game was loaded (no autosave or save could be in writing); the only possible damage was the instance's own cache
 databases, which the game rebuilds at the next activation, and nothing outside `c5h-a` was touched. It is the hazard
 the "never kill mid-autosave" rule exists for, so the harness keeps five hard rules (MC, 2026-11-10; enforced with
@@ -392,7 +392,7 @@ offline tests, issue 1115):
    safe state, a killed one is not.
 5. Evidence capture (`crash.py` and the like) never raises into control flow.
 
-**Safety note: a DLL message box on the owner's desktop (2026-11-10, epic 1300's run on Goldberg instance `c5h-b`).**
+**Safety note: a DLL message box on the owner's desktop (2026-11-10, epic 1300's run on test instance `c5h-b`).**
 [L] Pid 45256, epic 1300's first run, AI turn 354 to 355 (ended 05:38:13 EST). At 05:39:37 the Lua channel went
 silent and stayed silent; the harness's `shot` (PrintWindow) hung; CPU was near zero. Cause (found by epic 1300 with a
 non-invasive cdb stack): the DLL's own precondition dialog, `CvPreconditionDlg` -> `MessageBoxA` on the game-core
@@ -788,6 +788,86 @@ game running at the menu, the guard's `child_guard` 0 ("not requested") in the c
 back on the offline proof and the MC reads this job's result when it runs (if it fails, 0486 reopens with its log).
 Whoever reads the result replaces this paragraph with it.
 
+### 7.3.3 'CreateProcessW error 1114' for vp64helper: a pre-0473 focus_guard.dll named by C5_CHILD_GUARD (ticket 5133, 2026-12-02)
+
+**Symptom [C, vpproxy.log, server.log].** Epic 5300's runs on c5h-55-c (2026-12-02 12:49-13:24, 0.1b6h1 pass-4
+installer, harness launch on the import route, game cloaked): after each FATAL server exit the proxy wrote its report and
+logged `helper: ...vp64helper.exe could not be started: CreateProcessW error 1114`, so no popup. The server's own
+DLL-fatal route (7.3.1) logged the same (`dll-fatal: helper: ... CreateProcessW error 1114`). 1114 is
+`ERROR_DLL_INIT_FAILED`.
+
+**Cause [C, the guard logs in %TEMP% and the two binaries].** Not the product and not the cloaked or hidden desktop: the
+harness's child guard failing closed (7.3). `winapi.helper_launch` sets `C5_CHILD_GUARD=<bin_dir()>/focus_guard.dll`,
+and `bin_dir()` is `C5_HARNESS_BIN` or the checkout's `tools/harness/native/bin`. In these launches it named **the main
+checkout's `tools/harness/native/bin`**, whose `focus_guard.dll` (SHA-256 dfc09f07...) and `bg_helper32.exe`
+(b974469e...) were built 2026-11-15 13:25, **before 0473**: the DLL holds neither the `child mode` text nor
+`CreateProcessInternalW`; that `bg_helper32` prints no `CHILDREN` line at launch (a current one prints
+`CHILDREN child_guard=1`). The EXE's own guard is current (the import route takes it from the instance's wrapper), so the
+EXE hooks `CreateProcessInternalW` and injects the stale DLL into the suspended helper. The stale guard does not know
+child mode, so it installs the c5 shim from the game's inherited `C5_*` variables; the shim's isolate self-test opens
+`Local\Civ5App_<instance>`, finds it (the running EXE holds it), reports `FAIL: the renamed object already exists` and
+ends the helper with `0xC5F00010` before its first instruction. The parent logs `NOT guarded (the child ended during the
+injection (exit 0xc5f00010))` and fails `CreateProcess` with 1114. The server's hook injects through the same folder's
+`bg_helper32.exe` and DLL and fails the same way.
+
+**Census of every guard log in %TEMP% (2026-12-02 15:21) [C].** Children given the main checkout's bin: **12 of 12
+not guarded** (11 vp64helper.exe, 2026-11-21 to 2026-12-02, on several instances; 1 `WerFault.exe` 2026-11-23, so that
+crash's Windows error box and WER dump never ran). Children given any other bin (agent worktrees, `C:/c5-64bit-work/*`
+trees built after 0473): **52 of 52 guarded** (vp64helper, renderdoccmd, stand-ins). `server/evidence/5133/guard-log-census.txt`.
+
+**Offline reproduction [L, 2026-12-02 15:17, workstation, hidden desktop].** `server/evidence/5133/repro_5133.py`: the
+stand-in EXE on the early route with the current guard, `C5_ISOLATE_SINGLE_INSTANCE=t5133`, the renamed mutex held as a
+running game holds it, starting a second stand-in exactly as the proxy starts the helper:
+
+| `C5_CHILD_GUARD` | Mutex held | Result |
+|---|---|---|
+| current DLL (this tree) | yes | child guarded, `CHILD mode`, no shim; popup up (cloaked) |
+| the 2026-11-15 DLL | yes | `SPAWN_HELPER FAILED error=1114`, `child_failed` 1; child: shim isolate `FAIL ... already exists`, exit 0xC5F00010 |
+| the 2026-11-15 DLL | no | child "guarded" (state 1) but not in child mode: its shim ran on the inherited variables and happened to pass |
+
+**The same route with a current bin [L, logs of 2026-12-01].** The identical failure route (stage `server-death` in a D33
+session, report, helper, `FATAL ... exit code 3`) started the helper normally on harness launches whose bin was built
+after 0473: c5h-55-mpk 2026-12-01 18:55 (`helper: started ... vp64helper.exe failed --pid ...` 0.63 s after the report
+line, the EXE's guard `guarded (guard_state 1)`) and c5h-55-mpk2 2026-12-01 12:30 (the same). So the proxy's process state
+after the server's death does not stop the helper; no live rerun was needed for 5133. Over the instance and work-folder
+run logs, 7 run folders hold `helper: started`, 6 of them ending in a D33 FATAL.
+
+**What it means.** (1) On the product path nothing of this exists: the product sets no `CIVBG_GUARD`, there is no guard
+and no hook, and `StartHelper`'s `CreateProcessW` goes straight to Windows. The failure is the harness's alone, on the
+workstation (off it the child hook is not asked for, 7.3.2). (2) Any harness launch whose `C5_HARNESS_BIN` or checkout
+bin predates 0473 loses every patch popup and every WER box the game starts, silently except for the 1114 line; a test
+that expects the D118 popup then fails for the harness's reason. The runbook's recipes that name "the main checkout's
+`tools/harness/native/bin`" as `C5_HARNESS_BIN` (tier takes, the flash stage, testbed `--file ...=native`) inherit the
+stale build. **Rule: build `tools/harness/native` in the tree you launch from, or point `C5_HARNESS_BIN` at a bin
+built after 0473; a launch whose stdout has no `CHILDREN` line ran a stale `bg_helper32`.** (Correction 2026-12-02,
+ticket 5144: the harness now enforces this, next paragraph. Replaced: "A guard in `helper_launch` ... is a follow-up for
+the harness's owner".)
+
+**The launch check (ticket 5144, 2026-12-02) [C, tests; L, offline on the real binaries].** `winapi.helper_launch`
+**refuses** (raises `winapi.StaleChildGuard`, a `RuntimeError`: `cli.py` prints `error: ...` and exits 1; `launch.launch`
+lets it through its gate, nothing has started) whenever `C5_CHILD_GUARD` ends up set (by helper_launch itself on the
+workstation, or named by the caller) and `winapi.child_guard_problem` finds a pre-0473 binary:
+- the `C5_CHILD_GUARD` DLL lacks either of `GUARD_CHILD_MARKERS` (`child mode (parent pid`, focus_guard.cpp's child-mode log
+  line; `CreateProcessInternalW`, the hooked export's name);
+- the launching `bg_helper32.exe` (`helper_exe()`), or the `bg_helper32.exe` beside the named DLL (the server's hook
+  injects through that one, 7.3.1), lacks `HELPER_CHILD_MARKER` (`CHILDREN child_guard=`, its verdict line).
+The message names each stale file and the build command. A named DLL that does not exist is not judged (the guard's own
+self-test refuses it: `test_focus_guard_children.py` case 5, the server's `nofile` case); `env={C5_CHILD_GUARD: None}` and
+machines off the workstation (no child hook, 7.3.2) are not checked. The file reads are cached by path, size and mtime.
+After the start, a helper stdout with a `GUARD` line and no `CHILDREN` line while `C5_CHILD_GUARD` was set gets a
+`WARNING (5144): ...` on stderr and appended to the returned stderr (launch.py logs it in `launch_helper`): the process
+already runs, so only a warning there.
+*Why refuse, not warn:* the refusal costs one minute (the build) and nothing has started; a warning in a log is what
+5133's twelve silent 1114 failures over eleven days already had (the proxy's line), and the test that ran on such a launch
+measures the harness's fault. *Measured 2026-12-02 17:58:* text present in this tree's build (`focus_guard.dll`: `child
+mode (parent pid` 1, `CreateProcessInternalW` 3; `bg_helper32.exe`: `CHILDREN child_guard=` 1) and in the main
+checkout's bin rebuilt 17:32; absent from all three in the 2026-11-15 bin kept at `C:/c5-64bit-work/mc-hbin-old`
+(SHA-256 dfc09f07... / b974469e..., the 5133 files). `helper_launch` with `C5_HARNESS_BIN` at that old bin raised
+`StaleChildGuard` before `subprocess.run`; at this tree's bin it reached `subprocess.run` (stubbed, nothing started).
+Tests: `tools/harness/tests/test_child_guard_stale.py` (12; 7 of them failed before the change); the fakes in
+`test_child_guard_where.py`, `test_core_launch.py`, `test_core_launch_route.py` and `test_safety_desktop.py` now carry the
+marker text (a bare `MZ` fake is refused as stale on the workstation).
+
 ## 8. Other shell-gates tools (`research/sources/shell-gates/tools/`)
 
 | Tool | Usage | What |
@@ -814,7 +894,7 @@ Read while building `tools/harness/crash.py`; nothing was crashed on purpose.
 | `crashes.log`, `CvMiniDump_*.dmp`, `CvAssert.log`, instrument logs | `<install>\crashlogs\` and the install root, i.e. the EXE's current directory, which the EXE sets to its own folder (`SetCurrentDirectoryA` at 0x0081B7A3) [C, 1102] | per instance when each instance runs from its own install copy |
 | WER local dumps | `%LOCALAPPDATA%\CrashDumps\CivilizationV_DX11.exe.<pid>.dmp`, full dumps of 138-145 MB [L] | the PID in the name is the only reliable link to one instance; not redirected by the shim (WER writes them from outside the process) |
 | WER reports | `C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_CivilizationV_DX_*` [L] | folder names can be listed; contents are access-denied without elevation; not attributable to an instance |
-| gbe crash printer | `crash_printer_location` in the install's `steam_settings\configs.main.ini`, relative to `steam_api.dll` [C] | pure_vp still has the placeholder `./path/relative/to/dll/crashes.txt`. On the c5h instances (`<inst>\run\gbe\crashes.txt`) it is **the only record of an EXE crash with its address**: one entry per unhandled exception, `[yyyy/mm/dd - hh:mm:ss]` in **UTC**, the code and `@address` = the faulting EIP as an absolute address. The EXE has `IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE` (DllCharacteristics 0x8140 [C]; dumps show it at varying bases, `02-exe-internals/addresses.md` conventions), and nothing records its base for a past run (the proxy and guard logs print `CivilizationV_DX11.exe+RVA` only), so the address cannot be mapped afterwards: log the EXE base at boot if crashes are to be mapped. The c5h-a crash of 2026-11-10 18:06:12 EST (issue 2708) left no Application event 1000/1001, no WER folder, no `crashlogs` dump and no `CrashDumps` file; only this line (23:06:12, 0xC0000005, 0x00A07F3B) [L, 2026-11-10] |
+| The test copy's own `steam_api.dll` | a crash line per unhandled exception in the instance's `run\` folder [C] | on the c5h instances this was **the only record of an EXE crash with its address**: `[yyyy/mm/dd - hh:mm:ss]` in **UTC**, the code and `@address` = the faulting EIP as an absolute address (a player's install, with Valve's `steam_api.dll`, has no such line). The EXE has `IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE` (DllCharacteristics 0x8140 [C]; dumps show it at varying bases, `02-exe-internals/addresses.md` conventions), and nothing records its base for a past run (the proxy and guard logs print `CivilizationV_DX11.exe+RVA` only), so the address cannot be mapped afterwards: log the EXE base at boot if crashes are to be mapped. The c5h-a crash of 2026-11-10 18:06:12 EST (issue 2708) left no Application event 1000/1001, no WER folder, no `crashlogs` dump and no `CrashDumps` file; only this line (23:06:12, 0xC0000005, 0x00A07F3B) [L, 2026-11-10] |
 
 Also [L]: for a 32-bit process that is not large-address-aware, `VirtualQueryEx` shows the upper 2 GB of the 4 GB
 WOW64 window as reserved. Do not count it as the game's reservation.
@@ -837,7 +917,7 @@ itself after the EXE's 30-s DRM handshake, before any window: `quiet-testbed.md`
 
 - [L] The old remote-thread start (`bg_helper32 --suspended` + `CreateRemoteThread(LoadLibraryW)`) is **too
   late for static imports**: the remote thread runs process initialisation first, so a static import's DllMain
-  and the EXE's TLS callbacks see the real Documents folder. gbe's `steam_api.dll` is a static import of the EXE.
+  and the EXE's TLS callbacks see the real Documents folder. `steam_api.dll` is a static import of the EXE.
 - [L] `bg_helper32 launch --early` loads the guard at the loader's debugger-break point instead: it sets
   `PEB.BeingDebugged` and places a one-shot 5-byte hook in the child's own 32-bit `ntdll!NtQueryInformationThread`;
   `LdrpDoDebuggerBreak` then calls it and the guard loads before any import's DllMain or TLS callback, while the
@@ -864,7 +944,7 @@ itself after the EXE's 30-s DRM handshake, before any window: `quiet-testbed.md`
 
 **Import-time guard loading (issue 1113, 2026-11-10).** Default route for harness launches since 1114 (2026-11-10, live on the real CEG EXE, section 12.1): `launch.launch(route=None)` picks it whenever `install\c5_wrapper.json` exists. *Corrected 2026-11-10; replaced "Proposed default route ... `launch.py` still uses `--early`".* `--early` (1105) is
 the fallback. The instance's `install\` copy gets a wrapper DLL under the name of a DLL the EXE imports statically
-from its own folder (`steam_api.dll`; the real gbe DLL becomes `steam_api_gbe.dll`). Its DllMain, on the main
+from its own folder (`steam_api.dll`; the real DLL is renamed beside it). Its DllMain, on the main
 thread during process initialisation, installs the focus guard and the c5 shim (only when `C5_IMPORT_GUARD=1`,
 set by `bg_helper32 --import-time`), self-tests, holds the loader in a handshake until the launcher has read
 `redirect_state` / `isolate_state` and given the go, then loads the real DLL from its own folder and fills one
@@ -875,7 +955,7 @@ no ntdll patch, nothing written to the EXE image.
   PSAPI, WINMM, d3dx9_42, WINHTTP, zlib1, IMM32, **steam_api (8th)**, lua51_Win32, MSIMG32, gdiplus, KERNEL32,
   USER32, GDI32, COMDLG32, ADVAPI32, SHELL32, ole32, OLEAUT32, MSVCP90, VERSION, MSVCR90, SHLWAPI, dbghelp, mss32,
   d3d9 (26th), d3d11, d3dx11_42, dxgi. App-folder DLLs among them: zlib1, steam_api, lua51_Win32, dbghelp, mss32,
-  d3d9 (proxy). The d3d9 proxy would load the guard after gbe's DllMain: steam_api is the right wrapper.
+  d3d9 (proxy). The d3d9 proxy would load the guard after steam_api's DllMain: steam_api is the right wrapper.
 - [L, stand-in] Sibling static imports run DllMain in import-descriptor order: a probe DLL listed before the wrapper
   saw the real Documents; the wrapped DLL's DllMain, the EXE's TLS callback and main() saw the redirect. With pure
   loader forwarders instead of stubs, the forwarder target was mapped at snap time but its DllMain still ran after
@@ -884,8 +964,8 @@ no ntdll patch, nothing written to the EXE image.
   one, zlib1.dll, imports only MSVCRT and KERNEL32; d3dx9_42 imports RegQueryValueExA and no shell folder API;
   [I] the Windows components (WS2_32, PSAPI, WINMM, WINHTTP, IMM32 and dependencies) do not read the user's
   Documents in DllMain. No later app-folder import uses a shell folder API either (lua51 getenv, Mss32 environment
-  strings, dbghelp `_wgetenv`/RegQueryValueExA, d3d9 proxy GetEnvironmentVariableW). gbe's steam_api.dll imports
-  SHGetFolderPathW and SHGetKnownFolderPath and has a TLS directory: with the wrapper it initialises after the guard.
+  strings, dbghelp `_wgetenv`/RegQueryValueExA, d3d9 proxy GetEnvironmentVariableW). The real `steam_api.dll` behind
+  the wrapper initialises after the guard.
 - [L] Timing table (stand-in, run 20261110-032347): `--suspended`: static DllMain and EXE TLS see the real
   Documents; `--early`: everything redirected, including a sibling imported first; `--import-time`: everything from
   the wrapped DLL on redirected, a sibling before it not. No debugger flags in any route.
@@ -933,7 +1013,7 @@ its process by PID; state per instance in `<instance>\run\harness_state.json`, e
 |---|---|---|
 | `winapi.py` | `nofocus/bgwin.py` | binaries from `C5_HARNESS_BIN` (default `tools/harness/native/bin`, 1105's `build.bat`); the helper is called with `--show 4 --inject <guard> --early`, or since 1114 with `--show 4 --import-time` when the instance has the 1113 wrapper (the default then; *corrected 2026-11-10 from "always ... --early (no other path"*; until 03:05 it was `--suspended`, which section 10 shows is too late for static imports); no separate-desktop mode |
 | `launch.py` | `civ_bg.py launch/status/stop` | refuses legacy_steam, any EXE under the Steam library or pure_vp, any EXE outside the instance's `install\`, and `C5_DOCUMENTS`/`C5_LOCALAPPDATA` over 140 characters; sets the CONTRACT 2 environment and forces `CIVBG_GUARD=1`; fails closed (process gone, `LaunchRefused`) when the helper exits non-zero or prints no `RESUMED`, the guard is absent or disabled, or a requested `redirect_state`/`isolate_state` (shared memory 952/956) is not 1; no adoption of another process by image name |
-| `launch.stop` | new | waits until the newest `*.Civ5Save` under `Saves\` + `ModdedSaves\` (recursive) has had the same path, size and mtime for `settle_s` (10 s) **and** a registered human-turn check returns True, re-checks, then an optional in-game exit hook, else TerminateProcess (as `civ_bg.py stop`). Refuses a game without a human-turn check; on timeout leaves the process running. Records the run's gbe `STEAM_LOG_*.log` files, never deletes them |
+| `launch.stop` | new | waits until the newest `*.Civ5Save` under `Saves\` + `ModdedSaves\` (recursive) has had the same path, size and mtime for `settle_s` (10 s) **and** a registered human-turn check returns True, re-checks, then an optional in-game exit hook, else TerminateProcess (as `civ_bg.py stop`). Refuses a game without a human-turn check; on timeout leaves the process running. |
 | `input.py`, `shot.py`, `guard.py` | `civ_bg.py key/click/move/wheel`, `shot`, switches, `watch` | `watch` takes several instances; no `front` (it takes the focus on purpose) |
 
 Game detection: `Instance.is_game` is true for a `CivilizationV*` file name **or** PE TimeDateStamp 0x546CD0A8 /
@@ -955,8 +1035,8 @@ first manual stand-in launch at 02:26 from the scratchpad triggered Defender (`h
 section 1 setup note); none of the 16 launches after the owner's exclusions did.
 
 Revisions of 2026-11-10 ~02:45-03:00 (CONTRACT 2 revised after 1102, CONTRACT 7): `C5_ISOLATE_SINGLE_INSTANCE`
-carries the instance name; `C5_LOCALAPPDATA` and `GseSavePath` are set (from 1106's manifest `env` when present;
-both folders created before the start). Starts are serialised by the named mutex `Local\C5HarnessLaunchGate`,
+carries the instance name; `C5_LOCALAPPDATA` is set (from 1106's manifest `env` when present;
+the folder created before the start). Starts are serialised by the named mutex `Local\C5HarnessLaunchGate`,
 held from the helper call until the main window exists; no window within `wait_window_s` is an error
 (`LaunchStartupTimeout`, process left running, no retry). `stop` ends in `StopTimeout` when the human-turn check
 keeps saying not-ready and never kills on a timer. *Since 1115 (2026-11-10): `force_unsafe` is gone; the only override is
@@ -983,8 +1063,8 @@ no Defender detection. Evidence: `%USERPROFILE%\c5-instances\_test1103\pytest-fu
 `pytest-live-early.txt` and the `t*` folders there (`run\harness.log`, `harness_state.json`, `shim.log`,
 `stand_in.log`).
 
-Not verified (answered for one instance on 2026-11-10 by section 12: `--early`, the gate, the CEG handshake, gbe's STEAM_LOG growth and the stop policy all worked live): anything with the real EXE (1108): the CEG handshake under `--early` and the gate, gbe's
-STEAM_LOG growth, the stop policy against 1104's Lua check in a live game. (Corrected 2026-11-10 03:12; replaced
+Not verified (answered for one instance on 2026-11-10 by section 12: `--early`, the gate, the CEG handshake and the stop policy all worked live): anything with the real EXE (1108): the CEG handshake under `--early` and the gate,
+the stop policy against 1104's Lua check in a live game. (Corrected 2026-11-10 03:12; replaced
 "the shim self-test fields read None until 1105 publishes the offsets": they are read since 1105's merge.)
 
 **Which states allow a stop (bug 0105, one-off 9023, 2026-11-11) [C: code and unit tests, not run live].**
@@ -1513,11 +1593,10 @@ restore. Before 0700 the same chain wrote part of the restore (the composite unl
 MC-B #11348). Acceptance record:
 `research/06-tooling-and-workflows/evidence/0700/acceptance_0700.txt`.
 
-## 12. First live Goldberg instance (1108, 2026-11-10)
+## 12. First live test instance (1108, 2026-11-10)
 
 First launch of the real game through the harness: instance `c5h-a` (re-provisioned 03:22-03:25 with 1107's
-instance-aware DLL `5fdf3432...`, 17,452,544 B, in the copy's `MODS\(1) Community Patch`; gbe = pure_vp's debug
-`steam_api.dll` `bd897b3c...`), save `C5H-VP8P-HUGE_0350` (VP 5.4.8 mods form, Huge 128x80, turn 350), launched
+instance-aware DLL `5fdf3432...`, 17,452,544 B, in the copy's `MODS\(1) Community Patch`), save `C5H-VP8P-HUGE_0350` (VP 5.4.8 mods form, Huge 128x80, turn 350), launched
 with `launch.launch(inst, wait_window_s=240)` = `bg_helper32 launch --show 4 --inject focus_guard.dll --early`,
 cloak + off-screen park, binaries built from this branch's `native/` at 03:29. Steam client running (steam.exe pid
 4972 since 2026-11-08), untouched. Run 03:36:34-03:46:27 EST. Evidence: `tools/harness/evidence/1108/`
@@ -1528,7 +1607,7 @@ handle observer `ceg_observe.py` are there too). Answers the "not verified" list
 **`--early` with the CEG EXE works [L].** Helper exit 0, `RESUMED`, `redirect_state = isolate_state = 1`,
 `mods_attached 38/69` at guard install (not yet attached: the EXE, `WS2_32`, `PSAPI`, `COMDLG32`, `d3dx9_42`,
 `WINHTTP`, `zlib1`, `CvLocalization...`, ...). No Steam relaunch: `SteamAPI_RestartAppIfNecessary(8930)` returned
-to the game (gbe), PID 7096 stayed the same from creation to stop; no new Steam processes (same PIDs before and after).
+to the game, PID 7096 stayed the same from creation to stop; no new Steam processes (same PIDs before and after).
 
 **Who answers `STEAM_DRM_IPC`: the real Steam client (steam.exe) [L].** Seen without elevation by enumerating
 `\Sessions\5\BaseNamedObjects` (`NtQueryDirectoryObject`, query only) and the system handle table
@@ -1539,18 +1618,18 @@ observer and calling `NtQueryObject(ObjectNameInformation)`; nothing was opened 
   So in this session the EXE opens Steam's existing objects rather than creating them (1102 section 4.6 reads the
   `CreateFileMapping`/`CreateSemaphore` calls as creation; they return the existing objects here).
 - During start-up steam.exe also held `STEAM_TERM_EVENT_7096_9075701`, the per-PID event the game creates
-  (FUN_0061F110); both steam.exe and the game held it. gbe (inside the game) holds none of these names.
+  (FUN_0061F110); both steam.exe and the game held it.
 - `steamservice.exe` (24300): `OpenProcess(PROCESS_DUP_HANDLE)` denied (error 5), not visible without elevation.
 - Not seen: the game's own handles to the three handshake objects (held only briefly; the observer loop took ~4 s
   per round over the game's handle table) and the request/ack traffic itself.
 Consequence (CONTRACT 7): instances depend on the Steam client running; launches stay serialised.
 
 **Start-up timing [L]** (gate_acquired = 03:36:35.30 = 0 s): created +0.69 s; guard installed and self-tests passed
-03:36:37.27-.29 (+2.0 s); helper returned / main thread resumed +2.56 s; gbe `SteamAPI_RestartAppIfNecessary` at
-gbe clock 29,623 ms (aligned through gbe's `SHGetFolderPathW(CSIDL_APPDATA)` at 03:37:07.199 in the shim log: about
-03:37:07.17, +31.9 s); `CreateMutexA("Local\Civ5App")` -> `Local\Civ5App_c5h-a`, lasterror 0, at 03:37:07.367
+03:36:37.27-.29 (+2.0 s); helper returned / main thread resumed +2.56 s; `SteamAPI_RestartAppIfNecessary` at
+about 03:37:07.17, +31.9 s (from the test copy's own `steam_api.dll` log, aligned through its
+`SHGetFolderPathW(CSIDL_APPDATA)` at 03:37:07.199 in the shim log); `CreateMutexA("Local\Civ5App")` -> `Local\Civ5App_c5h-a`, lasterror 0, at 03:37:07.367
 (+32.1 s). So **the CEG handshake (between RestartApp and the mutex) took at most ~0.2 s; the ~29 s before it pass
-before the EXE's main is entered** (gbe logs nothing between resume and RestartApp; cause not identified [I]; a past
+before the EXE's main is entered** (the copy's `steam_api.dll` logs nothing between resume and RestartApp; cause not identified [I]; a past
 pure_vp run on 2026-10-14 logged 13.3 s for the same span). Documents asked 03:37:07.733, LocalAppData 03:37:12.647;
 main window +38.2 s (03:37:13.5, gate released); first front-end Lua.log lines +114.4 s (03:38:29.7); mods enabled
 and activation started at once; the DLL logged its instance names at 03:38:52; mods active (MainMenu re-executed)
@@ -1563,12 +1642,8 @@ stop called +569.3 s, process gone +591.9 s.
   `SHGetFolderLocation` PIDL calls (`+0x27a4e4`, CSIDL 0x1A/0x24/0x26/0x2A and 5 "NOT REDIRECTED", 2 each) are the
   system-info report of 1102. **`steam_api.dll` asked only once, `SHGetFolderPathW(CSIDL_APPDATA)` from
   `+0x14d207` (passed: `%USERPROFILE%\AppData\Roaming` [path scrubbed 2026-11-17]), not in its DllMain** (03:37:07.199, during `Steam_Client`
-  construction); gbe then used `local_save_path` (its log: "global settings will be ignored since local save is
-  being used"). NVIDIA's driver DLLs asked `FOLDERID_LocalAppData` 168 times (`NvMemMapStorage.dll` 89,
+  construction). NVIDIA's driver DLLs asked `FOLDERID_LocalAppData` 168 times (`NvMemMapStorage.dll` 89,
   `nvwgf2um.dll` 79; redirected; nothing was written there), `nvapi`/`nvwgf2um` CSIDL 0x24, `nvspcap` 0x8023 (passed).
-- gbe accepted the absolute `crash_printer_location` (`...\c5h-a\run\gbe\crashes.txt`) and `GseSavePath` with its
-  trailing `\`; `<inst>\gse\` received `settings\configs.user.ini` (148 B, 03:37:07); `%APPDATA%\GSE Saves\8930\
-  playtime.txt` kept its 2026-10-14 20:15:41 mtime; nothing else in `GSE Saves` changed.
 - `provision.py snapshot` before (03:20:54) and after (03:47) the run: **no difference** in the owner's top level, MODS
   (1)/(2)/(3a), `ModdedSaves\single`, all of pure_vp and the Steam top level, nor in the hashes of the owner's config.ini,
   GraphicsSettingsDX11.ini and CP DLL. `HKCU\Software\Firaxis\Civilization5` export before and after:
@@ -1609,11 +1684,6 @@ PID). The main window stayed cloaked at (-4680, 0), client 2554x1411. No assert 
 **Memory [L]** (`memory.csv`, 31 rows every 5 s, 03:43:29-03:46:04, idle at the human turn): private 2,083-2,129 MB,
 working set 1,794-1,835 MB, committed 2,419-2,465 MB, largest free block 1,091-1,143 MB, free below 2 GB 31 MB.
 
-**gbe log growth [L].** One `STEAM_LOG_1643608527.log` in `install\`: 103,186,471 B at the first Lua answer
-(+6.9 min, mostly `GetISteamApps`/`RunCallbacks` lines), 113,027,863 B 156 s later (63 KB/s idle in game),
-114,507,211 B at stop; `clean-logs` removed it. With this debug gbe build one start writes ~100 MB; 1112's release
-build (D16) removes it.
-
 **Stop [L].** `launch.stop(inst, human_turn_active=turns.stop_readiness)`: newest save unchanged 11.3 s with the human
 turn active (turn 350), then TerminateProcess; the load wrote no autosave; no turn was played.
 
@@ -1621,7 +1691,7 @@ Not verified: the cause of the ~29 s before main; the game's own handles to the 
 of the request/ack (only handle ownership was seen); `steamservice.exe`'s role; the unattended auto-load (failed,
 above; works since 1114 via the absolute path, section 12.1); two instances at once (1109); a start with the Steam client closed (not tried: Steam is never closed).
 
-### 12.1 Wrapper route, source-built gbe, unattended load (1114, 2026-11-10)
+### 12.1 Wrapper route, unattended load (1114, 2026-11-10)
 
 Instance `c5h-a` (1107 DLL `5fdf3432...`, `dll_names` = instance-aware by provision.py's `lua_channel_names`), save
 `C5H-VP8P-HUGE_0350`, Steam client running (steam.exe pid 4972, untouched, same PIDs before and after). Binaries
@@ -1631,9 +1701,9 @@ built from this branch's `native/` at 04:00. Run 04:09-04:23 EST. Evidence: `too
 listings, registry exports, snapshot diff, verify before/after; driver `run_1114.py`).
 
 **Preparation [L].** `native/wrapper.py install %USERPROFILE%\c5-instances\c5h-a\install` (25 s; built the wrapper
-for pure_vp's debug gbe `bd897b3c...`: 1,265 exports, 1,264 stubs, 1 data export; wrapper `0af8de50...`), then
+for the copy's `steam_api.dll` `bd897b3c...`: 1,265 exports, 1,264 stubs, 1 data export; wrapper `0af8de50...`), then
 `provision.py set-gbe c5h-a --gbe-dir %USERPROFILE%\c5-instances\_tools\gbe-release-x32` (behind the wrapper:
-`steam_api_gbe.dll` `bd897b3c...` -> `665bb50b...`, `steamclient.dll` `ad6838d4...` -> `5ff5222d...`,
+the wrapped DLL `bd897b3c...` -> `665bb50b...`, `steamclient.dll` `ad6838d4...` -> `5ff5222d...`,
 `c5_wrapper.json` real_sha256 updated), then `verify` ok (47 s; the wrapper listed under `wrapped`).
 
 **Import-time route on the real CEG EXE: accepted [L].** `launch.launch(inst, route="import")` =
@@ -1643,9 +1713,9 @@ from 0 over all descriptors as it reads them; 1113's "8th" is the same entry), `
 isolate_state = 1`, self-test `docs 15/15 local 15/15 ... Local\Civ5App->Local\Civ5App_c5h-a: mapped`. At guard
 install 48 of 63 modules had attached; not yet attached: the EXE, `steam_api.dll` (the wrapper itself), `COMDLG32`,
 `gdiplus`, `MSIMG32`, `COMCTL32`, `dbghelp`, `d3d9`, ... (descriptors after steam_api, as 1113 predicted from the
-import order) [L]. Shim log: `handshake: go received` 04:13:09.224, `wrapper: ... loading steam_api_gbe.dll`, `1264
-exports resolved` 04:13:09.233. gbe's only folder request is `SHGetFolderPathW(CSIDL_APPDATA)` from
-`steam_api_gbe.dll+0x4e5e6` (passed), so gbe runs under its new file name. Two launches on this route (attempt 1
+import order) [L]. Shim log: `handshake: go received` 04:13:09.224, `wrapper: ... loading` the real DLL, `1264
+exports resolved` 04:13:09.233. The wrapped DLL's only folder request is `SHGetFolderPathW(CSIDL_APPDATA)` (passed),
+so it runs under its new file name. Two launches on this route (attempt 1
 pid 53948, attempt 3 pid 57388), both accepted. **After this run `launch.launch(route=None)` defaults to `"import"` for an instance with the wrapper
 (`install\c5_wrapper.json`, `launch.default_route`); `"early"` stays the documented fallback and the default
 without it (MC accepted the route, 2026-11-10).**
@@ -1653,30 +1723,21 @@ without it (MC accepted the route, 2026-11-10).**
 | Start-up after gate_acquired (attempt 3, 04:13:08.196) | s |
 |---|---|
 | created / helper returned (resume) / guard confirmed | +0.93 / +1.23 / +1.43 |
-| wrapper loaded gbe (shim clock) | +1.03 |
+| wrapper loaded the real `steam_api.dll` (shim clock) | +1.03 |
 | EXE's system-info `SHGetFolderLocation` round 1 / round 2 (caller `+0x27a4e4`) | +12.1 / +24.7 |
-| gbe `SHGetFolderPathW(APPDATA)` (Steam_Client construction) | +24.84 |
+| `steam_api.dll`'s `SHGetFolderPathW(APPDATA)` (its Steam client object built) | +24.84 |
 | `CreateMutexA("Local\Civ5App")` -> `Local\Civ5App_c5h-a`, lasterror 0 | +24.85 |
 | main window (gate released) | +36.7 (attempt 1: +28.3) |
 | first front-end Lua line / mods activation started | +106.6 (attempt 1: ~+70) |
 | mods active (activation 91 s) and load issued | +197.7 |
 | first Lua answer (load 69 s) | +266.4 |
 
-So the span between the resume and gbe's Steam_Client construction is ~22-24 s on this route (1108, `--early`, debug
-gbe: ~29 s); the EXE's PIDL system-info report runs twice in it, ~12.5 s apart [L]; its cause is still not
+So the span between the resume and the construction of `steam_api.dll`'s Steam client object is ~22-24 s on this
+route (1108, `--early`: ~29 s); the EXE's PIDL system-info report runs twice in it, ~12.5 s apart [L]; its cause is still not
 identified [I]. CEG [L]: before the launch steam.exe (4972) already held `STEAM_DRM_IPC`, `STEAM_DIPC_CONSUME`,
 `SREAM_DIPC_PRODUCE`; during start-up both steam.exe and the game held `STEAM_TERM_EVENT_57388_12024821`; the game
 held none of the three handshake objects at the poller's resolution (one round can take several seconds; the
 mutex was first seen by the poller in a round that began 6 s before the shim's timestamp). Observe-only, as 1108.
-
-**Source-built gbe (1112's release build) [L].** No `STEAM_LOG_*.log` was written in `install\` (0 files before,
-during and after; `clean-logs` deleted 0 B). gbe still used the instance's settings: it asked `CSIDL_APPDATA` once and
-then wrote nothing under `%APPDATA%\GSE Saves` (`8930\playtime.txt` kept 2026-10-14 20:15:41; listing in
-`postflight.txt`), which it does only with `local_save_path` from `install\steam_settings\configs.user.ini` [I: the
-release build logs nothing, so the read itself is inferred from that behaviour]. `<inst>\gse\` was not written this
-run (still `settings\configs.user.ini`, 148 B, from 1108 at 03:37:07): **"saves in gse" is not demonstrated**,
-because nothing in a Civ 5 load and one turn asks gbe to store anything (no cloud save, no stats written; the game's
-own saves go to the instance's `ModdedSaves\`) [I].
 
 **Unattended save load: works [L], cause of the empty list still open.** `frontend.prepare` (1114) adds a harness
 block to the skill's patched MainMenu.lua (after `getSaveToLoad`): it prints what each list call returns and, when
@@ -1734,8 +1795,8 @@ active, load and turn normal), so no lasting effect was seen. This is against th
 path may call `force_unsafe=True` automatically and that a game in the front end is escalated, not forced; the
 stop-safety rules become task 1115.
 
-Not verified: why MainMenu's `UI.SaveFileList` is empty; gbe writing into `<inst>\gse\` (nothing asked it to); the
-cause of the ~22-24 s before Steam_Client construction; the route on a second instance at the same time (1109);
+Not verified: why MainMenu's `UI.SaveFileList` is empty; the
+cause of the ~22-24 s before the Steam client object's construction; the route on a second instance at the same time (1109);
 `frontend.prepare`'s block with a MainMenu other than the skill's (it is skipped when there is no `getSaveToLoad`).
 
 ### 12.2 Answering AI diplomacy screens (1116, 2026-11-10)
@@ -1785,7 +1846,7 @@ marker `C5H_DIPLO_GEN` makes `is_armed` false after a load; a handler touches a 
 still in `G.Threads`. The checklist pauses it around its own `leader_screen` step.
 
 **The live run [L]** (driver `run_1116.py`, two launches of the same save on c5h-a: 1107 DLL, import route with the
-1118 guard rebuilt at 06:18, wrapper `e312067d...` over the release gbe `665bb50b...`; each phase: `frontend.prepare`,
+1118 guard rebuilt at 06:18, wrapper `e312067d...` over the copy's `steam_api.dll` `665bb50b...`; each phase: `frontend.prepare`,
 `launch.launch`, unattended load, `frontend.ensure_in_game` (dismissed the load screen once), 3 x `turns.end_turn` +
 `turns.wait_turn(stall=90, answer=8, answer_fn=input.answer_dialog)`, `launch.stop(human_turn_active=stop_readiness)`):
 
@@ -1864,6 +1925,37 @@ still in `G.Threads`. The checklist pauses it around its own `leader_screen` ste
   (`G.Threads` states, `Events`, a test-driven `os.clock`, accept traps). Not run live: no save shows the case on demand.
   Not done: an escalation when a screen's own close fails (the handler still gives up after 4 tries, then re-detects
   after its 30-s cooldown; the stall click stays the last resort).
+- **EUI's own LeaderHeadRoot: a game without VP's EUI compatibility mod (ticket 5090, 2026-12-02) [C]+[L].** The table
+  above is the cp + vp + eui load. A game that loads EUI (DLC `UI_bc1`) but not `(3a) VP - EUI Compatibility Files`
+  (VP 5.5 mods form `cp,vp`; `cp` only, the 43-civ form's mod set) runs EUI's own `UI_bc1/LeaderHead/LeaderHeadRoot.lua`
+  (SHA-256 `723b71e9...`, the same file on c5h-55-a, c5h-55-c, c5h-55-mpk2 and the 5.4.8 copy c5h-a). Every function
+  and table of that file is local, `g_diploProcesses` too (declared local at line 56; [L] nil in the state on
+  c5h-55-c): no `OnClose`, no `OnReturn`, so the core refused (`LeaderHeadRoot has no OnClose`), nothing was armed and
+  `turns.py wait` stalled on each AI leader screen (lead-0673's note #25776; runbook 3.6). The screen also shows the
+  discussions itself: its `LeaderHeadRoot.xml` has `DiscussionDialog` as a plain `Container` (line 183), not a
+  `LuaContext`, so there is no `DiscussionDialog` Lua state; `DiploTrade` is a `LuaContext` (line 184, `UI_bc1/
+  Improvements/DiploTrade.lua` with `UI_bc1/LeaderHead/TradeLogic.lua`, global `OnBack(flag)` line 1357). Its Goodbye
+  button (`ForceLeaveLeader`, lines 131-152) does `UI.SetLeaderHeadRootUp(false)`, its local panel and state resets,
+  `UIManager:DequeuePopup(ContextPtr)`, `UI.RequestLeaveLeader()`; it also resets the same locals from its
+  `Events.LeavingLeaderViewMode` listener (`DoLeaveLeader`). The stock Expansion2 `OnReturn` (lines 114-119) makes the
+  same three engine calls. Its Escape key leaves only when `g_canGoBack` (no forced answer); a discussion shown there
+  leaves `GetLeaderHeadRootUp()` false (only the root states set it). **Fix:** when `OnClose` and `OnReturn` are both
+  missing and the state has the `EUI` table and `Controls.GoodByeButton` (EUI's xml), the core closes with those three
+  engine calls (EUI's order), needs only the root and trade answerers (`D.need`; a `DiscussionDialog` state is still used
+  if one is found), drops the `GetLeaderHeadRootUp` condition of its missed-message scan for that screen, and reports
+  `ui` = `eui` (`ArmResult.ui`, `ArmStatus.ui`, `DiscussionDialog` state `not used (EUI LeaderHeadRoot)`, `complete`
+  true). Any other root without a close still refuses (`LeaderHeadRoot has no OnClose and is not EUI's own screen`).
+  **Live [L]** (c5h-55-c, VP 5.5 mods form, EXE 26577625, vp55-ia DLL, MC-B GO #28142, 19:31-19:44): one new Tiny game
+  each with `cp,vp` and with `cp`, a one-shot `GameEvents.PlayerDoTurn` hook making the AI meet the human and
+  `DoBeginDiploWithHuman` in its own doTurn: both armed `ui=eui` in 0.11-0.13 s, two `DEFAULT_ROOT` screens per turn
+  (the begun diplomacy, then the AI's greeting) answered in game 1.1-2.0 s after each message, `turns.py wait` rc 0 in
+  6.1 / 6.2 s, turn 1 active, `GetLeaderHeadRootUp()` false. The first screen's log status is `superseded` (tried once,
+  then the greeting's message came), the second `answered`. Both loads raised the known `DC45_WorkerPlanner.dds`
+  Texture Load Error box (OK pressed under the GO). Not run live: a discussion or trade screen on EUI's root (offline in
+  `test_diplo_rearm.py`: AI_DECLARED_WAR with root up false, a missed message found by visibility, trade then root, an
+  unknown root refused, the stock `OnReturn` path). Not tried: the m43 DLL itself (the screen's Lua is the same file).
+  Negative result: an earlier form of the fix took the leave function from `g_diploProcesses`; it passed offline and
+  was refused live because that table is local. Evidence and driver: `tools/harness/evidence/5090/`.
 - **A driver's stop under a leader screen (ticket 0444, 2026-11-16) [C, offline tests].** The harness stop refuses a
   silent channel, so a driver whose game sits at a leader screen cannot stop it. Pattern (run_3308's `stop_game`): arm
   the handler right after each load (`python -m tools.harness.diplo arm`); before the stop, unless the D155 marker shows
@@ -1942,13 +2034,13 @@ Not verified live.
 
 ### 12.4 Two instances at once (1109, 2026-11-10)
 
-**Result [L]: two Goldberg instances run the huge save at the same time, each isolated, neither visible nor focused.**
+**Result [L]: two test instances run the huge save at the same time, each isolated, neither visible nor focused.**
 Run 2026-11-10 06:55:15-07:00:36 EST, driver `tools/harness/evidence/1109/run_1109.py` (adapted from 1116's), evidence
 `tools/harness/evidence/1109/` (`run-result.json`, `run-log.txt`, `memory-c5h-{a,b}.csv`, `gpu.jsonl`, `objdir.jsonl`,
 `watch.jsonl`, `resources.jsonl`, `lua-log-stamped-c5h-{a,b}.txt`, shots at 0.25, `snapshot-diff.txt`, `reg-{before,after}.reg`,
 `verify-{before,after}-c5h-{a,b}.txt`, `collect-b-live\`, `epic1300-R1-crashlogs\`). Both instances: the 1107 DLL
 `5fdf3432...` (`dll.names` instance-aware), the import route (1113 wrapper with the 1118 guard; c5h-a wrapper `e312067d...`
-built 06:18, c5h-b wrapper `68cdc42d...` rebuilt 06:47 by `wrapper.py uninstall` + `install`) over the release gbe
+built 06:18, c5h-b wrapper `68cdc42d...` rebuilt 06:47 by `wrapper.py uninstall` + `install`) over the copy's `steam_api.dll`
 `665bb50b...`, save copy `C5H-VP8P-HUGE_0350` (turn 350, Huge 128x80), CP/VP/EUI through `frontend.prepare`, cloak +
 off-screen park. Steam client running (steam.exe pid 4972), untouched. Machine: RTX 4080 16 GB (driver 610.88), 32 GB RAM;
 other sessions' DLL builds were running during the start (commit charge 34.5 of 43.1 GB at 06:55).
@@ -1972,7 +2064,7 @@ main window; times after each instance's own gate_acquired; shim-log clock):
 |---|---|---|
 | launch call / gate acquired | 06:55:18.100 / 06:55:18.188 (wait 0.0 s) | 06:55:21.101 / 06:55:43.578 (**wait 22.46 s**) |
 | created / guard confirmed | +0.10 / +0.20 | +0.07 / +0.16 |
-| gbe `SHGetFolderPathW(APPDATA)` (Steam_Client construction) | +19.87 (06:55:38.056) | +15.83 (06:55:59.405) |
+| `steam_api.dll`'s `SHGetFolderPathW(APPDATA)` (its Steam client object built) | +19.87 (06:55:38.056) | +15.83 (06:55:59.405) |
 | `CreateMutexA("Local\Civ5App")` -> `Civ5App_<name>`, lasterror 0 | +20.30 (06:55:38.491) | +15.84 (06:55:59.415) |
 | CEG handshake (between the two lines above) | <= 0.44 s | <= 0.01 s |
 | `STEAM_TERM_EVENT_<pid>_*` first seen (objdir, 0.5 s poll) | 06:55:38.7 | 06:55:59.5 |
@@ -2015,13 +2107,12 @@ Section 12.3's in-game probe and channel dismissal ran live here on both instanc
 - Isolated: the install copy (`<inst>\install`, 7.98 GB, 13,311 files each); the user folder (Documents redirected by
   the shim for CSIDL 5 / FOLDERID_Documents), LocalAppData (CSIDL 0x1C), the single-instance mutex (`Local\Civ5App` ->
   `Local\Civ5App_<name>`), the DLL's kernel objects (`VP_INSTANCE`: `VPLuaExec_<name>`, `VPMemSnapshot_<name>`,
-  `TurnByTurn_<name>`), gbe's save path (`GseSavePath` / `local_save_path` = `<inst>\gse\`), the harness's per-instance
+  `TurnByTurn_<name>`), the harness's per-instance
   `run\` (state, logs, shim log), the Lua `vp` table (one per process).
 - Shared: the **Steam client as the CEG responder** (both handshakes answered by steam.exe 4972; Steam must run);
   **start serialisation** (the launch gate: the second start waits for the first window, 22.5 s here, 13.8 s in 12.5);
   the **GPU** (one RTX 4080; ~1.6 GB VRAM and 5-32% SM per instance); CPU, RAM and the system commit limit; the read-only
-  `HKCU\Software\Firaxis\Civilization5` key (unchanged); gbe's `SHGetFolderPathW(CSIDL_APPDATA)` passes through to
-  the owner's Roaming folder (nothing written there; 1114); the `WinClass_FXS` window class name (two windows of that class
+  `HKCU\Software\Firaxis\Civilization5` key (unchanged); the `WinClass_FXS` window class name (two windows of that class
   exist; the DX11 start-up never searches for it, headless-and-parallel-testing.md 4.5).
 
 Not verified: three or more instances; an instance next to the owner's own Steam game (the owner's game was not running, so
@@ -2403,7 +2494,7 @@ every gate; no override, no new kill path):
   `launch.stop`, the newest save settled for `--settle`, the dialog refusal, the PID and creation-time checks.
 Without CP's shutdown line (a stock game without the mods) nothing changes: the stop still needs a decision.
 
-**Measured [L, c5h-c, 2026-11-16 07:13-07:23 EST].** DX11 EXE, Goldberg, 32-bit pin `i0ship-26234371-ia` (3C2F47DA...)
+**Measured [L, c5h-c, 2026-11-16 07:13-07:23 EST].** DX11 EXE, test instance, 32-bit pin `i0ship-26234371-ia` (3C2F47DA...)
 set with `provision.py set-dll` for the run, front end prepared with cp+vp and `--load C5H-3600-TINY_0008`; probe
 `C:/c5-64bit-work/0411/live_probe.py` (scratch; evidence `F:/c5-64bit-work/0411/arm-a/probe.jsonl`, `stop.json`):
 - Game DLLs mapped (`stop_nolua.game_dlls`): none for ~25 s after the start, then the base game's

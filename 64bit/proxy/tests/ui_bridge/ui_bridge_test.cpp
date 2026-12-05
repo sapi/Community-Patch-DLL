@@ -11,6 +11,7 @@
 // passed"; exit 0 only when all pass.
 #include "proxy_ui_bridge.h"
 #include <windows.h>
+#include "shell_shared.h"   // ticket 5203: the main section's blocks
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
@@ -41,6 +42,8 @@ std::vector<std::string> g_log;
 uint32_t g_now = 1000;
 
 void Post(const UiBridge::Record& r) { g_records.push_back(r); }
+std::vector<UiBridge::MinimapBroadcast> g_mmCalls;   // ticket 5203
+void MinimapHookForTest(const UiBridge::MinimapBroadcast& m) { g_mmCalls.push_back(m); }
 void LogLine(const char* s)
 {
 	g_log.push_back(s);
@@ -1429,6 +1432,333 @@ int main(int argc, char** argv)
 		Check("fog missing: not retried at every check", !LuaEntry(G) && UiBridge::GetStats().gen == 1);
 		lua_close(m.L);
 		g_reg = NULL;
+	}
+
+	// ================================================================ ticket 5203: ConfigureMinimap + SetMinimapHook (minimap only)
+	{
+		UiBridge::ResetForTest();
+		UiBridge::SetHooks(hooks);
+		g_log.clear();
+		g_mmCalls.clear();
+		UiBridge::Configure(false, false);
+		UiBridge::SetMinimapHook(MinimapHookForTest);
+		UiBridge::ConfigureMinimap(true);
+		UiBridge::SetMainThread(GetCurrentThreadId());
+		Engine m = NewEngine();
+		lua_State* G = NewContext(m, "InGame", kInGame);
+		g_now += 300;
+		Check("minimap: a Lua call installs the minimap listener into InGame (minimap only)", LuaEntry(G) &&
+		      UiBridge::GetStats().gen == 1 && UiBridge::MinimapOn() && LogHas("ui bridge: minimap on") &&
+		      LogHas("minimap: Events.MinimapTextureBroadcastEvent listener added (minimap only)"));
+		g_records.clear();
+		Raise(m, "MinimapTextureBroadcastEvent", "1931, 320, 190, 3");
+		Check("minimap: a broadcast posts one kind-3 record and hands the four values with the generation to the hook",
+		      g_records.size() == 1 && g_records[0].kind == UiBridge::kKindMinimapTexture && g_records[0].a[0] == 1931 &&
+		      g_records[0].a[3] == 3 && g_mmCalls.size() == 1 && g_mmCalls[0].handle == 1931 && g_mmCalls[0].width == 320 &&
+		      g_mmCalls[0].height == 190 && g_mmCalls[0].paddingX == 3 && g_mmCalls[0].gen == 1);
+		Raise(m, "MinimapTextureBroadcastEvent", "1931, 320, 190");
+		Check("minimap: three values (paddingX 0)", g_mmCalls.size() == 2 && g_mmCalls[1].paddingX == 0 &&
+		      UiBridge::GetMinimapStats().broadcasts == 2 && UiBridge::GetMinimapStats().hooked == 2);
+		// a load: a new InGame, a new generation; the broadcast of the load carries it
+		DestroyContext(m, G);
+		lua_State* G2 = NewContext(m, "InGame", kInGame);
+		g_now += 300;
+		Check("minimap: a load installs gen 2", LuaEntry(G2) && UiBridge::GetStats().gen == 2);
+		Raise(m, "MinimapTextureBroadcastEvent", "1931, 320, 190, 3");
+		Check("minimap: the load's broadcast carries gen 2", g_mmCalls.size() == 3 && g_mmCalls[2].gen == 2);
+		lua_close(m.L);
+		g_reg = NULL;
+		UiBridge::SetMinimapHook(NULL);
+	}
+
+	// ================================================================ ticket 5203: the block on the ring hand-over's section
+	// The product's ring hand-over makes the main section without VPSHELL_MAGIC (5200 #25405): the block is written once the
+	// section is open, whatever the header holds; the reader's seqlock rule (seq even and non-zero, version 1) takes it.
+	{
+		static unsigned char sec[VPSHELL_SECTION_BYTES];
+		memset(sec, 0, sizeof(sec));   // as Scene::attach leaves it: zero-filled, magic 0
+		UiBridge::MinimapBroadcast mb;
+		memset(&mb, 0, sizeof(mb));
+		mb.handle = 1931; mb.width = 320; mb.height = 190; mb.paddingX = 3; mb.gen = 4; mb.flags = 0;
+		Check("block: no section, nothing written", !UiBridge::WriteMinimapBlock(NULL, mb, 77, 1, 5));
+		const VPShellHeader* hdr = (const VPShellHeader*)sec;
+		Check("block: the header's magic is 0 (the ring hand-over's section)", hdr->magic == 0);
+		Check("block: written on the ring's section", UiBridge::WriteMinimapBlock(sec, mb, 77, 1, 5));
+		const VPShellMinimap* b = VPSHELL_MINIMAP(hdr);
+		Check("block: seq even and non-zero, version 1, the four values, the load generation", b->seq == 2 && b->version == VPSHELL_MINIMAP_VERSION &&
+		      b->handle == 1931 && b->width == 320 && b->height == 190 && b->paddingX == 3 && b->loadGen == 4 && b->writerPid == 77 &&
+		      b->broadcasts == 1 && b->writtenQpc == 5);
+		Check("block: nothing outside the block written", hdr->magic == 0 && VPSHELL_MMLIVE(hdr)->seqP == 0 &&
+		      VPSHELL_CAMERA(hdr)->seq == 0 && VPSHELL_MODE(hdr)->word == 0);
+		mb.gen = 5;
+		UiBridge::WriteMinimapBlock(sec, mb, 77, 2, 6);
+		Check("block: the next write moves seq by 2 (even again)", b->seq == 4 && b->loadGen == 5 && b->broadcasts == 2);
+		((VPShellHeader*)sec)->magic = VPSHELL_MAGIC;   // the v3 hand-over's section: the same
+		Check("block: written on the v3 section too", UiBridge::WriteMinimapBlock(sec, mb, 77, 3, 7) && b->seq == 6);
+	}
+
+	// ================================================================ ticket 5203: route (a) (UiBridge::MinimapRoute)
+	{
+		UiBridge::MinimapRoute rt;
+		UiBridge::MinimapRouteIn in;
+		memset(&in, 0, sizeof(in));
+		in.option = true;
+		in.boxOk = true;
+		in.box[0] = 56; in.box[1] = 26; in.box[2] = 61; in.box[3] = 33;
+		in.viewGen = 1;
+		UiBridge::MinimapRouteOut o = rt.Step(in);
+		Check("route: the compositor not live: the bit kept, the first box is box gen 1", !o.clearBit && !o.pulse && o.boxChanged &&
+		      o.boxGen == 1 && !rt.Cleared());
+		in.compositorLive = true;
+		in.picValid = true;
+		in.picBoxGen = 1;
+		o = rt.Step(in);
+		Check("route: live with the box the EXE rendered last frame: cleared, no pulse", o.clearBit && !o.pulse && rt.Cleared() &&
+		      rt.Stats().wentLive == 1 && rt.Stats().pulses == 0);
+		for (int k = 0; k < 5; ++k) o = rt.Step(in);
+		Check("route: an unchanged box keeps the bit cleared", o.clearBit && rt.Stats().pulses == 0);
+		// the box grows: the pulse waits for the server's picture of box gen 2
+		in.box[2] = 94;
+		o = rt.Step(in);
+		Check("route: a box change while live: counted, the pulse waits for the server's picture", o.boxChanged && o.boxGen == 2 &&
+		      o.clearBit && !o.pulse && rt.Stats().boxChanges == 1);
+		in.picBoxGen = 2;
+		o = rt.Step(in);
+		Check("route: the server's picture of box gen 2: ONE pulse frame (the bit set)", !o.clearBit && o.pulse && rt.Stats().pulses == 1);
+		o = rt.Step(in);
+		Check("route: the next frame clears it again (one frame only)", o.clearBit && !o.pulse && rt.Stats().pulses == 1);
+		o = rt.Step(in);
+		Check("route: and stays cleared", o.clearBit && rt.Stats().pulses == 1);
+		// the server never draws box gen 3: ticket 5206 (b): after kPulseWaitFrames frames the route goes not live (the bit
+		// kept: the EXE draws its own picture of the current box) instead of a pulse that put the server's older picture back
+		in.box[0] = 50;
+		int frames = 0;
+		do { o = rt.Step(in); ++frames; } while (o.clearBit && frames < 100);
+		Check("route: without the server's picture the route goes not live after kPulseWaitFrames (5206; was a pulse back to "
+		      "the older picture)", !o.clearBit && !o.pulse && !rt.Cleared() && frames == UiBridge::kPulseWaitFrames + 1 &&
+		      rt.Stats().pulseWaits == 0 && rt.Stats().pulses == 1 && rt.Stats().liveLosses == 1 && rt.Stats().picLags == 1,
+		      "frames " + S((double)frames));
+		for (int k = 0; k < 100; ++k) o = rt.Step(in);
+		Check("route: and stays not live while the server's picture lags", !o.clearBit && !rt.Cleared() &&
+		      rt.Stats().liveLosses == 1 && rt.Stats().pulses == 1);
+		in.picBoxGen = 3;
+		o = rt.Step(in);
+		Check("route: the server's picture of box gen 3: live again, no pulse (the EXE rendered the current box while kept)",
+		      o.clearBit && !o.pulse && rt.Cleared() && rt.Stats().pulses == 1 && rt.Stats().wentLive == 2);
+		// a pulse, and the box changes again inside the pulse frame: a second pulse at once, never two renders in one frame
+		in.box[1] = 21;
+		in.picBoxGen = 4;
+		o = rt.Step(in);
+		Check("route: a box change with the server's picture of it: a pulse", o.pulse && o.boxGen == 4 && rt.Stats().pulses == 2);
+		in.box[1] = 20;
+		in.picBoxGen = 5;
+		o = rt.Step(in);
+		Check("route: a box change inside the pulse frame: one more pulse at once (rePulses)", o.pulse && !o.clearBit &&
+		      rt.Stats().rePulses == 1 && o.boxGen == 5);
+		o = rt.Step(in);
+		Check("route: then cleared", o.clearBit && !o.pulse);
+		// a new GameViewState (a load): it has rendered nothing yet: a pulse
+		in.viewGen = 2;
+		o = rt.Step(in);
+		Check("route: a new GameViewState gets a pulse", o.pulse && !o.clearBit);
+		o = rt.Step(in);
+		Check("route: then cleared again", o.clearBit);
+		// the slot switches (the observer switch): the same box values in another block are a change
+		in.slot = 3;
+		in.picBoxGen = 6;
+		o = rt.Step(in);
+		Check("route: another active slot is a box change and a pulse", o.boxChanged && o.boxGen == 6 && o.pulse);
+		o = rt.Step(in);
+		// the compositor stops (the server gone): the bit is set back at once and counted
+		in.compositorLive = false;
+		o = rt.Step(in);
+		Check("route: the compositor not live: the bit set back, a live loss counted", !o.clearBit && !rt.Cleared() &&
+		      rt.Stats().liveLosses == 2 && rt.Stats().picLags == 1);
+		// back live: no pulse needed when the EXE rendered the current box while kept
+		in.compositorLive = true;
+		o = rt.Step(in);
+		Check("route: back live without a box change: cleared, no pulse", o.clearBit && !o.pulse && rt.Stats().wentLive == 3);
+		// the box unreadable: not live
+		in.boxOk = false;
+		o = rt.Step(in);
+		Check("route: the box unreadable: the bit kept", !o.clearBit && !rt.Cleared());
+		// the option off: never cleared
+		in.boxOk = true;
+		in.option = false;
+		o = rt.Step(in);
+		Check("route: the option off: the bit kept", !o.clearBit && !o.pulse);
+		// live again with a box changed while kept, in the same frame: a pulse at the switch
+		in.option = true;
+		in.box[3] = 40;
+		in.picBoxGen = 7;
+		o = rt.Step(in);
+		Check("route: going live in the frame the box changed: a pulse first", o.pulse && !o.clearBit && o.boxGen == 7);
+		// a wrap of boxGen in the server's comparison
+		rt.Reset();
+		Check("route: Reset clears the counters", rt.Stats().steps == 0 && !rt.Cleared() && rt.Stats().picLags == 0);
+	}
+
+	// ================================================================ ticket 5206 (a): the loaded map's plots from the grid
+	// The camera block's grid has two margin rows north and south (minimap-server.md 4.11): samplesY = 64 (H + 4). The size
+	// the reader compares with is the plot table's (the human's block: 87 x 59 on 5204's late save, 66 x 42 on the early
+	// one, live), never the grid's 63 or 46 rows.
+	{
+		int w = -1, h = -1;
+		Check("5206 (a): grid 5568 x 4032 (87 x 59 plots, 5204's late save) -> 87 x 59",
+		      UiBridge::MapSizeFromGrid(1, 64 * 87, 64 * 63, &w, &h) && w == 87 && h == 59, S((double)w) + " x " + S((double)h));
+		Check("5206 (a): grid 4224 x 2944 (W7's live block on 66 x 42) -> 66 x 42",
+		      UiBridge::MapSizeFromGrid(1, 4224, 2944, &w, &h) && w == 66 && h == 42, S((double)w) + " x " + S((double)h));
+		Check("5206 (a): grid 8192 x 5376 (128 x 80, huge) -> 128 x 80",
+		      UiBridge::MapSizeFromGrid(1, 8192, 5376, &w, &h) && w == 128 && h == 80);
+		Check("5206 (a): the grid not valid (no map) -> not known, 0 x 0",
+		      !UiBridge::MapSizeFromGrid(0, 4224, 2944, &w, &h) && w == 0 && h == 0);
+		Check("5206 (a): not of the grid's form (not 64-multiples, too few rows, too wide) -> not known",
+		      !UiBridge::MapSizeFromGrid(1, 4225, 2944, &w, &h) && !UiBridge::MapSizeFromGrid(1, 4224, 2945, &w, &h) &&
+		      !UiBridge::MapSizeFromGrid(1, 4224, 4 * 64, &w, &h) && !UiBridge::MapSizeFromGrid(1, 64 * 257, 2944, &w, &h) &&
+		      !UiBridge::MapSizeFromGrid(1, 0, 0, &w, &h) && w == 0 && h == 0);
+	}
+
+	// ================================================================ ticket 5206 (b): the server's picture lags the box
+	// 5204 live (minimap-server.md 4.12): after the observer toggle the proxy's box gen went 42 -> 49 while the server's
+	// newest picture stayed of box gen 42 (it waited for a reload); route (a) stayed LIVE (after each compositor loss too)
+	// and the panel showed the server's picture of box gen 42 for 7 minutes. The rule: while live, the server's picture of
+	// the box may lag for at most kPulseWaitFrames Steps (the pulse's wait); beyond that the route is not live (the bit kept,
+	// the EXE draws its own picture of the current box); from not live it goes live only with the server's picture of the
+	// current box. A change of only the slot or "none" (the same four box values) gives the server no new picture (its draw
+	// key is the box's values: "unchanged"), so its picture of the same values counts as current.
+	{
+		struct R
+		{
+			UiBridge::MinimapRoute rt;
+			UiBridge::MinimapRouteIn in;
+			UiBridge::MinimapRouteOut o;
+			R()
+			{
+				memset(&in, 0, sizeof(in));
+				in.option = in.boxOk = in.picValid = true;
+				in.box[0] = -2; in.box[1] = 0; in.box[2] = 79; in.box[3] = 54;   // 5204's late box, slot 0
+				in.viewGen = 1;
+				o = rt.Step(in);           // box gen 1, the compositor not live yet: the EXE renders it
+				in.compositorLive = true;
+				in.picBoxGen = 1;          // the server's picture of it
+				o = rt.Step(in);           // live, no pulse
+			}
+			void Step() { o = rt.Step(in); }
+		};
+		// (1) normal play: a box change whose picture comes within the pulse wait (0, 1, 10, 29, 30 frames after the change):
+		// the bit cleared on every frame but the one pulse frame, one pulse per change, no wait, no live loss (as before 5206)
+		{
+			R r;
+			const int waits[5] = {0, 1, 10, 29, 30};
+			bool everyFrame = r.rt.Cleared();
+			int pulseFrames = 0;
+			for (int c = 0; c < 5; ++c)
+			{
+				r.in.box[2] += 1;                       // the box grows (box gen 2 + c)
+				for (int k = 0; k < waits[c]; ++k)
+				{
+					r.Step();
+					everyFrame = everyFrame && r.o.clearBit && !r.o.pulse && r.rt.Cleared();
+				}
+				r.in.picBoxGen = (uint32_t)(2 + c);     // the server's picture of this change's box gen arrives
+				r.Step();
+				pulseFrames += r.o.pulse && !r.o.clearBit ? 1 : 0;
+				r.Step();
+				everyFrame = everyFrame && r.o.clearBit && !r.o.pulse;
+				for (int k = 0; k < 20; ++k)
+				{
+					r.Step();
+					everyFrame = everyFrame && r.o.clearBit && !r.o.pulse;
+				}
+			}
+			const UiBridge::MinimapRouteStats& st = r.rt.Stats();
+			Check("5206 (b): normal play, the picture within the pulse wait (0..30 frames): cleared on every other frame, one "
+			      "pulse per box change, no wait, no live loss", everyFrame && pulseFrames == 5 && st.pulses == 5 &&
+			      st.boxChanges == 5 && st.pulseWaits == 0 && st.liveLosses == 0 && st.picLags == 0 && st.wentLive == 1,
+			      "pulses " + S((double)st.pulses) + " losses " + S((double)st.liveLosses));
+		}
+		// (2) 5204's observer sequence: the box changes (slot 0 -> 21 -> 17), the server's picture stays of box gen 1
+		{
+			R r;
+			r.in.slot = 21;
+			r.in.box[0] = 0; r.in.box[1] = 0; r.in.box[2] = 86; r.in.box[3] = 58;   // observer on
+			int liveFrames = 0, frames = 0;
+			do { r.Step(); ++frames; liveFrames += r.o.clearBit ? 1 : 0; } while (r.o.clearBit && frames < 200);
+			Check("5206 (b): the server's picture lags the box: live for kPulseWaitFrames frames (the pulse's wait), then "
+			      "not live (the bit kept, the EXE draws its own)", !r.o.clearBit && !r.rt.Cleared() &&
+			      frames == UiBridge::kPulseWaitFrames + 1 && liveFrames == UiBridge::kPulseWaitFrames &&
+			      r.rt.Stats().liveLosses == 1 && r.rt.Stats().picLags == 1 && r.rt.Stats().pulses == 0,
+			      "frames " + S((double)frames));
+			bool kept = true;
+			r.in.slot = 17;
+			r.in.box[2] = 255; r.in.box[3] = 255;                                   // observer off: player 17
+			for (int k = 0; k < 300; ++k) { r.Step(); kept = kept && !r.o.clearBit && !r.o.pulse; }
+			// compositor losses and returns (the AI-turn hitches of 5204): still not live, no second loss counted
+			r.in.compositorLive = false;
+			for (int k = 0; k < 5; ++k) { r.Step(); kept = kept && !r.o.clearBit; }
+			r.in.compositorLive = true;
+			for (int k = 0; k < 50; ++k) { r.Step(); kept = kept && !r.o.clearBit && !r.o.pulse; }
+			Check("5206 (b): stays not live while the server's picture lags (other boxes, compositor losses and returns)", kept &&
+			      !r.rt.Cleared() && r.rt.Stats().liveLosses == 1 && r.rt.Stats().wentLive == 1 && r.rt.Stats().pulses == 0);
+			// the reload: slot 0 again, the server's picture of the new box gen
+			r.in.slot = 0;
+			r.in.box[0] = -2; r.in.box[1] = 0; r.in.box[2] = 79; r.in.box[3] = 54;
+			r.Step();
+			Check("5206 (b): a new box without the server's picture yet: still not live", !r.o.clearBit && !r.rt.Cleared());
+			r.in.picBoxGen = r.rt.Stats().boxGen;
+			r.Step();
+			Check("5206 (b): the server's picture of the current box: live again, no pulse (the EXE rendered that box)",
+			      r.o.clearBit && !r.o.pulse && r.rt.Cleared() && r.rt.Stats().wentLive == 2);
+			r.in.box[3] = 55;
+			r.in.picBoxGen = r.rt.Stats().boxGen + 1;
+			r.Step();
+			Check("5206 (b): and pulses as before at the next box change", r.o.pulse && r.rt.Stats().pulses == 1);
+		}
+		// (3) back from a compositor loss with a box changed during the loss and the picture not there yet: not live until it is
+		{
+			R r;
+			r.in.compositorLive = false;
+			r.Step();
+			r.in.box[2] = 80;                              // box gen 2 while not live: the EXE renders it
+			r.Step();
+			r.in.compositorLive = true;
+			r.Step();
+			const bool keptAtReturn = !r.o.clearBit && !r.rt.Cleared();
+			r.Step();
+			const bool keptNext = !r.o.clearBit;
+			r.in.picBoxGen = 2;
+			r.Step();
+			Check("5206 (b): back from a loss with the server's picture of an older box: kept until the picture of the current "
+			      "box, then live without a pulse", keptAtReturn && keptNext && r.o.clearBit && !r.o.pulse &&
+			      r.rt.Stats().liveLosses == 1 && r.rt.Stats().picLags == 0 && r.rt.Stats().wentLive == 2);
+		}
+		// (4) only the slot or "none" changes (the same four values): the server draws nothing new; its picture of the same
+		// values is current: live throughout, the pulse after kPulseWaitFrames as before (pulseWaits), no live loss
+		{
+			R r;
+			r.in.slot = 3;
+			int frames = 0;
+			bool cleared = true;
+			do { r.Step(); ++frames; if (!r.o.pulse) cleared = cleared && r.o.clearBit; } while (!r.o.pulse && frames < 100);
+			r.Step();
+			Check("5206 (b): a slot change with the same box values: live throughout, the pulse after kPulseWaitFrames",
+			      cleared && r.o.clearBit && frames == UiBridge::kPulseWaitFrames + 1 && r.rt.Stats().pulseWaits == 1 &&
+			      r.rt.Stats().liveLosses == 0 && r.rt.Stats().picLags == 0, "frames " + S((double)frames));
+			r.in.none = 1;
+			for (int k = 0; k < 100; ++k) r.Step();
+			Check("5206 (b): a change of \"none\" alone: live, no live loss", r.o.clearBit && r.rt.Cleared() &&
+			      r.rt.Stats().liveLosses == 0 && r.rt.Stats().pulseWaits == 2);
+		}
+		// (5) the server's picture of another load (picValid false) for longer than the pulse wait: not live
+		{
+			R r;
+			r.in.picValid = false;
+			for (int k = 0; k < UiBridge::kPulseWaitFrames; ++k) r.Step();
+			const bool liveInWait = r.o.clearBit;
+			r.Step();
+			Check("5206 (b): no picture of this load for more than kPulseWaitFrames frames: not live", liveInWait &&
+			      !r.o.clearBit && r.rt.Stats().picLags == 1);
+		}
 	}
 
 	printf("ui_bridge_test: %d/%d checks passed\n", g_checks - g_failed, g_checks);

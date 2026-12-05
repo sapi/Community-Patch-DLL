@@ -1295,7 +1295,7 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_EspionageResult				"EspionageResult",				"iiiii"
 #define GAMEEVENT_ElectionResultSuccess			"ElectionResultSuccess",		"iiiii"
 #define GAMEEVENT_ElectionResultFailure			"ElectionResultFailure",		"iiiii"
-#define GAMEEVENT_EspionageNotificationData		"EspionageNotificationData",	"iiiiiiiibiibi"
+#define GAMEEVENT_EspionageNotificationData		"EspionageNotificationData",	"iiiiiii"
 #define GAMEEVENT_EspionageState				"EspionageState",				"iiiii"
 #define GAMEEVENT_GetDiploModifier				"GetDiploModifier",				"iii"
 #define GAMEEVENT_GetBombardRange				"GetBombardRange",				"ii"
@@ -1450,8 +1450,8 @@ const char* ShortenFilePath(const char* szFile);
 #define GAMEEVENT_EventUnitCreated			"EventUnitCreated", "iii"
 #define GAMEEVENT_CityFlipped				"CityFlipped", "iii"
 #define GAMEEVENT_CityFlipChance			"CityFlipChance", "ii"
-#define GAMEEVENT_CityFlipRecipientChance	"CityFlipChance", "iii"
-#define GAMEEVENT_PlayerAnarchy				"PlayerAnarchyBegins", "iii"
+#define GAMEEVENT_CityFlipRecipientChance	"CityFlipRecipientChance", "iii"
+#define GAMEEVENT_PlayerAnarchy				"PlayerAnarchyBegins", "ibi"
 
 // Serialization wrappers
 #define MOD_SERIALIZE

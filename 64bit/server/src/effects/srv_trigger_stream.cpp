@@ -327,6 +327,7 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 	geo_->setSubstitutions(subs_.get());
 	geo_->setGrid(grid_);
 	geo_->setProjectilePose(cfg.routes.projectilePose);   // 5064
+	geo_->setProjectileChildScale(cfg.routes.projectileChildScale);   // 5095
 	TriggerSink* sink = nullptr;
 	if(!cfg.section.empty())
 	{

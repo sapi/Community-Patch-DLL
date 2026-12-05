@@ -27,6 +27,7 @@ void LogValues()
 	for (int i = 0; i < Vp64Opt::kCount; ++i)
 	{
 		const Vp64Opt::Def& d = Vp64Opt::Definition((Vp64Opt::Id)i);
+		if (!d.key[0]) continue;   // ticket 4931: a reserved id has no key and no line (as DefaultFileText)
 		SrvLog("options: [%s] %s = %d (%s)", d.section, d.key, s_options.value[i],
 		       s_options.fromFile[i] ? "from the file" : "default");
 	}
@@ -62,6 +63,15 @@ void LogAll()
 }  // namespace
 
 const Vp64Opt::Options& SrvOptions() { return s_options; }
+
+// Ticket 5146: [Extras] RoadConnectionAnyOwner in effect (EnableVisualAdditions = 1 and its own line 1), for the feed's
+// layout capture (server/src/remote/srv_remote_feed.cpp declares it, so that its unit test defines its own). Read on the
+// DLL's thread at every GameplayPlotStateChange; the options are read-only after start-up, so it is taken once.
+bool SrvRoadConnectionAnyOwner()
+{
+	static const bool s_on = Vp64Opt::Extra(s_options, Vp64Opt::kRoadConnectionAnyOwner).on;
+	return s_on;
+}
 
 void SrvOptionsLoad()
 {

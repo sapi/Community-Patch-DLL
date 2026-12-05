@@ -110,13 +110,40 @@ bool Arm(const Target& t);
 void Disarm();
 // The builds whose layout is verified (kLayoutVerified in the .cpp): the evidence, or NULL.
 const char* LayoutVerified(int build);
+// ---- ticket 5203 (epic 0377, route (a)): the box reader -------------------------------------------------------------
+// Read-only, armed apart from the fix (it works with FixMinimapUnexplored off): the active slot's block, walked with the
+// fix's checked walk (the same layout and checks), and its box of explored plots. The server's minimap follows this box
+// (minimap-server.md 4): the proxy publishes it in the main section and sets the EXE's minimap view bit for one frame when
+// it changes. A failed check: one LOUD line, the reader off for this proxy load (the EXE then draws its own minimap); the
+// fix is not affected. The reader writes nothing.
+struct ActiveBox
+{
+	int slot;                 // the active slot
+	int w, h;                 // the block's size (the map's)
+	int wrap;                 // the handler's wrap byte (the box may run below 0 or past w - 1)
+	int firstCol, firstRow;   // the box's first plot
+	int lowCol, lowRow, highCol, highRow;
+	int none;                 // 1: no explored plot yet (the box holds what the block was made with)
+};
+// kBoxNotMap (ticket 5206): the active slot's block is not of the loaded map's size (mapW x mapH given and not 0): the
+// block of a slot that was not the human's at the load (the observer's, or the player the observer toggle hands control
+// to) holds 256 x 256 and a 0..255 box (5204 live, minimap-server.md 4.12); the box is not the map's, the route is not
+// live and the EXE draws its own minimap. *out is filled as for kBoxOk (the block's own size and box, for the lines).
+enum BoxResult { kBoxOk = 0, kBoxNoBlock = 1, kBoxOff = 2, kBoxRefused = 3, kBoxNotMap = 4 };
+bool ArmReader(const Target& t);   // false (one LOUD line) when the target fails a check
+// The EXE's main thread; a BoxResult. mapW x mapH: the loaded map's plots (ticket 5206: the camera block's grid, the
+// caller's); 0 = not known (no size check, as before 5206).
+int ReadActiveBox(ActiveBox* out, int mapW = 0, int mapH = 0);
 #if !defined(VP_MINIMAP_FOG_OFFLINE) || defined(VP_MINIMAP_FOG_BINDING)
 // ---- the binding (needs the build table: proxy_exe.h) ----------------------------------------------------------------
 Target TargetOf(ULONG_PTR base);
 // The product's switch: on = Arm(TargetOf(the EXE's image)), off = Disarm(). The answer of Arm (true when off).
 bool SetEnabled(bool on);
+// Ticket 5203: ArmReader(TargetOf(the EXE's image)) once; true while the reader is on.
+bool EnableReader();
 #endif
 State CurrentState();
+State ReaderState();   // ticket 5203: the box reader's state (kOff before ArmReader)
 
 // ---- the note, the apply ----------------------------------------------------------------------------------------------
 // After the EXE served GameplayFOWChanged(x, y, mode, setAll) (any thread). setAll: every plot of the map.
@@ -153,5 +180,6 @@ long NoBlock();             // frames without a block for the active slot
 long Boxes();               // box recomputes
 long EmptyBoxes();          // ... that found no explored plot
 long Frames();
+long ReaderNotMap();       // ticket 5206: box reads that found the active block not of the loaded map's size
 }  // namespace Test
 }  // namespace ProxyMinimapFog

@@ -1015,13 +1015,13 @@ pin batch 5 (ticket 0551, not pinned yet; MC #5793); the package is fork scratch
 - D157 stress map (`m43.sh`): the same two 43-civ DLLs; 9073's stress game `TS1.20-T200` (42 AI majors, 20 city states,
   Tectonic, Marathon) -> 250, the VP neutral toolkit game folder, 9074's no-victory probe, 9071's database copied and
   made statistics-on (`perf/evidence/0438/dbinfo.py --make-stats-on`; 9071's own has `SQLITE_LOGGING = 0`).
-- Windowed S4 (`winpair.sh`, `winarm.sh`, from 4804's `idpair.sh`/`idarm.sh`): Goldberg instance `c5h-e` (claimed), per
+- Windowed S4 (`winpair.sh`, `winarm.sh`, from 4804's `idpair.sh`/`idarm.sh`): test instance `c5h-e` (claimed), per
   arm `provision.py set-proxy --bin <layout-fix or layout-on of 8.6> --proxy <the batch-4 pin's proxy>`, `TS0438-M-T150`
   loaded through `perf/profilekit/acceptance.py run --config inc1-thin` (no-focus launch, dialog watcher), 10 AI turns,
   `SQLITE_LOGGING` switched on for the run (backed up and restored by SHA-256), `set-proxy --original` after each arm;
   `statscmp.py` of the two `stats.db`.
 
-**Windowed S4 pair, M 150 -> 160: IDENTICAL** `[L, 2026-11-18 16:23-16:54 EST, workstation, c5h-e (Goldberg), no-focus
+**Windowed S4 pair, M 150 -> 160: IDENTICAL** `[L, 2026-11-18 16:23-16:54 EST, workstation, c5h-e, no-focus
 launch (civ_bg guard: veto ok, self-test ok), dialog watcher: no box]`: arm fix ran DLL `af148133`, arm on `9ea6e98b`
 (both read back from `acceptance-run.json` `binaries_sha256`), the same server `fc73e60e`, proxy `3dfd7521`, EXE
 `04cfdc71`, save `98fc454a` (`TS0438-M-T150`). `statscmp.py`: **15 tables, 32,293 rows, IDENTICAL**
@@ -1174,7 +1174,7 @@ HI input during AI turns, so the ui thread calls the DLL while an AI computation
 - Build: the verify fast build of 8.6, `C:/c5-64bit-work/4807/b-fixb4-verify/dll` **`1617FE69...9BC0`** (fork
   `scratch-4807-fixb4` `5bb46bd96` = batch-4 pin + the package + 4813's finder fix; `DANGER`, `DANGER_DG7`, both
   `_VERIFY`), put into a copy of 8.6's `layout-fix` (`mklayout.sh`; server `fc73e60e`, list in `layout-SHA256.txt`),
-  installed in Goldberg instance **`c5h-i`** (F:) with `provision.py set-proxy --bin <that copy> --proxy <the batch-4
+  installed in test instance **`c5h-i`** (F:) with `provision.py set-proxy --bin <that copy> --proxy <the batch-4
   pin's proxy>` and returned with `set-proxy --original` at the end (`soakrun.sh`).
 - F: read latency before the claim and at the start (`flat.py`: 40 unbuffered 64 KiB reads at random offsets of the
   instance's largest files): 21:22 0.4 ms mean (max 0.5 ms), 21:27 0.5 ms mean (max 5.0 ms); the MC's limit is 50 ms.
@@ -1440,7 +1440,7 @@ change itself (0574's), the x64-0.1b tree as built by 0574, the lock's own batch
 `fc73e60e` ran every arm). The client soak: below.
 
 **The client soak on batch 5 in the 0.1b form (item D)** `[L, 2026-11-19 20:28:31-20:43:49 EST, workstation (shared),
-c5h-a (C:, a free Goldberg pool instance; never c5h-b, c5h-c, c5h-d), no-focus launch, dialog watcher: no box]`: 8.9's
+c5h-a (C:, a free pool instance; never c5h-b, c5h-c, c5h-d), no-focus launch, dialog watcher: no box]`: 8.9's
 method unchanged (`soak/soak.py`, renamed copy of 0438's M save `98fc454a`, AI leader screens refused by `diplo.py`, city,
 military, trade and economic screens with 8 hovers each during AI turns), one run of 30 forced human turns, script
 `perf/evidence/0504/4807/soak-b5/soakrun_b5.sh` (the layout: a copy of 4807 b5's `layout-ref` bin with the **verify build

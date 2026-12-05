@@ -225,7 +225,7 @@ are a different game from turn 38 on than the before and 1305 runs (same map and
 that game, one run per arm. The instrumented i0-ship build plays the Standard game identically to the uninstrumented
 i0-ship DLL (`ab.py diff`, 15 tables, 348,086 rows, IDENTICAL); on Huge that identity was not checked.
 
-**Live check (2026-11-10, task 1305) [L]:** on Goldberg instance c5h-b, the huge save copy (t350), the fixed DLL and
+**Live check (2026-11-10, task 1305) [L]:** on test instance c5h-b, the huge save copy (t350), the fixed DLL and
 the base DLL (both on instance-aware-instruments 440878983) each loaded and played 4 AI turns 350 -> 354 with the
 same leader screens in the same order. Process memory at the turn boundaries (committed MB, fixed / base): t350 2407 /
 2435, t351 2490 / 2483, t352 2490 / 2504, t353 2511 / 2511, t354 2501 / 2510: within +-28 MB run noise; 4 turns of

@@ -773,6 +773,8 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 						giveVisuals(k, ps->second, m_pc.visByFight, false);
 					if(ps->second.held)
 						ps->second.fought = true;
+					if(ps->second.walking && m_holdWalkEmbarks)
+						ps->second.walkFought = true;   // ticket 5171: its embarks in this walk pass (the fights take them)
 				};
 				names(cr.attackerOwner, cr.attackerUnit);
 				names(cr.defenderOwner, cr.defenderUnit);
@@ -808,7 +810,7 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 		{
 			if(e.kind != SrvFeed::kLoadBegin)
 				noteTurn(e.turn);   // ticket 0971's bound (ticket 0973: before the queue's test, which the bound may end)
-			vq = queueVisual(e, seedOk, seedBefore);   // ticket 0973
+			vq = queueVisual(e, seedOk, seedBefore, b);   // ticket 0973 (5171: the batch for a queued kind 12's path)
 			if(vq != kVisQueued)
 				posEvent(e, oldPlots);   // issue 4755: walks, snaps, the load's clear (before the controller takes the event)
 			eraseGone();
@@ -1030,6 +1032,7 @@ void UnitsCore::endWalk(int64_t key, PosState& s, const char* why, uint32_t seq,
 	s.walkHasPos = false;
 	s.fromPlot = -1;
 	s.moveTurn = -1;
+	s.walkFought = false;   // ticket 5171
 	closeLedger(s, why, seq);
 	if(giveArrive && m_anim)
 		m_anim->arrive((int32_t)(key >> 32), (int32_t)(uint32_t)key);
@@ -1084,6 +1087,11 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 	PosState& s = m_pos[key];
 	if(arrival)
 	{
+		if(embarkArrival(key, s, e.seq))
+		{
+			eraseGone();   // ticket 5171 (s is not used after this)
+			return;
+		}
 		m_pc.arrivals++;
 		if(s.held)
 			endHold(key, s, m_pc.teleByArrival, false, &m_pc.visByArrival);   // ticket 0971 (0973: with its queue)
@@ -1148,7 +1156,12 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 	s.seq = e.seq;
 	s.posFrame = m_frameId;
 	s.fresh = true;   // F9's clock starts again at the next noted frame (a batch drained after a long draw is not old)
-	if(!s.queue.empty())
+	if(!s.queue.empty() && s.embHold)
+	{
+		embarkReach(key, s, x, y);   // ticket 5171: the walk reached (or passed) the embark's plot
+		eraseGone();   // s is not used after this
+	}
+	else if(!s.queue.empty())
 	{
 		// ticket 0973: the EXE replayed one teleport: the events it dispatched after it, up to the next queued teleport
 		giveVisuals(key, s, m_pc.visByPos, true);
@@ -1179,8 +1192,32 @@ size_t UnitsCore::visualsWaiting() const
 	for(int64_t k : m_frozen)
 	{
 		auto it = m_pos.find(k);
-		if(it != m_pos.end())
+		if(it != m_pos.end() && !it->second.embHold)
 			n += it->second.queue.size();
+	}
+	return n;
+}
+
+// Ticket 5171: the events and the units waiting behind walk embarks.
+size_t UnitsCore::walkEmbarksWaiting() const
+{
+	size_t n = 0;
+	for(int64_t k : m_frozen)
+	{
+		auto it = m_pos.find(k);
+		if(it != m_pos.end() && it->second.embHold)
+			n += it->second.queue.size();
+	}
+	return n;
+}
+
+size_t UnitsCore::walkEmbarkUnits() const
+{
+	size_t n = 0;
+	for(int64_t k : m_frozen)
+	{
+		auto it = m_pos.find(k);
+		n += it != m_pos.end() && it->second.embHold ? 1 : 0;
 	}
 	return n;
 }
@@ -1201,7 +1238,7 @@ void UnitsCore::eraseGone()
 
 // Ticket 0973: whether the unit event e waits behind its unit's teleport hold (header: the rule). A creation or a walk of a
 // unit with events waiting gives them first.
-UnitsCore::VisQueue UnitsCore::queueVisual(const SrvFeed::Event& e, bool seedOk, uint32_t seed)
+UnitsCore::VisQueue UnitsCore::queueVisual(const SrvFeed::Event& e, bool seedOk, uint32_t seed, const SrvFeed::Batch& b)
 {
 	if(!m_holdVisuals || e.kind == SrvFeed::kLoadBegin || e.kind == SrvFeed::kEraChanged)
 		return kVisPass;
@@ -1211,17 +1248,57 @@ UnitsCore::VisQueue UnitsCore::queueVisual(const SrvFeed::Event& e, bool seedOk,
 		return kVisPass;
 	PosState& s = it->second;
 	const bool waiting = !s.queue.empty();
-	if(e.kind == SrvFeed::kUnitCreated || e.kind == SrvFeed::kUnitMoved)
+	bool embFirst = false;
+	if(waiting && s.embHold)
+	{
+		// ticket 5171: the queue behind a walk's embark. A creation, a teleport or a rebase gives it first (the EXE has
+		// ended that walk); a kind 12 waits with its path (posEvent still runs: the walk goes on, its positions apply)
+		if(e.kind == SrvFeed::kUnitCreated || e.kind == SrvFeed::kUnitTeleported || e.kind == SrvFeed::kUnitRebased)
+		{
+			giveVisuals(key, s, e.kind == SrvFeed::kUnitCreated ? m_pc.ewByOther : m_pc.ewByTeleport, false);
+			return kVisPass;
+		}
+		if(e.kind == SrvFeed::kUnitMoved && e.a[2] >= 0 && (size_t)e.a[2] < b.paths.size())
+		{
+			const SrvFeed::PathEntry& pe = b.paths[(size_t)e.a[2]];
+			std::vector<int32_t>& plots = s.paths[e.seq];
+			if((size_t)pe.first + pe.length <= b.pathPlots.size())
+				plots.assign(b.pathPlots.begin() + pe.first, b.pathPlots.begin() + pe.first + pe.length);
+		}
+	}
+	else if(e.kind == SrvFeed::kUnitCreated || e.kind == SrvFeed::kUnitMoved)
 	{
 		if(waiting)
 			giveVisuals(key, s, m_pc.visByOther, false);   // the caller erases a state whose removal was given
 		return kVisPass;
 	}
+	else if(!waiting && m_holdWalkEmbarks && e.kind == SrvFeed::kUnitEmbark && s.walking && !s.held && !s.walkFought)
+	{
+		// ticket 5171: an embark of a walking unit waits until the EXE's walk reaches its plot, unless it is there already
+		s.embPlot = e.plot;
+		if(s.embPlot < 0)
+		{
+			auto bp = m_batchPrev.find(key);
+			SrvFeed::UnitRecord r0;
+			if(bp != m_batchPrev.end())
+				s.embPlot = bp->second.plot;
+			else if(record(e.a[0], e.a[1], r0))
+				s.embPlot = r0.plot;
+		}
+		s.embBest = -1;
+		s.embTgt = false;
+		if(s.have && embTarget(s) && embDistance(s, s.x, s.y) <= kEmbarkReachUnits)
+		{
+			m_pc.ewNotHeld++;
+			return kVisPass;
+		}
+		embFirst = true;
+	}
 	const bool visual = (e.kind == SrvFeed::kUnitVisibility && !(e.flags & SrvFeed::kEventNoRecord)) || e.kind == SrvFeed::kUnitEmbark ||
 	                    e.kind == SrvFeed::kUnitDestroyedInCombat || e.kind == SrvFeed::kUnitDestroyed;
 	if(!waiting)
 	{
-		if(!visual || !s.held || s.fought)
+		if(!embFirst && (!visual || !s.held || s.fought))
 			return kVisPass;
 		// the first event behind the hold: the unit is drawn from here on as it is now (the EXE's state until it replays)
 		SrvFeed::UnitRecord r;
@@ -1235,7 +1312,9 @@ UnitsCore::VisQueue UnitsCore::queueVisual(const SrvFeed::Event& e, bool seedOk,
 		s.ghost = false;
 		s.gone = false;
 		m_frozen.insert(key);
-		m_pc.visFrozen++;
+		s.embHold = embFirst;   // ticket 5171
+		if(!embFirst)
+			m_pc.visFrozen++;
 	}
 	if(e.kind == SrvFeed::kUnitDestroyed)
 	{
@@ -1247,6 +1326,14 @@ UnitsCore::VisQueue UnitsCore::queueVisual(const SrvFeed::Event& e, bool seedOk,
 		s.ghostSeed = seed;
 	}
 	s.queue.push_back(e);
+	if(s.embHold)
+	{
+		// ticket 5171: counted apart from 0973's queue; the bound counts from the newest queued event
+		s.visTurn = embFirst ? (e.turn >= 0 ? e.turn : m_pc.lastTurn) : (std::max)(s.visTurn, e.turn >= 0 ? e.turn : m_pc.lastTurn);
+		m_pc.ewQueued++;
+		m_pc.ewHeld += e.kind == SrvFeed::kUnitEmbark ? 1 : 0;
+		return (e.kind == SrvFeed::kUnitMoved) ? kVisQueuedBehind : kVisQueued;
+	}
 	s.visTurn = (std::max)(s.visTurn, e.turn >= 0 ? e.turn : m_pc.lastTurn);
 	m_pc.visQueued++;
 	switch(e.kind)
@@ -1282,6 +1369,21 @@ void UnitsCore::giveVisuals(int64_t key, PosState& s, uint64_t& by, bool atPosit
 	}
 	if(n == 0)
 		return;
+	if(s.embHold)
+	{
+		// ticket 5171: counted apart (no teleport is ever in this queue); one line per release (the bound has its own)
+		uint64_t& ew = ewOf(by);
+		const char* why = &ew == &m_pc.ewByArrival ? "by the walk's arrival" : &ew == &m_pc.ewByQuiet ? "by F9's end of the walk"
+		                : &ew == &m_pc.ewByFight ? "by a combat naming it" : &ew == &m_pc.ewByTeleport ? "by a teleport or rebase"
+		                : "by a creation or an overflow";
+		if(&ew != &m_pc.ewByTurn)
+			posLine(false, "the walk embark of unit (%d, %d) given %s: plot %d, the newest root %.2f from it, frame %lld, %zu event(s) "
+			        "(ticket 5171)",
+			        (int32_t)(key >> 32), (int32_t)(uint32_t)key, why, s.embPlot, s.have && embTarget(s) ? embDistance(s, s.x, s.y) : -1.0f,
+			        (long long)m_frameId, n);
+		giveFront(key, s, n, ew);
+		return;
+	}
 	const std::vector<SrvFeed::Event> give(s.queue.begin(), s.queue.begin() + (ptrdiff_t)n);
 	s.queue.erase(s.queue.begin(), s.queue.begin() + (ptrdiff_t)n);
 	if(!atPosition && s.held)
@@ -1298,6 +1400,152 @@ void UnitsCore::giveVisuals(int64_t key, PosState& s, uint64_t& by, bool atPosit
 		m_frozen.erase(key);
 		s.ghost = false;
 	}
+}
+
+// Ticket 5171: the first n events of a walk-embark queue given, counted in `by` and ewGiven. When the queue empties the
+// unit is drawn from the table again; else its new front (the walk's next embark) waits for its own plot.
+void UnitsCore::giveFront(int64_t key, PosState& s, size_t n, uint64_t& by)
+{
+	n = (std::min)(n, s.queue.size());
+	const std::vector<SrvFeed::Event> give(s.queue.begin(), s.queue.begin() + (ptrdiff_t)n);
+	s.queue.erase(s.queue.begin(), s.queue.begin() + (ptrdiff_t)n);
+	for(const SrvFeed::Event& q : give)
+	{
+		giveQueued(key, s, q);
+		s.paths.erase(q.seq);
+		by++;
+		m_pc.ewGiven++;
+	}
+	if(s.queue.empty())
+	{
+		m_frozen.erase(key);
+		s.ghost = false;
+		s.embHold = false;
+		s.embTgt = false;
+		s.embPlot = -1;
+		s.paths.clear();
+		return;
+	}
+	s.embPlot = s.queue.front().plot;
+	s.embTgt = false;
+	s.embBest = -1;
+}
+
+uint64_t& UnitsCore::ewOf(uint64_t& visBy)
+{
+	if(&visBy == &m_pc.visByArrival)
+		return m_pc.ewByArrival;
+	if(&visBy == &m_pc.visByQuiet)
+		return m_pc.ewByQuiet;
+	if(&visBy == &m_pc.visByTurn)
+		return m_pc.ewByTurn;
+	if(&visBy == &m_pc.visByFight)
+		return m_pc.ewByFight;
+	if(&visBy == &m_pc.visByOther || &visBy == &m_pc.visByPos)
+		return m_pc.ewByOther;
+	return visBy;   // already one of the ew counters
+}
+
+// Ticket 5171: the grid's geometry for plotCentre outside build (the unit plots' world centres) and the wrap period.
+void UnitsCore::noteGeometry(const CullCamera* cam, const c5r::heightfield::HeightGrid* grid)
+{
+	if(cam && cam->valid && std::isfinite(cam->wrap) && cam->wrap > 0)
+		m_wrap = cam->wrap;
+	if(!grid || !m_holdWalkEmbarks || !m_posExe)
+		return;
+	if(m_geoOk && m_geo.mapW == grid->mapW && m_geo.mapH == grid->mapH && m_geo.sx == grid->sx && m_geo.sy == grid->sy &&
+	   m_geo.ox == grid->ox && m_geo.oy == grid->oy && !memcmp(m_geo.hexToWorld, grid->hexToWorld, sizeof(m_geo.hexToWorld)))
+		return;
+	m_geo.mapW = grid->mapW;
+	m_geo.mapH = grid->mapH;
+	m_geo.samplesX = m_geo.samplesY = 1;   // plotCentre reads no height; one sample keeps its layout check
+	m_geo.h.assign(1, 0);
+	m_geo.sx = grid->sx;
+	m_geo.sy = grid->sy;
+	m_geo.ox = grid->ox;
+	m_geo.oy = grid->oy;
+	memcpy(m_geo.hexToWorld, grid->hexToWorld, sizeof(m_geo.hexToWorld));
+	m_geoOk = grid->samplesX && grid->samplesY;
+	for(auto& kv : m_pos)
+		kv.second.embTgt = false;   // the centres again from the new geometry
+}
+
+bool UnitsCore::embTarget(PosState& s)
+{
+	if(s.embTgt)
+		return true;
+	if(!m_geoOk || s.embPlot < 0 || !m_width || (uint32_t)s.embPlot >= m_width * m_height)
+		return false;
+	float x = 0, y = 0;
+	if(!cu::plotCentre(m_geo, s.embPlot % (int32_t)m_width, s.embPlot / (int32_t)m_width, x, y).ok())
+		return false;
+	s.embX = x;
+	s.embY = y;
+	s.embTgt = true;
+	return true;
+}
+
+float UnitsCore::embDistance(const PosState& s, float x, float y) const
+{
+	float dx = x - s.embX;
+	if(m_wrap > 0)
+		dx -= m_wrap * std::round(dx / m_wrap);   // the nearest wrap copy
+	const float dy = y - s.embY;
+	return std::sqrt(dx * dx + dy * dy);
+}
+
+// Ticket 5171: an EXE position of a unit whose embark waits: within reach of the embark plot, or past it, gives the front
+// embark and the events behind it up to the walk's next embark.
+void UnitsCore::embarkReach(int64_t key, PosState& s, float x, float y)
+{
+	if(!embTarget(s))
+		return;
+	const float d = embDistance(s, x, y);
+	const bool pass = s.embBest >= 0 && s.embBest <= kEmbarkNearUnits && d > s.embBest + kEmbarkPassUnits;
+	if(!pass)
+	{
+		s.embBest = s.embBest < 0 ? d : (std::min)(s.embBest, d);
+		return;
+	}
+	const size_t n = embStep(s);
+	posLine(false, "the walk embark of unit (%d, %d) given as the walk left its plot: plot %d, distance %.2f (nearest %.2f), frame %lld, "
+	        "seq %u, %zu event(s) (ticket 5171)",
+	        (int32_t)(key >> 32), (int32_t)(uint32_t)key, s.embPlot, d, s.embBest, (long long)m_frameId, s.seq, n);
+	giveFront(key, s, n, m_pc.ewByPass);
+}
+
+// Ticket 5171: the front embark and the events behind it up to the walk's next embark.
+size_t UnitsCore::embStep(const PosState& s) const
+{
+	size_t n = 1;
+	while(n < s.queue.size() && s.queue[n].kind != SrvFeed::kUnitEmbark)
+		n++;
+	return (std::min)(n, s.queue.size());
+}
+
+// Ticket 5171: the EXE's arrival record of a unit whose walk embark waits. The EXE posts it (UnitMoveQueueChanged false)
+// in the frame it swaps the model on the embark plot, after its pause there [L: 2026-12-03, c5h-55-d, 0.1b6h2: the
+// arrival and SerialEventUnitDestroyed at the same Lua clock in each of three embarks]. It gives the front embark; when
+// the walk goes on behind it (a queued kind 12 or a later embark), the walk stays open (no arrive, the root kept), so the
+// controller's move after the swap is the EXE's next walk. True when it took the record.
+bool UnitsCore::embarkArrival(int64_t key, PosState& s, uint32_t seq)
+{
+	if(!s.embHold || s.queue.empty())
+		return false;
+	const size_t n = embStep(s);
+	bool goesOn = n < s.queue.size();
+	for(size_t i = 0; i < n && !goesOn; ++i)
+		goesOn = s.queue[i].kind == SrvFeed::kUnitMoved;
+	if(!goesOn)
+		return false;   // the walk ends here: the arrival as before (it gives the queue, then the arrive)
+	const float d = s.have && embTarget(s) ? embDistance(s, s.x, s.y) : -1.0f;
+	posLine(false, "the walk embark of unit (%d, %d) given by the arrival on its plot, the walk goes on: plot %d, the newest root %.2f "
+	        "from it, frame %lld, seq %u, %zu event(s) (ticket 5171)",
+	        (int32_t)(key >> 32), (int32_t)(uint32_t)key, s.embPlot, d, (long long)m_frameId, seq, n);
+	m_pc.arrivals++;
+	m_pc.ewWalkGoesOn++;
+	giveFront(key, s, n, m_pc.ewByArrival);
+	return true;
 }
 
 // Ticket 0973: one queued event given: what posEvent and onBatch would have done with it when it came, now.
@@ -1343,7 +1591,22 @@ void UnitsCore::giveQueued(int64_t key, PosState& s, const SrvFeed::Event& e)
 	if(m_anim)
 	{
 		static const SrvFeed::Batch kNoBatch;   // the queued kinds read nothing of their batch (no path, no combat)
-		if(e.kind == SrvFeed::kUnitEmbark && m_anim->holds(e.a[0], e.a[1]))
+		auto qp = e.kind == SrvFeed::kUnitMoved ? s.paths.find(e.seq) : s.paths.end();
+		if(qp != s.paths.end())
+		{
+			// ticket 5171: a walk's kind 12 behind its embark, with its path as one path of a batch of its own
+			SrvFeed::Batch one;
+			SrvFeed::PathEntry pe;
+			pe.seq = e.seq;
+			pe.first = 0;
+			pe.length = (uint32_t)qp->second.size();
+			one.paths.push_back(pe);
+			one.pathPlots = qp->second;
+			SrvFeed::Event m = e;
+			m.a[2] = 0;
+			m_anim->take(m, one);
+		}
+		else if(e.kind == SrvFeed::kUnitEmbark && m_anim->holds(e.a[0], e.a[1]))
 		{
 			SrvFeed::Event c = e;   // issue 4469's model swap, as onBatch hands it on
 			c.kind = SrvFeed::kUnitCreated;
@@ -1387,9 +1650,14 @@ void UnitsCore::noteTurn(int32_t turn)
 			// ticket 0973: events still waiting after the hold ended (the EXE showed a teleport, not the queued ones yet)
 			if(!s.queue.empty() && turn >= s.visTurn + kHoldTeleportTurns)
 			{
-				posLine(false, "the visual events of unit (%d, %d) behind its hold given by the bound: %zu waiting since turn %d, now "
-				        "turn %d (ticket 0973)",
-				        (int32_t)(kv.first >> 32), (int32_t)(uint32_t)kv.first, s.queue.size(), s.visTurn, turn);
+				if(s.embHold)
+					posLine(false, "the walk embark of unit (%d, %d) given by the bound: %zu waiting since turn %d, now turn %d, the walk "
+					        "not at plot %d (ticket 5171)",
+					        (int32_t)(kv.first >> 32), (int32_t)(uint32_t)kv.first, s.queue.size(), s.visTurn, turn, s.embPlot);
+				else
+					posLine(false, "the visual events of unit (%d, %d) behind its hold given by the bound: %zu waiting since turn %d, now "
+					        "turn %d (ticket 0973)",
+					        (int32_t)(kv.first >> 32), (int32_t)(uint32_t)kv.first, s.queue.size(), s.visTurn, turn);
 				giveVisuals(kv.first, s, m_pc.visByTurn, false);
 			}
 			continue;
@@ -1437,7 +1705,25 @@ void UnitsCore::noteTurn(int32_t turn)
 		         (unsigned long long)p.visRemovals, (unsigned long long)p.visGiven, (unsigned long long)p.visByPos,
 		         (unsigned long long)p.visByArrival, (unsigned long long)p.visByTurn, (unsigned long long)p.visByQuiet,
 		         (unsigned long long)p.visByFight, (unsigned long long)p.visByOther, (unsigned long long)p.visDropped,
-		         visualsWaiting(), m_frozen.size(), (unsigned long long)p.visFrozenFrames, (unsigned long long)p.visGhostFrames);
+		         visualsWaiting(), m_frozen.size() - walkEmbarkUnits(), (unsigned long long)p.visFrozenFrames,
+		         (unsigned long long)p.visGhostFrames);
+		m_log(line);
+	}
+	// ticket 5171: only when its counters moved (a game without a walk embark logs nothing new)
+	const uint64_t esum = p.ewHeld + p.ewNotHeld + p.ewQueued + p.ewGiven + p.ewDropped;
+	if(esum != m_ewLineAt)
+	{
+		m_ewLineAt = esum;
+		char line[700];
+		snprintf(line, sizeof(line),
+		         "units: positions: walk embarks held at turn %d: held=%llu queued=%llu given=%llu (arrival=%llu of them walk_on=%llu "
+		         "left_plot=%llu quiet=%llu bound=%llu fight=%llu teleport=%llu other=%llu) | dropped=%llu not_held=%llu | waiting=%zu "
+		         "units=%zu frames=%llu (ticket 5171)",
+		         turn, (unsigned long long)p.ewHeld, (unsigned long long)p.ewQueued, (unsigned long long)p.ewGiven,
+		         (unsigned long long)p.ewByArrival, (unsigned long long)p.ewWalkGoesOn, (unsigned long long)p.ewByPass,
+		         (unsigned long long)p.ewByQuiet, (unsigned long long)p.ewByTurn, (unsigned long long)p.ewByFight,
+		         (unsigned long long)p.ewByTeleport, (unsigned long long)p.ewByOther, (unsigned long long)p.ewDropped,
+		         (unsigned long long)p.ewNotHeld, walkEmbarksWaiting(), walkEmbarkUnits(), (unsigned long long)p.ewFrames);
 		m_log(line);
 	}
 }
@@ -1590,7 +1876,8 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 	case SrvFeed::kLoadBegin:
 		for(auto& kv : m_pos)
 		{
-			m_pc.visDropped += kv.second.queue.size();   // ticket 0973: the load's setup gives every unit again
+			// ticket 0973: the load's setup gives every unit again (ticket 5171: a walk embark's queue counted apart)
+			(kv.second.embHold ? m_pc.ewDropped : m_pc.visDropped) += kv.second.queue.size();
 			if(kv.second.held)
 				m_pc.teleByGone++;   // ticket 0971
 			if(kv.second.walking)
@@ -1814,6 +2101,7 @@ void UnitsCore::build(const CullCamera* cam, const c5r::heightfield::HeightGrid*
 	if(!m_frameNoted)
 		noteFrame(frameId);   // issue 4755
 	m_frameNoted = false;
+	noteGeometry(cam, grid);   // ticket 5171: the plot centres of walk embarks
 	buildList(cam, grid, tMs, out);
 }
 
@@ -2024,8 +2312,14 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 			m_pc.teleFrames++;   // ticket 0971
 		if(frozenNow)
 		{
-			m_pc.visFrozenFrames++;   // ticket 0973
-			m_pc.visGhostFrames += ghost ? 1 : 0;
+			auto fs = m_pos.find(key);
+			if(fs != m_pos.end() && fs->second.embHold)
+				m_pc.ewFrames++;   // ticket 5171
+			else
+			{
+				m_pc.visFrozenFrames++;   // ticket 0973
+				m_pc.visGhostFrames += ghost ? 1 : 0;
+			}
 		}
 		// issue 4981: the extras' root, after the scene's own (the hook's input); epic 0042's per-figure combat offsets (4776)
 		// come after the hook, in the unit's own frame (extras-units.md 4981.1)

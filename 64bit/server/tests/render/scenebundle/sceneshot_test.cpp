@@ -1476,6 +1476,17 @@ void CaseDecals(Dev& dv)
 	      "[%s] decals: the player's hand-over line", dv.name);
 	CHECK(Has("decals: generation 5 (load 1) applied from a file") && Has("decals: set generation 5 (load 1) in use: 3 decals"),
 	      "[%s] decals: the scene's reader and the residency took the set", dv.name);
+	// ticket 5175 (rule A): without render_farm_fields_under_routes (a bundle recorded before 5175) the fields' priorities
+	// as the game gives them; "1" the cap, which leaves a set without farm fields at or above 0.7 as it is (still equal)
+	CHECK(Has("sceneshot: render_config: farm fields under routes 0") &&
+	          Has("terrain scene: render_farm_fields_under_routes=0: farm fields at the priorities the game gives them"),
+	      "[%s] decals: the 5175 key absent is not 0", dv.name);
+	rc = Play(Args(b, out, {"--dumped", "--compare", "--no-pictures", "--set", "render_farm_fields_under_routes=1", "--adapter",
+	                        dv.adapterArg}));
+	CHECK(rc == 0 && Count("colour EQUAL") == 3 && Count("MISMATCH") == 0 &&
+	          Has("sceneshot: render_config: farm fields under routes 1") &&
+	          Has("terrain scene: render_farm_fields_under_routes=1: farm fields at or above the routes' priority 0.7 drawn at 0.65"),
+	      "[%s] decals with the 5175 key = 1: exit %d: %s", dv.name, rc, Last().c_str());
 	// --set render_decals=0: no set applied (a diagnosis)
 	rc = Play(Args(b, out, {"--dumped", "--no-pictures", "--set", "render_decals=0", "--adapter", dv.adapterArg}));
 	CHECK(rc == 0 && Has("sceneshot: decals off: no decal set is applied") && !Has("applied from a file"), "[%s] --set render_decals=0: exit %d", dv.name,
@@ -1665,11 +1676,11 @@ void CaseRefusals(Dev& dv)
 	// ticket 4749: written as format version 10 (shadow.bin's form 2); version 9 is still read, so the refusal names 9 as the
 	// oldest version read and lists versions 8 to 10
 	// ticket 0622: written as format version 11 (water_frames.bin); the refusal lists versions 8 to 11
-	const size_t at = s.find("\"format_version\": 11");
+	const size_t at = s.find("\"format_version\": 12");
 	CHECK(at != std::string::npos, "[%s] format_version not found", dv.name);
 	if(at != std::string::npos)
 	{
-		s.replace(at, strlen("\"format_version\": 11"), "\"format_version\": 7");
+		s.replace(at, strlen("\"format_version\": 12"), "\"format_version\": 7");
 		WriteAll(c + L"\\scene.json", std::vector<uint8_t>(s.begin(), s.end()));
 		rc = Play(Args(c, out, {"--dumped", "--adapter", dv.adapterArg}));
 		CHECK(rc == sb::RefusalExitCode(sb::Refusal::OlderVersion) && Has("scenebundle: REFUSED OlderVersion") &&
@@ -1680,7 +1691,7 @@ void CaseRefusals(Dev& dv)
 		// ticket 4749: the same bundle as format version 9 (it has no shadow.bin, so no member form changes) replays as before
 		copyBundle();
 		std::string s9(js.begin(), js.end());
-		s9.replace(s9.find("\"format_version\": 11"), strlen("\"format_version\": 11"), "\"format_version\": 9");
+		s9.replace(s9.find("\"format_version\": 12"), strlen("\"format_version\": 12"), "\"format_version\": 9");
 		{   // ticket 0622: a format-9 bundle has no water_frames.bin (the checker refuses one): its entry and file go
 			const size_t a = s9.find("\"water_frames.bin\": {");
 			CHECK(a != std::string::npos, "[%s] the bundle has water_frames.bin", dv.name);
@@ -1916,6 +1927,15 @@ void CaseRefusals(Dev& dv)
 		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_rider_stand_by_shuffle=0"}));
 		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units rider_stand_by_shuffle 0"),
 		      "[%s] units gap with the 5077 key = 0: exit %d", dv.name, rc);
+		// ticket 5159 (rule A): without render_units_hitless_city_strike (recorded before 5159) a hitless city attack lands
+		// (5121's rule, which every bundle since 5121 ran with); "0" stock's hold to the limit; "1" it lands again
+		CHECK(Has("sceneshot: render_config: units hitless_city_strike 1"), "[%s] units gap: the 5159 key absent", dv.name);
+		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_hitless_city_strike=0"}));
+		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units hitless_city_strike 0"),
+		      "[%s] units gap with the 5159 key = 0: exit %d", dv.name, rc);
+		rc = Play(Args(bu, out, {"--dumped", "--adapter", dv.adapterArg, "--set", "render_units_hitless_city_strike=1"}));
+		CHECK(rc == sceneshot::kUnsupported && Has("sceneshot: render_config: units hitless_city_strike 1"),
+		      "[%s] units gap with the 5159 key = 1: exit %d", dv.name, rc);
 		// ticket 5068 (rule A): without render_units_attacker_step (recorded before 5068) only the strikers move; "1" stock's
 		// type 2 attacker step; "0" the rule before again
 		CHECK(Has("sceneshot: render_config: units attacker_step 0"), "[%s] units gap: the 5068 key absent", dv.name);

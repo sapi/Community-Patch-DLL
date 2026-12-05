@@ -399,6 +399,84 @@ C5R_TEST(flight_records_start_moves_and_end_without_a_stop) {
     CHECK(out.empty());
 }
 
+// 5106 (effects-server.md 1.1.1 [C]): with setEndAsExe a landing starts ONE entry of its ProjectileEnd event (picked
+// when there are several), at the identity rotation with the end point as its translation; off (the default): every
+// entry at the flight's last frame, the rule before 5106. The hit effect is the same either way.
+C5R_TEST(end_as_exe_starts_one_child_at_the_identity_rotation) {
+    const std::vector<std::string> three = {"ART_DEF_VEFFECT_TEST_IMPACT_A", "ART_DEF_VEFFECT_TEST_IMPACT_B",
+                                            "ART_DEF_VEFFECT_TEST_IMPACT_C"};
+    auto land = [&](bool exe, size_t kids, std::vector<ProjectileRecord>& out, ProjectileSet& set) {
+        ProjectileSpec s = spec(5, 0.0, 0.5f);
+        s.children.assign(three.begin(), three.begin() + static_cast<long>(kids));
+        set.setEndAsExe(exe);
+        uint32_t h = 0;
+        CHECK(set.add(s, h, nullptr));
+        set.frame(0.0, out, nullptr);
+        out.clear();
+        set.frame(1.0, out, nullptr);                              // over: the end's records only
+    };
+    {   // off: three children, each at the last frame (its rotation is the path's, not the identity)
+        ProjectileSet set;
+        CHECK(!set.endAsExe());                                    // the library's default is the rule before 5106
+        std::vector<ProjectileRecord> out;
+        land(false, 3, out, set);
+        CHECK(countKind(out, RecordKind::ChildStart) == 3 && countKind(out, RecordKind::HitStart) == 1);
+        for (size_t i = 0; i < 3; ++i) {
+            CHECK(out[i].effect == three[i] && approx(out[i].scale, 0.14f));
+            CHECK(approxV(out[i].world.translation(), v(128, 0, 0), 1e-2f));
+            CHECK(!approx(out[i].world.m[0], 1.0f, 1e-3f) || !approx(out[i].world.m[5], 1.0f, 1e-3f));
+        }
+        CHECK(set.counts().children == 3 && set.counts().child_picks == 0 && set.counts().children_left == 0);
+    }
+    {   // on: one of the three, identity rotation, the end point; the hit effect unchanged
+        ProjectileSet set;
+        std::vector<ProjectileRecord> out;
+        land(true, 3, out, set);
+        CHECK(out.size() == 2 && out[0].kind == RecordKind::ChildStart && out[1].kind == RecordKind::HitStart);
+        CHECK(out[0].effect == three[0] || out[0].effect == three[1] || out[0].effect == three[2]);
+        CHECK(approx(out[0].scale, 0.14f) && approx(static_cast<float>(out[0].time), 0.5f, 1e-5f));
+        const M4 id;
+        for (int k = 0; k < 12; ++k) CHECK(approx(out[0].world.m[k], id.m[k], 1e-6f));
+        CHECK(approx(out[0].world.m[15], 1.0f, 1e-6f));
+        CHECK(approxV(out[0].world.translation(), v(128, 0, 0), 1e-2f));
+        CHECK(out[1].effect == "ART_DEF_VEFFECT_TEST_HIT_DIRT" && approx(out[1].scale, 2));
+        CHECK(!approx(out[1].world.m[0], 1.0f, 1e-3f) || !approx(out[1].world.m[5], 1.0f, 1e-3f));   // the hit: last frame
+        CHECK(set.counts().children == 1 && set.counts().child_picks == 1 && set.counts().children_left == 2);
+    }
+    {   // on: a one-entry event takes that entry with no pick; no entry starts nothing
+        ProjectileSet set;
+        std::vector<ProjectileRecord> out;
+        land(true, 1, out, set);
+        CHECK(countKind(out, RecordKind::ChildStart) == 1 && out[0].effect == three[0]);
+        CHECK(set.counts().child_picks == 0);
+        out.clear();
+        land(true, 0, out, set);
+        CHECK(countKind(out, RecordKind::ChildStart) == 0 && countKind(out, RecordKind::HitStart) == 1);
+    }
+    {   // the pick: deterministic for a fresh set (and after clear), and over many landings every entry is taken
+        ProjectileSet a, b;
+        std::vector<ProjectileRecord> oa, ob;
+        std::set<std::string> seen;
+        for (int i = 0; i < 60; ++i) {
+            land(true, 3, oa, a);
+            land(true, 3, ob, b);
+            CHECK(oa.size() == 2 && ob.size() == 2 && oa[0].effect == ob[0].effect);
+            seen.insert(oa[0].effect);
+            oa.clear();
+            ob.clear();
+        }
+        CHECK(seen.size() == 3);
+        CHECK(a.counts().child_picks == 60 && a.counts().children_left == 120);
+        ProjectileSet c;
+        land(true, 3, oa, c);
+        const std::string first = oa[0].effect;
+        oa.clear();
+        a.clear();
+        land(true, 3, oa, a);
+        CHECK(oa[0].effect == first && a.counts().child_picks == 1);
+    }
+}
+
 C5R_TEST(forced_end_stops_the_trail_and_drops_the_impact) {
     ProjectileSet set;
     uint32_t a = 0, b = 0, c = 0;
@@ -499,6 +577,10 @@ C5R_TEST(weapon_rows_with_the_reader_rules_and_pick) {
     CHECK(approx(a[1].turn_min, 3) && approx(a[1].turn_max, 5));       // below 0 -> 3 / 5
     CHECK(approx(a[1].hit_radius, 0) && approx(a[1].miss_slop, 0));    // below 0 -> 0
     CHECK(approx(a[1].child_scale, kChildScaleFloor));               // 0 -> 0.14
+    // 5095: the children's scale in force: NULL -> the EXE's constructor value 0.14 with the key on, 1.0 off (the rule
+    // before 5095); a written value (0 -> 0.14 in a[1], 0.5 in the mech's rocket) is the same either way
+    CHECK(approx(childScaleOf(a[0], true), 0.14f) && approx(childScaleOf(a[0], false), 1.0f));
+    CHECK(approx(childScaleOf(a[1], true), 0.14f) && approx(childScaleOf(a[1], false), 0.14f));
     CHECK(approx(a[1].hit_effect_scale, 1.0f) && !a[1].has_hit_effect_scale);
     // the hit's scale in force (effects-formats.md 15.7.8): unset (0 here, NULL in a[0]) -> the firing member's scale,
     // never 1.0; a written value above 0 -> that value; no member scale either -> 1.0
@@ -514,6 +596,7 @@ C5R_TEST(weapon_rows_with_the_reader_rules_and_pick) {
     const auto& m = t["M_MECH"];
     CHECK(m.size() == 2 && m[0].sub_index == 0 && m[1].sub_index == 1);   // sorted by (Index, SubIndex)
     CHECK(m[1].continuous_fire && m[1].wait_for_effect && !m[1].dropped && approx(m[1].hit_radius, 4));
+    CHECK(approx(childScaleOf(m[1], true), 0.5f) && approx(childScaleOf(m[1], false), 0.5f));   // 5095: written stays
     CHECK(m[0].dropped && m[0].target_ground);
     // pick: the ID equal to the effect, else "PROJECTILE", else the first of the index
     CHECK(pickWeapon(m, "ART_DEF_VEFFECT_MECH_ROCKET_PROJECTILE", 0) == &m[1]);

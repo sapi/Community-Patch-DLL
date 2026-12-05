@@ -2912,7 +2912,7 @@ state at once, with no clock: F's fortify state in the test below), its first cl
 **The server's side live, DIAGNOSTIC [L] (cull arm; `render/evidence/0450/arm_0450.py --mode cull`, `live.sh`,
 `cull_dumps.py`; records `arm_cull.json`, `cull-result.json`).** The product of this branch (server.exe 23c5273b, proxy
 6d2faeea, composite 2643fbce, over the pin layout `x64-04b1211b-pfdee656`'s bin; build `build_0450.sh`) on a copy
-`C5H-0450-CAT_0009` of 0442's CAT_0009 save (B2CEB663), pool instance c5h-g (F:, Goldberg, VT present; `provision.py
+`C5H-0450-CAT_0009` of 0442's CAT_0009 save (B2CEB663), pool instance c5h-g (F:, VT present; `provision.py
 align548` and `verify` rc 0 first, MC #2549), state (ii) with `render_units_passes=1` and the TEST ONLY per-frame unit
 dump (`render_test_units_dump_max=40000`), 2026-11-17 01:39-01:43 EST, restored by hash, verify rc 0. 0442's
 `s18_make.lua` (warriors 1039 at (45, 13) and 1040 at (52, 13), asleep: `Warrior_Fortify_Idle`, 4.0 s), the camera on

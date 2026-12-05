@@ -16,6 +16,10 @@ else()
     target_compile_options(c5r_models PRIVATE /W4 /WX -Wno-unused-parameter /EHsc)
 endif()
 target_compile_definitions(c5r_models PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+# Ticket 5172 (K56): the bundled SQLite (deps/sqlite/, the official amalgamation) and its binder go into c5r_models.lib
+# itself, so server.exe and every Python builder that links c5r_models.lib by path get it without naming a library.
+include(${C5R_MODELS_DIR}/../deps/sqlite/c5sqlite.cmake)
+c5_sqlite_into(c5r_models)
 
 file(GLOB C5R_UNITS_SRC CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 if(C5R_UNITS_SRC)

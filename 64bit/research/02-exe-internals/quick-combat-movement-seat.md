@@ -38,7 +38,7 @@ owner's `[Performance]` lines: AiDrainUnordered = 0, AiSkipVisualDrain = 0, AiUp
 
 ## 2. Stock arm: the options follow the seat change [L, 2026-11-23 21:33-21:43 EST]
 
-Set-up: c5h-new-a (Goldberg, EXE 26577625), no proxy, the instance's test DLL `ff0f6e86...` (`+ia4968`: the pin's
+Set-up: c5h-new-a (EXE 26577625), no proxy, the instance's test DLL `ff0f6e86...` (`+ia4968`: the pin's
 32-bit VP 5.4.8 DLL with the Lua channel; VP's own released DLL has no channel, runbook 3.7 trap 0679), cp + vp + eui,
 the save `C5H-0716-T0` (0683's new game, Small Continents, quick speed, turn 0, human Carthage = player 0; QC and QM on
 in the save). Hidden, dialog watcher on, safe stop, saves restored by hash, `verify --quick` ok. State reads in
@@ -63,7 +63,7 @@ combat after the switch (Quick Combat's read-back is the value every attack path
 
 ## 3. Patch arm: the options follow the seat change with the beta 3 build too [L, 2026-11-23 23:09-23:30 EST]
 
-Set-up: c5h-new-b (Goldberg, EXE 26577625), the player DLL VP 5.4.8's own (262aee88...), then the beta 3 release
+Set-up: c5h-new-b (EXE 26577625), the player DLL VP 5.4.8's own (262aee88...), then the beta 3 release
 installer `VP64-Patch-0.1b3-std-only-for-VP5.4.8.exe` (6da3170e...) laid by `run_installer.py` (installer defaults:
 ServerRenderer, ServerUnits, ServerCities, ServerLandmarks, ServerFarmFields, ServerCombat = 1, ServerArc = ServerPath
 = 0), then the owner's `[Performance]` lines (AiDrainUnordered, AiSkipVisualDrain, AiUpdateTickMs, GameEventsOneCrossing

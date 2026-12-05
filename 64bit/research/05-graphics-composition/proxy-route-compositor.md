@@ -49,7 +49,7 @@ without the markers:
 
 ## 3. The combined run (2026-11-13 02:49-03:10 EST) [L]
 
-**Set-up.** Instance c5h-a (Goldberg), DX11 EXE (TimeDateStamp 0x546CD0A8, loaded at base 0x00310000), CP/VP/EUI,
+**Set-up.** Instance c5h-a, DX11 EXE (TimeDateStamp 0x546CD0A8, loaded at base 0x00310000), CP/VP/EUI,
 statistics logging as provisioned on c5h-a, window 2554 x 1411, RTX 4080. Save `C5H-9040-HUGE_0350` (copy of
 `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6..., huge, turn 350; the save of terrain-surface.md 5 and of 9036's proxy runs).
 - Proxy route (`provision.py set-proxy`, D28 layout; vpproxy.ini `mode=on local_answers=1 local_verify=0 lua_mirror=0`
@@ -274,7 +274,7 @@ workstation, builds `D:/c5-64bit-work/3300/w5/b2`, b3 of this branch):
 
 ### 4.5 Live load on the proxy route (2026-11-13 10:52-10:56 EST) [L]
 
-Instance c5h-c (Goldberg), DX11 EXE (TimeDateStamp 0x546CD0A8, base 0x00B60000), CP/VP/EUI, save `C5H-3305-HUGE_0350`
+Instance c5h-c, DX11 EXE (TimeDateStamp 0x546CD0A8, base 0x00B60000), CP/VP/EUI, save `C5H-3305-HUGE_0350`
 (copy of `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6..., huge, turn 350; deleted after). Proxy and server.exe of this
 branch, build b3 (`D:/c5-64bit-work/3300/w5/b3`; repository 3a7604a, the build id says dirty=1: only a research file
 was uncommitted), proxy SHA-256 1afb5904...; the x64 DLL of the pin layout `x64-76992d23-p1607d42` (FA75F483...).

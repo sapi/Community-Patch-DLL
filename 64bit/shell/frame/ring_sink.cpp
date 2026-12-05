@@ -2,7 +2,8 @@
 // A ring of shared textures (colour B8G8R8A8_UNORM + depth R32_FLOAT per slot, NT handles by name, no keyed mutex),
 // the slot rule (Dekker handshake with the composite's slot claim), and either a shared fence (VPSYNC_FENCE: Signal +
 // Flush, READY at submit) or CPU sync (VPSYNC_CPU: READY after the GPU finished). Never blocks except the CPU mode's
-// GPU wait in end(), which is bounded (2 s, then Error).
+// GPU wait in end(), which is bounded (2 s, then Error; a frame the composite waits for under lockstep: its deadline,
+// ticket 5167).
 //
 // Atomicity: the x64 side's aligned 64-bit loads and stores are single accesses. The x86 consumer uses interlocked
 // 64-bit operations for the fields it writes outside a seqlock (ring_source.cpp).
@@ -19,7 +20,8 @@ using ring::SafeRelease;
 
 static const uint32_t kMaxDim = 16384;
 static const uint32_t kDepthNdcZ = 1;          // shell_shared.h VPDEPTH_NDC_Z
-static const double kCpuWaitLimitMs = 2000.0;  // CPU mode: a GPU that does not finish a frame in 2 s is an error
+static const double kCpuWaitLimitMs = 2000.0;  // CPU mode: a GPU that does not finish a frame in 2 s is an error (under
+                                               // lockstep: by the camera's deadline, if later; ticket 5167)
 
 // Ticket 0809: the resolve of a multisampled world into the slot. One full-screen triangle, two targets: the colour is
 // the plain mean of the samples (rgb = mean(c.rgb), a = mean(a)) and the depth the nearest sample (NDC z, smaller =
@@ -45,6 +47,25 @@ RingSink::~RingSink() { release(); }
 
 static inline void SeqBegin(volatile uint32_t* seq) { *seq = *seq | 1u; MemoryBarrier(); }
 static inline void SeqEnd(volatile uint32_t* seq) { MemoryBarrier(); *seq = *seq + 1u; }
+
+// Ticket 5167: the publish block's deadlineQpc when the composite waits for frame `frameId` under lockstep (lockstep = 1 and
+// the block's frame is this one), read under the block's seqlock; 0 otherwise (or while the block is being written).
+static int64_t LockstepDeadline(void* sec, int64_t frameId)
+{
+	const VPFramePublish* pub = VPFRAME_PUBLISH(sec);
+	for (int tries = 0; tries < 8; ++tries)
+	{
+		const uint32_t s0 = pub->seq;
+		MemoryBarrier();
+		if (!s0 || (s0 & 1u)) { YieldProcessor(); continue; }
+		const int64_t id = pub->frameId, dl = pub->deadlineQpc;
+		const uint32_t ls = pub->lockstep;
+		MemoryBarrier();
+		if (pub->seq != s0) continue;
+		return ls == 1 && id == frameId ? dl : 0;
+	}
+	return 0;
+}
 
 bool RingSink::open(ID3D11Device* dev, ID3D11DeviceContext* ctx, const SinkConfig& cfg)
 {
@@ -695,13 +716,45 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 		m_ctx->End(m_doneQuery);
 		m_ctx->Flush();
 		int64_t f0 = Qpc(), fq = ring::QpcFreq();
+		// ticket 5167 (TEST ONLY, testCpuWait): this wait reports its timeout at once, or its GPU counts as busy for a while
+		++m_cpuWaits;
+		const bool testHit = m_testCpuWaitAt > 0 && m_cpuWaits == m_testCpuWaitAt;
+		const bool testFail = testHit && !m_testCpuWaitMs;
+		const int64_t testBusyUntil = testHit && m_testCpuWaitMs ? f0 + (int64_t)m_testCpuWaitMs * fq / 1000 : 0;
+		if (testHit)
+			m_log("ring sink: TEST: render_test_cpu_wait at frame %lld (CPU wait %lld): %s", (long long)f.frameId, (long long)m_cpuWaits,
+				testFail ? "the wait reports its timeout" : "the GPU counts as busy");
+		// Ticket 5167 (K55, fork #40): the limit is 2 s, but a frame the composite waits for under lockstep is waited for up to
+		// the camera's deadline (exact mode: publish + lockstep_hung_ms). A frame given up at 2 s while the composite still
+		// waited for it ended the game (VMware SVGA 3D: 1.3-2 s GPU frames for seconds at a time); this spin counts as busy
+		// with progress in the server's busy watch (0922), so the composite keeps waiting. The bounded mode's deadline
+		// (publish + the bound, at most 10 ms) is below 2 s, so it keeps the 2 s limit.
+		const int64_t limit2s = f0 + (int64_t)(kCpuWaitLimitMs * (double)fq / 1000.0);
+		const int64_t deadline = LockstepDeadline(m_sec, f.frameId);
+		const int64_t limitQpc = deadline > limit2s ? deadline : limit2s;
+		bool pastNoted = false;
 		for (unsigned spins = 0; !m_testSkipCpuWait; ++spins)
 		{
-			HRESULT hr = m_ctx->GetData(m_doneQuery, nullptr, 0, 0);
-			if (hr == S_OK) break;
-			if (FAILED(hr) || (double)(Qpc() - f0) * 1000.0 / fq > kCpuWaitLimitMs)
+			HRESULT hr = testFail ? S_FALSE : m_ctx->GetData(m_doneQuery, nullptr, 0, 0);
+			if (hr == S_OK && testBusyUntil && Qpc() < testBusyUntil) hr = S_FALSE;
+			const int64_t now = Qpc();
+			if (hr == S_OK)
 			{
-				m_log("ring sink: GPU wait for frame %lld failed (0x%08lX)", (long long)f.frameId, hr);
+				if (pastNoted)
+					m_log("ring sink: GPU of frame %lld done after %.0f ms (past the 2 s limit, inside the lockstep deadline; ticket 5167)",
+						(long long)f.frameId, (double)(now - f0) * 1000.0 / fq);
+				break;
+			}
+			if (!pastNoted && now > limit2s && limitQpc > limit2s)
+			{
+				pastNoted = true;
+				m_log("ring sink: GPU wait for frame %lld passed 2 s; the composite waits for it under lockstep: waiting up to its "
+					"deadline, %.1f s more (ticket 5167)", (long long)f.frameId, (double)(limitQpc - now) / fq);
+			}
+			if (testFail || FAILED(hr) || now > limitQpc)
+			{
+				m_log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms", (long long)f.frameId, hr,
+					(double)(now - f0) * 1000.0 / fq);
 				abandon();
 				VPFRAME_SERVER(m_sec)->drawErrorsTotal++;
 				return deviceLost() ? SinkStatus::DeviceLost : SinkStatus::Error;

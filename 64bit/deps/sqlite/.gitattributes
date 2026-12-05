@@ -1,0 +1,3 @@
+# SQLite's amalgamation is kept byte for byte as sqlite.org publishes it (README.md): no line-ending conversion.
+sqlite3.c -text
+sqlite3.h -text

@@ -241,8 +241,8 @@ centre from the height field's plot relation.
 `.fxsxml` or `.gr2` in neither install nor mods), `BadModel` (the reader refused it), `TooManyBones` (a mesh weighting
 more than 32 bones; K8 found none in world models), `UnknownLayout` (a vertex layout outside 87/89/90),
 `CurveUnsupported` (a curve format the sampler does not decode), `ClipNotFound` (a clip name the member does not have),
-`TextureNotFound`, `ProgramNotFound` (a unit program hash not in the EXE file), `PlacementFailed` (a formation name not
-in `UnitFormations.xml`, a plot outside the height field). A unit not `Ok` is not drawn at all; the frame's other units
+`TextureNotFound`, `ProgramNotFound` (a unit program hash not in the EXE file), `PlacementFailed` (no formation table, a plot
+outside the height field; a formation name not in `UnitFormations.xml` gives Default since 5107, 2026-12-01). A unit not `Ok` is not drawn at all; the frame's other units
 are. `precheck` runs 6.1-6.2 and binds every clip of every member for every `Units.Type` of the active database (and
 every era and cultural variation row it can reach) and returns one status per type. What U6 does with it is the MC's
 decision 7 (recommended: a failure at game start takes D125's route, one in play is an R6 fault, logged, counted,
@@ -911,14 +911,16 @@ the top of this file.
   the unit's, no tilt. `loadPlacementColumns()` reads the two columns c5m::ArtTables does not load
   (`ArtDefine_UnitInfos.Formation`, `ArtDefine_UnitMemberInfos.ZOffset`).
 - **Failures.** Every function returns a `c5r::Status`; 4352's prepare step maps a failed one to `PlacementFailed`
-  with its text. NotFound: a non-empty formation name not in the table (decision below), no formation file. BadLayout:
+  with its text. NotFound: no formation file (a non-empty name not in the table gives Default since 5107: decision below). BadLayout:
   a plot outside the height field's map (checked in both position sources), a figure count outside 1..64, `alive`
   above n or below -1, `max_hp` <= 0, negative damage, a non-finite root, `ZOffset` or water level, seed 0xFFFFFFFF
   (the EXE's "continue the running generator", not reproducible per unit), an empty height field or an all-zero
   hex-to-world matrix, a slot that is not finite (a one-slot row with a curved bend: 0 / 0 in the EXE too).
-- **Decision (logged in the issue):** an unknown non-empty formation name is `PlacementFailed`. The EXE would use its
-  Default record (unit-formations.md 2), but no art row of the catalogue's database names an unknown formation, so a
-  name that does not resolve means a broken mod or table, which R6 wants loud. Empty / NULL gives Default as in the EXE.
+- **Decision, corrected 2026-12-01 by ticket 5107:** an unknown non-empty formation name gives the Default record, as
+  in the EXE (unit-formations.md 2 and 13): a player's art mod names `LooseCivilianRUG`, which the install's file lacks,
+  and its settlers were not drawn at all. Empty / NULL gives Default as before. (Replaced: "an unknown non-empty
+  formation name is `PlacementFailed` ... no art row of the catalogue's database names an unknown formation, so a name
+  that does not resolve means a broken mod or table, which R6 wants loud.")
 - `render/include/c5r/units/placement_check.h`, `render/src/units/placement_check.cpp`: the DoD D check, callable by
   4355's oracle tool: `parseCatalogue()` (text from `models/tools/formations/catalogue_tsv.py`), `checkCatalogue()`
   (places every unit with `placeUnit()`, pairs placed and measured figures of the same member type by least total

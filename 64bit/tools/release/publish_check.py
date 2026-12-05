@@ -16,11 +16,13 @@ Checks (one PASS or FAIL line each; exit 0 only when every check passes, 1 when 
   installer-asset the release has the installer as an asset, byte-equal (by SHA-256) to the file given
   tag-on-fork     the export tag exists on the fork
   pin-on-fork     the pin commit can be fetched from the fork (offline: the clone's fork refs contain it)
-  tag-tree        the tag's tree has 64bit/ with the build folders and files, and the DLL source; outside 64bit/ it is
-                  exactly the pin's tree; 64bit/deps/dll.lock's `commit` is the pin (a WARN line, not a failure, names
-                  a folder the installer's notice names that the tag lacks: 64bit/tools/installer/, NOTICE_ONLY_IN_PART)
-  tag-on-branch   the branch (default: the record's source.branch, x64; master once the fork's master is the release
-                  branch) contains the tag's commit
+  tag-tree        the tag's tree has 64bit/ with the build folders and files (REQUIRED_IN_PART and the record's
+                  notice_paths, the folders the installer's notice names), and the DLL source; outside 64bit/ it is
+                  exactly the pin's tree; 64bit/deps/dll.lock's `commit` is the pin. A record built before ticket 0993
+                  (no notice_paths: 0.1b5h2 to 0.1b6h1) does not need 64bit/tools/installer/; a WARN line, not a
+                  failure, names it when the tag lacks it and the record's notice.txt names it or cannot be read
+  tag-on-branch   the branch (--branch, else the record's source.branch, else master: the fork's release branch and
+                  default branch since ticket 5114; x64 before) contains the tag's commit
   profile         64bit/tools/x64-dll/pgo/pgo.lock at the tag is for the pin; its profile (vp64-<pin9>.profdata) is a
                   release asset with the lock's SHA-256 and size and is in SHA256SUMS.txt with that SHA-256; the
                   `profile` line of 64bit/deps/dll.lock, when present, names the same SHA-256
@@ -58,6 +60,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 EXPORT_TAG_RE = re.compile(r'^export/x64-[0-9a-f]{7}$')
+# The release branch when neither --branch nor the record's source.branch names one: the fork's master since ticket
+# 5114 (the default branch, which outside pull requests go to; x64 before, kept in lockstep until it is retired).
+DEFAULT_BRANCH = 'master'
 SHA40_RE = re.compile(r'^[0-9a-f]{40}$')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 SUMS_LINE_RE = re.compile(r'^([0-9a-fA-F]{64}) [ *](.+)$')
@@ -69,12 +74,15 @@ PART = '64bit'
 DLL_SOURCE = 'CvGameCoreDLL_Expansion2'
 PGO_LOCK = 'tools/x64-dll/pgo/pgo.lock'        # under 64bit/
 DLL_LOCK = 'deps/dll.lock'                      # under 64bit/
-# The build folders the installer's notice names (tools/installer/notices.py) and the two lock files of the DLL build.
-REQUIRED_IN_PART = ('server', 'proxy', 'ipc', 'shell', 'tools/x64-dll', DLL_LOCK, PGO_LOCK)
-# Named by the notice too, but no export has carried it (tools/export/allowlist.txt has no tools/installer/ line; found
-# by this check on 0.1b5h3, 2026-11-30): a WARN line until the MC rules (export it, or drop it from the notice), then
-# it moves into REQUIRED_IN_PART.
-NOTICE_ONLY_IN_PART = ('tools/installer',)
+# The folders the installer's notice names (tools/installer/notices.py NOTICE_PATHS) and the two lock files of the DLL
+# build. A build record that keeps the notice's list (`notice_paths`, ticket 0993) adds every folder of that list.
+REQUIRED_IN_PART = ('server', 'proxy', 'ipc', 'shell', 'tools/x64-dll', 'tools/installer', DLL_LOCK, PGO_LOCK)
+# Ticket 0993: no export before 0993 carried 64bit/tools/installer/ (found by this check on 0.1b5h3, 2026-11-30, ticket
+# 0992), though the notices of 0.1b5h2 and 0.1b5h3 name it. A record without `notice_paths` was built before 0993:
+# for it these folders are not required, and a WARN line names one the tag lacks when the notice beside the record
+# (notice.txt, bound by the record's notice_sha256) names it, or when that notice cannot be read.
+LEGACY_NOTICE_ONLY = ('tools/installer',)
+NOTICE_FILE = 'notice.txt'      # beside build-record.json (tools/installer/build_installer.py)
 REF_NS = 'refs/publish-check'
 
 
@@ -359,6 +367,9 @@ def check_record(rep: Report, name: str, installer: Path, inst_sha: str, record:
                         'names --source-tag export/x64-<rev7>)')
     elif not EXPORT_TAG_RE.match(tag):
         problems.append(f'its source tag {tag!r} is not export/x64-<rev7>')
+    np = record.get('notice_paths')
+    if np is not None and not (isinstance(np, list) and all(isinstance(p, str) and p and '..' not in p for p in np)):
+        problems.append(f'its notice_paths {np!r} is not a list of folder names')
     pins = {w.get('x64_commit') for w in (record.get('works') or {}).values() if isinstance(w, dict)} - {None}
     pin = src.get('dll_commit') or (next(iter(pins)) if len(pins) == 1 else None)
     if not pin or not SHA40_RE.match(pin):
@@ -368,10 +379,33 @@ def check_record(rep: Report, name: str, installer: Path, inst_sha: str, record:
     if problems:
         rep.add(False, 'record', '; '.join(problems))
         return None, None, None
-    branch = src.get('branch') or 'x64'
+    branch = src.get('branch') or DEFAULT_BRANCH
     rep.add(True, 'record', f'{installer.name} {inst_sha[:12]}, release {name}, source tag {tag}, branch {branch}, '
                             f'pin {pin[:12]}')
     return tag, pin, branch
+
+
+def part_paths(record: dict, record_path: Path) -> tuple:
+    """(the paths 64bit/ must hold, {path: why} of folders only warned about) for this build record (ticket 0993).
+    A record with `notice_paths` (built since 0993): REQUIRED_IN_PART and every folder the notice names. A record
+    without it (built before 0993): REQUIRED_IN_PART less LEGACY_NOTICE_ONLY; each of those is warned about when the
+    record's notice (notice.txt beside it, its SHA-256 the record's notice_sha256) names it or cannot be read."""
+    np = record.get('notice_paths')
+    if isinstance(np, list):
+        return tuple(dict.fromkeys(list(REQUIRED_IN_PART) + [p.strip('/') for p in np])), {}
+    need = tuple(p for p in REQUIRED_IN_PART if p not in LEGACY_NOTICE_ONLY)
+    nf = record_path.parent / NOTICE_FILE
+    text = None
+    if nf.is_file() and record.get('notice_sha256') and sha256_file(nf) == record.get('notice_sha256'):
+        text = nf.read_text(encoding='utf-8', errors='replace')
+    warn = {}
+    for p in LEGACY_NOTICE_ONLY:
+        if text is None:
+            warn[p] = (f'the record (built before ticket 0993) has no notice_paths and its {NOTICE_FILE} cannot be '
+                       'read (missing, or not the notice_sha256 it names)')
+        elif f'{p}/' in text:
+            warn[p] = 'its notice names it (a build from before ticket 0993, which exported it)'
+    return need, warn
 
 
 def check_installer_asset(rep: Report, rel: Release, installer: Path, inst_sha: str):
@@ -385,8 +419,10 @@ def check_installer_asset(rep: Report, rel: Release, installer: Path, inst_sha: 
         rep.add(True, 'installer-asset', f'{installer.name} attached, SHA-256 {inst_sha[:12]}')
 
 
-def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str):
-    """The checks of the build source on the fork; returns the tag's commit (None when the tag is missing)."""
+def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str, need=REQUIRED_IN_PART, warn=None):
+    """The checks of the build source on the fork; returns the tag's commit (None when the tag is missing). need and
+    warn: part_paths()."""
+    warn = warn or {}
     tc = fork.tag(tag)
     if not tc:
         rep.add(False, 'tag-on-fork', f'the tag {tag} is not on the fork (push the export commit and its tag first)')
@@ -402,7 +438,7 @@ def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str):
         if PART not in tree or ' tree ' not in tree[PART]:
             problems.append(f'no {PART}/ folder')
         else:
-            missing = [p for p in REQUIRED_IN_PART if not fork.exists(tc, f'{PART}/{p}')]
+            missing = [p for p in need if not fork.exists(tc, f'{PART}/{p}')]
             if missing:
                 problems.append(f'{PART}/ lacks {", ".join(missing)}')
         if DLL_SOURCE not in tree:
@@ -421,14 +457,14 @@ def check_fork(rep: Report, fork: Fork, tag: str, pin: str, branch: str):
             lc = parse_lock(dll_lock).get('commit')
             if lc != pin:
                 problems.append(f'{PART}/{DLL_LOCK} pins {str(lc)[:12]}, the release names {pin[:12]}')
-        absent = [p for p in NOTICE_ONLY_IN_PART if PART in tree and not fork.exists(tc, f'{PART}/{p}')]
-        if absent:
-            rep.warn('notice-paths', f'the installer notice names {PART}/{", ".join(absent)}/, the tag has none '
-                                     '(not a failure until the MC rules: tools/export/allowlist.txt or the notice)')
+        for p, why in warn.items():
+            if PART in tree and not fork.exists(tc, f'{PART}/{p}'):
+                rep.warn('notice-paths', f'the tag has no {PART}/{p}/: {why}; not a failure for such a build '
+                                         '(ticket 0993)')
         if problems:
             rep.add(False, 'tag-tree', '; '.join(problems))
         else:
-            rep.add(True, 'tag-tree', f'{PART}/ with {len(REQUIRED_IN_PART)} build paths; outside it the pin '
+            rep.add(True, 'tag-tree', f'{PART}/ with {len(need)} build paths; outside it the pin '
                                       f'{pin[:12]}\'s tree exactly ({len(tree) - 1} entries); {DLL_LOCK} pins it')
     else:
         rep.add(False, 'tag-tree', 'not checked: the tag is missing')
@@ -543,7 +579,7 @@ def run(argv=None, out=None) -> int:
     ap.add_argument('--clone', type=Path, help='a local clone of the fork (online: objects are fetched into it under '
                                                 f'{REF_NS}/; --offline: it stands for the fork)')
     ap.add_argument('--branch', help='the release branch that must contain the tag (default: the record\'s '
-                                     'source.branch, else x64)')
+                                     f'source.branch, else {DEFAULT_BRANCH})')
     ap.add_argument('--release-dir', type=Path, help='release.json and the asset files instead of gh')
     ap.add_argument('--offline', action='store_true', help='no network: needs --clone and --release-dir')
     ap.add_argument('--gh', default='gh', help='the GitHub CLI (default gh)')
@@ -568,11 +604,13 @@ def _run(a, out) -> int:
         raise Usage('no --fork and the setting fork_url is not set (C5_FORK_URL)')
     rep = Report(out)
     inst_sha = sha256_file(a.installer)
-    record = read_record(a.record or a.installer.parent / 'build-record.json')
+    record_path = a.record or a.installer.parent / 'build-record.json'
+    record = read_record(record_path)
     print(f'publish_check {a.release}: {"offline (the clone stands for the fork)" if a.offline else "online"}',
           file=out)
     tag, pin, rbranch = check_record(rep, a.release, a.installer, inst_sha, record)
-    branch = a.branch or rbranch or 'x64'
+    need, warn = part_paths(record, record_path) if tag else (REQUIRED_IN_PART, {})
+    branch = a.branch or rbranch or DEFAULT_BRANCH
 
     with tempfile.TemporaryDirectory(prefix='publish-check-') as tmp:
         if a.release_dir is not None:
@@ -586,7 +624,7 @@ def _run(a, out) -> int:
               file=out)
         check_installer_asset(rep, rel, a.installer, inst_sha)
         fork = Fork(a.clone, url, a.offline)
-        tc = check_fork(rep, fork, tag, pin, branch) if tag and pin else None
+        tc = check_fork(rep, fork, tag, pin, branch, need, warn) if tag and pin else None
         if not (tag and pin):
             for c in ('tag-on-fork', 'pin-on-fork', 'tag-tree', 'tag-on-branch'):
                 rep.add(False, c, 'not checked: the record gives no tag and pin')

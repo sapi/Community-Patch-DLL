@@ -485,6 +485,35 @@ From `proxy/model/interfaces.json` for all 75 interfaces, into a build directory
   the callee is called by a C function that returns its results as one table, the engine is asked for one result,
   and the table is unpacked (`proxy/src/proxy_luamultret.h`, test `proxy/tests/luamultret`). The engine's own call
   stays, with its lock, its handler and its `Runtime Error` line in Lua.log.
+  *(Ticket 5094, 2026-12-01, impl-5094: the change taken into this repository from fork PR #28 with its author's
+  commits (`git am -p2` of the PR's patch series) and checked on Windows.)* The fog fault this one hid is fixed by
+  ticket 5093 (fog-of-war.md section 15). Windows results [L, the workstation, 2026-12-01 18:07-18:20 EST]:
+  `build_proxy.py` at the lock 126d6de1a OK (57 s; its purity test passed from the cache, whose inputs do not include
+  `proxy_lua.cpp`); `test_luamultret.py` 9/9 (`luamultret_test` 24/24 in the proxy's toolchain and under MSVC x86
+  ASan, canary caught); `test_luaexec.py` 9/9; `test_proxy_rt.py` 241/241 on a debug `build_server.py` of the branch.
+  No wire file changed (`ipc/`, `proxy/model`, `proxy/gen`, `server/src`: no diff), so the schema hash is unchanged.
+  Rules [C, the diff read]: no EXE memory write, no EXE bytes, the engine's behaviour described in words only (D83).
+  Cost [I]: one table allocation and one C call per `kRtE_LuaCall` that asks for every result; fixed-count calls
+  unchanged. On an engine error the traceback now has one more C frame (the packer) below the callee [I].
+  Live [L, 2026-12-01 18:21-18:41 EST, Goldberg copy c5h-55-mpk, EXE 26577625, VP 5.5 modpack, the 0.1b6h1 installer
+  434ccf16... laid, which carries 5093's fog fix; new games on stock `Europe.lua`, Huge, 5 AIs, quick speed;
+  `proxy/tests/luamultret/live/drv_5094.sh`]. Main's proxy does not fit a beta's server and composite
+  (`proxy_ui_bridge*` and `shell/common/shell_shared.h` changed since), so the arms with the change used a proxy built
+  at 0.1b6h1's tools commit b093ceeb5 with PR #28 applied and its x64 pin d351d20b (97f4c163...). Only that x86 DLL was
+  swapped in, `shell_composite.sha256` was rewritten, and both originals were put back by hash afterwards:
+  | arm | proxy | `EnableLuaDebugLibrary` | `feed: snapshot` | terrain field | result |
+  |---|---|---|---|---|---|
+  | A1 | 0.1b6h1 as laid (6bb8fa9b...) | 1 | 128 x 80 | 128x84, wrap 1 | the fault: the world size's grid |
+  | A2 | with PR #28 | 1 | **85 x 68** | 89x72, wrap 0 | fog installed after 45 ms; 5 turns played |
+  | A3 | with PR #28 | 0 | **85 x 68** | 89x72, wrap 0 | fog installed after 57 ms; 2 turns played |
+  | A4 | 0.1b6h1 as laid | 0 | 128 x 80 | 128x84, wrap 1 | the fault with the library off too |
+
+  A4 confirms on Windows the contributor's correction: the lost result does not depend on the debug library, so every
+  map script with its own grid or wrap gets the world size's defaults on beta 6 and 0.1b6h1. Schema hash
+  0x765d76dcdc4e55b2 in A1 and A2 (read in server.log), 0 scratch Lua errors, 0 `Runtime Error` lines in A2's Lua.log. Each run's `FAILED:
+  the engine is gone ... PeerDied` line is the harness stop, the same in the control arms. Not run live:
+  `GetGameInitialItemsOverrides` (no script at hand returns one) and main's own proxy (it needs a main layout, not a
+  beta).
 - `ICvScriptSystemUtility1::Push*/Get*Instance(L, ...)` and `PushReplayFromStream`: the proxy reads or writes the
   engine stack, the server runs the DLL's own method on its scratch state.
 
@@ -496,6 +525,11 @@ the proxy reads the rest of that stream once (`GetSizeLeft`, `ReadIt`, back with
 `kRt_StreamOpen` (one transfer per load), then each `Read` names the session and offset and returns the bytes
 consumed, by which the proxy advances the engine stream. Sync archives (`GetSyncArchive`, `send*SyncCheck`) are
 multiplayer-only: loud stubs.
+
+Correction, 2026-12-02 `[C]`: the one-transfer read above holds only for an engine stream that reports its size. The save
+body under the real EXE comes through a stream without a size (`GetSizeLeft()` 0x7FFFFFFF, `ReadIt` never short), and
+there the proxy opens a pull session (`kRt_StreamOpenPull`) that reads exactly the bytes the DLL asks for: section 15.2
+item 3, current (`StreamInArg` in `proxy/src/proxy_rt.cpp`).
 
 ### 11.7 Database: the server opens its own copy (decision, minor, 2026-11-10)
 
@@ -846,9 +880,9 @@ results under the real EXE are section 15. Items (a)-(j) are the open items of s
   orphan (exit 7); `cli.py leftovers` lists anything still running from the instance. Item (h): the direct server
   binds its delay-loaded imports up front too (Tiny 0-50 before/after identical).
 
-## 15. The real EXE through the proxy (epic 2500, live on Goldberg instance c5h-a, 2026-11-10 14:43-15:46 EST) [L]
+## 15. The real EXE through the proxy (epic 2500, live on test instance c5h-a, 2026-11-10 14:43-15:46 EST) [L]
 
-Setup: instance `c5h-a` (copy of pure_vp, source-built Goldberg emulator, CP 151 + VP 17 + EUI), harness guard route
+Setup: instance `c5h-a` (copy of pure_vp, CP 151 + VP 17 + EUI), harness guard route
 `early` (see "Incidents"), proxy and server of this branch, release, built from the pin (`deps/dll.lock` e9d0c4837)
 with `server/build_server.py --deps`, installed by `tools/instances/provision.py set-proxy` (D28 layout, section 14).
 The off-switch fallback and every 32-bit baseline is the instance's own DLL `5fdf3432...`
@@ -964,8 +998,7 @@ runner chose another state's environment; `G.rawget` is present; not a game diff
 - **(d)** answered [L]: the proxy (msvcr90/msvcp90 SxS manifest, resource id 2) loaded and ran inside the EXE in every
   run with no activation error; the proxy also imports `CvGameDatabaseWin32Final Release.dll` and `lua51_Win32.dll`,
   which the EXE had loaded. Which msvcr90 assembly version the loader bound was not read [not verified].
-- **(g)** observed: the server started from inside the EXE ran with the source-built Goldberg emulator and the real
-  Steam client answering the EXE's CEG handshake as before; the EXE started and ran normally every time; no Steam
+- **(g)** observed: with the server started from inside the EXE, the EXE started and ran normally every time; no Steam
   overlay module is injected on these instances (the EXE is not started by Steam), so overlay injection into a child
   process could not be observed here [not verified under a Steam launch].
 
@@ -1022,11 +1055,16 @@ What is local now:
 | Answer | Where | Who can change it | Invalidating event | Confidence |
 |---|---|---|---|---|
 | `ICvMap1::GetPlot(x, y)` on the canonical map: a new proxy wrapper over the plot's permanent server object (kRt_PlotBatch registers it once per plot generation; the (x, y) -> handle table is the proxy's) | proxy | the plot array is allocated only by `CvMap::InitPlots` (CvMap.cpp:974, from `CvMap::init` <- `CvGame::init` <- `ICvGame1::Init`, and from `CvMap::Read` <- `ICvGame1::Read`) and freed by `CvMap::uninit` (`reset`, the destructor) | the plot generation: bumped at the start and the end of `ICvGame1/2::Init/Uninit/Read`, `ICvMap1::Init/Uninit/Read` and the four calls of the canonical generation (`ProxyLocal::PlotGenBefore/After`, in `ProxyRt::Begin/End`); while one is in flight nothing plot-related is answered locally and nothing stored | [C] source; [L-offline] hutest |
-| `ICvPlot1::GetTerrainType`, `GetFeatureType`, `GetImprovementType`, `GetActiveFogOfWarMode`, `IsRiver`, `IsRevealed(team, false)` of those plots | proxy (block of the epoch) | only the DLL, inside a served call | the D30 epoch rule of 16.4 exactly as for `MirrorPut`: values read by one `kRt_PlotBatch` (a run of up to 32 plots along the step of the EXE's last two `GetPlot` calls, ramped 1, 4, 32) are kept with the epoch of the read and answer while the epoch is unchanged and nothing is in flight; dropped if an impure call began meanwhile or the server made a DLL -> engine call while it served the read. `kRt_PlotBatch` is `pure` (`kPureRt`), the six getters are `pure` in pure-methods.tsv | [C]; [L-offline] hutest `plot_block_identity`; [L] oldpc 2026-11-30 (proton-focus-hitch 6) |
+| `ICvPlot1::GetTerrainType`, `GetFeatureType`, `GetImprovementType`, `GetActiveFogOfWarMode`, `IsRiver`, `IsRevealed(team, false)` of those plots | proxy (block of the epoch) | only the DLL, inside a served call | the D30 epoch rule of 16.4 exactly as for `MirrorPut`: values read by one `kRt_PlotBatch` (a run of up to 32 plots along the step of the EXE's last two `GetPlot` calls, ramped 1, 4, 32; *since ticket 5111,
+2026-12-01, branch not merged: the first batch after a jump reads the previous run's length + 4, at most 48, when that run
+had at least 4 plots: one batch a row of the soundscape's walk; proton-focus-hitch.md 8.7*) are kept with the epoch of the read and answer while the epoch is unchanged and nothing is in flight; dropped if an impure call began meanwhile or the server made a DLL -> engine call while it served the read. `kRt_PlotBatch` is `pure` (`kPureRt`), the six getters are `pure` in pure-methods.tsv | [C]; [L-offline] hutest `plot_block_identity`; [L] oldpc 2026-11-30 (proton-focus-hitch 6) |
 | `ICvTerrainInfo1/ICvFeatureInfo1::GetWorldSoundscapeScriptId` | proxy (epoch mirror) | canonical info objects | the epoch (as every mirrored getter) | [C] |
 
 Other arguments (another team, `bDebug` true) cross and use the ordinary mirror. A wrapper released by the EXE is pooled
-as the canonical ones. Off with `local_answers=0`. `kRt_PlotBatch` joins `kRt_Canon` and `kRt_LockSync` as a runtime
+as the canonical ones. *(Since ticket 5111, 2026-12-01, branch not merged: each plot keeps its own pooled wrapper on its
+record, lent by `GetPlot` and returned by the release under one lock and one hash lookup; only while it is out does a
+`GetPlot` of the plot take the thread pool above. The proxy also writes `local: plot block 1s:` per thread and second of
+plot-block activity: proton-focus-hitch.md 8.7.)* Off with `local_answers=0`. `kRt_PlotBatch` joins `kRt_Canon` and `kRt_LockSync` as a runtime
 message that does not bump the epoch (section 16.4 item 1 names the two; this is the third).
 
 `ICvGame1::UpdateTestEndTurn()` (once per frame from the EXE's ui thread) is impure but classified `neutral`: its own
@@ -1047,7 +1085,7 @@ Built behind `keep_temp` (vpproxy.ini, default 0 = the behaviour of epics 2300-2
 of a DLL object passed to an engine call that the engine QueryInterfaces is promoted (`ProxyRt::KeepIfTemp`: a
 forwarded `QueryInterface(ICvUnknown)` gives the server a persistent registration and the DLL one more reference).
 *2026-11-10 (issue 2708).* The first version crashed the EXE in its first live run (c5h-a 18:06, 0xC0000005 inside
-`GameplayUnitCreated`, 0.45 s after the first `kept` line; the only record is gbe's `run/gbe/crashes.txt`, address
+`GameplayUnitCreated`, 0.45 s after the first `kept` line; the only record is the test instance's crash line, address
 0x00A07F3B, not mappable: the EXE's load base is not recorded). Cause [C]: the EXE's `GameplayUnitCreated` (0x5579C0)
 QueryInterfaces its argument for ICvUnit2 (0x557CF5), Destroys the result at once (0x557D1E) and goes on calling the
 argument (0x557D20-0x557EA7); KeepIfTemp had handed the dispatch scope's reference to that QI, so the Destroy freed
@@ -1121,7 +1159,7 @@ where they were seen (the load phase). Open: measure the cost and the thread que
 
 ### 16.5 Measurements under the real EXE (c5h-a, 2026-11-10) [L]
 
-Setup: instance c5h-a (Goldberg, CP + VP + EUI), launches on the early route, every arm by `proxy/tools/live/arm.py`
+Setup: instance c5h-a (CP + VP + EUI), launches on the early route, every arm by `proxy/tools/live/arm.py`
 (recipe section 10), raw output in `server/evidence/2700/` (README there). Kinds: **on** = proxy with
 `local_answers=1`; **off** = the same proxy build with `local_answers=0` (every call crosses: epics 2300-2500's
 proxy); **B** = the off switch handing the EXE to the 32-bit i0-ship e6f904ad6 + instance-aware instruments (issue
@@ -1685,7 +1723,8 @@ slots read from the vftable 0x9EA718 in the same file (89 -> 0x714010, 90 -> 0x4
   `0x42F7B0` and returns. The deal is touched nowhere else in the function.*
 - *The constructor `0x444AF0` (`ret 0x18`): base `0x7DA6B0(0x75)` (message type 0x75), vtable 0xA9077C, the two players at
   +0x30/+0x34, the three ints at +0x38/+0x3C/+0x40, +0x44 = -1. Then the EXE's own copy of the deal:
-  `0x42C640` (calls the function pointer at 0x2DD201C, the DLL's game context `[I: DllGetGameContext]`, then its slot 8
+  `0x42C640` (calls the function pointer at 0x2DD201C, the DLL's game context `[I: DllGetGameContext]` *(confirmed
+  [C] in section 34.1, 2026-11-24; noted here 2026-12-02, ticket 5304)*, then its slot 8
   `GetGame`, and Destroys the context) -> `ICvGame1` slot 20
   `GetGameDeals` -> `ICvGameDeals1` slot 13 `CreateDeal()`, the id stored at +0x44; slot 14 `GetDeal(id)` -> that deal's
   slot 8 `CopyFrom(argument)`; the returned deal and the deals object are Destroyed (slot 1). **The argument is only the
@@ -2100,7 +2139,7 @@ sides, decision D32, the x64 and the 32-bit saves now differ only by noise, the 
 - Arm H-luaverify2, build B6 89084ac, `C5H-VP8P-HUGE_0350`, `lua_mirror=1 local_verify=1`, `LoggingEnabled = 0`, c5h-a, EXE
   pid 25196 launched 01:48:31 (guard veto ok, start-up watch ok, watch loop 0 hits, no dialog, leftovers clean, no save lost).
   At 01:52:01, 77 s into the proxy's boot while the save body streamed through pull sessions, the EXE ended with 0xC0000005
-  in MSVCR90.dll 9.0.30729.9635 at offset 0x24651 (Application Error event 1000; gbe `crashes.txt` @0x70DE4651); the server
+  in MSVCR90.dll 9.0.30729.9635 at offset 0x24651 (Application Error event 1000; the test instance's crash line @0x70DE4651); the server
   exited by itself (code 3, peer died).
 - [C] The faulting instruction (msvcr90 VA 0x78544651 at its ImageBase 0x78520000, between the exports `_freefls` 0x238DC and
   `memcmp` 0x24792) is `movdqa xmmword ptr [edi], xmm0`, the first store of the CRT's SSE2 aligned 128-byte block-copy loop
@@ -2586,7 +2625,7 @@ apply 0.019 s), 0 results differ, fingerprints identical; control FAIL (4 writes
   Evidence: `server/evidence/0152/acceptance.txt`. Unit test of the defaults (no build):
   `python -I -m unittest discover -s server/tests/db -p test_run_db_write_test.py` (5 tests).
 
-**Live (acceptance) [L, 2026-11-13 19:53-20:17 EST].** Instance c5h-e (Goldberg, on D:, the rotating disk), DX11 EXE,
+**Live (acceptance) [L, 2026-11-13 19:53-20:17 EST].** Instance c5h-e (on D:, the rotating disk), DX11 EXE,
 CP/VP/EUI, front end only: `proxy/tools/live/prepare.py c5h-e --menu` (activate the three mods, load nothing), one
 launch per sample through the harness (start-up watch ok and guard check ok on every launch), stop after the front end
 was idle with the activation's end in Lua.log. The time is the front end's mod activation: Lua.log `vp-dll-dev:
@@ -2633,7 +2672,7 @@ fix there saves about 2 s per activation: 4 ms a write).
 database at every activation and the server copies it (section 11.7, 19). No run had shown it with a gameplay mod beyond
 CP, VP and EUI, nor with the mod set changed twice in one EXE session.
 
-**Set-up.** Instance c5h-c (Goldberg, C: NVMe), DX11 EXE, D33 product path as 0101/3311 (`[Renderer] ServerRenderer = 1`,
+**Set-up.** Instance c5h-c (C: NVMe), DX11 EXE, D33 product path as 0101/3311 (`[Renderer] ServerRenderer = 1`,
 composite and manifest beside the proxy, D33 with Overlay on, `local_answers=1 local_verify=0 lua_mirror=0`); x64 DLL of
 the D96 pin `x64-04b1211b-pa803776/bin` (74588135...), server.exe 950F81EB..., proxy EE5D59FE..., composite C3C3F9C2...
 built from main 490bbfc3 (build lines `repo 490bbfc38 dirty=0`) on 9045's deps (`D:/c5-64bit-work/0153/build.sh`). The
@@ -2729,7 +2768,7 @@ route. *(2026-11-14: the stock route's end is explained in section 21; the rest 
 still attached, no dump, module not named) returned in none of 0174's 3 proxy runs. Does it return on the current pins,
 and if so where?
 
-**Set-up** [C, files; 2026-11-18]. Goldberg instance c5h-i (F:), DX11 EXE (04CFDC71...), windowed 2560 x 1440
+**Set-up** [C, files; 2026-11-18]. Test instance c5h-i (F:), DX11 EXE (04CFDC71...), windowed 2560 x 1440
 (the instance's GraphicsSettingsDX11.ini, as 0153's 2554 x 1411 client area). Batch-4 pins (COMMON 18): server.exe FC73E60E..., x64 DLL 2B56A1CD..., proxy 3DFD7521... from the pin layout
 `x64-c29442e8-p58724e0`; that layout carries no compositor (pack.py's "thin"), so the compositor was built from this
 repository at the same commit 58724e072 (`tools/harness/evidence/0545/build_0545.sh`: shell_composite.dll CFA7D92E...,
@@ -2755,7 +2794,7 @@ second-chance dump is the evidence; (b) no debugger: the proxy's `exe-crash.txt`
 | r2 (pid 51428, launch 13:27:12) | cdb (a) + first-chance AV log (`run_0545.py` AV1), attached 13:27:30 | product | Squads still ticked (the menu keeps the last ticks); NEXT 13:29:05; Tiny game 13:30:39; turns 0-3 (4.9-7.7 s); Quick Save 13:32:46 (264,723 B); Exit to Main Menu, Yes 13:33:13 | **through** [L]: deactivation and main menu; `shutdown: SetDLLIFace(NULL) forwarded` at proxy 250.59 s (13 s after the Yes), `detach: after the orderly shutdown`; server `result: passed`. The 12 first-chance AVs of the session (11 + the one cdb counts at attach) are **all at one EXE instruction**, eip 0x00773DCB with the EXE at 0x00250000 (VA 0x923DCB at ImageBase 0x400000), on the main thread, each handled by the EXE [C, cdb register dumps]: not the fault of 0153. This deactivation also met
 0174/0184's CPK lock (Database.log: `database Localization is locked` 2, `already in use` 2, no `table is locked`;
 the rebuild went on with the old Localization, as 0174 r1); the other five runs logged none |
-| r3 (pid 43556, launch 13:38:01) | none (b): proxy filter, dialog watcher, crash.collect | product | as r2; Yes 13:43:27 | **through** [L]: `shutdown: SetDLLIFace(NULL) forwarded` at proxy 241.36 s (10 s after the exit's view-mask line at 231.40), orderly detach; server `result: passed`; no `exe-crash.txt`, no box, no Goldberg record |
+| r3 (pid 43556, launch 13:38:01) | none (b): proxy filter, dialog watcher, crash.collect | product | as r2; Yes 13:43:27 | **through** [L]: `shutdown: SetDLLIFace(NULL) forwarded` at proxy 241.36 s (10 s after the exit's view-mask line at 231.40), orderly detach; server `result: passed`; no `exe-crash.txt`, no box, no test-instance crash line |
 
 **0153 run 2 did not run the flow it is described with** [C, `D:/c5-64bit-work/0153/live2/session.log` and its shots
 09-14, read 2026-11-18]. After the Quick Save (22:35:42) its driver pressed Esc (22:35:58), which closed the in-game
@@ -2779,7 +2818,7 @@ Every run ended by the main menu's own EXIT and Yes (the harness stop refuses at
 channel silent ... not a front end", r1, 300 s), exit code 0, `cli.py leftovers` clean.
 
 **The fault address belongs to no module [C for today's sessions; I for 0153's].** What the facts allow:
-- The Goldberg printer's address is the exception address (EIP): its other records are `KERNELBASE!RaiseException`
+- The test instance's crash line (`02-exe-internals/crashes-huge-load.md` 4) gives the exception address (EIP): its other records are `KERNELBASE!RaiseException`
   (0x75D4BAE4, 0x75E8BAE4 for the 0xE06D7363 records) and EXE+0x8E81C3 relocated (0x012881C3, EXE at 0x00DA0000).
 - In 0153's session the EXE was at 0x00940000 (`vpproxy.log`, view-mask line) and the compositor at 0x7AC50000-0x7B29B000.
   In r5, the same flow, a non-invasive probe in game (`tools/harness/evidence/0545/addr_probe.sh`, 14:07) showed the
@@ -2799,11 +2838,11 @@ channel silent ... not a front end", r1, 300 s), exit code 0, `cli.py leftovers`
   The proxy (0541's nine candidates) stays unlikely: seven candidates are instruction boundaries, but none of them can
   fault by itself (register moves, pushes and pops, a stack store, a call; `proxy-candidates.txt`).
 - What would confirm the [I] and name the caller: the exception's first parameter (8 = execute) and the stack at the
-  fault. On a Goldberg instance neither reaches a file today: the proxy's filter (0419) records the code, "an address in
+  fault. On a test instance neither reaches a file today: the proxy's filter (0419) records the code, "an address in
   no module (0x...)" and the access address only (no stack, D83/D119); and 0153's crash left no Application Error
   (1000) event (the workstation's Application log has none for CivilizationV_DX11.exe after 2026-11-11 01:52 EST,
-  though Goldberg recorded game crashes on 11-13 to 11-18 [C, `wevtutil`, 2026-11-18]), so the process ended without WER
-  and 0543's dump at WER would not have run [I: Goldberg's printer or the EXE's own filter ends it]; only a debugger
+  though the test instances' crash lines recorded game crashes on 11-13 to 11-18 [C, `wevtutil`, 2026-11-18]), so the process ended without WER
+  and 0543's dump at WER would not have run [I: the crash line's filter or the EXE's own filter ends it]; only a debugger
   attached beforehand (r1, r2, r5's form: no breakpoint, no debug register) keeps a dump.
 
 **Status (D185, 2026-11-18).** The end did not return in 6 runs on the batch-4 product route, 3 of them with 0153's
@@ -2815,7 +2854,16 @@ C:, here c5h-i on F:) and the boot. **Open question:** which code pointer the EX
 `LoadCoreDatabase - Load Database` after a game with Squads on 0153's build, and whether batch 4 still has it. Proposal
 for the MC in ticket 0545's log.
 
-*MC note 2026-11-18 15:02:* the proxy's filter already writes the access kind for an access violation (`access: read of / write to / execution at <address>`, `proxy/src/proxy_crash_filter.cpp`, ticket 0419), so the proposal's first form needs no change: a sighting on a current build where the filter runs names an execute fault directly. 0153 run 2's own record predates the line or did not reach it. Whether the filter runs at all when the process ends without WER on a Goldberg instance is not known [I].
+*MC note 2026-11-18 15:02:* the proxy's filter already writes the access kind for an access violation (`access: read of / write to / execution at <address>`, `proxy/src/proxy_crash_filter.cpp`, ticket 0419), so the proposal's first form needs no change: a sighting on a current build where the filter runs names an execute fault directly. 0153 run 2's own record predates the line or did not reach it. Whether the filter runs at all when the process ends without WER on a test instance is not known [I].
+
+*Corrected 2026-12-03 (ticket 5158; `upstream-lua-fixes.md` 17, `../06-tooling-and-workflows/known-crash-causes.md`
+K53):* the "module none, an execute fault" reading above is replaced. 5158 dumped the same end twice in the same
+`LoadCoreDatabase - Load Database` step (c5h-55-d, installed 0.1b6h2 and stock): a READ fault in the game's database DLL
+`CvGameDatabaseWin32Final Release.dll`, an SQLite cursor of a statement Lua left open, walked after the core-database
+reload freed its pages. 0x7C3DA2EA is that instruction's offset at a 64 KB-aligned module base (offset local only, D202) [I, strong: same offset, same
+instruction in build 4390913's DB DLL]; the DB DLL's base varies by session, so r5's probe could not show it. Not a
+code pointer, not the proxy, not Squads as such: in 0153 the open statement was most likely one of 0184's CPK lines on
+VP 5.4.8 (23.3a) [I].
 
 ## 20a. The server's crash in `Database::Connection::Count`: two threads on one kept statement (ticket 0165, 2026-11-14)
 
@@ -2906,7 +2954,7 @@ state of the DLL that two server threads can reach at once (the DLL's own caches
 
 ## 21. The stock route's end in the mod rebuild is the instance-aware build's MemoryImports (queue ticket 0164, 2026-11-14)
 
-**21.1 Set-up.** Instance c5h-a (Goldberg, C: NVMe), DX11 EXE, stock route: the instance's own layout (no proxy, no
+**21.1 Set-up.** Instance c5h-a (C: NVMe), DX11 EXE, stock route: the instance's own layout (no proxy, no
 server), the pin's 32-bit DLL in the CP folder (backed up and restored by SHA-256), VernsTweaks (v 1) copied read-only
 from the owner's MODS folder, the vp-dll-dev front end with an empty configuration, every choice made by clicks as in 0153
 (section 20): Mods, tick, NEXT, Single Player, Set Up Game, Tiny, Start Game; Esc, Quick Save, Esc, Exit to Main Menu,
@@ -3374,7 +3422,7 @@ runs and stays open; VernsTweaks arms were not rerun (the mechanism does not dep
 holds the connection after a game); fork branch `fix-cpk-query-step-to-end`; live on the laptop it removes every stepped
 statement and the proxy-route end does not happen.
 
-**23.1 Set-up.** Instance c5h-c (Goldberg, C:), DX11 EXE, D33 product path exactly as 0153 (section 20): 0153's build
+**23.1 Set-up.** Instance c5h-c (C:), DX11 EXE, D33 product path exactly as 0153 (section 20): 0153's build
 (server.exe 950F81EB..., proxy EE5D59FE..., composite C3C3F9C2..., x64 DLL 74588135... of the D96 pin) with only
 `CvGameDatabase_x64.dll` = 9c37b39e... (0165's `CountLock` fix, rebuilt from this branch, byte-identical to 0165's), staged
 by `shell/evidence/0174/build.sh`. The CP folder's 32-bit DLL was set to the **plain** pin `i0ship-26234371` (F92881A3...)
@@ -3926,7 +3974,7 @@ ends with the comment and both lines, both LOUD lines in vpproxy.log, d28's serv
 no server started). `unit.cpp` + `proxy_rt_logic.cpp` once under MSVC `/fsanitize=address` (x86): 94/94, no report, the
 canary caught.
 
-**Live product-path boot [L, 2026-11-14 23:12-23:17 EST, Goldberg instance c5h-e on F:].** `shell/evidence/0307/run_0307.py`
+**Live product-path boot [L, 2026-11-14 23:12-23:17 EST, test instance c5h-e on F:].** `shell/evidence/0307/run_0307.py`
 (3308's flow: ServerRenderer = 1, the composite with its manifest, D33 with Overlay kept on, no `server_config=`; a copy
 of the Tiny save C5H-3000-TINY-T0018, one AI turn, the harness's safe stop, restore by hash: every backed-up file equal
 or absent again, vpproxy.ini back to the hash recorded after set-proxy, `provision.py verify` rc 0). Build as above;
@@ -3948,7 +3996,7 @@ proxy.
 
 ### 26.1 Set-up [L]
 
-- Instance **c5h-h** (Goldberg copy under `F:/c5-instances`, workstation), claimed through `tools/harness/pool.py`; its
+- Instance **c5h-h** (test copy under `F:/c5-instances`, workstation), claimed through `tools/harness/pool.py`; its
   standard files backed up by SHA-256 (`C:/c5-64bit-work/0322/std-backup`) before `provision.py set-proxy`.
 - Build: server.exe and the proxy from this repository at **2d59c2326** (`repo_dirty=0`), the x64 DLL of the pin
   **04b1211b8** (9045's release deps reused, `--deps`; DLL `74588135...` = `deps/dll.lock`'s), `server/build_server.py
@@ -4161,7 +4209,7 @@ release deps (copied), release, `--offline`, OK in 97 s; proxy `3a638bff...`, se
 
 ### 27.2 Live: a truncated save on the pack=1 layout [L, 2026-11-15 09:24:53-09:27:24 EST, workstation, c5h-c]
 
-Driver `evidence/0359/live_0359.py` (prep / run / restore). Instance c5h-c (Goldberg, C:), its own config.ini (stock:
+Driver `evidence/0359/live_0359.py` (prep / run / restore). Instance c5h-c (C:), its own config.ini (stock:
 config mask 0xFFEFFFF7, every rule key on, so a **stock session**, 22.1), VP64Options.ini unchanged (ServerRenderer 0).
 - Layout: a test pack by `tools/release/pack.py --layout C:/c5-64bit-work/0359/b` with the instance's own 32-bit DLL
   (`e589306e...`, the bbfacca1a instance-aware build, the fallback; not used in the run) as its test-only x86 entry;
@@ -4330,7 +4378,7 @@ instance without `vpproxy.ini` as it is, and `--issue` names the Visual Checks i
 
 ### 29.2 Live runs on the -ia build [L, 2026-11-15 14:23-14:40 EST, workstation, c5h-h]
 
-Instance c5h-h (F:, Goldberg, claimed for 0345), its own 32-bit `i0ship-26234371-ia` (`3c2f47da...`, no proxy layout,
+Instance c5h-h (F:, claimed for 0345), its own 32-bit `i0ship-26234371-ia` (`3c2f47da...`, no proxy layout,
 no vpproxy.ini), save `c5h-c5h-h-t0150-014847` (0322's Tiny game 1, turn 150), Lua channel probes
 (`C:/c5-64bit-work/0345/probe.lua`: turn slice, pause, blocking type and index, the undismissed notifications, every
 city's queue and the city at its plot; `uistate.lua`: interface mode, popup, head city / unit, `UI.IsCityScreenUp()`).
@@ -4520,7 +4568,7 @@ The fake engine hands `ICvGame1::Read` a body that reports no size (a pull sessi
 - Other major counts (2..62) are handled the same way; only 22 and 43 builds exist.
 - The stock route (no proxy, the 32-bit DLL alone) is upstream behaviour and unchanged.
 
-### 30.5 Live on the product path [L, 2026-11-15 20:16-20:45 EST, workstation, Goldberg instance c5h-c]
+### 30.5 Live on the product path [L, 2026-11-15 20:16-20:45 EST, workstation, test instance c5h-c]
 
 Driver `evidence/0354/live_0354.py` (0359's prep / run / restore, with several saves per prep, `--strip` and `--recheck`),
 its prep, run and restore phases called from scratch shell scripts (deleted at the hand-back; the commands are in
@@ -4711,7 +4759,7 @@ MainMenu.lua with `evidence/0380/c5h0380_probe.lua` inserted (the patched game f
 once the mods are active it prints, for every map script that has options, `PreGame.GetMapOption` of each option and
 the value the stock screen would show; the setup screen is then reached by clicks (Single Player, Set Up Game,
 Advanced Setup; the instance's own settings had Continental Drift - v3.1 selected, as the owner's). Arms, all on the
-instance's Goldberg install, its 32-bit DLL set to the pin `i0ship-26234371-ia` (3c2f47da...):
+instance's test install, its 32-bit DLL set to the pin `i0ship-26234371-ia` (3c2f47da...):
 
 | Arm | Route | Options of 46 scripts (249) blank | Continental Drift - v3.1 on the screen |
 |---|---|---|---|
@@ -4889,7 +4937,7 @@ Only report.txt (22.9's quoted line) and the server.log tail named it. A beta te
   popup-summary.txt the default summary undecorated; the 700-character clip; five negatives with the popup line for line
   as before; the `failed` verb (D33) with and without a reason). `--asan`: 328/328, no AddressSanitizer report.
 
-### 33.3 Live: 0342's fog install-fault run repeated [L, 2026-11-18 00:24:15-00:26:31 EST, Goldberg instance c5h-b]
+### 33.3 Live: 0342's fog install-fault run repeated [L, 2026-11-18 00:24:15-00:26:31 EST, test instance c5h-b]
 
 - Layout as 0342's (`fog-of-war.md` 7.3 Live (e)): 0463's take-2 pack (manifest.json SHA-256 88c83c85...), the proxy
   (26df4c94...) and vp64helper.exe (a70a461c...) built from f8e9f424b with this ticket's diff of the three files applied
@@ -5589,7 +5637,7 @@ calls `Modding.ActivateEnabledMods()` (path B again: base DLL -> the proxy). The
 harness's MainMenu.lua (`vp-dll-dev` skill) skips `ActivateDLC` while the wanted mods are active, so after Exit to Main
 Menu under the harness the mods stay active and NEXT with the same set is path A.
 
-**38.1 Set-up.** 2026-11-26 13:08-14:36 EST, workstation, instance c5h-c (Goldberg, C:, profile mods548, EXE build
+**38.1 Set-up.** 2026-11-26 13:08-14:36 EST, workstation, instance c5h-c (C:, profile mods548, EXE build
 4390913), the beta 4 hotfix installer `VP64-Patch-0.1b4h1-std-only-for-VP5.4.8.exe` (SHA-256 99a406bd...; proxy
 5cea6db8..., built from 482ce16be on DLL pin 1b87dd185) laid by its own installer over the player's VP 5.4.8 DLL
 (262aee88...) and removed after (tree diff: no difference but the instance's own DLL put back; `provision.py verify`
@@ -5724,7 +5772,7 @@ Precondition (2026-11-27, ticket 0833, `known-crash-causes.md` K35): step 1 call
   whole-run failures are load races of the whole run, as 0784 found for the same case the same morning
   (`../02-exe-internals/farm-builder-guard.md`) [I], not faults of the change.
 - `tools/harness/tests/test_safety_static.py`: 55 passed.
-- Live [L], session 6 (c5h-55-a, Goldberg, F:, mods55, VP 5.5, EXE build 26577625, the fix's build_server output laid by
+- Live [L], session 6 (c5h-55-a, F:, mods55, VP 5.5, EXE build 26577625, the fix's build_server output laid by
   `lay.py` with the composite of main, D33 helper on; 2026-11-26 16:18-16:59, pid 45324, one EXE, every step by clicks
   and keys, the stock-acting menu): MODS/NEXT (image 1 at 0x6C480000), a new Tiny game started while the harness's
   in_game probe polled the Lua channel through the load, 2 turns through the channel (the harness's diplo watcher armed),
@@ -5811,7 +5859,7 @@ Offline [L, workstation, 2026-11-26, the branch at 26380d3b8, pins-5.5 a2627c8ac
   helper`; the abrupt-unload case (no `SetDLLIFace(NULL)`) passed.
 - `proxy/tests/test_farm_guard_proxy.py`: 11/11 (with ASan). `tools/harness/tests/test_safety_static.py`: 55 passed.
 
-Live [L, `proxy/evidence/0812/live-session1.txt`]: c5h-55-a (Goldberg, F:, mods55, VP 5.5, EXE build 26577625), one EXE
+Live [L, `proxy/evidence/0812/live-session1.txt`]: c5h-55-a (F:, mods55, VP 5.5, EXE build 26577625), one EXE
 (pid 51160), 2026-11-26 22:17-23:59 EST, every step by clicks: boot 1, a new Tiny game with 2 turns and a Quick Save,
 Exit to Main Menu, then **9 re-activations** in the same EXE (re-activation 1 after the game and the save; 4 with
 (4a) Squads for VP added, 5 with it removed again; the rest ModsMenu BACK / browser NEXT): **10 boots, 10 new run
@@ -5879,7 +5927,7 @@ timings below are not measurements.
   suite runs is `ExitThread(0)` in place of `return 0` at the end of the monitor's procedure, which for a `CreateThread`
   thread is the same exit [C]. A quiet-machine robustness run is still to be done (`F:/c5-64bit-work/0820/ab-*.log`).
 
-**Live leg [L, c5h-55-a (Goldberg, F:, profile mods55, VP 5.5, EXE build 26577625), one EXE pid 49792, 2026-11-27
+**Live leg [L, c5h-55-a (F:, profile mods55, VP 5.5, EXE build 26577625), one EXE pid 49792, 2026-11-27
 13:08-13:39 EST, workstation].** The same release build (proxy sha256 315ddde82bdb3a25..., server 68f2064c98a9f50b...,
 composite 94879123b7306cf1... from shell/build.cmd of the branch), laid by `research/02-exe-internals/evidence/4967/lay.py
 prep` with the helper on (D33), driven by clicks with copies of `proxy/evidence/0812/drv_0812.sh` and `steps.sh` (work folder
@@ -5943,3 +5991,100 @@ sets it and needs no change.
 - Product note [I, not changed]: `ProxyLogic::RunFoldersToPrune` also orders by name, so among folders of one second
   it prunes by pid string order. Harmless for players: one EXE boots the proxy tens of seconds apart (activations of
   37-44 s in 39's live leg), and only which of two same-second folders is the "oldest" can differ.
+
+## 41. A second SetDLLIFace with the same engine utility: the dead engine handle (ticket 5108, 2026-12-01, account B)
+
+**The fault** (found by impl-5107, #26447, three runs on c5h-55-mpk, beta 6 laid by its installer on a VP 5.5 MODPACK
+copy, EXE 26577625, one small extra mod from MODS active; logs `C:/c5-64bit-work/5107/run/inst-c5h-55-mpk/logs-B1-fogfail`,
+`logs-B2-mapscript-crash`, `logs-B4-rus0-fogfail`) [L]: after the extra mod's activation every `ICvEngineUtility*` call
+from the server fails `bad handle` (`EngineResolve({0x80000015, 1}, kind 21 ICvEngineUtility4): unknown, dead or wrong
+kind (have 21)`): `ShouldValidateGameDatabase`, `GetAudioTagIndex` x13, `GetEvaluatedMapScriptPath` ('Cannot load
+mapscript'), `sendPlayerInfo` x63, `DoMapSetup`, ... The map comes back empty (fog table 56x36, 0 plots revealed); the
+run ends on the fog (exit 5, `render-fog`, B1 and B4) or the server dies 0xC0000094 (B2).
+
+**Root cause** [C: source of the DLL at 126d6de1a, the proxy and server on main fd02508e3, the EXE facts of
+`../02-exe-internals/addresses.md` 0x47B1D0 / 0x5688B0 / 0x4C0FB0 (build 4390913, decompiled by tickets 4662 and 0805);
+the order of events from B1's vpproxy.log and vpproxy-calls.tsv]:
+
+1. In the modpack form the VP DLL is the DLC's and is loaded already at the main menu. The extra mod's activation runs
+   `SetActiveDLCandMods` -> LoadCvGameCoreDLL (0x47B1D0) with the SAME DLL path: no reload, the EXE calls
+   `SetDLLIFace([app+0x1460])` and `SetGameDatabase` again on the context it holds (path A of section 38). B1: two
+   `SetDLLIFace(22C7CAC0)` at 1.62 s and 42.17 s, the same pointer, in one proxy session.
+2. The DLL's `CvDllGameContext::SetDLLIFace` (CvDllContext.cpp:957-970) first `Destroy`s its old `QueryInterface`
+   result (`GC.getDLLIFace()`), then takes `pDll->QueryInterface<ICvEngineUtility4>()`. In process the EXE's engine
+   utility answers QueryInterface with `this` (++[this+4]) and its Destroy only decrements a count above 1 and never
+   frees (0x5688B0, 0x4C0FB0): both pointers are the one live object.
+3. On the proxy route the server answers QueryInterface locally with the same `RemoteGen_ICvEngineUtility4` wrapper
+   (`chain_guid_checks`, gen_runtime.py), and the proxy maps the one engine pointer to one handle (`EngineHandleOf`
+   indexes by pointer). So the old and the new pointer of the DLL are the same wrapper with the same handle
+   {0x80000015, 1}. The DLL's Destroy crosses (vpproxy-calls.tsv B1: `ICvUnknown::Destroy()` in 1), the proxy's
+   generated Destroy dispatch forwards it to the EXE (a no-op there) and then calls `ProxyRt::EngineForget`: the entry
+   goes dead and its slot is freed. The DLL keeps the wrapper as `m_pDLL`, so every later engine utility call carries a
+   dead handle. Nothing re-binds it: the server's own `EngineForget` also dropped its map entry.
+4. The "canonical handles dropped at generation 10" line that precedes the first failure is a bystander: generations
+   concern the server's own objects (`kRt_Canon`, table 10 above); engine handles have no generation. The first
+   failure is simply the first engine utility call after the Destroy (`ShouldValidateGameDatabase` inside
+   `CacheGameDatabaseData`).
+5. **The divide by zero** (B2, server exit 3221225620 = 0xC0000094) [C source, I for the exact frame: no minidump was
+   written]: `CvGame::getMinutesPlayed()` (CvGame.cpp:5002-5005) is `getTurnSlice() / gDLL->getTurnsPerMinute()`; the
+   failed call returns the server's default 0 (B2's vpproxy.log: `served call ICvEngineUtility1::getTurnsPerMinute()
+   failed` at 66.977 s, the server died at 67.65 s). The EXE answers 240 (server-host.md 11). So the crash is a
+   consequence of the dead handle, not of the empty map; with the handle alive the divisor is 240.
+
+**Why only the modpack form with an extra mod** [C for the EXE paths, I for the player flows]: without an extra mod no
+activation runs after the boot (5093: 0 failures). In the MODS form the activation switches from the base DLL to VP's
+DLL (a different path: path B, a fresh proxy and server), so the first SetDLLIFace of that proxy has no old pointer to
+Destroy. Path A in the MODS form needs a second activation that keeps VP's DLL path loaded, which the stock main menu's
+`Modding.ActivateDLC()` prevents (section 38); the harness's MainMenu.lua that skips it could reach it.
+
+**Test copy or product**: the product. Nothing of the test copy takes part: the fault needs only the EXE's path A, the
+DLL's SetDLLIFace and the proxy's handle table, all as a player has them on a VP 5.5 modpack install with any extra mod
+from MODS ticked. [I: not yet seen in a player report.]
+
+**The fix** (proxy only, `proxy/src/proxy_rt.cpp` `ProxyRt::EngineForget`): an entry whose object is the engine utility
+the EXE passed to SetDLLIFace (`g_engineUtility`) is never forgotten; a Destroy of it is still forwarded (as in process,
+a no-op in the EXE) and logged (`engine utility: a Destroy of the engine utility ... keeps its handle`, the first 5).
+The object lives until the EXE's own SetEngineUtility after `SetDLLIFace(NULL)`; at that point the proxy has shut the
+server down. Other engine objects are unchanged.
+
+**41.1 Failing first, offline** [L, 2026-12-01 18:47-18:49, `server/evidence/5108/hutest/`]: hutest's fake DLL now does
+what the DLL's SetDLLIFace does (Destroy the old QueryInterface result first) and the fake host calls `SetDLLIFace`
+again with the same utility before its shutdown; the fake DLL then calls `getTurnsPerMinute()` through its new pointer
+(check `reiface_engine_calls_live`: the value 240 and one call seen by the fake engine). On beta 6's own server.exe
+(253e7c4c...) with beta 6's own proxy (c61998c7...): FAIL, `EngineResolve({0x80000015, 1}, kind 21
+ICvEngineUtility4): unknown, dead or wrong kind (have 21)`, `getTurnsPerMinute(): bad handle`, value 0: the live
+signature, handle id included. With the proxy of ce806d321 (beta 6's tools commit) + the fix (bfbb0855...) and with this
+branch's proxy (main + the fix, cdf1c5bf...): PASS, 67 of 67 checks, the server's report passed, the proxy line
+`engine utility: a Destroy of the engine utility ... (handle {0x80000015, 1}) keeps its handle`. How the arms are made
+(no server build): runbook, hutest "on a SHIPPED release's own binaries".
+
+**41.2 Live, product path** [L, 2026-12-01, c5h-55-mpk (C:), EXE 26577625, VP 5.5 modpack, beta 6 laid by its installer
+(845a18ed...), test mod `(9) 5108 Extra Mod Test` (one Defines row nobody reads, `server/evidence/5108/mod/`), new Tiny
+Continents game, 1 AI, quick speed; driver `server/evidence/5108/drv_5108.sh`]:
+
+| Arm | Proxy | SetDLLIFace | Result |
+|---|---|---|---|
+| R 18:54 | beta 6 as shipped (c61998c7...) | twice, the same utility 23DC50D0 (1.16 s, 33.88 s) | reproduced: 20 dead-handle lines (the log's cap) and 50 failed calls from 36.01 s (`ShouldValidateGameDatabase` first), fog table 0 plots revealed, server exit 5 `render-fog` at 67.8 s, D118 popup (closed by the owner's path after the game had ended); logs `C:/c5-64bit-work/5108/run/inst-c5h-55-mpk/logs-R` |
+| F 18:58 | ce806d321 + fix (bfbb0855...; the composite's manifest rewritten for it, both originals kept by hash) | twice, the same utility 23B56D68 (1.56 s, 32.32 s); the Destroy at 32.32 s kept the handle | 0 dead-handle lines, 0 failed calls; fog table 14 plots revealed; map, terrain and units drawn (Visual Checks, issue 5108) |
+| F2 19:10 | the same | twice (one Destroy kept the handle) | the capital founded at turn 0 through the Lua channel (`drv_5108.sh found`), 20 turns played (turn 0 -> 20, 19:12-19:14), 0 dead-handle lines and 0 failed served calls in the whole run, `Game.GetMinutesPlayed()` = 2 at turn 20 (the divide that crashed B2 works), map, terrain, city and units drawn (Visual Checks vc-20261201-191639-workstation-7cc7); logs `logs-F2`. F1 (the first game of arm F) ended in the game's own defeat screen at turn 11 because the harness only ends turns and no city was founded: a test matter, not this fault |
+
+The instance was restored after the runs: the proxy and the composite's manifest back by hash, beta 6 removed by its
+installer, the test mod and this ticket's autosaves, replay and patch report removed by hash
+(`server/evidence/5108/clean_outputs.py`), `provision.py verify` ok.
+
+**41.3 What is not done or not verified** (2026-12-01):
+- The x64 DLL's own guard for `getMinutesPlayed` (a divisor of 0) is NOT made: it would be a fork change
+  (`CvGame.cpp:5004`, e.g. a divisor of at most 1 when the engine answers 0) and the fork's x64 branch is being rewritten.
+  With the handle fixed the EXE's 240 arrives; the divide is reachable again only if an engine call fails for another
+  reason, after which the run is already broken. Proposed as a follow-up for the fork, not a 5108 deliverable.
+- The server's own `SrvRt::EngineForget` still drops its map entry for the utility's handle on the DLL's Destroy; the DLL
+  keeps the wrapper and its handle, so calls are unaffected [C]. A third `SetDLLIFace` with the same utility makes a new
+  wrapper over the same (live) handle [I, not run]; only a DLL that passed its engine utility as an argument to an engine
+  call would see `EngineHandleOf` send null (none known).
+- The MODS form's path A (a second activation that keeps VP's DLL loaded) was not run; the stock main menu's
+  `ActivateDLC` makes it unlikely for a player [I].
+- 4390913 (the old EXE) was not run; the EXE facts above are from its decompile and the live runs from 26577625.
+
+**Plain words for a fork note**: "Fixed: with Vox Populi installed as a modpack, ticking any other mod in the Mods
+menu made the 64-bit patch lose its link to the game engine when the mods were loaded; the new game then had no map and
+ended with the patch's error window, or the 64-bit server crashed."

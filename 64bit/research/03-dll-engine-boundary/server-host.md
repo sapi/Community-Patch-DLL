@@ -1192,3 +1192,57 @@ laptop's own Steam EXE), D33 product path, save copy `TBPP-TINY_0008`]:
 - The hung trigger (19.2) is not built.
 - dialogwatch.py's ledger still counts WER's box with exit 255 as `crash: false` (left to a follow-up after epic 0398,
   the MC's log line on 0519).
+
+## 20. The DLL's log files and the C runtime's 512-stream limit (ticket 5126, 2026-12-02, account B)
+
+**Result:** with `dll_logs=1` (run_server's `--dll-logs`, or in remote mode the player's `LoggingEnabled = 1`) a huge
+late game asks for more than 500 log files; before this fix the server ran out of C runtime streams, so every DLL log asked
+for after that was silently not written and any later `fopen` / Lua `io.open` in the process failed with EMFILE ("Too many
+open files"), which is why the headless final summary (`final-summary.txt`) was missing in 5119's and 5124's smokes.
+The server now raises the limit to 8192 at start.
+
+### 20.1 Who holds the files [C, source of main at fe890afc6]
+
+- The DLL opens no log file itself: it asks the host's `FILogFileMgr::GetLog`. The server's `SrvLogFileMgr`
+  (`server/src/srv_ifaces.cpp`) makes one `SrvLogFile` per distinct name, `fopen_s(..., "w")` in its constructor, and
+  closes it only in `CloseAll` (`SrvLogFilesClose`, at the end of `main` and of `RemoteMain`). One open C runtime stream per
+  log name for the whole run. With `dll_logs=0` only five names are written (`cvassert.log`, `database.log`,
+  `gamecore.log`, `custommods.log`, `xml.log`), so normal runs never come near the limit.
+- server.exe, the DLL and `lua51_x64.dll` are all built `/MD` (`server/build_server.py`, `tools/x64-dll`), so they share one
+  UCRT and one stream table. Its default limit is 512 (`_getmaxstdio`), stdin/stdout/stderr included. The server's own
+  streams (`server.log`, `turn-times.tsv`, `render-events-per-turn.tsv`, `Logs/Lua.log`, `Logs/Localization.log`) and
+  the DLL's logs fill it; Lua's `io.open` in the summary chunk (`srv_main.cpp` `kSummaryLua`) then gets nil.
+- run_server.py only passes `dll_logs=1` into `server.cfg`; it opens nothing in the run.
+- Remote mode: the proxy writes `dll_logs=1` when `vpproxy.ini` has `dll_logs=1` **or the player's config.ini has
+  `LoggingEnabled = 1`** (`proxy/src/proxy_rt_logic.cpp` 379-380), so the shipped server had the same limit for a player
+  with logging on: later DLL logs missing and later server `fopen`s (the server report, `proxy-calls.tsv`, the DLL fatal
+  report `srv_dll_fatal.cpp`) failing on a large enough game [C for the path; I for the effect: not run live].
+
+### 20.2 Measured [L, 2026-12-02 18:53-19:01 EST, workstation, MC-B GO #28063]
+
+`sh server/evidence/5126/run_5126.sh <bin> <run> <save copy> 370`: a copy of `VP55-HUGE_0350-B` (`87fbdfec...`, Huge 128 x 80,
+turn 350), `--dll-logs`, 350 -> 370, with `count_open.py` (psutil `open_files()` of server.exe every 5 s, read only) and
+`probe_5126.lua` (one `io.open` of a scratch file at each turn start of player 0). Tables:
+`server/evidence/5126/A-pin.open-files.tsv`, `B-fix.open-files.tsv`.
+
+| Arm | server.exe / DLL | Files open (max), under Logs | DLL logs asked / open | Lua io.open | final-summary.txt | Lua errors |
+|---|---|---|---|---|---|---|
+| A, 5119's layout-pin (0981 `srv-pgo3`) | `b8f9e18b` / `c67b360e` (126d6de1a release-pgo) | 514, 506 (506 from turn 351 on) | not reported (pin) / 506 files in Logs | ok at 351, "Too many open files" from 352 to 370 | missing (`summary:19 ... 'f' (a nil value)`) | 1 |
+| B, this branch | `8b21bf4c` / `15989bad` (d351d20b release, 5134's deps) | 839, 831 | 834 / 834, 0 failed; stream limit 8192 | ok at every turn 351-370 | written | 0 |
+
+Both arms exit 0, reach 370, no dump. The fix arm's DLL is newer (the lock's d351d20b); the log code in srv_ifaces.cpp is
+unchanged since 2026-11-28, before both server builds [C]. 834 against 506: the pin arm lost about 328 DLL logs without
+a word. Of arm B's 836 files, 382 are per-city (`CityStrategyAILog_*`, `...ProductionLog_*`, `...HurryLog_*`), 101
+`CitySites*`, 72 `DiplomacyAI*`, 25 without a player or city in the name: the count grows with the cities in the game.
+
+### 20.3 The change (ticket 5126)
+
+- `srv_main.cpp`: `_setmaxstdio(8192)` (the UCRT maximum) before `server.log` is opened, in both modes; server.log says
+  `server: C runtime stream limit 8192 (was 512; ticket 5126)` (LOUD if the call fails). The summary chunk now raises
+  `io.open <path>: <reason>` instead of indexing nil. `server-report.txt` (headless) gets one line `dll log files: the DLL
+  asked for N, N open now, F could not be opened[, the first <name> (error e)]; C runtime stream limit 8192 (dll_logs=1;
+  ticket 5126)`; remote mode prints the same line after issue 2800's list.
+- `srv_ifaces.cpp`: `SrvLogFile` keeps its `fopen_s` error; the first log that cannot be opened is said once in server.log
+  (`server: LOUD: the DLL's log <name> could not be opened (error e, <text>)`), the rest are counted for the report line.
+- Not done: closing and reopening logs (an LRU). 8192 streams cover about 2,600 cities at three per-city logs each plus the
+  per-player logs [I]; a massive-map game (idea 0594) past that would show the LOUD line and the count, not fail silently.

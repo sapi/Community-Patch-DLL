@@ -509,6 +509,12 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 			m_farmCutSeen = 0;
 			RNote("terrain scene: render_farmfields=0: the decal tap's farm fields as they are");
 		}
+		// ticket 5175 ([Extras] FixFieldsOverRoads): the fields' priority cap on the composed set, either path
+		if(o.farmFieldsUnderRoutes != m_fieldCap.on())
+			m_fieldCap.setOn(o.farmFieldsUnderRoutes);
+		RNote("terrain scene: render_farm_fields_under_routes=%d: %s", o.farmFieldsUnderRoutes ? 1 : 0,
+		      o.farmFieldsUnderRoutes ? "farm fields at or above the routes' priority 0.7 drawn at 0.65, under the roads"
+		                              : "farm fields at the priorities the game gives them");
 	}
 	{   // ticket 4934 (epic 0454): FixRoadLayout (render_roadlayout); made once, its worker kept
 		if(o.roadLayout && !m_roads)
@@ -1847,6 +1853,9 @@ void Scene::totalsLine(char* out, size_t n)
 		m_farm->totalsLine(fl, sizeof(fl));
 		RNote("%s farm_cut_sets=%lld", fl, (long long)m_farmCutSets);   // ticket 4853: footprints handed to the forest's cut
 	}
+	if(m_fieldCap.on())   // ticket 5175: [Extras] FixFieldsOverRoads, a line of its own
+		RNote("field cap totals: sets=%lld sets_capped=%lld fields_capped=%llu last_fields=%u", (long long)m_fieldCap.sets(),
+		      (long long)m_fieldCap.setsCapped(), (unsigned long long)m_fieldCap.fieldsCapped(), m_fieldCap.last().capped);
 	if(m_roads)   // ticket 4934: a line of its own
 	{
 		char rl[1024];
@@ -2135,9 +2144,24 @@ void Scene::decalPoll()
 				RNote("decals: generation %u applied by the reader (published at qpc %.3f ms, %.1f ms before)", cur->generation,
 				      haveBlock && cb.generation == cur->generation ? QpcToMs(cb.readyQpc) : -1.0, m_dcount.lastReadyToAppliedMs);
 				std::string why;
-				if(m_res && !m_res->setDecals(composedDecals(cur), why))   // epic 0431: with the Tree_Shadow decals
+				if(m_res && roadsHoldTap(cur))
+					m_decalRoadsHeld = true;   // ticket 4934 W1: roadsDecalPoll hands the residency this set when the roads' compose is in
+				else if(m_res && !m_res->setDecals(composedDecals(cur), why))   // epic 0431: with the Tree_Shadow decals
 					decalFail(why);
+				else
+					m_decalRoadsHeld = false;
 			}
+		}
+		// ticket 4934 W1 (extras.md X3.9a): while the roads' compose of the tap set in force runs on the producer's worker, its
+		// changes wait in the reader's queue (bounded: an overflow becomes one change of every tile), so that no tile they raise
+		// bakes with the previous composed set; composeReady bounds the wait (composeHoldMs, then the compose runs here, LOUD)
+		const bool roadsHold = m_res && m_decalReader && roadsHoldTap(m_decalReader->current());
+		if(!roadsHold && m_decalRoadsHeld && m_res)
+		{   // the hold ended on this poll (the producer's fallback, or a compose roadsDecalPoll has not handed on yet)
+			m_decalRoadsHeld = false;
+			std::string why;
+			if(!m_res->setDecals(composedDecals(m_decalReader->current()), why))
+				decalFail(why);
 		}
 		// in play: images the reader refused (torn, hash, a bad record): the last good set stays
 		const DecalTapCounters c = m_decalReader->counters();
@@ -2151,7 +2175,7 @@ void Scene::decalPoll()
 				      m_decalReader->lastResult(), m_decalReader->lastWhy().c_str(), m_dcount.generation, (long long)m_dcount.refused);
 		}
 		// the changes, once the residency has a field; until then they wait in the reader's queue (bounded)
-		if(m_res && m_res->fieldReady() && m_decalReader->drainChanges(m_decalChanges))
+		if(m_res && m_res->fieldReady() && !roadsHold && m_decalReader->drainChanges(m_decalChanges))
 		{
 			m_dcount.changesDrained += (int64_t)m_decalChanges.size();
 			const double signal = haveBlock && cb.readyQpc ? QpcToMs(cb.readyQpc) : QpcToMs(now);
@@ -2375,14 +2399,20 @@ void Scene::roadsDecalPoll()
 		m_roadsCutSeen = m_roads->cutVersion();
 		CutOverlaySlot().setRoads(m_roads->footprint(), m_roads->stockClear());
 	}
+	// ticket 4934 W1 (extras.md X3.9a): threaded, the compose of (the tap set in force, the roads in force) runs on the
+	// producer's worker; until it is in, the roads' changes stay in the producer (their tiles must bake with the new set)
+	// (one read of the reader's set for the whole step: a newer set read later could not be composed yet)
+	const std::shared_ptr<const c5r::decal::DecalSet> cur = m_decalReader ? m_decalReader->current() : nullptr;
+	if(m_res && roadsHoldTap(cur))
+		return;
 	std::vector<srvextras::RoadsChange> rch;
 	const bool any = m_roads->takeDecalChanges(rch);
-	if(!changed && !any)
+	if(!changed && !any && !m_decalRoadsHeld)
 		return;
-	const std::shared_ptr<const c5r::decal::DecalSet> cur = m_decalReader ? m_decalReader->current() : nullptr;
 	if(!m_res || !cur)
 		return;
 	std::string why;
+	m_decalRoadsHeld = false;   // ticket 4934 W1: decalPoll's held set goes in here (decalPoll drains its changes next)
 	if(!m_res->setDecals(composedDecals(cur), why))
 	{
 		decalFail(why);   // a name the install cannot resolve: as decalPoll's refusal

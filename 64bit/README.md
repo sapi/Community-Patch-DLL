@@ -136,11 +136,11 @@ continue that way.
   no decompiler output. Behaviour re-implemented from the EXE is written from the notes' descriptions of it. Shaders
   and assets are read from the player's own install at run time. The source does carry short byte patterns and an
   address catalogue that let the patch recognise the EXE locations it uses.
-- **The replacements for the game's closed libraries are being rewritten clean-room.** The x64 replacements for the
-  game's database and localization DLLs and for the SDK's binary libraries (`tools/x64-dll/cvgamedatabase/`,
-  `cvlocalization/`, `closedlib-stubs/`) were written from a study of decompiles and disassembly of those binaries;
-  they are being replaced by code written from the published SDK headers, a behavioural specification and black-box
-  tests by a writer who never saw the old code.
+- **The replacements for the game's closed libraries are clean-room code.** The x64 replacements for the game's
+  database and localization DLLs and for the SDK's binary libraries (`tools/x64-dll/cvgamedatabase/`,
+  `cvlocalization/`, `closedlib-stubs/`) were rewritten in November 2026 from the published SDK headers, a behavioural
+  specification and black-box tests, by a writer who never saw the earlier code. They replace first versions that had
+  been written from a study of decompiles and disassembly of those binaries.
 - **The 32-bit DLL stays unchanged.** Every 64-bit-only change to the DLL is behind the compiler's own macros or a
   `VP_OUT_OF_PROCESS` / `VP64_*` define.
 - **Same game, same saves.** The server runs the same game rules as the 32-bit DLL, and its saves load in either.

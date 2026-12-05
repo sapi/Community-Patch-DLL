@@ -227,7 +227,7 @@ only the ini as the arm had set it) [L]. Not checked here: levels 1-3 by picture
 with and without the cap, so the pictures cannot differ by it [I]); the handle count on 26577625 (handles.py reads build
 4390913 only).
 
-### 6.5 The route proposed to the MC (step 2 waits for the MC's word)
+### 6.5 The route proposed to the MC (approved 2026-11-30 13:3x and built in step 2: section 6.6 is current where they differ)
 
 The line sits in `[GraphicsDetailSettings]` under the comment `; Terrain Page in Rate`, as `Terrain64Chunks = 4096` in
 the shipped and the instances' files (CRLF) [C, the instances' files].
@@ -269,3 +269,50 @@ the shipped and the instances' files (CRLF) [C, the instances' files].
    slots; use 'Low' or higher." Player notes when it ships: "The installer sets Terrain64Chunks = 16 in
    GraphicsSettingsDX11.ini (the value the game itself uses at Low and above), so Terrain Detail 'Minimum' no longer
    breaks the interface's icons; the removal puts your value back."
+
+### 6.6 What step 2 built (ticket 0984 step 2, 2026-11-30, branch `task-0984b-terrain-cap-helper`)
+
+The MC's decision (2026-11-30 13:36): the off switch keeps the cap; removing the patch (the installer's removal and the
+failure popup's "Remove 64bit patch") gives the player's value back from the side file. Differences from 6.5 are marked.
+
+- **Helper** [C, unit and end-to-end tests]: `cfgini::TerrainCapOn/Off/Status`, `GraphicsIniPath`, `GraphicsSidePath`,
+  `kTerrainCapKey`, `kTerrainCap` in `proxy/helper/proxy_cfgini.{h,cpp}` (the contract in the header);
+  `vp64helper terrain-cap on|off|status [--graphics <ini>] [--config <config.ini>]` in `proxy/helper/vp64helper.cpp`
+  (exit: on/off 0 ok, 1 refused with nothing changed; status 0 off, 3 on, 4 partial, 5 no file; 2 usage). Only the
+  `[GraphicsDetailSettings]` line counts (sections of that name taken together; a same-named key in another section is
+  never touched); a value is capped only when it is a whole number of 1 to 9 digits above 16 (leading zeros allowed);
+  side file `vp64-graphics-side.ini` (`[PlayerValues]`, `Terrain64Chunks=<value>`), written before the ini, both atomic.
+  `on` with the side file and the line no longer at 16 records the new value when it is above 16 and caps again; when the
+  line is at or below 16 it removes the out-of-date record (the line is the player's value then). The line twice in the
+  section is refused (the EXE's own rule for duplicates was not read: refusing writes nothing).
+- **Popup** (differs from 6.5 item 3): `DoRemove` (the failed popup's "Remove 64bit patch") runs `TerrainCapOff` after
+  the switch's off succeeded; its result is one line in the report's helper.log ("Remove 64bit patch: terrain-cap off
+  ok: ..."); a failure there is logged and does not undo the switch-off. The plain `off` verb and the switch-off stages
+  (off-switch, exe-build) keep the cap.
+- **Installer** (`tools/installer/install.iss`; differs from 6.5 item 2): `terrain-cap on` is the install's last step
+  (step 7, after the record and `vp64helper on`), in every configuration and also when the player's mode=off is kept, so
+  no later step can fail and no rollback (`saved` entry) is needed; a refusal or a helper that cannot start is a note
+  ("choose Terrain Detail Low or higher"), never a failed install. The removal (`P64Remove`, `P64RemoveHand`) runs
+  `terrain-cap off` before `vp64helper off`, only when `vp64-graphics-side.ini` exists (a layout older than 0984 never
+  gets the verb), with the recorded helper's SHA-256 checked as `P64HelperOff` does; a refusal stops the removal with
+  nothing changed; when `vp64helper off` refuses after `terrain-cap off` succeeded, `terrain-cap on` runs again so the
+  refused removal changes nothing. An update (removal then install) gives the value back and caps it again, so the record
+  is always the player's value before the first install. A stale record (Vox Populi installed over the patch, the helper
+  gone with its files): `P64TerrainCapStaleOff` in `install.iss` gives the value back itself by the same rules (only
+  where the first line of the section reads 16; a read-only or unwritable file keeps the record, with a note), so the
+  removal of a stale record and an install over one both start from the player's value.
+- **Tests** [L, 2026-11-30, workstation]: `proxy/tools/test_cfgini.py` 429/429 unit checks (121 of them terrain-cap:
+  round trips CRLF, LF, a byte-order mark with the line last and no line end, tabs and spaces, lower-case section and key;
+  nine values not capped; no file, no section, a commented line; the line twice; the player's 2048 and 8 after on; six
+  unusable side files; read-only; UTF-16, NUL, over 64 KB; the ini deleted after on); `proxy/tools/test_vp64helper.py
+  --asan` 689/689 (terrain cases with the build of the proxy's toolchain and under MSVC ASan); the installer suite
+  `tools/installer/tests/test_install_removal.py` with a terrain-cap stand-in (`standin_vp64helper.c`) and the fixture's
+  `GraphicsSettingsDX11.ini` in every test, so every existing install-and-remove comparison now also checks the byte-for-byte
+  return of that file, plus class `TerrainCap` (11 cases): 65/65 OK (248 s). Its first run found two faults of the first
+  draft, both fixed: a removal refused by `vp64helper off` had already given the value back (now `terrain-cap on` runs
+  again, so a refused removal leaves every byte as it was: `test_helper_off_failure_refuses_removal`), and a stale record's
+  removal left the cap (now `P64TerrainCapStaleOff`, the installer's own Pascal copy of the helper's off rules, gives the
+  value back: `test_stale_record_after_vp_reinstall` and the new stale case: the value back, a player's later value kept,
+  a read-only file leaves the record for a later install and removal).
+- **Not live-checked in step 2** (no game run was made for it): the real helper laid by a real installer build on a test
+  instance. Step 1's live pair (6.4) checked the cap's effect; step 2's code paths are covered by the offline suites.

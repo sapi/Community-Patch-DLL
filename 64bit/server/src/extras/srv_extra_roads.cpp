@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "srv_extra_roads.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <sstream>
 
@@ -125,6 +129,8 @@ std::string RoadLayoutChoiceText(const RoadLayoutChoice& c)
 	}
 	if(!c.pillageAtOnce)   // ticket 0892: only when off (the line stays as it was at the default)
 		s += "; pillaged routes as stock (FixPillageAtOnce 0: the look of the load)";
+	if(c.clearance)   // ticket 4936: only when on
+		s += "; RoadClearance 1 (pass points kept off the improvement and resource models the model tap shows)";
 	return s;
 }
 
@@ -147,7 +153,13 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 		const SrvFeed::PlotRecord& r = rec[i];
 		if(anyFow && !(r.fow & 1))
 			continue;   // not revealed to the active team: the EXE lays no route there either
-		out.plots[i].band = (uint8_t)roadsx::bandFromFeed(r.route, r.routeState, r.flags);
+		roadsx::Band band = roadsx::bandFromFeed(r.route, r.routeState, r.flags);
+		// ticket 5146 ([Extras] RoadConnectionAnyOwner; extras.md X3.16): a plain road / railroad the feed marked as on
+		// some player's connection (flags bit 5, set only while the extra is in effect) takes the connection band, as a
+		// plot of route state 6 / 7 does; a pillaged one keeps its pillaged band
+		if(r.flags & SrvFeed::kPlotFlagConnectionAnyOwner)
+			band = band == roadsx::kBandRoad ? roadsx::kBandRoadTrade : band == roadsx::kBandRail ? roadsx::kBandRailTrade : band;
+		out.plots[i].band = (uint8_t)band;
 		out.plots[i].city = (r.flags & 16) ? 1 : 0;
 	}
 	return true;
@@ -343,8 +355,23 @@ uint8_t StockRouteClear::bitsAt(float worldX, float worldY) const
 
 // ---- the producer ----
 
+// Ticket 5173: set when the first producer is made (the scene makes one only under RoadLayout 1 or 2) and never cleared:
+// from then on the feed's plot reads mark city plots (flags bit 4) for the hub rule (::SrvRoadCityMarks below).
+static std::atomic<bool> g_cityMarks(false);
+
 // ticket 4940: the layout chosen by the configuration's parser (RoadLayoutChoiceSlot, srv_extras.h), read once
-RoadLayoutProducer::RoadLayoutProducer() : m_choice(RoadLayoutChoiceSlot()), m_style(RoadStyleFor(RoadLayoutChoiceSlot())) {}
+RoadLayoutProducer::RoadLayoutProducer()
+    : m_choice(RoadLayoutChoiceSlot()), m_style(RoadStyleFor(RoadLayoutChoiceSlot())), m_decals(std::make_shared<const roadsx::RoadDecals>())
+{
+	g_cityMarks.store(true);   // ticket 5173
+	if(m_choice.clearance)
+	{   // ticket 4936: the model layer posts the footprints from now on (a new epoch: nothing of an earlier producer)
+		ArmClearance(true);
+		m_fpArmed = true;
+		m_fpTaps0 = ClearanceTaps();
+		m_style.clearanceMemo = std::make_shared<roadsx::ClearanceMemo>();   // the worker's alone (its productions)
+	}
+}
 
 BridgePlaceResult RoadBridgePlacer::place(const float rowsIn[16], const uint8_t* vb, size_t bytes, uint32_t stride) const
 {
@@ -373,6 +400,8 @@ BridgePlaceResult RoadBridgePlacer::place(const float rowsIn[16], const uint8_t*
 RoadLayoutProducer::~RoadLayoutProducer()
 {
 	withdrawBridges();
+	if(m_fpArmed)
+		ArmClearance(false);   // ticket 4936: the layer stops posting
 	{
 		std::lock_guard<std::mutex> lk(m_mx);
 		m_stop = true;
@@ -405,7 +434,7 @@ void RoadLayoutProducer::setWorld(const float worldRect[4], uint32_t loadSeq, bo
 	{
 		loads++;
 		m_loadSeq = loadSeq;
-		m_decals = roadsx::RoadDecals();
+		m_decals = std::make_shared<const roadsx::RoadDecals>();
 		m_haveDecals = false;
 		m_decalsVersion++;
 		m_pending = false;
@@ -415,6 +444,8 @@ void RoadLayoutProducer::setWorld(const float worldRect[4], uint32_t loadSeq, bo
 		m_lastTap.reset();
 		m_cacheTap.reset();
 		m_cacheOut.reset();
+		m_reqTap.reset();   // ticket 4934 W1: a compose of the last load still on the worker is dropped as stale (loadSeq)
+		endHold();   // a hold of the last load ends (composeReady is true until this load's first production)
 		if(m_footprint || m_clear)
 		{
 			m_footprint.reset();
@@ -424,6 +455,18 @@ void RoadLayoutProducer::setWorld(const float worldRect[4], uint32_t loadSeq, bo
 		m_clearTap = nullptr;
 		m_clearTapGen = 0xFFFFFFFFu;
 		withdrawBridges();   // ticket 0808: the EXE's bridges as tapped until this load's first production
+		if(m_fpArmed)
+		{   // ticket 4936: a load's footprints start afresh: a new epoch (the layer posts every model again), the table in force
+			// and the waiting job dropped (a job or result of the last load still on the worker is stale by its loadSeq)
+			ArmClearance(true);
+			m_style.clearance.reset();
+			m_style.clearanceMemo = std::make_shared<roadsx::ClearanceMemo>();   // a job of the last load keeps its own
+			m_fpRouteHash = 0;
+			m_fpDrops.clear();
+			m_fpFeed.clear();
+			std::lock_guard<std::mutex> lk(m_mx);
+			m_fpJob.reset();
+		}
 	}
 	else if(m_bridges && (m_bridges->ox() != cutOx || m_bridges->oy() != cutOy))
 	{
@@ -461,6 +504,22 @@ bool RoadLayoutProducer::readTable(const char* why)
 		}
 		m_haveTable = false;
 		return false;
+	}
+	if(m_fpArmed)
+	{   // ticket 4936: a plot whose improvement or resource changed (built, removed, pillaged, repaired) drops its footprints;
+		// the models standing there now are posted again by the layer only if new, so they come back from the next frames
+		std::vector<uint64_t> feed(m_rec.size());
+		for(size_t i = 0; i < m_rec.size(); ++i)
+		{
+			const SrvFeed::PlotRecord& p = m_rec[i];
+			feed[i] = (uint64_t)(uint16_t)p.improvement | ((uint64_t)(uint16_t)p.resource << 16) | ((uint64_t)(p.flags & 2u) << 31) |
+			          ((uint64_t)(uint8_t)p.improvementState << 40);
+		}
+		if(m_fpFeed.size() == feed.size())
+			for(size_t i = 0; i < feed.size(); ++i)
+				if(feed[i] != m_fpFeed[i])
+					m_fpDrops.push_back((uint32_t)i);
+		m_fpFeed.swap(feed);
 	}
 	latchPillage(now);
 	bool same = now.width == m_in.width && now.height == m_in.height && now.wrapX == m_in.wrapX && now.plots.size() == m_in.plots.size();
@@ -632,9 +691,290 @@ void RoadLayoutProducer::takeRubble(std::unique_ptr<RubbleResult> r)
 	m_dirty = true;   // a production in force was made without them
 }
 
+// ---- ticket 4936: RoadClearance's footprints ----
+
+bool RoadLayoutProducer::FootprintOfPost(const ClearancePost& p, uint32_t w, uint32_t h, bool wrap, float ox, float oy, uint32_t& plot,
+                                         float anchor[2], std::vector<float>& hull)
+{
+	hull.clear();
+	if(!p.pts || !w || !h)
+		return false;
+	const ClearancePoints& pts = *p.pts;
+	const size_t nv = pts.xyz.size() / 3;
+	const bool skinned = !pts.bone.empty();
+	if(!nv || pts.xyz.size() % 3 || (skinned ? (pts.bone.size() != nv || p.rows.size() != 384) : p.rows.size() != 16))
+		return false;
+	const float* r = p.rows.data();
+	for(float v : p.rows)
+		if(!std::isfinite(v))
+			return false;
+	// the anchor: a rigid instance's origin (row 3), a skinned one's first bone's translation
+	float ax = skinned ? r[3] : r[12], ay = skinned ? r[7] : r[13];
+	std::vector<float> xy;
+	xy.reserve(nv * 2);
+	for(size_t i = 0; i < nv; ++i)
+	{
+		const float vx = pts.xyz[3 * i], vy = pts.xyz[3 * i + 1], vz = pts.xyz[3 * i + 2];
+		float x, y;
+		if(skinned)
+		{
+			const float* b = r + 12 * (pts.bone[i] & 31);
+			x = b[0] * vx + b[1] * vy + b[2] * vz + b[3];
+			y = b[4] * vx + b[5] * vy + b[6] * vz + b[7];
+		}
+		else
+		{
+			x = vx * r[0] + vy * r[4] + vz * r[8] + r[12];
+			y = vx * r[1] + vy * r[5] + vz * r[9] + r[13];
+		}
+		if(!std::isfinite(x) || !std::isfinite(y))
+			return false;
+		xy.push_back(x + ox);
+		xy.push_back(y + oy);
+	}
+	ax += ox;
+	ay += oy;
+	// a wrapped map: the anchor into the map's x range, the hull with it
+	float shift = 0.0f;
+	if(wrap)
+	{
+		const float period = 64.0f * (float)w;
+		float wx = std::fmod(ax, period);
+		if(wx < 0)
+			wx += period;
+		shift = wx - ax;
+	}
+	const int32_t pl = PlotAtSample(ax + shift, ay / roadsx::kIsoY, w, h);
+	if(pl < 0)
+		return false;
+	if(shift != 0.0f)
+		for(size_t i = 0; i < xy.size(); i += 2)
+			xy[i] += shift;
+	plot = (uint32_t)pl;
+	anchor[0] = ax + shift;
+	anchor[1] = ay;
+	roadsx::convexHull(xy.data(), xy.size() / 2, hull);
+	return hull.size() >= 6;
+}
+
+void RoadLayoutProducer::runFootprints(FootprintJob& j, FootprintResult& r)
+{
+	const double t0 = NowMs();
+	r.loadSeq = j.loadSeq;
+	r.posts = j.posts.size();
+	FootprintStore& s = m_fpStore;
+	if(s.loadSeq != j.loadSeq || s.w != j.w || s.h != j.h)
+	{   // a new load (or map): nothing of the last one
+		s.hulls.clear();
+		s.loadSeq = j.loadSeq;
+		s.w = j.w;
+		s.h = j.h;
+	}
+	std::sort(j.drops.begin(), j.drops.end());
+	j.drops.erase(std::unique(j.drops.begin(), j.drops.end()), j.drops.end());
+	for(uint32_t d : j.drops)
+	{
+		const FootprintKey lo = {d, 0, 0, INT32_MIN, INT32_MIN, 0};
+		auto it = s.hulls.lower_bound(lo);
+		bool any = false;
+		while(it != s.hulls.end() && it->first.plot == d)
+		{
+			it = s.hulls.erase(it);
+			any = true;
+		}
+		if(any)
+			r.dropped++;
+	}
+	std::vector<float> hull, joined;
+	for(const ClearancePost& p : j.posts)
+	{
+		uint32_t plot = 0;
+		float anchor[2];
+		if(!FootprintOfPost(p, j.w, j.h, j.wrap, j.ox, j.oy, plot, anchor, hull))
+		{
+			r.bad++;
+			continue;
+		}
+		const bool skinned = !p.pts->bone.empty();
+		FootprintKey k;
+		k.plot = plot;
+		k.file = p.file;
+		k.part = p.part;
+		// a rigid model by its anchor (a quarter iso sample); a skinned one (an animal that moves) once per plot and part: the
+		// hull of every pose seen
+		k.ax = skinned ? 0 : (int32_t)std::lround(anchor[0] * 4.0f);
+		k.ay = skinned ? 0 : (int32_t)std::lround(anchor[1] * 4.0f);
+		k.kind = p.kind == kClearCity ? (uint8_t)roadsx::kHullCity : (uint8_t)roadsx::kHullModel;
+		auto it = s.hulls.find(k);
+		if(it != s.hulls.end())
+		{
+			if(!skinned || it->second.poses >= kSkinnedPoses)
+				continue;   // the same model again, or an animal whose footprint is made (its first poses)
+			joined = it->second.pts;
+			joined.insert(joined.end(), hull.begin(), hull.end());
+			roadsx::convexHull(joined.data(), joined.size() / 2, it->second.pts);
+			it->second.poses++;
+			continue;
+		}
+		if(s.hulls.size() >= roadsx::kMaxClearanceHulls)
+		{
+			r.overflow++;
+			continue;
+		}
+		FootprintStore::Hull fh;
+		fh.pts = hull;
+		s.hulls.emplace(k, fh);
+	}
+	std::vector<roadsx::FootprintIn> in;
+	in.reserve(s.hulls.size());
+	for(const auto& kv : s.hulls)
+	{
+		roadsx::FootprintIn f;
+		f.plot = kv.first.plot;
+		f.points = kv.second.pts;
+		f.kind = kv.first.kind;
+		in.push_back(std::move(f));
+	}
+	r.kept = (uint32_t)s.hulls.size();
+	std::shared_ptr<roadsx::Clearance> t = std::make_shared<roadsx::Clearance>();
+	r.st = roadsx::buildClearance(j.w, j.h, in, *t);
+	if(r.st.ok())
+		r.table = std::move(t);
+	r.ms = NowMs() - t0;
+}
+
+uint64_t RoadLayoutProducer::clearRouteHash() const
+{
+	// the footprints the rule reads: those on route plots and on plots beside one (roads::Clearance; hullsNear reads the
+	// neighbours' too)
+	const std::shared_ptr<const roadsx::Clearance>& t = m_style.clearance;
+	uint64_t h = 1469598103934665603ull;
+	if(!t || t->width != m_in.width || t->height != m_in.height || m_in.plots.empty())
+		return 0;
+	auto add = [&h](const void* p, size_t n) {
+		const uint8_t* b = (const uint8_t*)p;
+		for(size_t i = 0; i < n; ++i)
+		{
+			h ^= b[i];
+			h *= 1099511628211ull;
+		}
+	};
+	for(size_t k = 0; k < t->plots.size(); ++k)
+	{
+		const uint32_t i = t->plots[k];
+		const int x = (int)(i % m_in.width), y = (int)(i / m_in.width);
+		bool route = m_in.plots[i].band != roadsx::kBandNone;
+		for(int d = 0; d < roadsx::kDirs && !route; ++d)
+		{
+			int nx, ny;
+			if(roadsx::neighbour(m_in, x, y, d, nx, ny) && m_in.plots[(size_t)ny * m_in.width + nx].band != roadsx::kBandNone)
+				route = true;
+		}
+		if(!route)
+			continue;
+		add(&i, sizeof(i));
+		if(t->hullKind.size() == t->hulls() && t->firstHull[k + 1] > t->firstHull[k])
+			add(&t->hullKind[t->firstHull[k]], t->firstHull[k + 1] - t->firstHull[k]);
+		const uint32_t p0 = t->hullStart[t->firstHull[k]], p1 = t->hullStart[t->firstHull[k + 1]];
+		if(p1 > p0)
+			add(&t->points[2 * (size_t)p0], (size_t)(p1 - p0) * 2 * sizeof(float));
+	}
+	return h;
+}
+
+void RoadLayoutProducer::queueFootprints()
+{
+	if(!m_fpArmed || !m_haveWorld || m_in.plots.empty())
+		return;   // until the map is known the posts wait in the slot (bounded; the layer posts a refused one again)
+	std::vector<ClearancePost> posts;
+	uint64_t taps = 0;
+	TakeClearance(posts, taps);
+	clearTaps = taps >= m_fpTaps0 ? taps - m_fpTaps0 : 0;   // this producer's (the slot counts for the program)
+	if(!m_fpDrops.empty())
+		ArmClearance(true);   // a new epoch: the layer posts what stands there now again (the store keeps the rest once each)
+	if(posts.empty() && m_fpDrops.empty())
+		return;
+	clearPosts += (int64_t)posts.size();
+	clearDropPlots += (int64_t)m_fpDrops.size();
+	std::unique_ptr<FootprintJob> j(new FootprintJob());
+	j->posts = std::move(posts);
+	j->drops.swap(m_fpDrops);
+	j->loadSeq = m_loadSeq;
+	j->w = m_in.width;
+	j->h = m_in.height;
+	j->wrap = m_in.wrapX;
+	j->ox = m_ox;
+	j->oy = m_oy;
+	if(!m_opt.threaded)
+	{
+		std::unique_ptr<FootprintResult> r(new FootprintResult());
+		runFootprints(*j, *r);
+		takeFootprints(std::move(r));
+		return;
+	}
+	startWorker();
+	std::lock_guard<std::mutex> lk(m_mx);
+	if(m_fpJob && m_fpJob->loadSeq == j->loadSeq)
+	{   // appended, never replaced: a waiting job's posts and drops stay
+		m_fpJob->posts.insert(m_fpJob->posts.end(), std::make_move_iterator(j->posts.begin()), std::make_move_iterator(j->posts.end()));
+		m_fpJob->drops.insert(m_fpJob->drops.end(), j->drops.begin(), j->drops.end());
+		m_fpJob->ox = j->ox;
+		m_fpJob->oy = j->oy;
+	}
+	else
+		m_fpJob = std::move(j);
+	m_cv.notify_all();
+}
+
+void RoadLayoutProducer::takeFootprints(std::unique_ptr<FootprintResult> r)
+{
+	if(!r)
+		return;
+	if(r->loadSeq != m_loadSeq)
+	{
+		staleResults++;
+		return;
+	}
+	clearJobs++;
+	lastClearJobMs = r->ms;
+	clearBadPosts += r->bad;
+	clearOverflow += r->overflow;
+	if(!r->st.ok() || !r->table)
+	{
+		footprintErrors++;
+		if(loudDue(footprintErrors))
+			say("LOUD: roadlayout: the model footprints were not kept (%s); the clearance table in force stays (%lld so far)",
+			    r->st.str().c_str(), (long long)footprintErrors);
+		return;
+	}
+	m_style.clearance = r->table;
+	const uint64_t h = clearRouteHash();
+	if(h != m_fpRouteHash)
+	{   // the footprints on or beside route plots changed: the roads are laid out again (the production path, X3.9a)
+		m_fpRouteHash = h;
+		m_dirty = true;
+		clearRelays++;
+		const double now = NowMs();
+		if(now - m_fpLineMs >= kClearLineMs)
+		{   // one line at most every 10 s (the first at once); the re-lays between are counted in it
+			say("roadlayout: clearance: %u model footprints on %zu plots (from %zu posts, %u not placed, %u past the bound, %u plots "
+			    "dropped), %.2f ms on the %s; the roads are laid out again (%lld re-lays since the last line)",
+			    r->kept, r->table->plots.size(), r->posts, r->bad, r->overflow, r->dropped, r->ms, m_opt.threaded ? "worker" : "render thread",
+			    (long long)m_fpLinesHeld + 1);
+			m_fpLineMs = now;
+			m_fpLinesHeld = 0;
+		}
+		else
+			m_fpLinesHeld++;
+	}
+}
+
 bool RoadLayoutProducer::refresh()
 {
+	m_refreshes++;   // ticket 4934 W1: one a loop iteration (the hold's poll count)
 	bool changed = takeResult();
+	if(m_opt.threaded && takeCompose())
+		changed = true;   // ticket 4934 W1: the composed set of the pair in force arrived: the scene hands it to the residency
 	{   // a clear mask finished on the worker
 		std::unique_ptr<ClearResult> cr;
 		{
@@ -654,6 +994,30 @@ bool RoadLayoutProducer::refresh()
 	}
 	if(m_haveWorld && !m_haveTable && !m_frozen && m_table)
 		readTable("the table was not there yet");   // until the first table arrives (the player's: after the fog's first read)
+	if(m_fpArmed)
+	{   // ticket 4936: the footprints made on the worker (the table in force; a change on route plots asks for a production),
+		// then the model layer's new posts (and the feed's drops) to the worker
+		std::unique_ptr<FootprintResult> fr;
+		{
+			std::lock_guard<std::mutex> lk(m_mx);
+			fr = std::move(m_fpResult);
+		}
+		takeFootprints(std::move(fr));
+		queueFootprints();
+	}
+	if(m_fpArmed && !m_fpNoTapSaid && m_haveDecals && clearTaps == 0)
+	{   // ticket 4936: one line, once: without the model tap's frames the rule has nothing to keep the roads off
+		const double now = NowMs();
+		if(m_fpNoTapFrom < 0)
+			m_fpNoTapFrom = now;
+		if(now - m_fpNoTapFrom >= clearNoTapMs)
+		{
+			m_fpNoTapSaid = true;
+			say("roadlayout: RoadClearance 1: no model tap frame %.0f s after the roads (the model tap runs only with ServerLandmarks "
+			    "= 1): the roads keep clear of no model until one comes",
+			    (now - m_fpNoTapFrom) / 1000.0);
+		}
+	}
 	if(m_rubblePending)
 		return changed;   // ticket 0979: no production before the silhouettes are in (one file read, on the worker)
 	if(!m_dirty || !m_haveWorld || m_in.plots.empty())
@@ -698,19 +1062,72 @@ void RoadLayoutProducer::workerLoop()
 	{
 		std::unique_ptr<Job> job;
 		std::unique_ptr<ClearJob> cj;
+		std::unique_ptr<ComposeJob> kj;
+		std::unique_ptr<FootprintJob> fj;
+		std::vector<std::shared_ptr<const c5r::decal::DecalSet>> retire;
 		RoadsFileFn rubble;
 		{
 			std::unique_lock<std::mutex> lk(m_mx);
-			m_cv.wait(lk, [this]() { return m_stop || m_job || m_clearJob || m_rubbleRead; });
+			m_cv.wait(lk, [this]() { return m_stop || m_job || m_clearJob || m_rubbleRead || m_composeJob || !m_retire.empty() || m_fpJob; });
 			if(m_stop)
 				return;
 			rubble = std::move(m_rubbleRead);   // ticket 0979: first (productions wait for it)
 			m_rubbleRead = nullptr;
+			// ticket 4934 W1: the compose next: the scene holds the tap's and the roads' changes until it is in (12-24 ms on
+			// the huge save), while a production (20-50 ms) or a clear mask (85-240 ms) holds nothing; then the sets a
+			// taken compose replaced are let go (here, not on the render thread)
 			if(!rubble)
+				kj = std::move(m_composeJob);
+			if(!rubble && !kj)
+				retire.swap(m_retire);
+			// ticket 4936: the footprints before a production (a production then takes the newest table)
+			if(!rubble && !kj && retire.empty())
+				fj = std::move(m_fpJob);
+			if(!rubble && !kj && retire.empty() && !fj)
 				job = std::move(m_job);
-			if(!rubble && !job)
+			if(!rubble && !kj && retire.empty() && !fj && !job)
 				cj = std::move(m_clearJob);
 			m_working = true;
+		}
+		if(fj)
+		{
+			std::unique_ptr<FootprintResult> fr(new FootprintResult());
+			runFootprints(*fj, *fr);   // m_fpStore: the worker's alone
+			fj.reset();
+			{
+				std::lock_guard<std::mutex> lk(m_mx);
+				if(m_fpResult)
+					staleResults++;   // a result not taken yet: the newer table holds everything it held
+				m_fpResult = std::move(fr);
+				m_working = false;
+			}
+			m_cv.notify_all();
+			continue;
+		}
+		if(!retire.empty())
+		{
+			retire.clear();   // the last owner frees them here
+			{
+				std::lock_guard<std::mutex> lk(m_mx);
+				m_working = false;
+			}
+			m_cv.notify_all();
+			continue;
+		}
+		if(kj)
+		{
+			std::unique_ptr<ComposeResult> kr(new ComposeResult());
+			Compose(*kj, *kr);
+			kj.reset();   // the job's references go here, on the worker (W1: the old tap set's last owner may be this job)
+			{
+				std::lock_guard<std::mutex> lk(m_mx);
+				if(m_composeResult)
+					staleResults++;
+				m_composeResult = std::move(kr);
+				m_working = false;
+			}
+			m_cv.notify_all();
+			continue;
 		}
 		if(rubble)
 		{
@@ -772,17 +1189,17 @@ bool RoadLayoutProducer::takeResult()
 		const std::string e = r->st.str();
 		if(loudDue(productionErrors) || e != m_lastErr)
 			say("LOUD: roadlayout: the roads were not laid out (%s); the %zu road decals in force are kept (%lld so far)", e.c_str(),
-			    m_decals.decals.size(), (long long)productionErrors);
+			    m_decals->decals.size(), (long long)productionErrors);
 		m_lastErr = e;
 		return false;
 	}
 	roadsx::RoadChange ch;
-	const c5r::Status cs = roadsx::roadChange(m_decals, r->decals, ch);
+	const c5r::Status cs = roadsx::roadChange(*m_decals, r->decals, ch);
 	if(!cs.ok())
 	{
 		productionErrors++;
 		say("LOUD: roadlayout: the change of a production was not computed (%s); every road decal's tile is re-baked", cs.str().c_str());
-		for(const c5r::decal::Decal& d : m_decals.decals)
+		for(const c5r::decal::Decal& d : m_decals->decals)
 		{
 			c5r::decal::DecalRect rr;
 			memcpy(rr.v, d.rect, sizeof(rr.v));
@@ -799,6 +1216,21 @@ bool RoadLayoutProducer::takeResult()
 	const bool changed = first || !ch.rects.empty();
 	lastRoutePlots = r->net.routePlots;
 	lastRejected = r->net.rejected;
+	if(m_fpArmed)
+	{   // ticket 4936: what the rule did in this production (a line when it changed)
+		const roadsx::ClearanceStats& cst = r->decals.clearance;
+		lastClearance = cst;
+		if(cst.plots != m_fpLastLogged[0] || cst.hit != m_fpLastLogged[1] || cst.moved != m_fpLastLogged[2] || cst.unresolved != m_fpLastLogged[3])
+		{
+			m_fpLastLogged[0] = cst.plots;
+			m_fpLastLogged[1] = cst.hit;
+			m_fpLastLogged[2] = cst.moved;
+			m_fpLastLogged[3] = cst.unresolved;
+			say("roadlayout: clearance: %u route plots with model footprints, %u crossed by the strips as laid, %u pass points moved "
+			    "(at most %.1f iso samples, %u tried, %u from the memo), %u still within reach (the nearest kept), %u city plots left alone",
+			    cst.plots, cst.hit, cst.moved, cst.maxShift, cst.candidates, cst.memoHits, cst.unresolved, cst.skippedCity);
+		}
+	}
 	// the footprint for the trees, replaced only when its cells changed
 	lastFootprintMs = r->footprintMs;
 	if(!r->footprint)
@@ -820,7 +1252,7 @@ bool RoadLayoutProducer::takeResult()
 		publishBridges(r->in, r->net);   // ticket 0808: the EXE's bridges onto this production's river crossings
 	if(!changed)
 		return false;
-	m_decals = std::move(r->decals);
+	m_decals = std::make_shared<const roadsx::RoadDecals>(std::move(r->decals));   // moved, not copied (W1)
 	m_haveDecals = true;
 	m_decalsVersion++;
 	productions++;
@@ -832,7 +1264,7 @@ bool RoadLayoutProducer::takeResult()
 		m_firstSwitch = true;
 	say("roadlayout: %u route plots -> %zu decals (%zu vertices), %u edges left out by the ring rule, %zu decals changed on %zu plots, "
 	    "%.2f ms on the %s",
-	    r->net.routePlots, m_decals.decals.size(), m_decals.vertices.size(), r->net.rejected, ch.rects.size(), ch.plots.size(), r->ms,
+	    r->net.routePlots, m_decals->decals.size(), m_decals->vertices.size(), r->net.rejected, ch.rects.size(), ch.plots.size(), r->ms,
 	    m_opt.threaded ? "worker" : "render thread");
 	return true;
 }
@@ -898,20 +1330,22 @@ bool RoadLayoutProducer::busy() const
 {
 	std::lock_guard<std::mutex> lk(m_mx);
 	return m_job != nullptr || m_result != nullptr || m_clearJob != nullptr || m_clearResult != nullptr || m_working ||
-	       m_rubbleRead != nullptr || m_rubbleResult != nullptr;
+	       m_rubbleRead != nullptr || m_rubbleResult != nullptr || m_composeJob != nullptr || m_composeResult != nullptr ||
+	       !m_retire.empty() || m_fpJob != nullptr || m_fpResult != nullptr;
 }
 
 bool RoadLayoutProducer::settle(double ms)
 {
 	const double t0 = NowMs();
 	refresh();   // an input not yet handed to the worker goes now
-	for(int round = 0; round < 2; ++round)
-	{   // ticket 0979: a second round when the first one only brought the rubble silhouettes (the production follows them)
+	for(int round = 0; round < 4; ++round)
+	{   // ticket 0979: a second round when the first one only brought the rubble silhouettes (the production follows them);
+		// ticket 4936: another when a footprint result asked for a production
 		for(;;)
 		{
 			{
 				std::unique_lock<std::mutex> lk(m_mx);
-				if(!m_job && !m_clearJob && !m_rubbleRead && !m_working)
+				if(!m_job && !m_clearJob && !m_rubbleRead && !m_composeJob && !m_working && !m_fpJob)
 					break;
 				m_cv.wait_for(lk, std::chrono::milliseconds(20));
 			}
@@ -920,7 +1354,12 @@ bool RoadLayoutProducer::settle(double ms)
 		}
 		const bool held = m_rubblePending;
 		refresh();
-		if(!held)
+		bool more;
+		{
+			std::lock_guard<std::mutex> lk(m_mx);
+			more = m_job || m_fpJob || m_fpResult || m_result;
+		}
+		if(!held && !more)
 			break;
 	}
 	return true;
@@ -938,6 +1377,192 @@ std::shared_ptr<const c5r::decal::DecalSet> RoadLayoutProducer::composeDecals(co
 		composesBeforeFirst++;
 		return tap;
 	}
+	requestClear(tap);
+	if(cacheFor(tap))
+	{
+		composeCached++;
+		return m_cacheOut;
+	}
+	if(!m_opt.threaded)
+		return composeHere(tap, "", false);   // the player and the tests: on this thread, as before 4934 W1
+	// ticket 4934 W1 (extras.md X3.9a): queued on the worker; until it is in, the newest finished set (the scene holds the
+	// changes meanwhile: composeReady), or the tap's set as it is when this load has none yet (as before the first production)
+	requestCompose(tap);
+	return m_cacheOut ? m_cacheOut : tap;
+}
+
+bool RoadLayoutProducer::cacheFor(const std::shared_ptr<const c5r::decal::DecalSet>& tap) const
+{
+	return m_cacheTap == tap && m_cacheVersion == m_decalsVersion && m_cacheOut;
+}
+
+void RoadLayoutProducer::requestCompose(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
+{
+	if(m_reqTap == tap && m_reqVersion == m_decalsVersion && m_reqLoad == m_loadSeq)
+		return;   // queued or running already
+	std::unique_ptr<ComposeJob> j(new ComposeJob());
+	j->tap = tap;
+	j->roads = m_decals;
+	j->version = m_decalsVersion;
+	j->loadSeq = m_loadSeq;
+	j->removeTapRoutes = m_opt.removeTapRoutes;
+	m_reqTap = tap;
+	m_reqVersion = m_decalsVersion;
+	m_reqLoad = m_loadSeq;
+	composeJobs++;
+	startWorker();
+	std::lock_guard<std::mutex> lk(m_mx);
+	if(m_composeJob)
+		composeStale++;   // a queued pair never started: replaced by the newer one
+	m_composeJob = std::move(j);
+	m_cv.notify_all();
+}
+
+void RoadLayoutProducer::Compose(const ComposeJob& j, ComposeResult& r)
+{
+	const double t0 = NowMs();
+	std::shared_ptr<c5r::decal::DecalSet> out(new c5r::decal::DecalSet());
+	r.st = roadsx::composeRoadSet(*j.tap, j.removeTapRoutes, *j.roads, *out, &r.cs);
+	r.ms = NowMs() - t0;
+	r.tap = j.tap;
+	r.version = j.version;
+	r.loadSeq = j.loadSeq;
+	if(r.st.ok())
+		r.out = std::move(out);
+}
+
+bool RoadLayoutProducer::takeCompose()
+{
+	std::unique_ptr<ComposeResult> r;
+	{
+		std::lock_guard<std::mutex> lk(m_mx);
+		r = std::move(m_composeResult);
+	}
+	if(!r)
+		return false;
+	if(r->tap == m_reqTap && r->version == m_reqVersion && r->loadSeq == m_reqLoad)
+		m_reqTap.reset();   // nothing outstanding: the next composeReady / composeDecals of another pair queues again
+	if(r->loadSeq != m_loadSeq || r->version != m_decalsVersion || r->tap != m_lastTap || !m_haveDecals || cacheFor(r->tap))
+	{   // another tap set, road version or load asked for since it was queued (or the hold's fallback composed it here)
+		composeStale++;
+		staleResults++;
+		return false;
+	}
+	composeTaken++;
+	lastComposeMs = r->ms;
+	const bool held = endHold();
+	char hold[96] = "";
+	if(held)
+		_snprintf_s(hold, sizeof(hold), _TRUNCATE, "; the changes held %lld polls, %.1f ms", (long long)lastHoldPolls, lastHoldMs);
+	{   // the replaced cache goes to the worker to be let go (W1: freeing a huge composed set costs about 1 ms)
+		std::lock_guard<std::mutex> lk(m_mx);
+		if(m_cacheOut)
+			m_retire.push_back(std::move(m_cacheOut));
+		if(m_cacheTap)
+			m_retire.push_back(std::move(m_cacheTap));
+		m_cv.notify_all();
+	}
+	m_cacheTap = r->tap;
+	m_cacheVersion = r->version;
+	if(!r->st.ok())
+	{   // as on the render thread: the tap's set as it is (cached for this pair: the same inputs fail the same way)
+		composeErrors++;
+		const std::string e = r->st.str();
+		if(loudDue(composeErrors) || e != m_lastErr)
+			say("LOUD: roadlayout: the road decals were not joined to the tap's set (generation %u, on the worker%s): %s; the tap's set "
+			    "as it is (%lld so far)",
+			    r->tap->generation, hold, e.c_str(), (long long)composeErrors);
+		m_lastErr = e;
+		m_cacheOut = r->tap;
+		return true;
+	}
+	say("roadlayout: tap set generation %u: %u decals, %u route curves dropped, %u road decals added (%u vertices), %.2f ms on the "
+	    "worker%s",
+	    r->tap->generation, r->cs.tapDecals, r->cs.tapRemoved, r->cs.roadDecals, r->cs.roadVertices, r->ms, hold);
+	m_cacheOut = r->out;
+	return true;
+}
+
+bool RoadLayoutProducer::endHold()
+{
+	if(m_holdFrom < 0)
+		return false;
+	lastHoldPolls = m_refreshes - m_holdRefresh0;
+	lastHoldMs = NowMs() - m_holdFrom;
+	holdPollsMax = (std::max)(holdPollsMax, lastHoldPolls);
+	holdPollsSum += lastHoldPolls;
+	holdMsMax = (std::max)(holdMsMax, lastHoldMs);
+	m_holdFrom = -1;
+	return true;
+}
+
+bool RoadLayoutProducer::composeReady(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
+{
+	if(!m_opt.threaded || !tap || !m_haveDecals)
+		return true;   // composeDecals gives this tap's set at once (on this thread, or the tap's set before the first production)
+	m_lastTap = tap;
+	requestClear(tap);
+	if(cacheFor(tap))
+	{
+		endHold();
+		return true;
+	}
+	requestCompose(tap);
+	const double now = NowMs();
+	if(m_holdFrom < 0)
+	{
+		m_holdFrom = now;
+		m_holdRefresh0 = m_refreshes;
+		composeHolds++;
+	}
+	if(now - m_holdFrom < m_opt.composeHoldMs)
+		return false;
+	// the bound (lead-0454, 2026-12-01): never hold the scene's changes on a stalled or busy worker
+	composeFallbacks++;
+	const double heldMs = now - m_holdFrom;
+	const int64_t polls = m_refreshes - m_holdRefresh0;
+	endHold();
+	say("LOUD: roadlayout: the compose of tap set generation %u (roads version %llu) was not back from the worker after %.0f ms (%lld "
+	    "polls, bound %.0f ms): composed on the render thread instead, the held changes go on (%lld so far)",
+	    tap->generation, (unsigned long long)m_decalsVersion, heldMs, (long long)polls, m_opt.composeHoldMs, (long long)composeFallbacks);
+	composeHere(tap, " on the render thread after a hold", true);
+	return true;
+}
+
+std::shared_ptr<const c5r::decal::DecalSet> RoadLayoutProducer::composeHere(const std::shared_ptr<const c5r::decal::DecalSet>& tap,
+                                                                          const char* where, bool cacheFailure)
+{
+	const double t0 = NowMs();
+	std::shared_ptr<c5r::decal::DecalSet> out(new c5r::decal::DecalSet());
+	roadsx::ComposeStats cs;
+	const c5r::Status st = roadsx::composeRoadSet(*tap, m_opt.removeTapRoutes, *m_decals, *out, &cs);
+	lastComposeMs = NowMs() - t0;
+	if(!st.ok())
+	{
+		composeErrors++;
+		const std::string e = st.str();
+		if(loudDue(composeErrors) || e != m_lastErr)
+			say("LOUD: roadlayout: the road decals were not joined to the tap's set (generation %u%s): %s; the tap's set as it is (%lld so far)",
+			    tap->generation, where, e.c_str(), (long long)composeErrors);
+		m_lastErr = e;
+		if(cacheFailure)
+		{   // threaded (the hold's fallback): this pair is answered, not composed again at every poll
+			m_cacheTap = tap;
+			m_cacheVersion = m_decalsVersion;
+			m_cacheOut = tap;
+		}
+		return tap;
+	}
+	say("roadlayout: tap set generation %u: %u decals, %u route curves dropped, %u road decals added (%u vertices), %.2f ms%s",
+	    tap->generation, cs.tapDecals, cs.tapRemoved, cs.roadDecals, cs.roadVertices, lastComposeMs, where);
+	m_cacheTap = tap;
+	m_cacheVersion = m_decalsVersion;
+	m_cacheOut = out;
+	return out;
+}
+
+void RoadLayoutProducer::requestClear(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
+{
 	// the EXE's route cells to clear in the trees' cut (MC #7664), once per tap set and load
 	if((tap.get() != m_clearTap || tap->generation != m_clearTapGen || m_clearLoad != m_loadSeq) && m_haveTable)
 	{   // built on the worker (about 140 ms on the huge save: never on the render thread when threaded)
@@ -967,32 +1592,6 @@ std::shared_ptr<const c5r::decal::DecalSet> RoadLayoutProducer::composeDecals(co
 			takeClear(std::move(r));
 		}
 	}
-	if(m_cacheTap == tap && m_cacheVersion == m_decalsVersion && m_cacheOut)
-	{
-		composeCached++;
-		return m_cacheOut;
-	}
-	const double t0 = NowMs();
-	std::shared_ptr<c5r::decal::DecalSet> out(new c5r::decal::DecalSet());
-	roadsx::ComposeStats cs;
-	const c5r::Status st = roadsx::composeRoadSet(*tap, m_opt.removeTapRoutes, m_decals, *out, &cs);
-	lastComposeMs = NowMs() - t0;
-	if(!st.ok())
-	{
-		composeErrors++;
-		const std::string e = st.str();
-		if(loudDue(composeErrors) || e != m_lastErr)
-			say("LOUD: roadlayout: the road decals were not joined to the tap's set (generation %u): %s; the tap's set as it is (%lld so far)",
-			    tap->generation, e.c_str(), (long long)composeErrors);
-		m_lastErr = e;
-		return tap;
-	}
-	say("roadlayout: tap set generation %u: %u decals, %u route curves dropped, %u road decals added (%u vertices), %.2f ms",
-	    tap->generation, cs.tapDecals, cs.tapRemoved, cs.roadDecals, cs.roadVertices, lastComposeMs);
-	m_cacheTap = tap;
-	m_cacheVersion = m_decalsVersion;
-	m_cacheOut = out;
-	return out;
 }
 
 bool RoadLayoutProducer::takeDecalChanges(std::vector<RoadsChange>& out)
@@ -1071,14 +1670,43 @@ void RoadLayoutProducer::totalsLine(char* out, size_t n) const
 	            "roadlayout totals: route_plots=%u decals=%zu loads=%lld rereads=%lld changes=%lld overflows=%lld productions=%lld "
 	            "prod_err=%lld composes=%lld cached=%lld compose_err=%lld decal_changes=%lld table_err=%lld footprints=%lld "
 	            "footprint_err=%lld footprint_cells=%llu clear_builds=%lld clear_err=%lld cells_cleared=%llu cells_kept=%llu "
-	            "last_produce_ms=%.2f last_compose_ms=%.2f bridge_placers=%lld rubble_silhouettes=%d rubble_reads=%lld rubble_err=%lld",
-	            lastRoutePlots, m_decals.decals.size(), (long long)loads, (long long)rereads, (long long)plotChanges, (long long)overflows,
+	            "last_produce_ms=%.2f last_compose_ms=%.2f bridge_placers=%lld rubble_silhouettes=%d rubble_reads=%lld rubble_err=%lld "
+	            "compose_jobs=%lld compose_taken=%lld compose_stale=%lld compose_fallbacks=%lld holds=%lld hold_polls_max=%lld "
+	            "hold_polls_sum=%lld hold_ms_max=%.1f",
+	            lastRoutePlots, m_decals->decals.size(), (long long)loads, (long long)rereads, (long long)plotChanges, (long long)overflows,
 	            (long long)productions, (long long)productionErrors, (long long)composes, (long long)composeCached, (long long)composeErrors,
 	            (long long)decalChangesMade, (long long)tableErrors, (long long)footprints, (long long)footprintErrors,
 	            (unsigned long long)(m_footprint ? m_footprint->cellsSet() : 0), (long long)clearBuilds, (long long)clearErrors,
 	            (unsigned long long)(m_clear ? m_clear->cellsCleared : 0), (unsigned long long)(m_clear ? m_clear->cellsKept : 0),
 	            lastProduceMs, lastComposeMs, (long long)bridgePlacers, m_style.rubble ? 1 : 0, (long long)rubbleLoads,
-	            (long long)rubbleErrors);
+	            (long long)rubbleErrors, (long long)composeJobs, (long long)composeTaken, (long long)composeStale, (long long)composeFallbacks,
+	            (long long)composeHolds, (long long)holdPollsMax, (long long)holdPollsSum, holdMsMax);
+	if(m_fpArmed)
+	{   // ticket 4936: only with RoadClearance (the line stays as it was otherwise)
+		const size_t used = strlen(out);
+		const std::shared_ptr<const roadsx::Clearance>& t = m_style.clearance;
+		_snprintf_s(out + used, n - used, _TRUNCATE,
+		            " clear_taps=%llu clear_posts=%lld clear_jobs=%lld clear_relays=%lld clear_footprints=%zu clear_plots=%zu clear_bad=%lld clear_overflow=%lld "
+		            "clear_drop_plots=%lld clear_job_ms=%.2f clear_route_plots=%u clear_hit=%u clear_moved=%u clear_unresolved=%u "
+		            "clear_max_shift=%.1f clear_memo_hits=%u clear_candidates=%u",
+		            (unsigned long long)clearTaps, (long long)clearPosts, (long long)clearJobs, (long long)clearRelays,
+		            t ? t->hulls() : (size_t)0,
+		            t ? t->plots.size() : (size_t)0, (long long)clearBadPosts, (long long)clearOverflow, (long long)clearDropPlots,
+		            lastClearJobMs, lastClearance.plots, lastClearance.hit, lastClearance.moved, lastClearance.unresolved,
+		            lastClearance.maxShift, lastClearance.memoHits, lastClearance.candidates);
+	}
 }
 
 }  // namespace srvextras
+
+// Ticket 5173 (fork #44; research/05 extras.md X3.19): whether the feed's plot reads mark city plots (PlotRecord flags bit
+// 4, server/src/remote/srv_remote_feed.cpp declares and calls it on the DLL's thread): true once the server's road layout
+// is in effect (a RoadLayoutProducer was made: RoadLayout 1 or 2). With RoadLayout 0 no producer is made, the feed asks
+// the DLL nothing new and every record is as before. The scene makes the producer when it starts, before a game is loaded
+// [I: the order of the render host's start and the load's snapshot, checked live by the feed's snapshot line]; one made
+// later marks the cities from the next read of each plot on (the turn change's full refresh at the latest).
+bool SrvRoadCityMarks();
+bool SrvRoadCityMarks()
+{
+	return srvextras::g_cityMarks.load(std::memory_order_relaxed);
+}

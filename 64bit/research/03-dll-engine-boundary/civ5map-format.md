@@ -1,7 +1,8 @@
 # The .Civ5Map format and the 32-bit library's reader (ticket 0343) and writer (ticket 0326)
 
 Sections 1-7: the reader (0343). Sections 8-10 (2026-11-16, ticket 0326): the writer `Save`, its re-save A/B against
-the 32-bit library, the six WorldBuilder Lua methods on the product path and the live checks.
+the 32-bit library, the six WorldBuilder Lua methods on the product path and the live checks. Section 11
+(2026-12-01, ticket 5110): Vox Populi in MODS blocks the DLC `DLC_SP_Maps`, so its maps (Bering Strait) are not offered.
 
 Written 2026-11-15 by the implementer of queue ticket 0343 (account B). The behaviour of `CvWorldBuilderMap::Load`
 and its helpers in the 32-bit closed library (`CvWorldBuilderMap/lib/CvWorldBuilderMapWin32.obj` of the DLL fork),
@@ -330,3 +331,38 @@ DLL pin 04b1211b8, this repository at ec7115f6d; fallback 32-bit DLL i0ship-2623
   identically in the 32-bit library and the x64 reader, and the 32-bit library's re-save without the scenario part of
   the product's file equals that file byte for byte (`savemap-reload-closed-x86.txt`). So the EXE passes the name with
   its `.Civ5Map` extension as `szMapName` [L].
+
+## 11. Which map files the setup screen offers: Vox Populi in MODS hides the DLC map pack (ticket 5110, 2026-12-01)
+
+**Result: not the patch's.** With Vox Populi installed as mods (the "mods form"), `Modding.GetMapFiles()` does not list
+the five World Builder maps of the DLC `DLC_SP_Maps` (BeringStrait, BritishIsles, Caribbean, EasternUnitedStates,
+JapaneseMainland), with the 64-bit patch on or off: `(2) Vox Populi (v 17).modinfo` **blocks that DLC**, and the EXE
+leaves a DLC an active mod blocks out of the game, its map directory with it. In the modpack form (VP as the DLC package
+`VP_MODPACK`) no mod is active, nothing blocks `DLC_SP_Maps`, and the maps are listed.
+
+- **The block [C, file]**: `<Blocks>` of `(2) Vox Populi (v 17).modinfo` holds
+  `<Dlc id="3F49DF54-68B6-44d1-A930-A168628FAA59" .../>` (the installed VP 5.5 copy on `c5h-55-c`, line 31; the same line
+  in the fork's `(2) Vox Populi/` and its `Vox Populi.civ5proj`). That GUID is `DLC_SP_Maps.Civ5Pkg`'s (`<GUID>`, Steam
+  app 16866, `<MapDirectory>Maps`). The other map DLC (`DLC_SP_Maps_2` `{46EAEFFC-...}`, `DLC_SP_Maps_3`
+  `{4255F5F7-...}`) are not blocked. VP ships its own versions of the pack's map scripts (`Mapscripts/EMP/`
+  ContinentsPlus, Donut, PangaeaPlus, Sandstorm, and `Amazon_XP.lua`), which is the likely reason for the block [I]; the
+  five `.Civ5Map` files have no VP counterpart, so in the mods form they cannot be chosen at all.
+- **The count [L + C]**: impl-5087's live session on `c5h-55-c` (VP 5.5 mods form, 0.1b6h1 installed, 2026-12-01 18:4x,
+  thread 0136 #26496) listed **70** map files. The copy's map directories hold `Assets/Maps` 11 + `DLC_SP_Maps` 5 +
+  `DLC_SP_Maps_2` 28 + `DLC_SP_Maps_3` 31 (Expansion and Expansion2 `Maps` 0, the user `Maps` folder empty) = 75;
+  without the blocked package 70, the count seen exactly. On the modpack copy `c5h-55-mpk` (same folders, `MODS` without a
+  DLC block) `Modding.GetMapFiles()` found `Assets\DLC\DLC_SP_Maps\Maps\BeringStrait.Civ5Map` with the patch off and on
+  (ticket 5100's runs off1/on1-on2, [world-builder-map-crash.md](../06-tooling-and-workflows/world-builder-map-crash.md)
+  1-2). Count by `python -I server/evidence/5110/map_listing.py <install> "<user folder>"` (read only; give Windows
+  paths such as `C:/Users/...`: Git Bash does not convert a second argument with an apostrophe): c5h-55-c "total 75;
+  without the blocked packages 70", c5h-55-mpk "75; 75".
+- **The patch is not in this path [C]**: `Modding` is the EXE's front-end table. No proxy, server or shell source names
+  `GetMapFiles` or hooks `Modding` (grep 2026-12-01 at main b0e56ee3d: only 5100's comment in
+  `server/src/remote/srv_remote_wbpath.cpp` and the test drivers' lookup Lua); the server's own `GetActivatedMods` stub
+  (`srv_lua.cpp`) serves the server's Lua states, not the front end. The only difference between the two copies that
+  changes the list is the mods' DLC block.
+- **Not verified**: a patch-off run on the mods form that reads the list itself (the player's own VP DLL has no Lua
+  channel; the stock claim rests on the three points above, not on a run); which EXE function applies `<Blocks><Dlc>`
+  (not decompiled).
+- For testers and tools: on a mods-form copy pick a World Builder map from `Assets/Maps`, `DLC_SP_Maps_2` or
+  `DLC_SP_Maps_3` (stock Americas is one that does not wrap); for Bering Strait use a modpack-form copy.

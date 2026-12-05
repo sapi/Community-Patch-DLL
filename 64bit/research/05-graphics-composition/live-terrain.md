@@ -110,7 +110,7 @@ ticket 0613).*
 
 ## 2. Premises that need a live run (T0 live, child 4901)
 
-Run on a Goldberg instance, on copies of a save, on the current pins (COMMON 18), stock configuration first and the
+Run on a test instance, on copies of a save, on the current pins (COMMON 18), stock configuration first and the
 product (64-bit server, D33) second. Each transition is made through the game's Lua (`Plot:SetPlotType`,
 `Plot:SetTerrainType`, `Plot:SetFeatureType`), pictures before the change, after it (with 2 s and with a camera move
 away and back) and after a save and a reload; popups closed first (D114).
@@ -129,7 +129,7 @@ Results below by w2-4901 (account B), 2026-11-18 17:01 EST onwards.
 
 ### 2.0 Setup of the live runs
 
-- Instance **c5h-c** (Goldberg, `%USERPROFILE%\c5-instances`), stock route: the stock DX11 EXE, the 32-bit DLL pin
+- Instance **c5h-c** (`%USERPROFILE%\c5-instances`), stock route: the stock DX11 EXE, the 32-bit DLL pin
   **`i0ship-e96457fd-ia`** (pin batch 4, SHA-256 3eaa3290...e053603, set by `provision.py set-dll`), CP + VP + EUI
   5.4.8 (profile mods548), **Vibrant Textures** (D94). Instance files backed up by SHA-256 first
   (`tools/scenario/runner.py prepare`, backup under `C:/c5-64bit-work/0465/4901/stock1/backup/`).
@@ -1230,7 +1230,7 @@ this save; the commands are the steps of `chain_4912.sh` by hand.
 
 ### 6.11 Results of I1: the Tiny land/water chain on both routes [L, 2026-11-20 18:34-20:10 EST, workstation, c5h-a]
 
-**Setup as run.** Goldberg instance c5h-a (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94; EXE stamp 0x546CD0A8,
+**Setup as run.** Test instance c5h-a (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94; EXE stamp 0x546CD0A8,
 build 4390913, checked 18:33:50), claimed by w3-4912 for 0615 (MC-B's grant via lead2-0615, 18:31). Base save: c5h-a's
 `c5h-9029-tiny-t0008` (SHA-256 b2ceb663...c29163, the same bytes as `c5h-9028-tiny-t0008` = `C5H-0301-4901-LT_0008`),
 copied as `C5H-0301-4912-SL_0008` (stock; runner.py wants 0301 in the copy's name) and `C5H-0615-4912-PL_0008` (product).
@@ -1492,7 +1492,7 @@ it stays loaded": it does not. That note is not this ticket's file.)
   four transforms, the rectangle table, the blend with f32 arithmetic and the write-out), `compare.py` (the masks and
   the counts below), `live.py` (read-only live inputs: the grid constants block 0xD90FBC..0xD9132C and the plot table
   through Lua), `load.sh` and `guard_files.py` (the harness load and the SHA-256 backup of the guarded instance files).
-- **Inputs [L]**: instance c5h-c (Goldberg, stock DX11 EXE, the instance's 32-bit DLL as provisioned, CP + VP + EUI
+- **Inputs [L]**: instance c5h-c (stock DX11 EXE, the instance's 32-bit DLL as provisioned, CP + VP + EUI
   5.4.8, Vibrant Textures), save `C5H-0301-4901-LT_0008` (Tiny 56 x 36, wrapping in x, turn 9; 4901's copy, 2.0), loaded
   2026-11-18 20:39-20:42 through `load.sh` with no box; field tap 20:44 by 4901's `drive.py field` (3584 x 2560 samples,
   both layers); grid constants and plot table read 20:44. Live values the code takes from the constants block: the
@@ -2628,7 +2628,7 @@ MC #6744 (11 cases, plus the source scan): plain and ASan pytest 5 of 5 each, no
 
 #### 8.13.1 The live check, acceptance (3) [setup; results below when run]
 
-Setup: instance **c5h-a** (Goldberg, C:), claimed 2026-11-19 01:48 under epic 0465 for 4905 (MC-B grant 01:41,
+Setup: instance **c5h-a** (C:), claimed 2026-11-19 01:48 under epic 0465 for 4905 (MC-B grant 01:41,
 #6705; child tickets are not on the queue, so the claim names the epic, MC-B 01:44). Stock route as in 2.0. The pin DLL
 is the one `provision.py set-dll` holds (COMMON 18). The mod set is mods548 with Vibrant Textures. The save is
 `C5H-0301-4905-LT_0008`, a byte copy of `C5H-0301-4906-LT_0008`, SHA-256 b2ceb663...c29163 (2.0's save). There is no
@@ -2831,7 +2831,7 @@ no window; option off: no pass, no mark, today's rule; the pass waiting: the rul
 `test_options` 1000 passed in the x86 and x64 trees and under ASan (`TestFixUnknownWonderBase`).
 
 **The live check [setup; results below].** Product route, Tiny save copy `C5H-0615-4912-N13PL_0008` (SHA-256
-b2ceb663...c29163), a build-26577625 Goldberg instance, this branch's server.exe, proxy and composite on the 0.1b pins,
+b2ceb663...c29163), a build-26577625 test instance, this branch's server.exe, proxy and composite on the 0.1b pins,
 laid by `lay.py`; every launch with `C5_RENDER_LIVE_TEST_UNKNOWN_WONDERS=FEATURE_ULURU,FEATURE_KILIMANJARO`. Process 0:
 setup, save P00; process 1: `nw_add` (Uluru on NW (53,15), flat plains) and `mw_add` (MW (51,18) flat grass to a
 mountain with Kilimanjaro), each with the EXE's field and a picture before and 2 s after, save P01; process 2: reload P01
@@ -2988,7 +2988,7 @@ path's in the window (huge: 2 pages, 392 tiles' bounds, 30 tiles' material and l
 
 #### 8.14.5 Live on the product route (acceptance (2), (3)) [L, see the setup]
 
-**Setup.** Goldberg instance c5h-f (**F:** disk, mods548: CP + VP + EUI 5.4.8, Vibrant Textures), claimed under 0465 by
+**Setup.** Test instance c5h-f (**F:** disk, mods548: CP + VP + EUI 5.4.8, Vibrant Textures), claimed under 0465 by
 w8-4909 11:53 (MC-B's grant 11:52). Layout: a copy of 4907's (the batch-4 pin `x64-c29442e8-p58724e0`: the pin's DLL,
 CvGameDatabase, lua) with server.exe from w8-4909 @34c8a8ce7 (SHA-256 84c6b1e6...) and the proxy f590f2cb...; the
 composite e34f0284... (4907's build of the team branch). `server/evidence/0465/4909/live_prep_4909.sh` (run_3308 prep,
@@ -3092,7 +3092,7 @@ The merge check before 0465's MERGE-REQUEST: one short live run after the hook c
   against deps/dll.lock and took it. Hashes: server.exe SHA-256 e0a201a7..., proxy 9be5f471...
 - **Layout.** A copy of 0551's batch-5 layout `x64-1fd51353-p1e09fc7` (the x64 DLL 78355a75...) with that server.exe and
   proxy. The composite is e34f0284..., 4907's build; no composite source changed on the team branch since.
-- **Instance and steps.** Goldberg c5h-c (C:), claimed 13:22, released 13:27. `live_4909.sh ... smoke`: run_3308 prep,
+- **Instance and steps.** c5h-c (C:), claimed 13:22, released 13:27. `live_4909.sh ... smoke`: run_3308 prep,
   one process from the copy of the Tiny library save (`C5H-0301-4906-W8PL_0008`), `lt.py setup`, then `apply fh_hills`
   and `apply fh_flat` on the default (region) path. The quiet-lock hold was DISTURBED by another owner's server build.
 - **Result.** Both changes were live (field generations 1 and 2, box 3008,1024-3360,1344).
@@ -3176,7 +3176,7 @@ step is LOUD, and the whole field is then applied.
 **4. Live: region against whole, the same changes [L, 2026-11-19 23:18-23:45 EST, workstation, c5h-c].**
 
 *Setup.*
-- Instance: Goldberg c5h-c (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94). Its DX11 EXE was checked before
+- Instance: c5h-c (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94). Its DX11 EXE was checked before
   each launch: build 4390913, stamp 0x546CD0A8, 16,982,584 bytes. Claimed by impl-0587 on MC #7328.
 - Layout: the batch-5 layout `x64-1fd51353-p1e09fc7` with this branch's server.exe (4160b4d9...) and proxy (da7f6618...),
   and 0586's composite (8f384c9f...; `shell/` is unchanged since it was built). All of it is made by
@@ -3713,7 +3713,7 @@ server.exe not built yet at this writing].**
 
 **The land/water smoke on the product path (MC #8826; EFFECTIVENESS 14) [L, 2026-11-20 22:40-23:05 EST, workstation,
 c5h-a] — the first server.exe and live numbers of this section.**
-- **Setup.** Goldberg instance c5h-a (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures; EXE build 4390913, stamp
+- **Setup.** Test instance c5h-a (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures; EXE build 4390913, stamp
   0x546CD0A8), claimed by w6-4914b for 0615 (MC-B's grant through lead3-0615). Layout `C:/c5-64bit-work/0615/w6/layout`
   from `smoke_4914.sh build` at w6-4914b @521b26d58 on the 0.1b pins (`keep/pins-0.1b`, release; server.exe
   e90c55c1..., proxy 1f014b36..., composite 860e0098..., the pins' x64 DLL b84aa3e9...); `run_3308.py prep` (D33 minus
@@ -4542,7 +4542,7 @@ producer before 4908.*
 
 ### 9.6 Live on the product route (acceptance (4), (5)) [L, 2026-11-19 02:43-03:50 EST, workstation, c5h-a]
 
-**Setup.** Goldberg instance c5h-a (mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94), claimed under 0465 by
+**Setup.** Test instance c5h-a (mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94), claimed under 0465 by
 w5-4907 (MC-B's grant 02:42). Layout: a copy of `x64-c29442e8-p58724e0` (the pin's DLL, CvGameDatabase, lua; the pin
 directory untouched) with server.exe and the proxy built from w5-4907 @dfdd8dfd4 (team branch 53a987e71 merged: 4904,
 4905 @72a7791ac, 4908) by `build_server.py` 02:49:47-02:51:47 (server.exe SHA-256 220c6c38..., proxy 0321b374...; DLL
@@ -4826,7 +4826,7 @@ save, which `expectFlips` checks live on every request.
 
 ### 10.6 Live on the product route [L, 2026-11-19 21:44-22:00 EST, workstation, c5h-c]
 
-**Setup.** Goldberg instance c5h-c (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94; its DX11 EXE checked
+**Setup.** Test instance c5h-c (C:, mods548: CP + VP + EUI 5.4.8, Vibrant Textures, D94; its DX11 EXE checked
 first: stamp 0x546CD0A8, 16,982,584 bytes, build 4390913, `tools/harness/exe_build.py`), claimed by impl-0586 on MC #7276.
 Layout: the batch-5 pin's (`F:/c5-64bit-work/0551/layouts/x64-1fd51353-p1e09fc7`: its DLL and stubs, COMMON 18) with
 server.exe (2ffe4c2e...) and the proxy (129eec4d...) built release from this branch @6dbc69aae and the composite
@@ -4886,7 +4886,7 @@ request's map, the flips must number exactly `expectFlips`) refuses any other la
 `proxy/tests/livereload/test_livereload.py`: 36/36 checks under both toolchains (clang-cl -m32 and MSVC ASan), two cases
 new: an ice request served on a stand-in image laid out with build 26577625's table, and a dropped `ice_ice` refused.
 
-**Live on build 26577625** [L, 2026-11-20 15:29-15:49 EST, workstation, Goldberg instance c5h-new-b, mods548 (CP + VP +
+**Live on build 26577625** [L, 2026-11-20 15:29-15:49 EST, workstation, test instance c5h-new-b, mods548 (CP + VP +
 EUI 5.4.8), Vibrant Textures]. Layout: the release take of 0606 (`x64-1fd51353`, the flip; server.exe, composite as
 taken) with the proxy rebuilt release from the 0619 branch (process 1: SHA-256 025f988d...; process 2, main merged with
 0042's stage 3: 60f29ab5...); installed by `research/02-exe-internals/evidence/4967/lay.py prep` + `helper on` (the
@@ -5025,7 +5025,7 @@ modes refuse to run.
 ### 11.1 Runbook on build 4390913 (window I3, Sat 2026-11-21 18:00 - Sun 02:00, workstation)
 
 **Instance and build.**
-- A Goldberg instance from MC-B, requested by START-REQUEST through lead-0615. Claim it first:
+- A test instance from MC-B, requested by START-REQUEST through lead-0615. Claim it first:
   `python -I tools/harness/pool.py claim --name INST --ticket 0615 --owner w4-4915`.
 - `accept_4915.sh check INST` must print EXE build 4390913 (stamp 0x546CD0A8). If it prints anything else, stop (D200).
 - c5h-new-a/b are never ours.

@@ -6,7 +6,7 @@ the same game. Marks: `[C]` read in code or records, `[L]` verified live, `[I]` 
 
 ## 1. Set-up (2026-11-16, impl-B-0325, account B)
 
-**The product arm** (c5h-f, F:, Goldberg; claimed long, assert policy record-and-continue, address dispatcher-B):
+**The product arm** (c5h-f, F:; claimed long, assert policy record-and-continue, address dispatcher-B):
 - Binaries built from branch `task-0325-increment2-soak` (main cffd773e) at the DLL pin 04b1211b8 by
   `shell/evidence/0325/build_0325.sh` (0030's recipe: `server/build_server.py` release against 9045's pin source and
   release deps, `shell\build.cmd`): server.exe cce22d24..., x64 DLL 74588135... (the pin's release deps, as every
@@ -23,7 +23,7 @@ the same game. Marks: `[C]` read in code or records, `[L]` verified live, `[I]` 
   `SinglePlayerAutoEndTurnEnabled` 1 -> 0 (the driver ends every turn itself, as 4506's journeys), both backed up by
   SHA-256 (f1d9cf01..., 85f9d806...).
 
-**The stock arm** (c5h-d, F:, Goldberg; same claim terms): **stock EXE + i0-ship 32-bit DLL**, the instance's own
+**The stock arm** (c5h-d, F:; same claim terms): **stock EXE + i0-ship 32-bit DLL**, the instance's own
 `i0ship-26234371-ia` (3C2F47DA...), no proxy, no vp64helper; the same two ini changes. Not the tag's DLL: the tag DLL
 has no Lua channel, so the judge (the HI driver's only reader) would be blind; the i0-ship pin has the same game rules
 as the product's x64 DLL (MC #3007, accepting question #2788; 0438 measured i0-ship = x64 at the turn played).

@@ -40,3 +40,5 @@ ICvEngineUtility1	GameplayCityCombat	both	feed kCityCombat with its combat recor
 ICvEngineUtility1	GameplayUnitMissionEnd	both	feed kUnitMissionEnd (epic 0375): recorded; no event for the controller
 ICvEngineUtility1	GameplayUnitRebased	both	feed kUnitRebased (epic 0375): the unit's plot
 ICvEngineUtility1	GameplayUnitResetAnimationState	both	feed kUnitResetAnimationState (epic 0375): the controller's reset
+ICvEngineUtility1	GameplayMinimapUnitSelect	both	ticket 5207: the server minimap pass keeps the selected-unit dot (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not
+ICvEngineUtility1	GameplayMinimapNotification	both	ticket 5207: the server minimap pass keeps the yellow ping (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not

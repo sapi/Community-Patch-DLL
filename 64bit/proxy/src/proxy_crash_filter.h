@@ -8,9 +8,9 @@
 // has ended and quotes its first line in its D119 report (stage exe-crash, ticket 0418,
 // research/03-dll-engine-boundary/error-report-exe-crash.md section 4 and 10).
 //
-// The filter chains: it hands every exception on to the filter it replaced (Goldberg's crash printer on a test
-// instance, the EXE's own filter that writes Steam's minidump) and returns that filter's answer, so the process ends as
-// it did before. It records once per process; a second fault (another thread, or one inside the filter) goes straight
+// The filter chains: it hands every exception on to the filter it replaced (on a test instance the test copy's own
+// steam_api.dll's, then the EXE's own filter that writes Steam's minidump) and returns that filter's answer, so the
+// process ends as it did before. It records once per process; a second fault (another thread, or one inside the filter) goes straight
 // to the previous filter. In the filter nothing is allocated: one static buffer, CreateFileA/WriteFile/CloseHandle.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once

@@ -399,6 +399,69 @@ C5R_TEST(cache_texture_not_found) {
     CHECK_UNIT(cache2.get(member("warrior.gr2", 0.14f), m), UnitCode::TextureNotFound);
 }
 
+// Ticket 5105: setReleaseAfterUpload frees the textures' CPU copies (file, payload) and the meshes' vertex arrays once
+// their GPU objects are made; the index arrays stay (the draw reads their count). Off (the default): everything kept.
+C5R_TEST(cache_release_after_upload) {
+    Install in;
+    ID3D11Device* dev = nullptr;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr,
+                                 nullptr)) || !dev)
+        c5r::test::skip("no WARP device");
+    for (int release = 0; release < 2; ++release) {
+        ModelCache cache(*in.files);
+        cache.setStrings(&in.strings);
+        CHECK(!cache.releaseAfterUpload());   // the default
+        cache.setReleaseAfterUpload(release == 1);
+        CHECK_EQ(cache.releaseAfterUpload(), release == 1);
+        const UnitModel* m = nullptr;
+        CHECK_UNIT(cache.get(member("warrior.gr2", 0.14f), m), UnitCode::Ok);
+        if (!m || m->meshes.empty() || !m->meshes[0].t0) {
+            CHECK(false);
+            continue;
+        }
+        const ModelMesh& mesh = m->meshes[0];
+        const UnitTexture& t0 = *mesh.t0;
+        const size_t indexCount = mesh.indices.size();
+        CHECK(indexCount > 0 && !mesh.vertices.empty() && !t0.file.empty() && !t0.payload.empty());
+        const ModelCache::CpuBytes before = cache.cpuBytes();
+        CHECK(before.models == 1 && before.textures > 0 && before.gpuTextures == 0);
+        CHECK(before.vertexBytes > 0 && before.indexBytes > 0 && before.textureFileBytes > 0 && before.texturePayloadBytes > 0);
+        CHECK_OK(cache.upload(dev));
+        CHECK(t0.srv != nullptr && mesh.vb != nullptr && mesh.ib != nullptr);
+        CHECK_EQ(mesh.indices.size(), indexCount);   // kept either way
+        const ModelCache::CpuBytes after = cache.cpuBytes();
+        CHECK_EQ(after.gpuTextures, after.textures);
+        CHECK_EQ(after.indexBytes, before.indexBytes);
+        if (release == 1) {
+            CHECK(t0.file.empty() && t0.payload.empty() && mesh.vertices.empty());
+            CHECK_EQ(after.vertexBytes, static_cast<size_t>(0));
+            CHECK_EQ(after.textureFileBytes, static_cast<size_t>(0));
+            CHECK_EQ(after.texturePayloadBytes, static_cast<size_t>(0));
+        } else {
+            CHECK(!t0.file.empty() && !t0.payload.empty() && !mesh.vertices.empty());
+            CHECK_EQ(after.vertexBytes, before.vertexBytes);
+            CHECK_EQ(after.textureFileBytes, before.textureFileBytes);
+            CHECK_EQ(after.texturePayloadBytes, before.texturePayloadBytes);
+        }
+        // a second upload makes nothing again and needs none of the freed copies
+        ID3D11ShaderResourceView* srv = t0.srv;
+        ID3D11Buffer* vb = mesh.vb;
+        CHECK_OK(cache.upload(dev));
+        CHECK(t0.srv == srv && mesh.vb == vb);
+        // a model loaded after the upload is uploaded (and released) on its own
+        const UnitModel* m2 = nullptr;
+        CHECK_UNIT(cache.get(member("warrior.gr2", 0.2f), m2), UnitCode::Ok);
+        if (m2 && !m2->meshes.empty()) {
+            CHECK(!m2->meshes[0].vertices.empty() && m2->meshes[0].vb == nullptr);
+            CHECK_OK(cache.upload(dev));
+            CHECK(m2->meshes[0].vb != nullptr);
+            CHECK_EQ(m2->meshes[0].vertices.empty(), release == 1);
+        }
+        cache.clear();
+    }
+    dev->Release();
+}
+
 C5R_TEST(programs_from_exe) {
     UnitPrograms p;
     const std::string exe = c5r::test::exePath();

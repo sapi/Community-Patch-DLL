@@ -113,6 +113,14 @@ struct Fig {
     // figure is created parked (1000, landed) although the airplane machine's default writes S4=1400 (15.8, [I]).
     int32_t start_p4 = 0;
     uint64_t instance = 0;        // 4782: the clip instance: a new id each time the figure enters a state with a graph
+    // 5160 (ControllerOptions::hold_stranding_request): a path-4 request held instead of written (0 = none), and the
+    // figure's clock time it has been held
+    int32_t held_p4 = 0;
+    double held_t = 0;
+    // 5160: the state the figure sits in on its path-4 request: entered by a socket that tests path 4 equal to the request
+    // it held then, or updated in without leaving (SIZE_MAX: entered otherwise, by a time, a clip end or a roll, and not
+    // yet updated in). Only such a state's request is guarded; written after each machine update in step().
+    size_t settled = SIZE_MAX;
 };
 
 }  // namespace controller_detail
@@ -130,6 +138,58 @@ bool crossed(float time, const ActiveSource& s) {
 
 std::string pointName(const char* kind, const std::string& machine, size_t socket) {
     return std::string(kind) + ":" + machine + ":" + std::to_string(socket);
+}
+
+// 5102: the machine interpreter's options from the controller's
+MachineOptions machineOptions(const ControllerOptions& o) {
+    MachineOptions mo;
+    mo.repair_dead_entry = o.repair_dead_entry;
+    return mo;
+}
+
+// 5160 (ControllerOptions::hold_stranding_request): whether some exit group of state `s` holds on its path tests with
+// `o`, path 4 read as `p4`; the other tests (a state time, an ECComplete, a roll) are taken as able to hold
+bool leavesOn(const BoundMachine& m, size_t s, const PathOptions& o, float p4) {
+    if (s >= m.out.size()) return false;
+    for (size_t so : m.out[s]) {
+        const auto& conds = m.fsm.sockets[so].conditions;
+        for (const auto& g : m.groups[so]) {
+            bool holds = true;
+            for (size_t c = g.first; c < g.second && holds; ++c) {
+                const c5m::FsmCondition& k = conds[c];
+                if (k.type != c5m::CondType::CheckPathOption || k.path < 0 || k.path >= kPathOptions) continue;
+                const float v = k.path == 4 ? p4 : o.v[k.path];
+                const bool eq = v == static_cast<float>(k.value);
+                holds = k.method == 1 ? eq : (k.method == 6 ? !eq : true);
+            }
+            if (holds) return true;
+        }
+    }
+    return false;
+}
+
+// 5160: whether socket `so` tests path 4 equal to `v`
+bool socketReads(const BoundMachine& m, size_t so, float v) {
+    if (so >= m.fsm.sockets.size()) return false;
+    for (const auto& c : m.fsm.sockets[so].conditions)
+        if (c.type == c5m::CondType::CheckPathOption && c.path == 4 && c.method == 1 && static_cast<float>(c.value) == v)
+            return true;
+    return false;
+}
+
+// 5160: whether state `s` has a socket that tests path 4 equal to `code` (Controller::accepts' test)
+bool readsEq(const BoundMachine& m, size_t s, int32_t code) {
+    if (s >= m.out.size()) return false;
+    for (size_t so : m.out[s])
+        for (const auto& c : m.fsm.sockets[so].conditions)
+            if (c.type == c5m::CondType::CheckPathOption && c.path == 4 && c.method == 1 && c.value == code) return true;
+    return false;
+}
+
+std::string pathValue(float v) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%g", static_cast<double>(v));
+    return b;
 }
 
 // 4770 (missing_clip.h): per controller, its LOUD sink and its count of reverted occurrences. Kept here, not in the
@@ -283,6 +343,39 @@ void Controller::open(c5m::FileProvider& files, ArtSource& art, GraphFactory& gr
     programs_.clear();
     triggers_.clear();
     statuses_.clear();
+    dead_entry_seen_.clear();   // 5102
+    dead_entry_lines_.clear();
+    dead_entry_total_ = 0;
+}
+
+// 5102 (ControllerOptions::repair_dead_entry): counted always; one line per (machine, state, path, value) the first time
+void Controller::deadEntryRepaired(const Unit& u, const BoundMachine& m, size_t from, size_t target,
+                                   const DeadEntryRepair& r) {
+    ++counts_.dead_entry_repairs;
+    ++dead_entry_total_;
+    const c5m::FsmState& to = m.fsm.states[target];
+    std::string writes, before;
+    bool first = false;
+    for (const DeadEntryRepair::Write& w : r.writes) {
+        const std::string key = m.file + "|" + std::to_string(to.id) + "|" + std::to_string(w.path) + "|" + pathValue(w.from) +
+                                "|" + pathValue(w.to);
+        if (dead_entry_seen_.insert(key).second) first = true;
+        writes += (writes.empty() ? "" : ", ") + std::string("P") + std::to_string(w.path) + " := " + pathValue(w.to);
+        before += (before.empty() ? "" : ", ") + std::string("P") + std::to_string(w.path) + " = " + pathValue(w.from);
+    }
+    if (!first) return;
+    dead_entry_lines_.push_back(
+        "units: dead-entry repair (5102): " + m.file + " state " + std::to_string(to.id) + " (" + to.name +
+        ") entered from state " + std::to_string(m.fsm.states[from].id) + " with " + before +
+        ": no exit of it can hold; " + writes + " (unit " + std::to_string(u.in.player) + "/" + std::to_string(u.in.id) +
+        " " + u.in.unit_type + "; the first such repair of this kind since the controller opened, " +
+        std::to_string(dead_entry_total_) + " repairs in all)");
+}
+
+std::vector<std::string> Controller::takeDeadEntryLines() {
+    std::vector<std::string> out;
+    out.swap(dead_entry_lines_);
+    return out;
 }
 
 void Controller::addPlayers(const std::vector<units::PlayerInput>& players) {
@@ -647,6 +740,25 @@ void Controller::event(const TimelineEvent& ev, uint64_t seq) {
                 ++counts_.unread_requests;
                 continue;
             }
+            if (r.path == 4 && opt_.hold_stranding_request) {
+                // 5160 (ControllerOptions::hold_stranding_request, the comment there): a newer request replaces a held
+                // one; a request that would take every exit of the figure's state away is held instead of written
+                if (f.held_p4 != 0) {
+                    f.held_p4 = 0;
+                    ++held_.replaced;
+                }
+                const float p = f.ms.opts.v[4];
+                const float v = static_cast<float>(r.value);
+                if (r.value != 0 && !r.dies && f.alive && v != p && f.settled == f.ms.state &&
+                    leavesOn(*m.machine, f.ms.state, f.ms.opts, p) && !leavesOn(*m.machine, f.ms.state, f.ms.opts, v)) {
+                    f.held_p4 = r.value;
+                    f.held_t = 0;
+                    ++counts_.held_requests;
+                    ++held_.held;
+                    u.missing.clear();   // 4770: a request starts a new occurrence (13.4), as a written one
+                    continue;
+                }
+            }
             f.ms.opts.v[r.path] = static_cast<float>(r.value);
             u.missing.clear();   // 4770: a request starts a new occurrence (13.4)
         }
@@ -729,13 +841,23 @@ void Controller::settle(Unit& u) {
         const Member& m = *u.members[f.member];
         AnimStatus st;
         for (size_t n = 0; st.ok() && !m.graph[f.ms.state] && n < kMaxChain; ++n) {
+            if (f.held_p4 != 0) releaseHeld(u, static_cast<size_t>(&f - u.figs.data()));   // 5160
             FigHost host(u, f, *m.machine, opt_.forced);
             const size_t from = f.ms.state;
             const MachineState prior = f.ms;   // 4770: kept when the target's clip is missing
             int taken = -1;
-            st = updateMachine(*m.machine, f.ms, host, taken);
+            DeadEntryRepair rep;   // 5102
+            const float p4 = f.ms.opts.v[4];   // 5160: the request this update reads
+            st = updateMachine(*m.machine, f.ms, host, taken, machineOptions(opt_), &rep);
+            if (st.ok() && taken < 0) f.settled = from;   // 5160: updated in its state without leaving
             if (!st.ok() || taken < 0) break;
+            const size_t target = f.ms.state;
             st = enterState(*this, u, f, m, *graphs_, opt_.fades, from, prior);
+            if (st.ok() && !rep.writes.empty() && f.ms.state == target) deadEntryRepaired(u, *m.machine, from, target, rep);
+            // 5160: entered on its request (the socket tests path 4 equal to it), or otherwise
+            f.settled = st.ok() && f.ms.state == target && socketReads(*m.machine, static_cast<size_t>(taken), p4)
+                            ? target
+                            : SIZE_MAX;
         }
         // 4406 round 2: the start request (a parked air figure, 1000) after the chooser's own write; the machine
         // follows it at once, with no time, until no socket holds (airplane: 1 -> 8 -> 7, the idle).
@@ -747,9 +869,19 @@ void Controller::settle(Unit& u) {
                 const size_t from = f.ms.state;
                 const MachineState prior = f.ms;   // 4770: kept when the target's clip is missing
                 int taken = -1;
-                st = updateMachine(*m.machine, f.ms, host, taken);
+                DeadEntryRepair rep;   // 5102
+                const float p4 = f.ms.opts.v[4];   // 5160: the request this update reads
+                st = updateMachine(*m.machine, f.ms, host, taken, machineOptions(opt_), &rep);
+                if (st.ok() && taken < 0) f.settled = from;   // 5160: updated in its state without leaving
                 if (!st.ok() || taken < 0) break;
+                const size_t target = f.ms.state;
                 st = enterState(*this, u, f, m, *graphs_, opt_.fades, from, prior);
+                if (st.ok() && !rep.writes.empty() && f.ms.state == target)
+                    deadEntryRepaired(u, *m.machine, from, target, rep);
+                // 5160: entered on its request (the socket tests path 4 equal to it), or otherwise
+                f.settled = st.ok() && f.ms.state == target && socketReads(*m.machine, static_cast<size_t>(taken), p4)
+                                ? target
+                                : SIZE_MAX;
             }
         }
         if (st.ok() && !f.cur)
@@ -844,6 +976,7 @@ void Controller::step(Unit& u, uint64_t seq, int steps, double h) {
                         }
             }
             f.ms.time += h;
+            if (f.held_p4 != 0) f.held_t += h;   // 5160
             if (f.fading) {
                 f.fade_t += h;
                 if (f.fade_t >= f.fade_d - 1e-9) {
@@ -853,19 +986,52 @@ void Controller::step(Unit& u, uint64_t seq, int steps, double h) {
             }
             AnimStatus st;
             for (size_t n = 0; n < kMaxChain; ++n) {
+                if (f.held_p4 != 0) releaseHeld(u, i);   // 5160
                 FigHost host(u, f, *m.machine, opt_.forced);
                 const size_t from = f.ms.state;
                 const MachineState prior = f.ms;   // 4770: kept when the target's clip is missing
                 int taken = -1;
-                st = updateMachine(*m.machine, f.ms, host, taken);
+                DeadEntryRepair rep;   // 5102
+                const float p4 = f.ms.opts.v[4];   // 5160: the request this update reads
+                st = updateMachine(*m.machine, f.ms, host, taken, machineOptions(opt_), &rep);
+                if (st.ok() && taken < 0) f.settled = from;   // 5160: updated in its state without leaving
                 if (!st.ok() || taken < 0) break;
+                const size_t target = f.ms.state;
                 st = enterState(*this, u, f, m, *graphs_, opt_.fades, from, prior);
+                if (st.ok() && !rep.writes.empty() && f.ms.state == target)
+                    deadEntryRepaired(u, *m.machine, from, target, rep);
+                // 5160: entered on its request (the socket tests path 4 equal to it), or otherwise
+                f.settled = st.ok() && f.ms.state == target && socketReads(*m.machine, static_cast<size_t>(taken), p4)
+                                ? target
+                                : SIZE_MAX;
                 if (!st.ok() || m.graph[f.ms.state]) break;   // only graphless states choose again at once
             }
             if (!st.ok()) u.st = st;
             if (!m.graph[f.ms.state]) u.settle_pending = true;   // 0441: left without a graph: settle next frame
         }
     }
+}
+
+// 5160 (ControllerOptions::hold_stranding_request, the comment there): the held request goes out before a machine update
+// in which the figure's state reads it by an equality test, or once the figure has held it for held_request_cap_s of its
+// clock (as before, later); a figure that died meanwhile drops it (its death request replaced it already)
+void Controller::releaseHeld(Unit& u, size_t fig) {
+    Fig& f = u.figs[fig];
+    if (f.held_p4 == 0) return;
+    if (!f.alive) {
+        f.held_p4 = 0;
+        ++held_.replaced;
+        return;
+    }
+    const bool reads = readsEq(*u.members[f.member]->machine, f.ms.state, f.held_p4);
+    const bool capped = !reads && f.held_t + 1e-9 >= opt_.held_request_cap_s;
+    if (!reads && !capped) return;
+    f.ms.opts.v[4] = static_cast<float>(f.held_p4);
+    f.held_p4 = 0;
+    ++counts_.held_written;
+    ++held_.written;
+    if (capped) ++held_.capped;
+    held_.max_s = std::max(held_.max_s, f.held_t);
 }
 
 void Controller::collect(const std::set<UnitKey>* drawn) {

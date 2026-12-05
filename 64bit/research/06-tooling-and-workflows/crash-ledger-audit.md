@@ -14,8 +14,8 @@ ImageBase 0x400000; a VP crash box's "Location (in file)" is a file offset (VA =
   per sighting; every one maps to a ledger signature. Each names the instance, the game pid, the issue and the evidence
   folder (`<instance>/run/crash/<time>_pid<pid>`), which were read for the crash details (VP crash box text,
   `crashes.log`, minidump present or not, the DLL's `instruments.log` line that says whether the proxy ran).
-- The Goldberg crash printer's records on the workstation's instances (`<instance>/run/gbe/crashes.txt`, 22 records
-  2026-11-10..18): they cover crashes from before the ledger counted boxless crashes (2026-11-17 01:16).
+- The crash records that the test copies' own `steam_api.dll` writes on the workstation's instances (a crash-line
+  file in `<instance>/run/`, 22 records 2026-11-10..18; a player's install, with Valve's `steam_api.dll`, has none): they cover crashes from before the ledger counted boxless crashes (2026-11-17 01:16).
 - The knowledge base: `../02-exe-internals/crashes-huge-load.md`, `../02-exe-internals/farm-field-double-free.md`,
   `../02-exe-internals/allocations-and-memory-map.md`, `../02-exe-internals/disable-systems-and-masks.md`,
   `../03-dll-engine-boundary/` (`upstream-fix-batch-2.md`, `upstream-fix-batch-4.md`, `upstream-13406-product.md`),
@@ -67,9 +67,9 @@ into one row per cause (the sub-rows carry the same id with a letter). Rows with
 | 2 | `5e071aaea5b2`-b | fatal (VP "Game Crash") | EXE AV write at **VA 0x55D9E2** (x2), **0x55D947**, **0x55D9AE**: the B event manager's dispatcher (stack RVAs 0x2E282E, 0x3490D9, 0x466919, 0x23ABD4) | 2026-11-16 21:27 - 2026-11-17 11:47 | 4 (c5h-i: #13397 fix run 1, T1150, T1300, T1600) | stock-only, 43-civ `-ia` DLL | **none**: `marathon-stress-t2000.md` 4.1-4.2 name the sites, rule out the 4 MB queue and allocation failure | C site; no cause |
 | 3 | `5e071aaea5b2`-c | fatal | EXE AV read at **VA 0x7A3F0A** under the 4 MB queue's / B manager's dispatcher | 2026-11-16 21:55 - 2026-11-17 10:13 | 2 (c5h-i: #13397 fix run 2, T1550) | stock-only | **none** (same file, same sections) | C site; no cause |
 | 4 | `5e071aaea5b2`-d | fatal | EXE AV read at **VA 0x5B1FB7** (x2) and **0x77C6DA** (x1): the farm-field graph's node walk; plus the T1100 hang in the same loop | 2026-11-16 19:44 - 2026-11-17 07:05 | 3 (c5h-i: T1100 run 3, #13397 fix run 3, T1450) | stock-only | **partly**: structure [C, dump] in section 3 here; how the cycle forms is open; `marathon-stress-t2000.md` 4.1 called the list "[I, what the list is]" | C structure; cause open |
-| 5 | (not in the ledger) | crash, no box | EXE AV at **VA 0x8E81C3** (Goldberg `crashes.txt` 0x012881C3, EXE base 0x00DA0000 from `vpproxy.log`) during a load | 2026-11-16 08:36:53 | 1 (c5h-c, 0392 task 4510, second launch) | **product** | **none**: `human-input-testing.md` 12.5 ("silent EXE death during a load") records it, no cause; the site is new (section 4.1) | none |
+| 5 | (not in the ledger) | crash, no box | EXE AV at **VA 0x8E81C3** (crash-line record 0x012881C3, EXE base 0x00DA0000 from `vpproxy.log`) during a load | 2026-11-16 08:36:53 | 1 (c5h-c, 0392 task 4510, second launch) | **product** | **none**: `human-input-testing.md` 12.5 ("silent EXE death during a load") records it, no cause; the site is new (section 4.1) | none |
 | 6 | `4c7da30500db` | crash | EXE AV read at **VA 0x77C6DA** (weld loop of 0x77C1C0), proxy boot thread, no box | 2026-11-18 01:18 | 1 (c5h-b, 0517 hi_journey release-large, Large scene `HI-4506-LARGE-SCENE`, in the load) | **product** | `../02-exe-internals/crashes-huge-load.md` 2 and 8; `farm-field-double-free.md`; open until epic 0528 (D186). This sighting is only in `../03-dll-engine-boundary/upstream-fix-batch-4.md` (hi_journey first pass): a **Large** map, which the rate tables (huge loads only) do not count | I (double free; 0526 saw no footprint in 77 loads) |
-| 7 | `d392eb4ffeca`-a | crash, no box | EXE AV, no proxy record, at start-up (Goldberg 0x010F9612) | 2026-11-17 01:16 | 1 (c5h-mpk, 2604 modpack form) | product install, 64-bit path never started | `installer-notes.md` 14.9 item 4: the EXE loaded the x64 `VP64\CvGameCore_Expansion2.dll` from the DLC folder (`GameCore.log`: LoadLibrary error 193); fixed by 2606's rename (14.12) | L trigger; I the EXE's file choice |
+| 7 | `d392eb4ffeca`-a | crash, no box | EXE AV, no proxy record, at start-up (crash-line record 0x010F9612) | 2026-11-17 01:16 | 1 (c5h-mpk, 2604 modpack form) | product install, 64-bit path never started | `installer-notes.md` 14.9 item 4: the EXE loaded the x64 `VP64\CvGameCore_Expansion2.dll` from the DLC folder (`GameCore.log`: LoadLibrary error 193); fixed by 2606's rename (14.12) | L trigger; I the EXE's file choice |
 | 8 | `d392eb4ffeca`-b | crash, no box | EXE AV at the exit of a stock game with the `-ia` DLL (after `UI.ExitGame()` or the journey's own EXIT/Yes) | 2026-11-17 03:09 - 2026-11-18 03:57 | 12 (pids 47460, 70296, 49680, 39336, 24156, 54748, 67516, 72604, 51380, 9228, 37936, 53896) | stock route, test DLL only | `scene-catalogue.md` 12 and `../03-dll-engine-boundary/headless-host.md` 5 (0483, 0484): MemoryImports' allocator slots point into the unloaded DLL | C (cdb dump), L |
 | 9 | `cfc8ac3165a7` | crash | the same exit crash, named (bug `0483`) | 2026-11-17 04:42 | 1 | stock route | as row 8 | C, L |
 | 10 | `1676d60fbd1a`, `687149c46513` | crash | EXE AV at **VA 0x9082C2** and **0x90F32A**, main thread | 2026-11-17 15:46, 16:08 | 1 each (c5h-a, 0487 off arms) | product, **deliberate** | `../03-dll-engine-boundary/upstream-13406-product.md` 9.3: the stock EXE's 1 MB UI draw list overruns at 433-454 unit flags in view; 0487's growth fixes it on the product route | L; I which buffer overran first |
@@ -127,14 +127,14 @@ rows 2-3 are not yet tied to it.
 ### 4.1 The product-route crash at VA 0x8E81C3 (row 5)
 
 2026-11-16, c5h-c, 0392 task 4510's second launch (`human-input-testing.md` 12.5; evidence
-`F:/c5-64bit-work/0392/4510/crash-083739/`: server.log, vpproxy.log, proxy-calls.tsv, server-report.txt). Goldberg's
+`F:/c5-64bit-work/0392/4510/crash-083739/`: server.log, vpproxy.log, proxy-calls.tsv, server-report.txt). The crash-line
 record `[2026/11/16 - 13:36:53]` (UTC) `code 0xc0000005 @address = 0x012881C3`; `vpproxy.log` gives the EXE base
 0x00DA0000 (`shell: white mask: checks passed (EXE base 0x00da0000 ...)`), so **VA 0x8E81C3** [C, arithmetic]. The
 server saw the peer hung at 82.3 s (no heartbeat for 5,027 ms; 08:36:59 by its start) and the EXE exit 0xC0000005 at
 122.6 s (08:37:39), so the process stayed alive about 46 s after the fault [L]. No address in the knowledge base is
 within that function; no dump was taken. The fault came before 0419's chained filter, so no `exe-crash.txt`.
 
-### 4.2 Goldberg crash printer records (`tools/harness/evidence/0534/gbe-crashes.txt`)
+### 4.2 The instances' crash-line records (`tools/harness/evidence/0534/`)
 
 22 records on 7 instances. The EXE is loaded at a 64 KB boundary, so the low 16 bits of an absolute address are the
 VA's low 16 bits; matched against the knowledge base by those bits and the date [I unless the run's base is known]:
@@ -196,10 +196,10 @@ known signature, as `UI.ExitGame()` does since 0483 (row 8: 9 of the 12 exits ca
 04:42 and all 9 still got the lumped signature, one of them with the hint); the `bug` field of known signatures filled (`dialogwatch` tests, offline).
 
 **T5 (section 4.2, 4.3): "Attribute the crash records outside the workstation ledger".** Acceptance: the four
-unattributed Goldberg records (0x00560A98, 0x7C3DA2EA, four 0xE06D7363) each tied to its run by time in the instance's
+unattributed crash-line records (0x00560A98, 0x7C3DA2EA, four 0xE06D7363) each tied to its run by time in the instance's
 `run/harness.log` (patch or stock, which ticket), with a root cause or a bug; oldpc's and the laptop's
 `dialog_signatures` folders read through a testbed job (read only) and added to this file's table.
-*Status 2026-11-18: opened as ticket 0541; the Goldberg part and oldpc are in section 8; the laptop waits for a
+*Status 2026-11-18: opened as ticket 0541; the crash-line records and oldpc are in section 8; the laptop waits for a
 window that the MC names (D163: the laptop is epic 0437's quiet space).*
 
 **T6 (section 8.1): "Product-route EXE fault at absolute 0x7C3DA2EA in the mod deactivation after a game with (4a)
@@ -244,12 +244,12 @@ reproduced" (D185).
 ## 8. The records outside the workstation ledger (ticket 0541, 2026-11-18)
 
 Read only; no game instance was started and no instance file changed. Scripts and output in
-`tools/harness/evidence/0541/`: `gbe_runs.py` -> `gbe-runs.txt` (each Goldberg record's run from the instance's
-`run/harness.log`, whose times are EST; the Goldberg printer's are UTC, EST = UTC - 5 in November 2026),
+`tools/harness/evidence/0541/`: `gbe_runs.py` -> `gbe-runs.txt` (each crash-line record's run from the instance's
+`run/harness.log`, whose times are EST; the records' are UTC, EST = UTC - 5 in November 2026),
 `pe_ranges.py` (preferred image ranges from PE headers), `read_ledger_job.py` (the testbed job of 8.2) ->
 `oldpc-ledger.txt`, `proxy-candidates.txt` (8.1.1), and `acceptance.txt`.
 
-### 8.1 The six open Goldberg records: every one a product-route run
+### 8.1 The six open crash-line records: every one a product-route run
 
 | Record (UTC) | Run (EST, from `harness.log`) | What it was | Cause (where written) | Conf. |
 |---|---|---|---|---|
@@ -258,10 +258,10 @@ Read only; no game instance was started and no instance file changed. Scripts an
 | c5h-c 2026-11-11 21:30:51, 0xE06D7363 | launch 15:45:31, pid 40432, child 15:46:45; the harness met the CRT box at 16:32:41 | one-off 9034's `p2-huge-new` long run, turn 420 (bug 0102) | `std::bad_alloc` on the EXE's main thread with the 4 GB address space used up (the proxy's `g_eng` table under `g_lock`; the proxy route grew 24.3 MB per AI turn); fixed by 9036 and 9041, closed 2026-11-13 after the end-game run to turn 437: `tracker/issues/0102-*.md`, proxy-design.md 18.6 | C (9036's dump) |
 | c5h-b 2026-11-15 01:13:14, 0xE06D7363 | launch 20:11:10, pid 1608, child 20:12:17; CRT box met 20:13:16 | ticket 0175's second fresh run, the huge arm of the release driver's instance stage | the server-written reference save had an empty mod list; the EXE turned CP and VP off for it and loaded a Vox Populi save without Vox Populi; fixed by `refsave.py` `with_release_mods`: `release-driver.md`, "Why the EXE aborted". New sign here: the harness's `lua_channel` read at 20:13:16 found **only the base game's DLL mapped** (the proxy gone), as that explanation needs | C header + proxy log; L the DLL switch |
 | c5h-c 2026-11-15 13:49:10, 0xE06D7363 | launch 08:46:55, pid 28800, child 08:48:33; CRT box met 08:59:15 | ticket 4254's cross-load arm (a 22 save in the 43 layout; epic 0334) | the EXE stream's read-past-end C++ exception unwound through the proxy's `kRtE_StreamRead` branch, which had no catch, into `terminate()`; fixed by 0359 (that branch inside 9036's catch, then D118's popup): `../03-dll-engine-boundary/player-limits.md` (0354's verdict, item 5) | C (dump + source) |
-| c5h-c 2026-11-14 03:41:14, AV at **0x7C3DA2EA** | launch 22:31:10 (2026-11-13), pid 18880, child 22:34:47; `stop` at 22:44:19 found the EXE gone | queue ticket 0153's run 2 on the product route with the extra mod (4a) Squads for VP: a Tiny game, 3 AI turns, a quick save, Exit to Main Menu, the exit's Yes (22:41:02), then the EXE's mod deactivation | **open**: proxy-design.md 20 (the Squads proxy row), 20.1 (ticket 0545: not returned in 6 batch-4 runs; the address is most likely in no module, an execute fault through a bad code pointer) and 23.5; 8.1.1 adds what the records show | C run and time; I module none; cause none |
+| c5h-c 2026-11-14 03:41:14, AV at **0x7C3DA2EA** | launch 22:31:10 (2026-11-13), pid 18880, child 22:34:47; `stop` at 22:44:19 found the EXE gone | queue ticket 0153's run 2 on the product route with the extra mod (4a) Squads for VP: a Tiny game, 3 AI turns, a quick save, Exit to Main Menu, the exit's Yes (22:41:02), then the EXE's mod deactivation | **the game's database DLL, an open Lua statement walked after the core-database reload [I, strong]** (corrected 2026-12-03, ticket 5158; was "open ... most likely in no module, an execute fault through a bad code pointer"): the same instruction offset of `CvGameDatabaseWin32Final Release.dll` (at a 64 KB-aligned base; offset local only, D202) as two dumped faults of 5158 in the same `LoadCoreDatabase` step: `../03-dll-engine-boundary/upstream-lua-fixes.md` 17, `known-crash-causes.md` K53; earlier: proxy-design.md 20, 20.1 (ticket 0545) and 23.5 | C run and time; I module DB DLL (same offset); cause I (an open statement; which one not identified) |
 
 So the four 0xE06D7363 records are the EXE's CRT abort box ("Runtime Error! ... terminate it in an unusual way"):
-the Goldberg printer records the C++ exception when it is raised, and the box follows from `terminate()`. None of the
+the crash-line record is written when the C++ exception is raised, and the box follows from `terminate()`. None of the
 six is on the stock route.
 
 #### 8.1.1 What the records show of 0153 run 2's end (2026-11-13 22:41 EST, c5h-c, pid 18880)
@@ -272,7 +272,7 @@ Sources [C, files]: 0153's kept scratch `D:/c5-64bit-work/0153/` (`vp64-runs/202
 composite C3C3F9C2...).
 
 - **The time.** The server's run folder starts 22:33:13 and the server logged the client's exit with code
-  0xC0000005 at 481.063 s ("client pid 18880 exited (code 3221225477)"), that is 22:41:14-15; the Goldberg record is
+  0xC0000005 at 481.063 s ("client pid 18880 exited (code 3221225477)"), that is 22:41:14-15; the crash-line record is
   22:41:14. One crash, on the product route [C].
 - **Where in the EXE's work [I, to about a second].** The EXE's stopwatch for that session ends with
   `BeforeDeactivateMods - Release Database Cache` (0.083 s), `Unload DLL`, `AfterDeactivateMods - Reset filesystem`,
@@ -315,6 +315,14 @@ composite C3C3F9C2...).
   (0x7AC50000-0x7B29B000); 0x7C3DA2EA lay in private read-write memory in r5. So the module is most likely **none**:
   an execute fault after a transfer through a stale or overwritten code pointer [I]. The module that made the transfer
   is unknown, and the question stays open.
+  *Corrected 2026-12-03 (ticket 5158, `../03-dll-engine-boundary/upstream-lua-fixes.md` 17, `known-crash-causes.md`
+  K53):* the "module none" reading is replaced. 5158 dumped the same fault twice in the same step (c5h-55-d, installed
+  0.1b6h2 and stock): a read in the game's database DLL `CvGameDatabaseWin32Final Release.dll` (SQLite) walking a cursor
+  of a statement that Lua left open, whose pages the core-database reload had freed. 0x7C3DA2EA is that instruction's
+  offset at a 64 KB-aligned module base (offset local only, D202; the DB DLL is loaded at a varying base in every session, so
+  r5's probe of another session says nothing of 0153's map) [I, strong: same offset, same instruction in build 4390913's
+  DLL, same `LoadCoreDatabase` step]. In 0153's run the open statement was most likely one of 0184's CPK lines (VP 5.4.8)
+  [I]. The "the stopwatch ends at `Detach Loc Database`" fact fits: the fault comes in `Load Database`.
 
 ### 8.2 oldpc's ledger: one per testbed job (jobs 20261118-075745-4f0f and 20261118-081733-4896)
 
@@ -326,15 +334,15 @@ runner sets only `C5_INSTANCES_ROOT`) or under `E:/c5-testbed/instances/_pool`. 
 `addrspace_ab.py`, `perf/profilekit/tbjob.py`), so each job keeps its own ledger in `jobs/<id>/work/pool/dialog_signatures`,
 and `tb.py prune` deletes a job's `work/` past its retention: **a test machine's sightings live only as long as the job's
 work folder** and none reaches the queue. The second job (08:17-08:20, the same script with the per-job paths added,
-`oldpc-ledger.txt`) read 6 per-job ledgers still on the host (jobs from 2026-11-16 19:42 on) and the instances' Goldberg
+`oldpc-ledger.txt`) read 6 per-job ledgers still on the host (jobs from 2026-11-16 19:42 on) and the instances' crash-line
 files and `run/crash/` manifests (tb1 5 folders, tb2 1; tb3-tb6 do not exist on oldpc).
 
 Same columns as section 2 (Arm as there; times EST):
 
 | # | Id | Kind | Signature / site | First - last seen | Count | Arm | Root cause written (file, section) | Conf. |
 |---|---|---|---|---|---|---|---|---|
-| O1 | `4c7da30500db` | crash, no box | EXE AV read at **VA 0x77C6DA** (weld loop of 0x77C1C0), the proxy's boot thread, in a huge load; Goldberg tb1 2026-11-17 02:21:54 UTC | 2026-11-16 21:21:57 | 1 (tb1, job 20261116-194257-1251: 0431/4555 trees T5 set 1, launch 16, arm n) | **product** | as row 6: `../02-exe-internals/crashes-huge-load.md` 2 and 8, `farm-field-double-free.md`; this sighting in `../05-graphics-composition/trees.md` 15.10 (1 of 37 huge product loads there); open until epic 0528 (D186) | I (as row 6) |
-| O2 | `5188729e1a4c` | crash, no box | EXE AV at **VA 0x77C70D** (same function), the proxy's boot thread, in a huge load; Goldberg tb1 2026-11-17 23:13:00 UTC | 2026-11-17 18:13:03 | 1 (tb1, job 20261117-170336-9fdb: 0435 device-flag series, launch 14, arm R3-v0) | **product** | `../02-exe-internals/crashes-huge-load.md` 7 (the farm-field class); open until epic 0528 | I (as row 6) |
+| O1 | `4c7da30500db` | crash, no box | EXE AV read at **VA 0x77C6DA** (weld loop of 0x77C1C0), the proxy's boot thread, in a huge load; crash-line record tb1 2026-11-17 02:21:54 UTC | 2026-11-16 21:21:57 | 1 (tb1, job 20261116-194257-1251: 0431/4555 trees T5 set 1, launch 16, arm n) | **product** | as row 6: `../02-exe-internals/crashes-huge-load.md` 2 and 8, `farm-field-double-free.md`; this sighting in `../05-graphics-composition/trees.md` 15.10 (1 of 37 huge product loads there); open until epic 0528 (D186) | I (as row 6) |
+| O2 | `5188729e1a4c` | crash, no box | EXE AV at **VA 0x77C70D** (same function), the proxy's boot thread, in a huge load; crash-line record tb1 2026-11-17 23:13:00 UTC | 2026-11-17 18:13:03 | 1 (tb1, job 20261117-170336-9fdb: 0435 device-flag series, launch 14, arm R3-v0) | **product** | `../02-exe-internals/crashes-huge-load.md` 7 (the farm-field class); open until epic 0528 | I (as row 6) |
 | O3 | `ef93300efeb8` | fatal ("Render Error") | `FGXRenderer11::Present failed hr=DXGI_ERROR_DEVICE_REMOVED` | 2026-11-17 01:40:04 | 1 (tb1, job 20261117-012523-0375: 0456's live stock session 2; three box evidence folders of pid 22080, 01:40:06-01:44:38, `found_crash` false) | stock (the pin's `-ia` DLL, no proxy) | `quiet-testbed.md` 25: Windows Update replaced oldpc's NVIDIA driver 01:38:51-01:40:03; the box was the driver swap; D175 holds drivers since | L |
 | O4 | `62fbaca452d6` | patch popup | "The 64-bit part of the patch failed ... config.ini is back" | 2026-11-17 14:37:58 | 1 (tb2, job 20261117-143248-44d4: 4758 item (3) a, first try) | product layout, **test input** | the job's inputs, not the patch: the pack manifest named the x64 DLL by its 2606 name while the job laid the development name, so the proxy's pack check stopped (`stage: pack, file-missing`): `../05-graphics-composition/unit-draw-filter.md` (item (3) (a), "Two failed submissions"); the job was fixed | L |
 | O5 | `62fbaca452d6` | patch popup | the same popup (`units: pre-check` failed, server exit 5) | 2026-11-17 14:46:24 | 1 (tb2, job 20261117-144243-b562: 4758 item (3) a) | product, **deliberate** | the server's units made to fail on purpose (`render_test_units_db=`): `unit-draw-filter.md` item (3) (a) | L |
@@ -363,19 +371,19 @@ retention (or an exit-code hold) has kept: `20261117-202351-7fdf` (ticket 0428) 
 0519). A job that met no box writes no ledger folder (`dialogwatch.ledger_count` creates it at the first count), so the
 other unpruned jobs (the turn-study series, 0398's HI jobs) met none [I: their pool may sit outside the five patterns the
 script searches; the script also searched one and two levels under the root]. The instances: tb1 has 4 crash evidence
-folders and 4 Goldberg crash printer records; tb2 none.
+folders and 4 crash-line records; tb2 none.
 
 Same columns as section 2 (times EST):
 
 | # | Id | Kind | Signature / site | First - last seen | Count | Arm | Root cause written (file, section) | Conf. |
 |---|---|---|---|---|---|---|---|---|
-| L1 | `fa8b89fc8333` | WER box ("unknown"; bug 0531's class) | `WerFault.exe: Sid Meier's Civilization V`, after the EXE's AV read at **VA 0x536580** (EXE+0x136580, image at 0xE40000; Goldberg tb1 2026-11-18 01:31:02 UTC `@ 0x00F76580`; evidence folder `20261117_203112_pid12200`) in a huge product load | 2026-11-17 20:31:12 | 1 (tb1, job 7fdf: 0428 (1) load 2 of 5) | **product** | the box: 0531 (WER's box of a crash; counted here before 0531 counted the crash under the proxy record's signature). The crash: `../02-exe-internals/crashes-huge-load.md` 8 (remove-by-index's shift after a double free in the farm-field layout, the class of row 6 and O1/O2), `farm-field-double-free.md`; open until epic 0528 (D186) | I (as row 6) |
+| L1 | `fa8b89fc8333` | WER box ("unknown"; bug 0531's class) | `WerFault.exe: Sid Meier's Civilization V`, after the EXE's AV read at **VA 0x536580** (EXE+0x136580, image at 0xE40000; crash-line record tb1 2026-11-18 01:31:02 UTC `@ 0x00F76580`; evidence folder `20261117_203112_pid12200`) in a huge product load | 2026-11-17 20:31:12 | 1 (tb1, job 7fdf: 0428 (1) load 2 of 5) | **product** | the box: 0531 (WER's box of a crash; counted here before 0531 counted the crash under the proxy record's signature). The crash: `../02-exe-internals/crashes-huge-load.md` 8 (remove-by-index's shift after a double free in the farm-field layout, the class of row 6 and O1/O2), `farm-field-double-free.md`; open until epic 0528 (D186) | I (as row 6) |
 | L2 | `fa8b89fc8333` | WER box | the same box, after the job's **injected** fault (a remote thread at address 0, AV at 0x00000000) | 2026-11-18 06:06:59 | 1 (tb1, job ea8b: 0519 live rerun) | product, **deliberate** | ticket 0519's own test crash (TEST ONLY, no EXE byte changed): `../03-dll-engine-boundary/server-host.md` 19.4-19.5 | L |
-| L3 | `c4dcd8fa7534` | crash (proxy record) | `exe-crash: 0xC0000005 EXCEPTION_ACCESS_VIOLATION at an address in no module (0x00000000)`; Goldberg tb1 2026-11-18 11:06:43 UTC `@ 0x00000000` | 2026-11-18 06:07:13 | 1 (tb1, job ea8b) | product, **deliberate** | the same injected fault (thread 16188, process 1772): `server-host.md` 19.5 | L |
+| L3 | `c4dcd8fa7534` | crash (proxy record) | `exe-crash: 0xC0000005 EXCEPTION_ACCESS_VIOLATION at an address in no module (0x00000000)`; crash-line record tb1 2026-11-18 11:06:43 UTC `@ 0x00000000` | 2026-11-18 06:07:13 | 1 (tb1, job ea8b) | product, **deliberate** | the same injected fault (thread 16188, process 1772): `server-host.md` 19.5 | L |
 | L4 | `50a8c3a6980a` | patch popup | "The game itself crashed (the game's own process, not the 64-bit server), so the game had to end." (D118, stage `exe-crash`) | 2026-11-18 06:07:15 | 1 (tb1, job ea8b) | product, **deliberate** | the D118/D119 route of L3, the check's expected end: `server-host.md` 19.5; route bug 0418 (known_bug's `exe-crash` stage) | L |
 
-**Crashes only in the Goldberg file (before the ledger counted boxless crashes, 2026-11-17 01:16) [C, file].** tb1's
-`run/gbe/crashes.txt` also holds two records `0xc0000005 @ 0x00A9D80D` at 2026-11-14 07:38:46 and 07:46:51 UTC (02:38
+**Crashes only in the crash-line file (before the ledger counted boxless crashes, 2026-11-17 01:16) [C, file].** tb1's
+crash-line file also holds two records `0xc0000005 @ 0x00A9D80D` at 2026-11-14 07:38:46 and 07:46:51 UTC (02:38
 and 02:46 EST), with the EXE at 0x00890000: **VA 0x60D80D**, 3516's two load crashes (jobs `20261114-022913-eb2a` arm a
 and `20261114-024408-cd76` arm a1). Cause written: the run-time config-mask write of D116's option A (and A') after app
 Startup, 2 of 2, in the world-to-grid transform 0x60D790 reading a dead object (`release-driver.md` W3b.3, W3b.5;
@@ -385,9 +393,9 @@ item 5]. That route was dropped (D118/D119): no shipped configuration writes the
 "D33 load crashes" of section 4.3; their jobs' ledgers (if any) were pruned.
 
 So every laptop sighting still on the host has a written cause: one product-route crash of the farm-field class (open
-until epic 0528, as on oldpc and the workstation), three sightings of 0519's deliberate fault, and, from the Goldberg
+until epic 0528, as on oldpc and the workstation), three sightings of 0519's deliberate fault, and, from the crash-line
 file, the dropped option A's two load crashes. **No new bug is proposed.** Not readable: ledgers of laptop jobs pruned
-before 2026-11-15 about 10:00 (72 h before the read), apart from what their Goldberg records show. From the laptop's
+before 2026-11-15 about 10:00 (72 h before the read), apart from what their crash-line records show. From the laptop's
 next runner restart on 0546.1 (section 8.4) a pruned job's records stay in `ledger-archive/`.
 
 ### 8.4 Where a test machine's sightings are kept after `tb.py prune` (ticket 0546, 2026-11-18)

@@ -1,12 +1,12 @@
 {
  "generated_by": "proxy/gen/classify.py (+ extract_model.py, verify_slots.py, extract_lua.py)",
- "generated_at": "2026-12-02T20:55:48",
+ "generated_at": "2026-12-04T17:44:30",
  "source": {
-  "fork_path": "C:/c5-64bit-work/5148/src-x64-691d7557",
-  "commit": "691d75577b41fc59dea9fb037873be71648b35b9"
+  "fork_path": "C:/c5-64bit-work/5083r/src-x64-35ed84e9",
+  "commit": "35ed84e905ec43aec2e0ae193f512032cb36c9cf"
  },
  "usage_scan_source": {
-  "commit": "691d75577b41fc59dea9fb037873be71648b35b9"
+  "commit": "35ed84e905ec43aec2e0ae193f512032cb36c9cf"
  },
  "toolchains": {
   "x86": "clang-cl 19.1.7 -m32, VS 2008 (VC9) headers via vsvars32.bat, DLL release defines",
@@ -24251,8 +24251,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the selected-unit dot (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -24304,8 +24304,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the yellow ping (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -34684,8 +34684,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the selected-unit dot (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -34737,8 +34737,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the yellow ping (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -45224,8 +45224,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the selected-unit dot (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -45277,8 +45277,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the yellow ping (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -56783,8 +56783,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the selected-unit dot (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -56836,8 +56836,8 @@
      },
      "used_by_dll": true,
      "consumer": {
-      "value": "exe",
-      "reason": "default: not listed in proxy/model/consumers.tsv"
+      "value": "both",
+      "reason": "ticket 5207: the server minimap pass keeps the yellow ping (srv_minimap.h MinimapDotCall); the EXE draws its own minimap whenever the server does not"
      }
     },
     {
@@ -137784,10 +137784,10 @@
  },
  "lua": {
   "generated_by": "proxy/gen/extract_lua.py",
-  "generated_at": "2026-12-02T20:55:46-05:00",
+  "generated_at": "2026-12-04T17:44:28-05:00",
   "source": {
-   "fork_path": "C:/c5-64bit-work/5148/src-x64-691d7557",
-   "commit": "691d75577b41fc59dea9fb037873be71648b35b9"
+   "fork_path": "C:/c5-64bit-work/5083r/src-x64-35ed84e9",
+   "commit": "35ed84e905ec43aec2e0ae193f512032cb36c9cf"
   },
   "counts": {
    "raw_grep_Method_tokens": 3492,
@@ -138032,67 +138032,67 @@
     "tus": [
      [
       "CvLuaArea.cpp",
-      186748235,
+      186791831,
       109645
      ],
      [
       "CvLuaCity.cpp",
-      192156360,
+      192208281,
       110945
      ],
      [
       "CvLuaDeal.cpp",
-      188061896,
+      188105905,
       111313
      ],
      [
       "CvLuaExe.cpp",
-      186545585,
+      186588961,
       109571
      ],
      [
       "CvLuaFractal.cpp",
-      186567196,
+      186610608,
       109575
      ],
      [
       "CvLuaGame.cpp",
-      190543887,
+      190594286,
       110679
      ],
      [
       "CvLuaLeague.cpp",
-      188205180,
+      188249128,
       110112
      ],
      [
       "CvLuaMap.cpp",
-      186835355,
+      186879446,
       109674
      ],
      [
       "CvLuaPlayer.cpp",
-      208451754,
+      208514251,
       115926
      ],
      [
       "CvLuaPlot.cpp",
-      189460390,
+      189509991,
       110153
      ],
      [
       "CvLuaTeam.cpp",
-      187938668,
+      187983757,
       109959
      ],
      [
       "CvLuaTeamTech.cpp",
-      186805472,
+      186849015,
       109639
      ],
      [
       "CvLuaUnit.cpp",
-      191829249,
+      191880026,
       111831
      ]
     ],

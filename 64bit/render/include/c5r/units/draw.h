@@ -137,12 +137,26 @@ public:
     const UnitTexture* fallbackTexture();
     // Creates the IMMUTABLE vertex and index buffers and the textures of every model loaded so far.
     Status upload(ID3D11Device* dev);
+    // Ticket 5105 (unit-combat-server.md 14.10): with `on`, upload() frees each texture's CPU copies (UnitTexture::file
+    // and ::payload) once its GPU texture is made, and each mesh's vertex array (ModelMesh::vertices) once its vertex
+    // buffer is made; ModelMesh::indices stay (the draw takes its index count from them). Nothing reads them after the
+    // upload in a drawing renderer: a new device or database opens a new renderer, which reads the files again. Off (the
+    // default: tests, the capture checks and CPU-only renderers compare or keep them): everything kept, as before 5105.
+    void setReleaseAfterUpload(bool on) { releaseAfterUpload_ = on; }
+    bool releaseAfterUpload() const { return releaseAfterUpload_; }
+    // Ticket 5105: the CPU bytes the cache holds now (vector capacities), for the server's log.
+    struct CpuBytes {
+        size_t models = 0, meshes = 0, textures = 0, gpuTextures = 0;
+        size_t vertexBytes = 0, indexBytes = 0, textureFileBytes = 0, texturePayloadBytes = 0;
+    };
+    CpuBytes cpuBytes() const;
     size_t models() const { return models_.size(); }
     void clear();
 private:
     UnitStatus build(const MemberArt& member, UnitModel& m);
     c5m::FileProvider& files_;
     const c5m::StringDatabase* strings_ = nullptr;
+    bool releaseAfterUpload_ = false;   // ticket 5105
     std::map<std::string, std::unique_ptr<UnitModel>> models_;      // key: gr2 + "|" + scale bits
     std::map<std::string, UnitStatus> failed_;
     std::map<std::string, std::unique_ptr<UnitTexture>> textures_;

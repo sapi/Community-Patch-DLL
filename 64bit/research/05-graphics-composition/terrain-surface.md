@@ -1683,7 +1683,7 @@ dbe83490. Scripts: `render/evidence/0169/4305/`; game-derived outputs `F:/c5-64b
 `CvPlot::setImprovementType` changes the plot's continent art type when a farm (improvement 3) is built: no resource and
 art type < 3 -> art + 2 (America -> Africa, Asia -> Europe, 0 -> Asia), rice -> Asia, maize -> America (CP/VP fork
 `CvPlot.cpp` 8164-8180) [C]; `CvPlot::SetContinentType` tells the engine nothing (14403-14408) [C]. Measured
-2026-11-15 13:40:13-13:40:49 EST on c5h-h (Goldberg, F:), stock session (no proxy, no server), 32-bit pin
+2026-11-15 13:40:13-13:40:49 EST on c5h-h (F:), stock session (no proxy, no server), 32-bit pin
 `i0ship-26234371-ia` (MODS CP DLL 3c2f47da...), CP/VP/EUI, save copy `C5H-4305-TINY_0008` of the library's Tiny
 `c5h-9028-tiny-t0008` (b2ceb663...), VT present (D94): `farm_style_4305.py` (ReadProcessMemory and the Lua channel):
 - before: the EXE's tile +0x138 by the 4-plot rule over the Lua art types: 2,237 of 2,240 tiles equal (3406's figure);
@@ -1824,7 +1824,7 @@ it from there: the residency's style array and `Renderer::setTileStyles` (t6 / t
 The FNV is the one the server logs (`residency: tile styles ... fnv64 X`, row-major style bytes); the old rule's FNVs here
 are exactly the ones 4305 (12.6) and 4311 (13.7) read in server.log, so the art types and the order are the server's.
 
-**Live, the D33 product path** [L] (2026-11-16 03:01:29-03:10:38 EST, c5h-f (Goldberg, F:), claimed and restored by
+**Live, the D33 product path** [L] (2026-11-16 03:01:29-03:10:38 EST, c5h-f (F:), claimed and restored by
 hash, provision verify ok; `render/evidence/0169/0383/build_pp_0383.sh`, `live_pp_0383.sh`, `run_pp_0383.py`,
 `styles_fnv_0383.py` = 4305's method with the 0383 rule): server.exe 19a67f0d... and proxy release 7a15f015... of this
 branch at 2e1786ed against the x64 pin's release deps (DLL 74588135..., fork 04b1211b8), composite 63e3ccc1..., 32-bit EXE
@@ -1862,7 +1862,7 @@ Written 2026-11-15 from 15:08 EST by worker 4309 (lead-0169), branch `task-4309-
 
 ### 13.1 Saves, cameras and how they are driven
 
-Stock arm: instances c5h-h and c5h-i (Goldberg, F:), 32-bit pin `i0ship-26234371-ia` (3c2f47da...) in the CP slot,
+Stock arm: instances c5h-h and c5h-i (F:), 32-bit pin `i0ship-26234371-ia` (3c2f47da...) in the CP slot,
 darkred stock config.ini, no proxy, no server, no composite; CP/VP/EUI; **VT present, folder hash `45b3b433...`
 (55 files) on c5h-h, c5h-i and c5h-c** (D94: the joined arm must run on an instance with this hash, `vthash.py` of
 `shell/evidence/0166/4107/`). Each arm loads its own copy `C5H-0169-4309-<MAP>` (removed at the arm's end).
@@ -2018,7 +2018,7 @@ server.exe of the build, the composite and its manifest, the shipped `shell_comp
 `ice_tap=1`, `overlay_tap=1`, `decal_tap=1`; no key set by the driver), VP64Options.ini `[Renderer] ServerRenderer = 1`,
 D33 in config.ini in the shipped A'' form (Overlay, River, Arrows on), no viewmask marker, server.cfg defaults
 (`render_shadow=1`, `render_ice=1`), no server test key; vpproxy.ini keys of 3308's prep (`mode=on`, `local_answers=1`,
-`local_verify=0`, `lua_mirror=0`, as 4107's acceptance). **Instance** c5h-h (F:, Goldberg; VT folder hash 45b3b433...,
+`local_verify=0`, `lua_mirror=0`, as 4107's acceptance). **Instance** c5h-h (F:; VT folder hash 45b3b433...,
 55 files, the stock sessions' asset set, D94), ShadowLevel 3. Saves: 4309's copies `C5H-0169-4309-<MAP>` of 13.1.
 **Pictures**: the composite's back buffer (the presented frame) per camera and a passthrough frame (the model and
 interface mask), the 33 cameras of 4309's plans, units asleep and the unit cycle off, popups closed (none was open),
@@ -2234,7 +2234,7 @@ margin, so the one-unit offset can at most keep or drop a tile at the very edge 
   GPU and passed alone at 21:55 (bake module, untouched here). Under ASan (`--asan --test`, commit 6faa1d23, 21:56-22:08):
   **33 of 33, 0 ASan reports**. Logs `F:/c5-64bit-work/0169/4314/build_logs/`.
 
-**The seam retaken, ACCEPTANCE [L, 2026-11-15 21:32-21:39 EST, workstation, instance c5h-f (F:, Goldberg; VT folder
+**The seam retaken, ACCEPTANCE [L, 2026-11-15 21:32-21:39 EST, workstation, instance c5h-f (F:; VT folder
 hash 45b3b433..., 55 files, the stock sessions' asset set, D94), ShadowLevel 3].** Build: the product build
 `C:/c5-64bit-work/0169-build/x64-04b1211b-p26a2fe588-0169` (commit 26a2fe588 of this branch, clean; server.exe
 0C322425..., proxy CAACB6DA..., composite A80E8949..., shipped shell_composite.ini AFB0491B..., x64 DLL 29F58E17...;
@@ -2286,7 +2286,7 @@ COMMON 23) with **the one product build of 4310**, `C:/c5-64bit-work/0169-build/
 first against `shell/evidence/0169/4310/product_build_manifest.json` by `shell/evidence/0169/4312/check_build.py`: 20 of
 20 files equal): server.exe 171545D8..., proxy 1393AE42..., pinned x64 DLL 29F58E17... (04b1211b8), composite 4F69BC1A...
 with the shipped `shell_composite.ini` AFB0491B... (shadow_tap=1, ice_tap=1), 32-bit EXE 04CFDC71... of the instance.
-Instance c5h-e (F:, Goldberg, VT present, folder hash 45b3b433..., D94), ShadowLevel 3; product path by 3308's prep
+Instance c5h-e (F:, VT present, folder hash 45b3b433..., D94), ShadowLevel 3; product path by 3308's prep
 (ServerRenderer = 1, D33 with Overlay on, D93; no viewmask marker). Save: C5H-0169-4312-TINY_0009V, a copy of c5h-c's
 C5H-3600-TINY_0009V (27420A41..., Tiny 56 x 36, turn 9: ice, units, the wrap). Drivers in `shell/evidence/0169/4312/`
 (`live_4312.py` imports 0166's `live_4112.py` and 3308's prep / restore), comparison in `render/evidence/0169/4312/`;
@@ -2388,7 +2388,7 @@ restored rc 0, save copies removed, `provision.py verify` rc 0), claim released 
 
 ### 14.4 Nothing regressed (done E): 30 AI turns on the huge save, shadow and ice on against off (task 4313, 2026-11-15)
 
-**Run [L, 2026-11-15, workstation, instance c5h-d (F:, Goldberg), claim 0169-4313].** Driver
+**Run [L, 2026-11-15, workstation, instance c5h-d (F:), claim 0169-4313].** Driver
 `shell/evidence/0169/4313/live_4313.py` (the turns / esum part of 0166's `live_4112.py` over `shell/evidence/3308/run_3308.py`'s
 prep, run and restore), chained by `turns_chain.sh c5h-d e1 30`; table by `e_table.py` (`e_table_e1.jsonl`); raw files
 `F:/c5-64bit-work/0169/4313/huge/<arm>/out`. The one product build `x64-04b1211b-p0b0dc14df-0169` (manifest checked: 20 of

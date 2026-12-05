@@ -5,7 +5,8 @@
 // through a GraphShare between equal binds, and an instance's own clock and sources' start times.
 //
 // Readings this code makes, each named in 13.2 [I unless marked]:
-//   - ScalarCallback hint 7 returns path option CallbackValue (0-8) [C by structure, 6.3]; hint 5 returns the fade
+//   - ScalarCallback hint 7 returns path option CallbackValue (0-8) [C by structure, 6.3], the value truncated toward
+//     zero as the EXE truncates it (5101, unit-combat-server.md 18.71 [C]); hint 5 returns the fade
 //     weight min(1, time in the state / CallbackValue);
 //   - Selection passes input int(Selector + 0.5); out of range: input DefaultEdge;
 //   - PoseAnimSource: clip time = start + Speed x (time in the state) + Offset (Offset input connected: its scalar,
@@ -655,8 +656,13 @@ AnimStatus bindShared(const c5m::DagFile& file, const EcMap& ecs, const std::str
             if (d.callback_hint != 5 && d.callback_hint != 7)
                 return AnimStatus::Fail(AnimCode::UnknownNode, nodeText(file_name, i, d) + ": callback hint " +
                                                                    std::to_string(d.callback_hint));
-            if (d.callback_hint == 7 && (d.callback_value != std::floor(d.callback_value) || d.callback_value < 0 ||
-                                         d.callback_value >= static_cast<float>(kPathOptions)))
+            // 5101 (GraphOptions::hint7_truncate, the EXE's rule): a finite value whose truncation toward zero is a path
+            // 0-8 (v in (-1, 9)); off: an integer 0-8 only, the rule before 5101
+            const float v = d.callback_value;
+            const bool refused =
+                opt.hint7_truncate ? !(std::isfinite(v) && v > -1.0f && v < static_cast<float>(kPathOptions))
+                                   : (v != std::floor(v) || v < 0 || v >= static_cast<float>(kPathOptions));
+            if (d.callback_hint == 7 && refused)
                 return AnimStatus::Fail(AnimCode::BadLogicFile, nodeText(file_name, i, d) +
                                                                     ": hint 7 value outside paths 0-8");
         }

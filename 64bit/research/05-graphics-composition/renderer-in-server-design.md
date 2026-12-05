@@ -536,7 +536,7 @@ published at UpdateViews after the first 60 (`D:/c5-64bit-work/3300/w4/summ.py` 
   clamped or default, the bound in force shown in the 1 s line and the rows).
 
 **Not verified in wave 1, and what wave 2 needs.**
-- No live run: the quiet-machine lock was held or queued by five teams through the window, so no Goldberg instance was
+- No live run: the quiet-machine lock was held or queued by five teams through the window, so no test instance was
   claimed. Wave 2 (3306): the D33 setup of `proxy-route-compositor.md` 3 with `insert=tagged tag_rule=after
   tag_match=clear_bb lockstep=1 lockstep_csv=1 lockstep_check=1 depth_write=1` and `shell_server.exe --scene terrain
   --depth 1` (or 3301's server), huge save, under the quiet lock: the wait distribution, exact share, misses, idle and
@@ -1100,7 +1100,7 @@ the camera block at ~880 Hz (legacy pacing) for the 11 minutes of the database p
 publish [L: `waits_legacy` 636,580]: cheap (one high-resolution timer wait each), but a wake-up rate a product may want
 lower before a camera exists [I].
 
-**Live, run r2: acceptance A, D, E, premise 3 (2026-11-13 10:49:19-11:12:27 EST)** [L]. Set-up: instance c5h-a (Goldberg),
+**Live, run r2: acceptance A, D, E, premise 3 (2026-11-13 10:49:19-11:12:27 EST)** [L]. Set-up: instance c5h-a,
 DX11 EXE (04CFDC71...), CP/VP/EUI, window 2554 x 1411, RTX 4080; save `C5H-3306-HUGE_0350` (copy of the instance's
 `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6..., turn 350). Builds of this branch at 129eeee (b1, `dirty=0`): server.exe
 4461958A..., proxy 1A4D44E5..., composite CE86E00E...; the x64 DLL of the pin layout `x64-76992d23-p1607d42` (FA75F483...,
@@ -1256,8 +1256,8 @@ Proxy (`proxy/tools/test_proxy_rt.py --only-shell --asan`, build b2, 12:31): `sh
 line, the first boot's names unchanged, six bad `VP64SHELL_BOOT` values count as 0, Reset clears the count), the loader
 cases 25/25 (shell-on: `render_section=Local\VP64Shell_<pid>` with the real server).
 
-**Live run r1: the product path, 10 AI turns and five reloads (2026-11-13 12:09:18-12:28:38 EST)** [L]. Instance c5h-b
-(Goldberg), DX11 EXE 04CFDC71..., CP/VP/EUI, window 2554 x 1411, RTX 4080; save `C5H-3308-HUGE_0350` (copy of the
+**Live run r1: the product path, 10 AI turns and five reloads (2026-11-13 12:09:18-12:28:38 EST)** [L]. Instance c5h-b,
+DX11 EXE 04CFDC71..., CP/VP/EUI, window 2554 x 1411, RTX 4080; save `C5H-3308-HUGE_0350` (copy of the
 instance's `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6..., turn 350; removed after). Builds of this branch b2 (commit
 128d03e, before the feed filter below): server.exe 001CD7A8..., proxy 26EEE361..., composite A96E9246...; the x64 DLL of
 the pin layout `x64-76992d23-p1607d42` (FA75F483..., COMMON 18). **Product path**: `VP64Options.ini` `[Renderer]
@@ -1420,7 +1420,7 @@ hash at 14:45 (backup verify equal/absent, provision verify 0); the view-mask ma
 the standard backup set) removed by hand. Version 3 was not repeated in launch 2 (the window ended).
 
 **Method.** Driver `shell/evidence/3307/run_3307.py` (prep, check and restore are 3306's driver's, with this issue's
-names), analysis `shell/evidence/3307/analyze_3307.py`, chain `series.sh` / `window.sh`. Instance c5h-a (Goldberg, C: with the
+names), analysis `shell/evidence/3307/analyze_3307.py`, chain `series.sh` / `window.sh`. Instance c5h-a (C: with the
 Defender exclusion), DX11 EXE 04CFDC71..., window 2554 x 1411, RTX 4080; save copy `C5H-3307-HUGE_0350` (of
 `C5H-VP8P-HUGE_0350`, SHA-256 c499d3c6..., turn 350). Builds of the team branch at 9a2a63e (code unchanged by the later
 `main` merge): server.exe 42D07160..., proxy 1DA8143E..., composite 5F531FB8..., shell_server.exe B8634672...; the x64 DLL
@@ -1451,7 +1451,7 @@ Then 3 AI turns (350 -> 353) with the launch's first arm (long frames during tur
 Each launch is one quiet-lock hold (`quietlock.py run --take --minutes 30`).
 ### 4.10 Depth against the stock EXE at the same camera (issue 3310, W10, 2026-11-13 11:53-12:45 EST) [L shots, C analysis, I causes]
 
-**Set-up.** The workstation, instance c5h-c (Goldberg, install `%USERPROFILE%/c5-instances/c5h-c/install`), DX11 EXE
+**Set-up.** The workstation, instance c5h-c (install `%USERPROFILE%/c5-instances/c5h-c/install`), DX11 EXE
 04CFDC71..., CP/VP/EUI, window 2554 x 1411, RTX 4080. **Asset set (D94): Vibrant Textures present**, `Assets/DLC/VT` 55
 files, 47,300,858 B, folder hash `70402AD78740961507F2C806DDD3CC95817AA6D7F44AD846D76E974C78F68BA4`
 (= the full pack `45b3b433...` by 9049's method, which the project cites; 4.13, 2026-11-13)
@@ -1598,7 +1598,7 @@ tap's field or not) is one read of the field under a city plot against the EXE's
 All runs of 4.7-4.10 used the old pin `x64-76992d23-p1607d42`; these use the pins of D96 (COMMON 18). The batch changes
 game results, so nothing below is compared across the pin change except where it says so (memory context, labelled).
 
-**Set-up [L].** Workstation, instance c5h-b (Goldberg; `%USERPROFILE%/c5-instances`, Defender exclusion), DX11 EXE
+**Set-up [L].** Workstation, instance c5h-b (`%USERPROFILE%/c5-instances`, Defender exclusion), DX11 EXE
 04CFDC71..., CP/VP/EUI, window 2554 x 1411, RTX 4080. **Asset set (D94): Vibrant Textures present**, `Assets/DLC/VT` 55
 files, 47,300,858 B, folder hash `70402AD78740961507F2C806DDD3CC95817AA6D7F44AD846D76E974C78F68BA4` by 3310's method (=
 `45b3b433...` by 9049's, 4.13) (the same as 3310's
@@ -1803,7 +1803,7 @@ LOUD line (46 checks passed there too).
 
 ### 4.13 Gray frames with pans, jumps and revisits at radius -1 / 5 / 0 on the product path; closing items (issue 3313, W13, 2026-11-13 15:58-) [L as marked]
 
-**3408's last item, on the product path [L].** Workstation, instance c5h-b (Goldberg), DX11 EXE 04CFDC71..., CP/VP/EUI,
+**3408's last item, on the product path [L].** Workstation, instance c5h-b, DX11 EXE 04CFDC71..., CP/VP/EUI,
 window 2554 x 1411, RTX 4080. **Asset set (D94): Vibrant Textures present**, 55 files, 47,300,858 B, VT hash
 `45b3b433...` (9049's method; `70402AD7...` by 3310's, below). Save copy `C5H-3313-HUGE_0350` (of `C5H-VP8P-HUGE_0350`,
 C499D3C6..., turn 350; removed after). Pins of D96: x64 DLL 74588135... (layout `x64-04b1211b-pa803776`); builds b1 of the
@@ -2059,7 +2059,7 @@ texture for each tile within one ring of the view that gains t8, up to 2 per til
 not grow with re-bakes after that.
 
 **Live arms (3311's method, D96 pins) [L, 2026-11-13 19:56-20:43 EST, functional, no hold].** Workstation, instance c5h-c
-(Goldberg, `%USERPROFILE%/c5-instances`, VT present), DX11 EXE 04CFDC71..., save copy `C5H-0137-HUGE_0350` of the instance's
+(`%USERPROFILE%/c5-instances`, VT present), DX11 EXE 04CFDC71..., save copy `C5H-0137-HUGE_0350` of the instance's
 `C5H-VP8P-HUGE_0350` (C499D3C6..., turn 350; removed at the restore). Builds b1 of `task-0137-residency-growth` at 32303d00
 (main 01c17609 merged, the fix 3ba9526d), 19:54-19:56, by 3311's commands (`server/build_server.py --src
 D:/c5-64bit-work/9045/src-x64f --deps D:/c5-64bit-work/9045/bF/deps --config release --offline`, `shell/build.cmd`):
@@ -2232,7 +2232,7 @@ more than 0.01, on average **0.1886** below HeightAtGrid's surface, min 0.0478).
 0.015 of share, this is 0.0026). Whole render suite (`render/build.py --test`, 2026-11-13 21:11-21:13, bake, bakeblend,
 bakegrid, bakeheight, bakelayers, bakepost, bakeresidency, terrain and the rest): **17 of 17 passed, 0 skipped**.
 
-**Live set-up [L, 2026-11-13].** Workstation, Goldberg instance **c5h-d** (`D:/c5-64bit-work/instances`), DX11 EXE
+**Live set-up [L, 2026-11-13].** Workstation, test instance **c5h-d** (`D:/c5-64bit-work/instances`), DX11 EXE
 04CFDC71..., CP/VP/EUI, 2554 x 1411, RTX 4080. **Asset set (D94): VT present, 55 files, 47,300,858 B, folder hash
 70402AD7...** by 3310's method (= 3310's and 3311's; the feed records it as `45b3b433...` by 9049's). Save copy
 `C5H-0134-HUGE_0350` of the instance's `C5H-VP8P-HUGE_0350` (removed after each run). Pins of D96: x64 DLL 74588135...
@@ -2440,7 +2440,7 @@ under heavy machine load 22:34-22:51 had 10 timing / start-up failures; none fol
 a0419891's builds (shell/evidence/0139/acceptance_0139.txt). One finding on the way: the CSV misses the last < 0.5 s of rows
 of a run (the host process ends before the control thread's next flush); the 1s lines do not.
 
-**Live comparison [L, 2026-11-13 22:19-22:29 EST].** Workstation, instance c5h-b (Goldberg), DX11 EXE 04CFDC71..., save copy
+**Live comparison [L, 2026-11-13 22:19-22:29 EST].** Workstation, instance c5h-b, DX11 EXE 04CFDC71..., save copy
 `C5H-0139-HUGE_0350` (of `C5H-VP8P-HUGE_0350`, C499D3C6..., removed after), Vibrant Textures present (as 4.13). Builds of
 the branch: server.exe `A9C75F0A...` (server.log: repo d00f168c5, dll_pin 04b1211b8, release) with the pinned x64 DLL
 74588135... (deps of 9045 bF), proxy `ADDB7913...`, composite `3E157E24...`. Product path exactly as 4.13 (3313's driver,
@@ -2562,7 +2562,7 @@ an A/B against main f2f91ea0's ASan build (archived, `C:/c5-64bit-work/0140/main
 pass on both: load, not this branch [L].
 
 **Live A/B [L, 2026-11-15, functional, no hold: an indication, not a timing result (COMMON 23, D106; the MC's answer on
-the thread)].** Workstation, instance c5h-c (Goldberg, `%USERPROFILE%/c5-instances`, VT present), DX11 EXE 04CFDC71...,
+the thread)].** Workstation, instance c5h-c (`%USERPROFILE%/c5-instances`, VT present), DX11 EXE 04CFDC71...,
 save copy `C5H-0140-HUGE_0350` of `C5H-VP8P-HUGE_0350` (C499D3C6..., turn 350; removed at each restore). One build of the
 branch at d1f8f0dc (main f2f91ea0 merged, repo_dirty 0): server.exe `AEDA67DC...`, proxy `48CB38B4...`, composite
 `197FFACD...`, the pinned x64 DLL `74588135...` (layout `x64-04b1211b-pa803776`; deps a C: copy of 9045's bF/deps via

@@ -177,7 +177,7 @@ farm-track counts and the set of farms with fields, guard on against guard off, 
 sessions (MC #5013) and against 0166's census (huge: 381 of 425 farms with fields, 4,650 stock / 4,737 D33 field
 decals). (Ticket wording corrected 2026-11-18 by MC #5013.)
 
-## 6. Live runs [L, 2026-11-18, workstation, Goldberg instance c5h-f]
+## 6. Live runs [L, 2026-11-18, workstation, test instance c5h-f]
 
 **Set-up.** `shell/evidence/0527/run_0527.py` (0410's load, 3308's prep and restore, imported unchanged) through
 `series.sh`: D33 product path with Overlay on, `[Renderer] ServerRenderer = 1`, pins batch 3 (layout
@@ -563,7 +563,7 @@ stands); docs/OPTIONS.md needs no line for 0535.
   `test_proxy_guard_order_check_fails_on_a_broken_order` shows each rule caught on a text mutation of the sources. The
   product's order was read and is right on every path. Suite on 4472c77a9's shell build: 9 passed (21:38 EST).
 
-### 12.6 Live smoke [L, 2026-11-18, workstation, Goldberg instance c5h-h]
+### 12.6 Live smoke [L, 2026-11-18, workstation, test instance c5h-h]
 
 **Set-up.** `proxy/evidence/0535/run_0535.py` (3308's prep, run and restore, imported unchanged) with the builds of
 `proxy/evidence/0535/build_0535.sh`: pins batch 4 (layout `x64-c29442e8-p58724e0`: x64 DLL `2b56a1cd...`, server.exe

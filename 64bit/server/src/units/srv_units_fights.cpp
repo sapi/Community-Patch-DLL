@@ -209,6 +209,7 @@ bool FightClock::frame(uint64_t fr, double dt, const std::vector<FigureInstance>
 			++c_.barriers;
 		const FightPlan plan = player_.start(f);
 		f.limit = plan.air ? kFightLimitAir : kFightLimit;
+		f.air = plan.air;   // ticket 4988
 		if(!plan.ok)
 		{
 			f.refused = true;
@@ -248,6 +249,12 @@ bool FightClock::frame(uint64_t fr, double dt, const std::vector<FigureInstance>
 			ends.push_back(std::make_pair(f.seq, FightEnd::Natural));
 		else if(f.elapsed + 1e-9 >= f.limit)
 			ends.push_back(std::make_pair(f.seq, FightEnd::Limit));
+		else if(airCap_ > 0 && f.air && f.wall + 1e-9 >= airCap_)
+		{
+			f.capped = true;   // ticket 4988: the air cap, on real seconds (a fight at a quick rate counts its wall time)
+			++c_.airCapped;
+			ends.push_back(std::make_pair(f.seq, FightEnd::Limit));
+		}
 	}
 
 	// (3) clip instances of the fighting figures: an instance that changed or vanished since the last frame ended
@@ -366,6 +373,14 @@ bool FightClock::inFight(int32_t owner, int32_t unit) const
 		if(names(f, owner, unit))
 			return true;
 	return false;
+}
+
+bool FightClock::setAirCap(double seconds)
+{
+	if(!std::isfinite(seconds) || seconds < 0)
+		return false;
+	airCap_ = seconds;   // ticket 4988
+	return true;
 }
 
 double FightClock::unitRate(int32_t owner, int32_t unit) const

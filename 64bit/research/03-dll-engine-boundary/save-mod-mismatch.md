@@ -2,7 +2,8 @@
 
 Scripts and inputs: `server/evidence/0681/`. Nothing of the owner's save or logs is committed; the save is named by its
 hash only. Section 1 is the diagnosis, 2 what a header can tell, 3 the stock game, 4 the server's check (the code),
-5 the commands, 6 the end at the DLL's first deserialization error (ticket 0744, K31).
+5 the commands, 6 the end at the DLL's first deserialization error (ticket 0744, K31), 7 the same failure from a
+header DLC list that is not the body's (ticket 5112, c5h test saves; K49), 8 a VP save loaded from the plain main menu (ticket 5134; K52).
 
 ## 1. The crash of 2026-11-22 20:53 and its cause
 
@@ -193,3 +194,164 @@ load on a build with it.
 **Limit** [I]: the damage of K31 may begin before the first sentinel (the misread's earlier fields are read before the
 sentinel that shows it); the end removes what the DLL would read after it, which in K31's game was 0.107 s of reading
 before the render thread faulted. (a) and (b) cover a fault that wins that race.
+
+## 7. A save whose header names other DLC than its body was written with (ticket 5112, 2026-12-01)
+
+The same failure as section 1 by a second trigger: not the mods but the header's **DLC list**. Found by ticket 5104
+(`../08-performance/memory-cache-matrix.md` section 1): saves of new VP 5.5 games played in civ5-headless (c5h) crashed
+the real EXE at load four times of four. Evidence and scripts: `server/evidence/5112/` (`dlc_header_5112.py`,
+`load_5112.py`, `loads/`). Instance c5h-55-d (VP 5.5 mods form, EXE build 26577625, Vibrant Textures), patch off, the
+DLL beta 6's 32-bit pin `-ia` (`8ec8bc39`, i0 77812123a); runs 2026-12-01 19:32-19:44 EST.
+
+**The difference** `[C, header bytes, server/tools/civ5save.py info]`: the c5h save of 5104's M1 T100 game (`09f596c4...`)
+lists **2 DLC** (Expansion - Brave New World, Upgrade 1); the kit save `HI-KIT-MEDIEVAL-LARGE-55-T200` (also c5h-made,
+0836), the x64 server's save of the same spec (`m1x-t100`, `ef41a44b...`) and every save the EXE wrote on c5h-55-d list
+**13** (the 11 content DLC Mongolia, Spain and Inca, Polynesia, Denmark, Korea, Ancient Wonders, Civilization 5
+Complete, Babylon, DLC_SP_Maps_2, DLC_SP_Maps_3, Expansion - Gods and Kings, plus the two). The bodies start alike: save
+version 0, the same 128-bit game data hash `0x7a94aee6-0xb02f569c-0x3a3a98d4-0xc6c4409a` (body offset 4), so the
+database the body was written with is the same in all three. Why 2: c5h writes the header's DLC list from its game
+folder (civ5-headless `HHSaveGame.cpp` `SaveDlcList`: the keyed packages under `<game>\Assets\DLC`), and 5104's game
+folder `C:/c5-64bit-work/5104/in/gamedir-novt` held only `Expansion2`, `Shared`, `Tablet`, `UI_bc1`, `VPUI` (its
+`Headless.log` lines 45-53, then `save DLC list: 2 package(s), 1 blocked by mods`), while 0836's
+(`C:/c5-64bit-work/0836/gamedir-novt/Sid Meier's Civilization V`) held all of them (`13 package(s)`). The database c5h
+plays with is a separate input (`--db vp55-cpvpeui-c5hbuilt.db`, 45 civilisations), so the game itself had the full
+rules while its header said 2 DLC. How 5104's folder came to lack the 11 is not recorded: `inputs_5104.sh` copies 0836's
+folder, whose game sits one level lower; neither folder is on disk now `[I]`.
+
+**The live A/B** `[L, four loads, server/evidence/5112/loads/]`:
+
+| Load | Save (copy) | Header DLC | Body | Outcome |
+|---|---|---|---|---|
+| a | `C5112-M1C5H-DLC2-T100` = the c5h save as made | 2 | c5h M1 T100 | **crash** at 143.8 s: `Save data hash mismatch` (save `0x7a94aee6...`, game `0x435873e9-0x528a0b30-0xc99694f3-0x15b92222`), then 0xe06d7363, the same EXE frames as 5104's four |
+| b | `C5112-M1C5H-DLC13-T100` = (a) with only the DLC list replaced by the kit's 13 | 13 | byte-identical to (a) | **loaded** in 112.5 s, turn 100, human's turn, 79 x 53, 45 civilisations, no hash mismatch |
+| c | `C5112-KIT-DLC2-T200` = the kit save with its DLC list cut to (a)'s 2 | 2 | the kit's (loads normally) | **crash** at 139.5 s, the same hash mismatch and the same frames |
+| d | `C5112-S2AUTO-T304` = 5104's `AutoSave_Post_0304 AD-1868`, written by the EXE with beta 6 on (cell S2-M2-t300-r2) | 13 | the x64 server's | **loaded** patch off in 145.6 s, turn 304, 97 x 66, no hash mismatch |
+
+`dlc_header_5112.py swap` rewrites only the header's DLC block and checks that the other header fields, the pregame and
+every compressed body piece stay byte-identical. So the header's DLC list alone decides the outcome: **the EXE loads a
+save with the DLC set its header names** (the game hash it computes then differs: `0x435873e9...` with 2 DLC, equal to
+the body's with 13), the DLL warns `Save data hash mismatch` (`CvGame.cpp:11121` at 77812123a) and reads on with a
+database whose tables differ from the writer's, as in section 1. Which table's row count first moves the read out of
+step was not bisected `[I]`; the 11 DLC add civilisations, leaders, units, buildings and wonders.
+
+**Where it ends** `[C, the full dump 20261201_143104_pid35912 and the minidump of 14:30:53, cdb with the pin -ia PDB]`:
+`TradeConnection::Serialize<.., CvStreamLoadVisitor>` (inside `CvGame::Serialize` -> `CvGameTrade`) resizes a vector
+by a count read out of step (`_Insert_n` in the frames; about 1.66 GB committed below 2 GB at the box), then reads its
+elements through the EXE's stream until the file ends. The EXE's save piece reader asks its inner file stream for
+the next piece's 4-byte length (and checks it against the 64 KiB piece size); the file stream has no bytes left and
+raises its stream exception, a `stdext::exception` with the text `unknown`. VP's handler shows "Game Crash". The three
+EXE frames of every crash record of this cause are, innermost first, that throw, the file stream's exception call and
+the piece reader's length read (the crash records' EXE offsets are masked in `server/evidence/5112/loads/`; no EXE
+address of this build is written here). So the trade section is where the misread runs out of input, not where it
+starts.
+
+**Reach (D239)** `[C header bytes, L one load; I for the rule]`: a player's save cannot carry this mismatch. With the
+patch off the EXE writes header and body against one database; with the patch on the EXE writes the save file and its
+header from the player's own install and the server writes the body with the database of that same session
+(`../06-tooling-and-workflows/release-driver.md` W5.11, "Can the product's saves carry it?"). Load (d) is a beta 6
+patch-on save (13 DLC) loading patch off; 5104's 25 S1/S2 cells loaded saves (x64-server-written, 13 DLC) with the patch on, 25 of 25 ok.
+The fault needs a writer whose header DLC list is not the DLC set of the database it played with: civ5-headless on a
+game folder that differs from its database's DLC, or a hand-edited header. A player who loads a save made with fewer
+DLC than they own gets the save's set, which is the set the body was written with (no mismatch) `[I]`.
+
+**Not the same as the dialog ledger's signature** `dc63afb95ff0` (`Game Crash`, 0xE06D7363 at
+`KERNELBASE.dll+0x16AEE4`, 7 sightings on c5h-c and c5h-55-d by 2026-12-01 19:40): that signature is any unhandled C++
+exception through VP's handler. Its first sighting (c5h-c, 2026-11-22 21:58, VP 5.4.8, EXE 4390913) has other frames
+(`+0x42b4e5` <- `+0x430d3a`, "likely allocation failure") and is not this cause.
+
+**The tool's fault and the guard** `[C offline, L]`: the fault is civ5-headless's rule (the header's DLC list from the
+game folder, `SaveDlcList`) on a game folder that does not match the database it is given; the host is unchanged here
+(its own repository). The guard is a check before a game loads a headless save:
+`python -I server/evidence/5112/dlc_header_5112.py check SAVE REFERENCE` (REFERENCE = a save the EXE wrote on the
+target install; exit 1 and the missing DLC named; `check-real-saves.txt`: the c5h M1 save and the cut kit save fail,
+the repaired M1 save and the kept kit save pass) and `swap` to repair a header byte-exact. Failing-first offline test
+`server/evidence/5112/test_dlc_header_5112.py` (5 tests: a repository test save cut to 5104's 2 DLC fails the check,
+the repair gives back the original file byte for byte and passes); live: loads (a)/(c) crash, (b) loads. Runbook 3.15,
+`../06-tooling-and-workflows/human-input-testing.md` (TRAP: the game folder writes the header's DLC list), known-crash
+row K49. A guard in the harness's `frontend.prepare` (refuse a save whose DLC list is not the install's) or in
+civ5-headless (warn when the game folder's DLC are not the database's) would catch it without a step to remember;
+neither is built `[I]`.
+
+## 8. A second load in one EXE session: the DLL's own read throws (ticket 5134, 2026-12-02)
+
+Found by epic 5300's live run (5303, wB-5300 #27546) on c5h-55-c (VP 5.5 mods form + EUI, EXE build 26577625, the
+0.1b6h1 pass-4 installer, pin d351d20b3, tools 37be55edc). Evidence (local, not committed): `C:/c5-64bit-work/5300/w2/
+crash-5/` (the autosave copy `AutoSave_0009 BC-3640`, SHA-256 `11cbf94de79a2d20...`, the server's minidump and
+`crashes.log`) and that run's folders `logs-s2m` (boot 1) and `logs-s2a` (boot 2). Driver and README:
+`server/evidence/5134/`.
+
+**What happened** `[C, the two run folders' vpproxy.log / server.log, report.txt, custommods.log, Lua.log]`: one EXE
+process, two proxy boots. Boot 1 (13:20:09): MODS, NEXT, and the copy's MainMenu loaded the newest save by itself; the
+engine database had **43,679 rows after FlushGameDatabaseData** (CP + VP + EUI); the save played. `Events.ExitToMainMenu()`
+at 13:23:24; the main menu's show handler ran `Modding.ActivateDLC()`, which unloaded the proxy in order (13:23:55,
+`detach: after the orderly shutdown`); the same MainMenu's `SystemUpdateUI.ReloadUI` handler then loaded the newest save
+again (Lua.log `Reloading MainMenu UI... Load the last game save... AutoSave_0009 BC-3640`, 13:23:56). Boot 2 (13:24:25,
+`shell: boot 2 of this EXE process`) had an engine database of **33,281 rows after Flush**: only **(1) Community Patch**
+was active (report.txt `[mods]` from the EXE's mods database: CP v152 alone; custommods.log `BALANCE_VP = 0`; Lua.log, in
+the front end between the exit and the reload: `The specified table GreatPersons doesn't exist`, `attempt to index local
+'VP'`). The save lists CP v152 and VP v17. The server's database copy was identical to the engine's (the proxy only
+mirrors it), the save-variant check passed (22 majors), the DLL logged its `Save data hash mismatch` (server.log `save
+mods: LOUD ... only in the save: (2) Vox Populi v17`) and read on, as upstream's `CvGame::Read` does ("Load will be
+attempted but corruption or crash is likely").
+
+**Where it ended** `[C, cdb on the minidump with the 0.1b6h1 layout's PDBs, C:/c5-64bit-work/5087/i4/std/layout/
+x64-d351d20b-p37be55e-pgo, server.exe e1183816..., x64 DLL 250d5509...]`: on the server's service thread,
+`SrvRemote::OnCall` > `Dispatch_ICvGame2` > `ServerHook_ICvGame2_Read` > `CvGame::Read` (CvGame.cpp:11140 at d351d20b3)
+> `CvGame::Serialize<CvGame, CvStreamLoadVisitor>` at CvGame.cpp:11041, `visitor(game.m_strScriptData)` >
+`FDataStream::ReadString` (the closed-library stub `tools/x64-dll/closedlib-stubs/FireWorks/fw_datastream.cpp:291`, "bad
+string length in the stream") > `FDataStream::RaiseException` > `throw std::runtime_error`. The field before it is
+`m_aiGreatestMonopolyPlayer`, an enum map over the resource types (`operator>><ResourceTypes, PlayerTypes>`,
+CvEnumMapSerialization.h): with CP alone the resource count differs from the save's, so the read was out of step from
+there `[I, strong: the next field's length is garbage]`. No `catch` stood between the throw and the thread's start, so
+VP's crash filter (installed by the DLL) wrote `CvMiniDump_...` and `crashes.log` and ended the server with
+0xE06D7363. No `server-fatal.txt` was written, so the proxy's report said stage `server-death`, code `PeerDied`, not
+section 4's `save-mods` stage and words.
+
+**How 5303 reached a CP-only load** `[C, Lua.log, the MainMenu file]`: the c5h copies' install `Assets/UI/FrontEnd/MainMenu.lua` is NOT stock (SHA-256 `5c525c54...`, the install manifest's copy on every c5h instance, also in `perf/capacity/evidence/0158-games/*/c5h-*-restore.json`): it is the stock menu plus an auto-load of a "newest" single-player save on the first `SystemUpdateUI.ReloadUI` of each MainMenu context (`registered` is a file-local, so the context re-created after Exit to Main Menu loads again). After the exit the stock part's `ActivateDLC()` deactivated every mod and its ReloadUI fired the auto-load at once: a load from the plain (no mods) state, which the live arms below show is the whole cause; the second proxy boot plays no part.
+
+**The fix in the server** (ticket 5134, `server/src/remote/srv_rt.cpp`): `SrvRemote::OnCall` catches a C++ exception
+that escapes a served `Read(FDataStream &)` of any interface (the game, map, players, teams, deals, ...) and ends the
+server on purpose: one `remote: LOUD: save-read: the DLL threw a C++ exception while reading the save in
+<interface>::Read(FDataStream &) (<what>); served calls: ... (ticket 5134)` line, then `ReportAndExit(2, ...)`, which
+writes `server-fatal.txt` (code `server-exception`; when the DLL had logged a game data hash mismatch for the load,
+section 4's override makes it `save-mod-mismatch`, the proxy's stage `save-mods` and the popup's mods line). An exception
+of any other served call is rethrown, so its behaviour (VP's filter and minidump) is unchanged. Nothing is refused that
+read in step before: the catch acts only after the DLL itself has failed (D239).
+Hermetic test, failing first `[L, 2026-12-02]`: hutest's scenarios `readthrow` (the fake DLL's `ICvGame1::Read` reads 4
+bytes, then throws `std::runtime_error`) and `readthrow-unknown` (throws an `int`): on 0.1b6h1's own server.exe and
+proxy (the layout above, no build) `readthrow` FAILS (server-report.txt `result: FAILED: an exception (see server.log)`:
+the server's own unhandled-exception filter, as no VP filter is in the fake DLL). With this branch's server
+(`server/build_server.py --config release --no-proxy`, the x64 DLL deps of the pin built by `build_all.py` with
+`C5_RELEASE=Release-5.5`; the proxy of the same tree): `readthrow`, `readthrow-unknown` and 0359's `streamread` PASS
+(server-report.txt `result: FAILED: save-read: the DLL threw a C++ exception while reading the save in ICvGame1::Read(FDataStream &)
+(hutest: ...)`, host exit 3 through on_server_death). The first fixed build still FAILED: the generated method keys carry
+the interface (`ICvGame1::Read(FDataStream &)`), so a prefix match on `Read(FDataStream` never matched and the catch
+rethrew; the test caught it (corrected to a `::Read(FDataStream` match). Not run live: a P arm with the fixed server
+(a server.exe of a newer tools commit beside 0.1b6h1's proxy is not a supported pair [I]; the next take or a build at that commit would show it).
+
+**Live arms** `[L, 2026-12-02 15:25-16:2x, c5h-55-d (VP 5.5 mods form + EUI, EXE build 26577625, Vibrant Textures),
+hidden, one D155 watcher per launch, every step by posted clicks on the game's own screens (no Lua-channel request), save
+copies T5134-AUTO-T10 (= the 5300 autosave, 11cbf94d...) and T5134-REL55-TINY-T8 (= REL55-TINY_0008, 6d1f3a10...),
+driver server/evidence/5134/drv_5134.sh; MC-B GO #27666]`:
+
+| Arm | Patch, front end | Steps | Result |
+|---|---|---|---|
+| S1 (void) | off (VP 5.5's own 32-bit DLL fd2fc01f), the copy's auto-load MainMenu | MODS, NEXT; the auto-load picked the copy's own `auto/AutoSave_0009 BC-3640`, a 43-civ save of another run (not our copy) | VP's "Game Crash" (CheckSentinel, a 43-civ save on the 22-civ DLL): test input, not counted |
+| S2 | off, fd2fc01f, stock-acting front end (`frontend.py prepare --mods ""`) | first boot: the main menu's SINGLE PLAYER > LOAD GAME (no MODS first; the list shows the ModdedSaves), T5134-AUTO-T10, Load Game | the EXE activated only (1) Community Patch (CustomMods.log `BALANCE_VP = 0`; the DLL's `Save data hash mismatch`, Game Hash `0x5467cf54-0x25c353c2-0x73116214-0x9f0f2aa8`, the same as the 5300 crash boot's running hash), then VP's own **"Game Crash"** 0xE06D7363, 25 s into the load |
+| P | 0.1b6h1 (its installer), stock-acting front end | the same clicks in the FIRST boot of a fresh EXE | the 5300 signature exactly: FlushGameDatabaseData 33,281 rows (digest `2fad0cea33363f48`), CacheGameDatabaseData 33,451 (`a5ada89fa583e7d5`), `save mods: LOUD` (only in the save: VP v17), the server died in `ICvGame1::Read` (PeerDied), report `server-death` / `PeerDied`, FATAL exit 3, vp64helper not started (CreateProcessW error 1114, ticket 5133) |
+| R | 0.1b6h1, stock-acting front end | MODS, NEXT, LOAD T5134-AUTO-T10 (boot 1, 43,679 rows); Exit to Main Menu > Yes; MODS, NEXT (boot 2, "taken over"), LOAD the same save; Exit; MODS, NEXT (boot 3), LOAD T5134-REL55-TINY-T8 | all three loads in game, no mismatch line, no box; 43,679 rows in every boot |
+| R-b6 | beta 6 (0.1b6, its installer, proxy c61998c7...) | MODS, NEXT, LOAD T5134-AUTO-T10 (boot 1); Exit to Main Menu > Yes; MODS, NEXT (boot 2), LOAD the same save | both loads in game, 43,679 rows in both boots, no mismatch line, no box |
+
+**Root cause** `[L, S2 and P; C for the read path]`: not the proxy's second boot. A Vox Populi save loaded from the
+**plain main menu's LOAD GAME** (a player path: that list shows the modded saves and its Load Game button is enabled)
+makes the EXE activate only (1) Community Patch for the load; the DLL then reads a VP save against a CP-only database,
+misreads, and throws. The stock game (patch off) crashes on it with VP's "Game Crash" box; with the patch on the server
+dies in `ICvGame1::Read` and the report says only server-death / PeerDied (fixed by the catch above: the save-mods popup).
+The 5300 run reached the same load by the copies' non-stock MainMenu: after Exit to Main Menu its stock `ActivateDLC()`
+deactivated the mods and its auto-load then loaded at once from that plain state. Why the EXE activates CP and not VP for
+such a load is not established (the save's header lists both) `[I: the EXE's load-time mod activation; not read]`. The
+player's normal route (MODS, NEXT, LOAD) loads the same save any number of times in one EXE (arm R: three boots).
+**The copies' MainMenu** (test tool): every c5h copy's install `Assets/UI/FrontEnd/MainMenu.lua` (`5c525c54...`, the
+manifest's) auto-loads the newest single-player save on the first ReloadUI of each MainMenu context, and its "newest" is
+not reliably the newest file (arm S1 picked another run's autosave). A run that needs a given save uses
+`frontend.py prepare` (`--load NAME`, or `--mods ""` and clicks), never the copy's own front end.

@@ -212,7 +212,7 @@ One staged save holds every case of the brief at its own plots; the stock pictur
 taken from that save after a load, one camera per case, so stock and server show the same game state at the same
 camera.
 
-- **Staging.** A copy of the Goldberg Tiny save `C5H-3600-TINY_0008` of c5h-c (SHA-256 `b2ceb663...`, the same bytes as
+- **Staging.** A copy of the Tiny save `C5H-3600-TINY_0008` of c5h-c (SHA-256 `b2ceb663...`, the same bytes as
   the library's `C5H-0167-TINY_0008`; Tiny 56 x 36, turn 8, active player 0 Polynesia) is loaded on the stock arm,
   the map dumped by Lua (`lua/info.lua`, `lua/mapdump.lua`), the plots of each case picked offline by `plan.py`
   (nearest the capital first; new cities on free land or hills with no foreign plot within 2 and at least distance 4
@@ -255,7 +255,7 @@ instance-aware build of the current i0 pin 5d18d3d6c (`i0ship-5d18d3d6-ia`) was 
 
 ### The staged save [L, 2026-11-20 02:16-02:36 EST, c5h-c]
 
-c5h-c (C:, Goldberg, build 4390913, mods548: CP, VP, EUI; Vibrant Textures present), claim w1-4980 for 0455. Source
+c5h-c (C:, build 4390913, mods548: CP, VP, EUI; Vibrant Textures present), claim w1-4980 for 0455. Source
 `C5H-3600-TINY_0008` (SHA-256 `b2ceb6632d9766bd...`), copied to `C5H-4980-SRC_0008`, loaded at game turn 9 (the file
 name's 0008 is the save's own label). Map dump `F:/c5-64bit-work/0455/4980/map/map.json` (56 x 36, 2,016 plots, capital
 Honolulu (51,14)); plan `plan/plan.txt`, `plan.json` (with the Lua table), `cases.json` (the cameras). `stage.lua`
@@ -710,7 +710,7 @@ and `bash -n` only; its prep, arm and e1 modes have not run yet [I]. *(Run 2026-
 
 ### 4983.13 The live run (impl-4983, 2026-11-22 23:40 - 2026-11-23 00:19 EST, c5h-new-b, MC-B's grant)
 
-Instance c5h-new-b (C:, Goldberg, EXE build 26577625 checked by `smoke_4983.sh check`), claimed by impl-4983 under
+Instance c5h-new-b (C:, EXE build 26577625 checked by `smoke_4983.sh check`), claimed by impl-4983 under
 MC-B's grant to 01:00; the layout of 4983.12 (server.exe 583937d1..., the scratch look copy), laid by `lay.py prep`
 (backup by SHA-256) and `helper on`; CP's `NewCustomModOptions.xml` backed up by hash, `SQLITE_LOGGING` 0 -> 1; the kit
 copy `C5H-4983-KIT_0009` (74fc7428...). Options per arm: `[Renderer] ServerUnits = 1`, `[Extras] EnableVisualAdditions
@@ -850,7 +850,7 @@ with a garrison spread by (d). So the inland case is drawn live on the kit save 
 
 ### 4983.15 Look (d) live, with an inland city (impl-4983, 2026-11-23 01:47-02:17 EST, c5h-new-b, MC #11037, MC-B #11043)
 
-Instance c5h-new-b (C:, Goldberg, EXE build 26577625 checked), claimed 01:47, released 02:17 (queue note #11100). Layout:
+Instance c5h-new-b (C:, EXE build 26577625 checked), claimed 01:47, released 02:17 (queue note #11100). Layout:
 server.exe built 01:39-01:43 from a scratch archive of af52b8851 with `look_scratch.py` (release, 0.1b pins, no LTO; tree
 `F:/c5-64bit-work/4983/live-d`), laid by `lay.py prep` (backup by SHA-256) and `helper on`; CP's XML not touched this time
 (`C5_4983_NO_STATS=1`, no E1 arm). Driver `smoke_4983.sh` with `C5_4983_INLAND=1`: after the load, `arm_4983.py garrison`
@@ -957,7 +957,7 @@ proxy and composite here (x64-server 349 s); narrowing, census, model carried; p
 `Opts.Add('Extras|PerimeterGarrisons|0|0|1|B|0|0|15|Perimeter Garrisons')` under the visual additions and no
 GarrisonVisible row (27 options on the page).
 
-**Installer-laid on c5h-new-mpk [L, 2026-11-23 17:12-17:13 EST].** Goldberg, modpack548, EXE build 26577625 (checked),
+**Installer-laid on c5h-new-mpk [L, 2026-11-23 17:12-17:13 EST].** modpack548, EXE build 26577625 (checked),
 MC-B #11907: `server/evidence/0455/4983/inst_4983.sh install` (saves snapped, the player's DLL `262aee88...` by
 `set-dll`, My Games and DLC listed, `run_installer.py ... --extra "/P64OPT=extras.enablevisualadditions=1;
 extras.perimetergarrisons=1"`): exit 0; the log `options: /P64OPT [Extras] PerimeterGarrisons = 1 (default 0)`, `the
@@ -1060,7 +1060,7 @@ three files conflicted, resolved as follows (merge commit e8c9a1500):
 The question (brief `server/evidence/0455/briefs/w-4985-rescope.md`, MC #7715): does stock draw an aircraft created,
 rebased or carried LIVE as it draws the same state after a reload, and does the server draw the same?
 
-**Setup.** Instance c5h-b (Goldberg, EXE build 4390913, stamp 0x546CD0A8 checked before each launch), windowed through
+**Setup.** Instance c5h-b (EXE build 4390913, stamp 0x546CD0A8 checked before each launch), windowed through
 the no-focus launcher, 1080p-class client (2554 x 1411 shots). Stock arm: the pinned 32-bit DLL `i0ship-e96457fd-ia`
 (the build 4980 used), no proxy, no server, mods cp, vp, eui. Save `C5H-4985-KIT_0009`, a copy of `C5H-4980-KIT_0009`
 (SHA-256 `74fc7428...944db`, Tiny, turn 9; the kit's units, `extras-units.md` 4980). Driver
@@ -1563,7 +1563,7 @@ GarrisonVisible's live run (4983.12, 4983.13); the files are in `server/evidence
   `CvPlayer::initUnit` with no `jumpToNearestValidPlot` [C, the x64 fork at the 0.1b pin, `CvLuaPlayer.cpp` 1679], so a
   ship made on a land plot stays there; the answer checks the trireme's plot and ends non-zero otherwise.
 
-**The run [L, 2026-11-23 06:16-07:3x EST].** Instance c5h-new-b (C:, Goldberg, EXE build 26577625 checked), claimed
+**The run [L, 2026-11-23 06:16-07:3x EST].** Instance c5h-new-b (C:, EXE build 26577625 checked), claimed
 06:03 by impl-4984 under MC-B's grant #11231 after take 6's barrier (HOLD OFF 06:02). Layout built 06:05-06:15 from a
 scratch copy of this branch at 450d0eb0a (= main 978ccc45d + the driver): server.exe 87b905800ee22b24..., x64 DLL
 b84aa3e90f51bbf5... (0.1b pin), proxy 8875d3a9c9ab913c..., composite fcda5bca8c5a4076...; options per arm
@@ -1719,7 +1719,7 @@ trip clang-cl's `-Wunused-lambda-capture` under `/W4 /WX` [I, not tried]). What 
 `test_extras_asan.exe` and `test_roads_producer_asan.exe` exit 0 with no AddressSanitizer report). Trap for any test compiled by both: a lambda that names a
 local constant must capture it or the constant must be `static`.
 
-**Live [L, 2026-11-24 15:02-15:12 EST].** c5h-new-b (EXE 26577625, Goldberg, mods548) under MC-B's YES (desk 0136,
+**Live [L, 2026-11-24 15:02-15:12 EST].** c5h-new-b (EXE 26577625, mods548) under MC-B's YES (desk 0136,
 START-REQUEST #12979), claimed 14:59, released 15:12. Layout: `server/build_server.py --config release` of this branch
 (d2adb9b18 + the driver commit 5f36f0ce4) on the 0.1b pins, the composite of this checkout, laid by `lay.py prep` and
 `helper on` (`smoke_4984.sh layout|dry|check|prep|arm v1|arm v2|end`; the arms need no scratch copy and no `--env`). The
@@ -2132,7 +2132,7 @@ two E9b cases: `synhide.py` copied the library bundle with `copytree` (copystat)
 and the rewrite of `feed.bin` failed (PermissionError); `synhide.py` now copies content only and clears read-only on a
 re-run's delete. The two files' re-run (12:52-13:04): **11 passed** (placement 5: off byte-equal on c1 and c4, on moves and differs, the named-camera picture differs by the units within 20,000-160,000 pixels, flat ground unchanged; air bases 6). So all 26 unit-extras scene cases pass on this branch.
 
-**Live** (c5h-new-b, Goldberg, EXE build 26577625, CP+VP+EUI 5.4.8, Vibrant Textures; layout of df53d59bd laid by
+**Live** (c5h-new-b, EXE build 26577625, CP+VP+EUI 5.4.8, Vibrant Textures; layout of df53d59bd laid by
 `lay.py` (server.exe `f67c51de...`, x64 DLL `b84aa3e9...` = the 0.1b pin, composite `c4f216f6...`); MC-B #11565/#11647;
 12:22-12:48; restored by hash, released 12:5x):
 - **E1** (the 4980 kit copy autoplayed turn 9 -> 19 by `perf/profilekit/acceptance.py run --config inc2 --no-ledger`,
@@ -2194,7 +2194,7 @@ conflicts and one research README conflict, both sides kept, the log in time ord
   `extras: VisibleAreaOutline` and no `LOUD: extras:` line (lead-0454's form #7973, MC #7977), so the unit extras' attach
   line of a units-on bundle (every library bundle has `render_units=1`) passes.
 
-Results (2026-11-20, workstation, clang-cl x64; every run through `quietlock.py run`; builds on C:/c5-64bit-work/0455/landing/):
+Results (2026-11-20, workstation, clang-cl x64; every run through `quietlock.py run`; builds on C:/c5-64bit-work/0455/landing/, deleted 2026-11-20 16:03 after the merge; its logs and scripts kept in F:/c5-64bit-work/0455/landing/c-logs/):
 
 - `test_options.exe` 724 passed, 0 failed, x86 and x64 (11:19-11:20).
 - `test_units_extras.exe` 13 of 13 (the seam suite with `garrison_registered` widened; 11:38), `test_ships_moored.exe`
@@ -2231,7 +2231,7 @@ SHA-256, set-proxy, the composite with its manifest, D33 with Overlay on, `VP64O
 `ServerUnits = 1`; the front end restored after every run). Build: branch `w13-0455` @4d4684ef6 = the team head 4b446e4bf
 with main 2b50b1517 merged (0609's proxy setting), `server/build_server.py --config debug --deps` W10's `build_all` of the
 pin 1fd51353e: server.exe SHA-256 c04680bba99041bb..., x86 proxy 211162da9038736c..., x64 DLL 6212200cc4932e85... (debug),
-composite 9b3fc626d5c00288...; builds and logs in `C:/c5-64bit-work/0455/w13/` (run folder `smoke-142753/arm-*/out/`).
+composite 9b3fc626d5c00288...; builds were in `C:/c5-64bit-work/0455/w13/` (deleted 2026-11-20 16:03 after the merge); the run folder `smoke-142753/arm-*/out/` is kept at `F:/c5-64bit-work/0455/w13/smoke-142753/`.
 Save: a copy of `C5H-4980-KIT_0009` (SHA-256 74fc7428...), one AI turn per arm (turn 9 -> 10), no picture. Last `units 1s`
 line of each arm (unit-frames since the start for the `x` and `extras` counters):
 
@@ -2680,6 +2680,12 @@ load: the DLL sends no render messages (built without VP64_RENDER_EVENTS), so no
 none flies` after 5 s of frames with a unit table and no kind 1000 (not LOUD; unit test `intercept_no_activity_note`);
 `docs/OPTIONS.md` says the line needs a DLL with the messages; **4986's acceptance stays open on the shipped-system
 pictures until the next x64 pin batch carries `x64-render-events`**.
+*(Superseded 2026-12-04 by lead-0455 (fifth), [C] from `deps/dll.lock` on main 95e236b94, nothing run: the pin batch
+came with ticket 0854 on 2026-11-28 (x64 8459e414d merges `x64-render-events-vp55` 0d17c53b8, kinds 1000/1001 and 1002;
+the product DLL exports `DllGetRenderEventsVersion`, version 2), and every later pin builds on it (0914, 0939, 0981, 5087: now d351d20b3 on branch `x64-vp55-defer-render-events`).
+So the shipped DLL sends kind 1000 and the extra should fly with the product DLL; not yet seen live with it. The
+`docs/OPTIONS.md` sentence "The DLL of this version does not send them yet" is out of date; its correction and the live
+check with the product DLL are the restart's first 4986 draft (tracker 0455 log, 2026-12-04).)*
 
 **The arms with a define-on DLL [L, 08:28-09:00 EST, `F:/c5-64bit-work/4986/out2/`].** A FAST define-on x64 DLL (the
 0.1b pin x64-0.1b 1b87dd185 + `cherry-pick -x addd57b8b` = 9b2e7d018 on a local scratch branch `t4986-re` of an own
@@ -2915,3 +2921,111 @@ failure is `C5H-0742-OVERTAKE_0009` with exactly the numbers of 0908's documente
 frames 1475-1875, 18,450 / 176,532-178,691 pixels, depth equal; replayed again by this branch's player: the same,
 deterministic): main's, not this extra's (off, and no render path changed). The other builders of `vp64_options.cpp`: the
 acceptance file `server/evidence/0455/4987/acceptance-4987.txt`.
+
+## 4988 AirAnimationMaxSeconds (impl-4988, account B, 2026-11-30 23:41 - 2026-12-01; option id 50, visual addition, default 0)
+
+Epic 0455 X7 (`architect-2026-11-16-increment-4-extras-epic.md` 4.1 and 4.4: "air strike and other air animations finish
+within this many seconds ... 0 = stock length"). Branch `task-4988-air-anim-max`. Marks: `[C]` this code and its tests,
+`[L]` a live run named below, `[I]` reading.
+
+### 4988.1 What it does [C]
+
+- **The rule.** With `[Extras] AirAnimationMaxSeconds = N` (1..20, a visual addition: also `EnableVisualAdditions = 1`) and
+  route S in force (`ServerRenderer`, `ServerUnits`, `ServerCombat` = 1: `Vp64Opt::AirAnimationMaxSecondsState`, the
+  rule of 0797's `QuickCombatAnimationsState`, now one shared `RouteSExtraState`), the server's fight clock ends every
+  **air fight** that is still playing **N real seconds after its start frame** (`Fight::wall`, so a fight played at
+  QuickCombatAnimations' rate is capped on the clock the player sees). An air fight is the clock's own test for the 20 s
+  limit, `FightPlan::air` (an air figure among the participants, the interceptor's included since 4726): an air strike,
+  an interception of one, a nuclear missile or bomb. Ground and sea fights are never capped. A fight that ends by itself
+  before the cap is unchanged. 0 (the default) is the clock before 4988, byte for byte.
+- **How it ends.** With `FightEnd::Limit`, the end the clock already gives at the 20 s limit, so everything after the
+  clock is unchanged: the OwnerEnd goes to the shell, which drops the EXE's hold of the `RunCombatSim` record
+  (`proxy_combat_hold.cpp`); the held DLL ops come back in the DLL's order; the trigger stream's own end handling
+  (`VPTRIG_END_LIMIT`, no victory or run-stop tail) is the 20 s limit's; the DLL's result was applied before the fight
+  was shown and is not touched. `Fight::capped` marks it for the caller: the fight player (`srv_units_anim.cpp`) then
+  writes no LOUD "ran to its limit" line (a cap end is a choice, not a failure); `FightCounters::airCapped` counts them
+  and the units totals line shows ` air_cap=<N>s/<count>` while the cap is on (absent off: the line as before).
+- **What the player loses.** Whatever the choreography had not reached at the cap: a strike from a far base whose bombs
+  have not landed by N s shows no explosion and plays no hit sound (the sounds are the trigger stream's, cut with the
+  fight as at the 20 s limit); the aircraft are drawn at their base again (the placement after the fight), as stock
+  shows them after its own limit (`unit-combat-server.md` 8.1, [L 0456]: at the limit the bombers vanish). The
+  recorded lengths say where 2 s cuts (`unit-combat-server.md` 8.4, offline against 0477 / 0553): air strikes on ships
+  2.7-3.4 s, on infantry 4.3-6.6 s, 0477's fixed submarine strike 3.2 s, stock's submarine strike and the Atomic Bomb 20 s
+  (the limit), the Nuclear Missile 14.0-15.6 s. So a cap of 2 cuts every recorded air fight; 5 keeps most strikes whole
+  and cuts the 20 s holds and the missiles. Which value is right is the owner's look (the default stays 0, D170).
+- **Wiring (rule A).** `srv_render_host.cpp` reads the state once per host start (one line: `render host: air fight cap
+  N s: AirAnimationMaxSeconds: in effect (...)` or `render host: air fight cap off: AirAnimationMaxSeconds: off: ...`),
+  the test key `render_test_units_air_anim_max=0..20` wins when `server.cfg` names it, and the value in force goes to
+  `render_config` as `render_units_air_anim_max` (sceneshot replays it; absent = 0, a bundle before 4988; it says
+  `sceneshot: render_config: units air_anim_max N` only when on). `UnitsOptions::airAnimMax` -> `UnitsHost::startDatabase`
+  -> `AnimFeed::setAirCap` (kept by the feed and given to every `FightClock` it makes) -> `FightClock::setAirCap`.
+- **Not chosen: a faster rate instead of an end.** Showing the whole air fight faster (0796's rate machinery) needs the
+  fight's natural length before it is played, which a self-timed run does not have (its end depends on the figures'
+  clips), and it would change the clip clocks, the trigger tap and the controller (`m_quick` gates the per-unit rates).
+  The end keeps the ticket's premise ("caps every air fight's span ... the DLL's result and the sound hand-over
+  unchanged") with no change below the clock. `QuickCombatAnimations` already gives the faster form for every fight;
+  the two combine.
+
+### 4988.2 Tests [C] (2026-12-01, workstation, every run through `quietlock.py run`; `server/evidence/0455/4988/allb_4988.sh`)
+
+- `server/tests/units/test_units_fights.cpp` `testAirCap`: 0477's stock bomber-on-submarine pair (never ends by itself)
+  ends at 2.0 s each with cap 2 (Limit, owners 501/502, the barrier order kept: the second starts the frame after the
+  first's end), 20.0 s with cap 0; a 5 s ground fight and a 1.5 s air fight end by themselves under cap 2; at the 3x rate a
+  never-ending air fight ends 60 frames (2.0 real s) after its start frame; a cap of 30 never lengthens past the 20 s
+  limit; -1 and NaN refused. `run_units_fights_test.py --asan`: 8105 passed, 0 failed, plain and ASan, the injected
+  negative caught.
+- `server/tests/units/test_scene_units_fights.inc` `fight_air_cap`: the feed's cap reaches its clock and survives a new
+  clock (setFightPlayer); a bad value is no cap; an air fight held by the per-unit hold ends 30-31 frames of 1/30 s after
+  its start with Limit and gives its 5 held ops back in the DLL's order; cap 0 on an air fight and cap 1 on a ground
+  fight run on.
+- `options/tests/test_options.cpp` `TestAirAnimationMaxSeconds` (row 50: key, range 0..20, category, title, help; the
+  state's lines in 12 option sets; every value 0..20; 9 bad values with one warning each; the default file's place
+  after `QuickCombatAnimations` and before the road options; the round trip): 1441 passed in the x86 and the x64 tree.
+  `kCount` 51 in every pin; `tools/installer/tests/test_options_schema.py`'s id list ends at 50: OK.
+- The other builders of the changed sources: see `server/evidence/0455/4988/acceptance-4988.txt`.
+- Rule A (`allb_4988.sh 3`, 2026-12-01 01:45-02:03, branch = main a684d649f merged): offline-equals-live 18 passed,
+  0 failed, 0 skipped (every option at its default, the cap 0).
+
+### 4988.3 Live (c5h-55-c, mods55, EXE 26577625, VP 5.5; MC-B's GO #25315; 2026-12-01 04:05-04:29 EST) [L]
+
+Branch at 67a084c37 (main 3f46db8f3 with 5080 merged): build_server release on the pin 126d6de1a, the composite of the
+same head, laid by `lay.py` (`live_4988.sh`, the [Renderer] set of the beta with `ServerUnits = 1`, `ServerCombat = 1`,
+`EnableVisualAdditions = 1`). Save: a copy `C5H-4988-VP55-LARGE-T200` of `HI-KIT-MEDIEVAL-LARGE-55-T200` (Netherlands,
+turn 200). In each arm `air_4988.py fights`: Quick Combat and Quick Movement off by `Network.SendGameOptions` (read back
+false), the player's units asleep, then per case Lua's set-up, the camera on the target and the order as WorldView.lua
+gives it. The span is the proxy's hold of the fight's `RunCombatSim` record, from `combat hold: the server started fight N`
+to `combat hold: drop id N by OwnerEnd after X ms` (`vpproxy.log`): the time the EXE waited for the fight.
+
+| Fight | cap 0 (off) | cap 2 | cap 5 |
+|---|---|---|---|
+| `air`: Bomber from the capital (30,14) on a barbarian Infantry at (29,12), 2 plots | 4.57 s (drop after 4735 ms) | 1.99 s (2141 ms) | 4.59 s (4734 ms; under the cap: natural) |
+| `far`: Bomber on a barbarian Infantry at (24,15), 6 plots | 5.53 s (5672 ms) | 2.00 s (2125 ms) | 5.00 s (5125 ms) |
+| `nuke`: Nuclear Missile on (27,12), a barbarian Infantry and a Warrior beside | 14.19 s (14344 ms) | 2.00 s (2187 ms) | 5.03 s (5171 ms) |
+| `intercept`: Bomber on a city state's Infantry at (29,12), the city state's Anti-Aircraft Gun at (28,11) | - | 1.98 s (2125 ms; run cap2i) | - |
+
+- The cap holds to the frame (1.98-2.00 s, 5.00-5.03 s from the server's start to the drop). The "after X ms" figure
+  adds the 125-187 ms from the EXE's take of the record to the server's start (the record's drain and the next frame).
+  No LOUD "ran to its limit" line in any arm, and no watchdog drop.
+- The DLL's result does not change: the same bomber damage after the strike in every arm (`air` 12, `far` 10) and the
+  missile spent. The interception in cap2i left the bomber at 27 damage against 12 without the AA gun (the gun's
+  interception). Its uncapped length was not measured.
+- The off arm's spans (4.6 / 5.5 / 14.2 s) agree with 4777's offline table (`unit-combat-server.md` 8.4: infantry
+  4.3-6.6 s, the Nuclear Missile 14.0-15.6 s).
+- **Traps [L].** (1) In the first two arms `intercept` (target (31,13), gun (32,12)) gave no combat at all. The order
+  returned and no `RunCombatSim` came. In cap2i the same set-up on (29,12) fought. The order line now reports
+  `CanRangeStrikeAt`. (2) `intercept2` (a city state's Fighter on patrol beside its capital) never fought: the target was
+  9-12 plots from our nearest city, `CanRangeStrikeAt` false (out of the Bomber's range). (3) `cli.py launch` from a fresh
+  worktree needs `C5_HARNESS_BIN` naming a built `tools/harness/native/bin` (the main checkout's); without it the launch
+  fails at once ("bg_helper32.exe is missing"). (4) The units totals line, the one that carries ` air_cap=`, is written
+  only at a clean scene end; a harness stop ends the process before it, so the counter was not read live.
+
+### 4988.4 Not verified, open
+
+- **Seconds per AI turn with the cap on and off** (the ticket's PERFORMANCE.md pair): not measured. No quiet pair was
+  free on 2026-12-01 night (the laptop and oldpc belonged to the beta 6 take, MC-B #24982 (3)), and timing on the
+  workstation is not allowed (D106). The expected effect [I]: the EXE waits for each shown air fight as long as the hold
+  lasts, so an AI turn with k shown air fights saves the sum of (natural span - cap) over them. That needs the human to
+  watch the AI turns with Quick Combat off.
+- The interception's uncapped length, and an interception by an air unit on patrol.
+- Pictures for the owner's choice of value (the default stays 0 until the owner decides, D170). The visual cost of a
+  short cap, a strike that ends before its bombs land, is read from the numbers above and not from a picture.

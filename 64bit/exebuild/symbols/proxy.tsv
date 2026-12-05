@@ -85,3 +85,6 @@ mmf_slot	data	0x1A0C338	proxy/src/proxy_minimap_fog.cpp	the Minimap system's act
 mmf_blocks	data	0x1A0C340	proxy/src/proxy_minimap_fog.cpp	the pointer to the sentinel node of the per-slot block list (node: next, prev, slot, then the block)
 mmf_system	data	0x1A0C670	proxy/src/proxy_minimap_fog.cpp	MiniMap_System's static object (+0x18 bit 0 = events deferred, +0x1C = redraw bits)
 mmf_wrap	data	0x1A0C568	proxy/src/proxy_minimap_fog.cpp	the byte the fog handler's box rule reads: 1 = the map wraps in x
+# Multiplayer Force Resync (proxy_resync.h, ticket 5125; research/03-dll-engine-boundary/multiplayer-missing-dlc.md 4). Anchors: VP 5.4.8's CvDllGame::InitExeStuff (DX11 flag) and upstream #13379's CvExeAddresses.h signature, both checked on the golden copy.
+pxr_want_force_resync	data	0x2DD2F68	proxy/src/proxy_resync.h	Civ5NetMessage::s_wantForceResync: the host's force-resync byte (polled and cleared by the sync check; the next 3 bytes are not ours); Exe.TryScheduleResync writes 1
+pxr_netreset_clear_resync	code	0x525BD3	proxy/src/proxy_resync.h	the net-reset function's clear of s_wantForceResync (mid-function; its abs32 at +0x13 is pxr_want_force_resync; the pattern anchor)

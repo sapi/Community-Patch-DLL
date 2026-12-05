@@ -260,7 +260,7 @@ Replaced: "while the EXE's terrain still runs under stub c1".*
 
 ## 5. Seam B: the tile caches live, and the tap (issue 3204, epic 3200, 2026-11-11)
 
-Setup for every [L] below: Goldberg instance c5h-e, DX11 EXE (TimeDateStamp 0x546CD0A8, loaded at 0x006F0000), DLL
+Setup for every [L] below: test instance c5h-e, DX11 EXE (TimeDateStamp 0x546CD0A8, loaded at 0x006F0000), DLL
 `i2-shell-test` b92373aeb, D33 (`[DisableSystems]` set of `disable-systems-and-masks.md` section 5 and marker
 `viewmask.enabled` `clear=0x1`), save copy `C5H-3200-HUGE_0350` (huge map, turn 350), CP/VP/EUI. Read-only tools:
 `shell/tools/bake_probe.py` (ReadProcessMemory by pid), `shell/tools/bake_reader.py` (the tap's consumer), the tap itself

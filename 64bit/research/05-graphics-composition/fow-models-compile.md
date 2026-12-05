@@ -41,7 +41,7 @@ here is the cause. The MC applies the correction there at the merge (that file i
 
 Setup, 2026-11-16 07:07-09:10 EST: workstation (functional runs on a loaded machine, 76-100 % CPU on 32 logical
 processors, 10+ game clients and servers on the RTX 4080 until about 08:45, fewer after; no quiet lock: durations are indications,
-COMMON 23), instance c5h-d (Goldberg, F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0407P-HUGE_0350` (removed at
+COMMON 23), instance c5h-d (F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0407P-HUGE_0350` (removed at
 each restore), the D33 product path as 0404 (ServerRenderer = 1, the composite with its manifest, Overlay kept on, frame
 cap 30), client 2554 x 1411, Vibrant Textures present. Builds from this branch (`build_pp_0407.sh`): server.exe
 a317639d..., proxy 6ba22c5c..., x64 DLL 74588135... (the pin's release DLL); composite **after** 6f2f11b4... (this
@@ -255,7 +255,7 @@ again with a later mask, no LOUD); the existing STOPPED cases unchanged. Plain 1
 ### 6.4 Live: what the player sees, before and after [L, 2026-11-16 10:12-11:04 EST]
 
 Setup: workstation (functional runs on a loaded machine, 4-7 other heavy jobs registered: indications, COMMON 23),
-instance c5h-d (Goldberg, F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0415-HUGE_0350` (removed at each
+instance c5h-d (F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0415-HUGE_0350` (removed at each
 restore), the D33 product path as 0406 (`run_3308.py` via `run_0415.py`: ServerRenderer = 1, the composite with its
 manifest, Overlay on, FOWLevel 3, particles on), client 2554 x 1411, Vibrant Textures present. Builds
 (`build_0415.sh`): server.exe 573a33b2..., proxy bef61702..., x64 DLL 74588135... (the pin's release DLL); composite

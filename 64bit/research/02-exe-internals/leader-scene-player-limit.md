@@ -165,7 +165,7 @@ scenes are a memory question first (`allocations-and-memory-map.md`; the 43-civ 
 ## 7. The route on the product path: the proxy asks the EXE for the scenes above 21 (ticket 0381)
 
 Written 2026-11-16 13:30 EST by impl-B-0381 (account B), branch `task-0381-leader-scene-majors`. Workstation runs on
-the Goldberg instance c5h-b; nothing here is a timing claim (COMMON 23).
+the test instance c5h-b; nothing here is a timing claim (COMMON 23).
 
 **What is current (corrected 2026-11-16 14:15, after the MC returned the first version for its memory cost, 7.8).**
 The job is **off by default**. It has three modes (7.10):

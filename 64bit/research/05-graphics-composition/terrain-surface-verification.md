@@ -20,7 +20,7 @@ is on the test DLL `i2-shell-test` b92373aeb (SHA-256 638B5E21...83B4, `deps/i2-
 (`shell_composite.dll` SHA-256 44519EFF...C45, built 2026-11-12 23:20; the team's live DLL was 739CA1AB..., an earlier
 build of the same files). Every build with `VSCMD_SKIP_SENDTELEMETRY=1` (section 2, bug 0108).
 
-**Live:** instance c5h-d (Goldberg, claimed under 9038, backed up by SHA-256 at
+**Live:** instance c5h-d (claimed under 9038, backed up by SHA-256 at
 `D:/c5-64bit-work/9038/backup-c5h-d`, `provision.py snapshot` before), DX11 EXE (TimeDateStamp 0x546CD0A8), CP/VP/EUI,
 2554 x 1411, RTX 4080. **Save of the verifier's choice: `C5H-3200-V9038-T0359`** = a copy of c5h-d's
 `AutoSave_0359 AD-1939` (huge map, turn 359, written by 3206's soak; SHA-256 bca895b7...ddfd), not the team's turn-350
@@ -414,7 +414,7 @@ fault the owner named (D85). Does the player see it?
   `frames=30 comp_n=30 ins_checked=30 ins_wrong=0 nodraw=0 cam=OK` and its lockstep line `exact=30 gray_frames=0`: 30
   frames presented, each composited with the server's exact frame, no unbaked tile. The same for every second to the
   stop (03:10:07).
-- **Reproduction, 3 runs [L, 2026-11-16 03:33-03:53 EST]:** same instance (c5h-f, Goldberg, F:), same save bytes
+- **Reproduction, 3 runs [L, 2026-11-16 03:33-03:53 EST]:** same instance (c5h-f, F:), same save bytes
   (`C5H-VP8P-HUGE_0350`, c499d3c6..., copied as `C5H-0401P-HUGE_0350`), 0383's recipe and timing
   (`render/evidence/0401/run_0401.py` over `shell/evidence/3308/run_3308.py`: D33 with Overlay kept on, ServerRenderer =
   1, the composite with its manifest, 0 AI turns, 15 s settle, the tile-style line waited for, 10 s, 0383's read-only
@@ -491,7 +491,7 @@ screenshot), so nothing drawn before the click is seen.
 
 **Setup [L, 2026-11-16 04:49-05:33 EST].** Workstation (loaded: 9-11 other heavy jobs, several game instances; a
 functional run, no quiet lock: every duration below is an indication, not a timing result, COMMON 23), instance c5h-g
-(Goldberg, F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0404P-HUGE_0350`, turn 350, the D33 product path
+(F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0404P-HUGE_0350`, turn 350, the D33 product path
 as 0401 (ServerRenderer = 1, the composite with its manifest, Overlay kept on, frame cap 30), client 2554 x 1411, Vibrant
 Textures present. Builds of main e76257f7 by 0401's recipe (`render/evidence/0404/build_pp_0404.sh`): server.exe
 9a65b2e4..., proxy b3381fff..., x64 DLL 74588135... (the pin's release DLL), composite 917b8f70.... Driver
@@ -557,7 +557,7 @@ the land around the capital flat cream, the land to the south flat purple).
    **Corrected 2026-11-16 (ticket 0407):** the compile is not the stall (the old library load plus compile cost 10-21 ms; the programs are now built in and the set-up takes 0.3-0.6 ms). In all 8 stalled loads the server's first GPU work after the field waits 8.7-23.4 s inside the NVIDIA driver while the board already held at least 9.9 GB of its 16 GB (4 of 7 such loads, 0 of 9 below, Fisher p 0.019): video memory paging on a board shared by 10+ test clients; the EXE waits on its server in steps of 3.0 s. See [fow-models-compile.md](fow-models-compile.md). (Replaced: "That set-up ... loads d3dcompiler_47.dll and compiles ... which part takes the seconds is not measured".)
 
 **A crash on the way [L].** The fifth load (run5nd, the control arm without dumps, started 05:16:51) ended in the load:
-the EXE exited with 0xC0000005 at 0x00F1C6DA (Goldberg's `run/gbe/crashes.txt`, 10:20:16 UTC) with the EXE image at
+the EXE exited with 0xC0000005 at 0x00F1C6DA (the test copy's crash log, 10:20:16 UTC) with the EXE image at
 0x00BA0000 (the composite's camera line, delta 0x7A0000), i.e. **EXE VA 0x77C6DA**, about 9 s after the grid became valid
 (`camera: grid constants read (grid seq 3): valid 1` at 05:20:07); no box, so the dialog watcher saw nothing
 (`dialog_watch_end ... process ended`) and the driver probed a dead channel to its 900 s deadline (fixed since: it checks
@@ -628,7 +628,7 @@ not ended within 40 s with a water copy still unacknowledged when the host's tim
 first; `test_grid_drawn_with_fake_camera`: no OK stats line within 5 s under load) [L]. Under MSVC `/fsanitize=address` (`shell/build.cmd asan`, 09:12-09:38 EST): the gate tests and `test_tap.py` 63 of 64, 0 ASan reports; the one failure (`test_tap_new_load_supersedes_and_request_recopies`: copy 3 acknowledged but the host's 20 s ran out under ASan before RELEASED was published) passed alone.
 
 **Live (2026-11-16 08:43-09:10 EST) [L].** Workstation (loaded: 9 other heavy jobs registered at 08:06; a functional run, no quiet lock: the
-durations are indications, COMMON 23), instance c5h-i (Goldberg, F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as
+durations are indications, COMMON 23), instance c5h-i (F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as
 `C5H-0408P-HUGE_0350` and removed after, 0404's driver (copied as `shell/evidence/0408/run_0408.py`, `live_0408.sh`:
 the click at the first moment the Continue button shows, back-buffer dumps every 2 s), the D33 product path as 0404.
 Builds of this branch at dc4d1293 (main 9669bf74 plus 0408): server.exe 4ff7ba40..., proxy 99575a18... (build_server.py
@@ -757,8 +757,7 @@ first drawn frame bakes. Without the art types' table at the field: no preparati
 preparation at the next held frame, then the drawn frame bakes 0.
 
 **Live (2026-11-18 02:03-03:08 EST) [L].** Workstation (loaded: 4-9 other heavy jobs registered, game instances of 0300,
-0526 and 0517 among them; a functional run, no quiet lock: the times are indications, COMMON 23), instance c5h-i (Goldberg,
-F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0424P-HUGE_0350` and removed after, 0408's driver
+0526 and 0517 among them; a functional run, no quiet lock: the times are indications, COMMON 23), instance c5h-i (F:), save `C5H-VP8P-HUGE_0350` (c499d3c6...) copied as `C5H-0424P-HUGE_0350` and removed after, 0408's driver
 (`server/evidence/0424/run_0424.py`, `live_0424.sh`: the click at the first moment the Continue button shows, back-buffer
 dumps every 2 s), the D33 product path as 0404/0408. Builds (`server/evidence/0424/build_0424.sh`, D: unused): the pin
 layout `x64-4f4daac7-pf8e9f42`'s bin (x64 DLL 2d737bd5...) with this branch's server.exe, proxy and composite: **base** =
@@ -881,7 +880,7 @@ injected-failure build exits 1. Under MSVC `/fsanitize=address`: 275 of 275, the
 run of the new cases failed 3 checks of the test itself: the grid probe's 5 `GetPlot(0, y)` reads come before the 35 plot
 reads, so the counts are 40.
 
-**Live (2026-11-24 16:53-, workstation) [L].** Instance c5h-new-a (Goldberg, C:, EXE build 26577625, mods cp+vp+eui),
+**Live (2026-11-24 16:53-, workstation) [L].** Instance c5h-new-a (C:, EXE build 26577625, mods cp+vp+eui),
 granted by MC-B (#13131). It was laid by `server/evidence/0600/lay.py` prep with `--composite-dll` and the helper on (the
 product layout, runbook 3.3). Builds of this branch: server.exe f6f67cbf... and proxy d2388895... (runbook 1.2 against
 keep/pins-0.1b: x64 DLL source 1b87dd185), composite 15887bbc... (shell/build.cmd). Both arms ran on the same build; the

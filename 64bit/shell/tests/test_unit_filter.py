@@ -465,6 +465,8 @@ def test_fault_turns_the_filter_off(uf, where, name):
     check_cells(uf.frames(), lambda f: False)
     loud = [ln for ln in uf.lines() if "unit_filter: LOUD: EXCEPTION" in ln]
     assert len(loud) == 1 and name in loud[0], loud
+    # ticket 5221: the line names the faulting site (the composite's module and offset) and the address written (0)
+    assert re.search(r"detour at \S+\.dll\+0x[0-9A-F]+ \(write of 0x0+\), thread \d+ - the unit filter is OFF", loud[0]), loud
     t = uf.totals()
     assert t["off"] == 1 and "exception" in t["off_why"] and t["dropped"] == 0, t
     # 4761: cannot drop, an exception, from the Present after the fault on (a Present fault leaves its own Present

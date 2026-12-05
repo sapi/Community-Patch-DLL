@@ -41,6 +41,9 @@ enum Kind : uint16_t
 	kCityCreated = 4,        // GameplayCityCreated(city, era): plot -1; a[0] = era, a[1] = owner, a[2] = city id
 	kCityDestroyed = 5,      // GameplayCityDestroyed(city, player): plot -1; a[0] = player, a[1] = owner, a[2] = city id
 	kCityCaptured = 6,       // GameplayCityCaptured(city, player): plot -1; a[0] = player, a[1] = owner, a[2] = city id
+	                         // kinds 4-6, ticket 5203: a[3] = the city's x, y (ICvCity1::GetX / GetY at the call) packed by
+	                         // PackCityXY below; 0 = not known (no city object, or a recording made before 5203). The plot
+	                         // index is not used because the call may come before the load's snapshot sets the grid.
 	kNaturalWonder = 7,      // GameplayNaturalWonderRevealed(plot)
 	kWallCreated = 8,        // GameplayWallCreated(plot)
 	kYieldChanged = 9,       // GameplayYieldMightHaveChanged(plot)
@@ -160,6 +163,24 @@ inline uint32_t EmbarkArtHash24(const char* s)
 	return h >> 8;
 }
 
+// Ticket 5203: kinds 4-6's a[3]: x in bits 0-15, y + 1 in bits 16-30 (so a known city is never 0). x, y outside 0..32766:
+// 0 (not known).
+inline int32_t PackCityXY(int x, int y)
+{
+	if(x < 0 || y < 0 || x > 32766 || y > 32766)
+		return 0;
+	return (int32_t)(((uint32_t)(y + 1) << 16) | (uint32_t)x);
+}
+// False when a[3] says "not known".
+inline bool UnpackCityXY(int32_t a3, int& x, int& y)
+{
+	if(a3 <= 0)
+		return false;
+	x = (int)((uint32_t)a3 & 0xFFFFu);
+	y = (int)((uint32_t)a3 >> 16) - 1;
+	return true;
+}
+
 // Event::flags of the unit kinds (11-31), set by PushUnit (issue 4463). Every other kind keeps 0 (kUiMirror its own value).
 enum EventFlagBits : uint16_t
 {
@@ -194,7 +215,9 @@ struct PlotRecord          // 16 bytes
 	int16_t improvement;     // ImprovementTypes
 	int8_t owner;            // PlayerTypes
 	uint8_t flags;           // bit 0 river on any edge, bit 1 improvement pillaged, bit 2 route pillaged, bit 3 natural
-	                         // wonder, bit 4 city on the plot
+	                         // wonder, bit 4 city on the plot, bit 5 (ticket 5146, kPlotFlagConnectionAnyOwner) a plain
+	                         // route (routeState 0 / 1) on some player's city connection, set only while [Extras]
+	                         // RoadConnectionAnyOwner is in effect
 	uint8_t fow;             // for the active player's team: bit 0 revealed, bit 1 visible (fog is not drawn in 3300)
 	// ---- ticket 0631 (2026-11-23): was reserved0 (always 0), so the size and every offset stay ----
 	uint8_t riverEdges;      // the plot's OWN river edges: bit 0 W of river (ICvPlot1::IsWOfRiver, the edge to the east
@@ -230,6 +253,13 @@ static_assert(offsetof(PlotRecord, riverEdges) == 11, "PlotRecord layout: riverE
 static_assert(offsetof(PlotRecord, changeGen) == 12, "PlotRecord layout");
 // PlotRecord::known bit 2 (ticket 0631): riverEdges holds the DLL's edge bits (set with every getter read since 0631)
 const uint8_t kPlotKnownRiverEdges = 1u << 2;
+// PlotRecord::flags bit 5 (ticket 5146; research/05-graphics-composition/extras.md X3.16): the plot's route state is a
+// plain one (0 road, 1 railroad, not pillaged) and ICvPlot1::IsTradeRoute(p) is true for some player slot p: the
+// connection runs across it, but the DLL's route state asks the plot's owner only (CvPlot::IsCityConnection(NO_PLAYER):
+// nobody's plot, or another player's), so stock draws it plain. Set by GameplayPlotStateChange (kFConnectionAnyOwner)
+// only while [Extras] RoadConnectionAnyOwner is in effect; 0 otherwise and in every bundle recorded before 5146. The
+// road producer (srv_extra_roads.cpp RoadMapFromTable) draws such a plot in the connection band.
+const uint8_t kPlotFlagConnectionAnyOwner = 1u << 5;
 
 // ---- epic 0375: the unit table and the player table (unit-server-scene.md 2.2, 2.4). Interface fixed by lead-0375 before
 // wave 2 so that 4452 (writers, implementation), 4453 (allocator) and 4454 (scene) build against one definition; 4452

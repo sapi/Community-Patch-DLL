@@ -105,6 +105,9 @@ struct RoadLayoutChoice
 	// pillaged state at once; 0: as stock, the pillaged state is the one the load's first production of the plot saw (a
 	// pillage or a repair in play shows from the next load on). Not read under RoadLayout 0 (the EXE's own decals).
 	int pillageAtOnce = 1;
+	// ticket 4936: [Extras] RoadClearance in effect (either layout): 1 = the pass points kept off the footprints of the
+	// improvement and resource models on route plots (ClearanceSlot below; the model tap's frames), 0 (the default) = not.
+	int clearance = 0;
 };
 inline RoadLayoutChoice& RoadLayoutChoiceSlot()
 {
@@ -125,6 +128,8 @@ inline bool ValidRoadLayoutChoice(const RoadLayoutChoice& c, std::string& why)
 		why = "road connection look " + std::to_string(c.roadConn) + " is not 0..6";
 	else if(c.railConn < 0 || c.railConn > 6)
 		why = "railroad connection look " + std::to_string(c.railConn) + " is not 0..6";
+	else if(c.clearance < 0 || c.clearance > 1)   // ticket 4936
+		why = "clearance " + std::to_string(c.clearance) + " is not 0 or 1";
 	else
 		return true;
 	return false;
@@ -153,6 +158,11 @@ struct SceneRoadsOptions
 	float footprintMargin = 3.75f; // our cut footprint: the strip's half width + this (iso samples): about the EXE's 12-sample
 	                               // band (trees.md 14.1, P1)
 	float stockBand = 3.75f;       // the EXE's route cells to clear: the tap's route-curve triangles widened by this (iso samples)
+	// Ticket 4934 (W1, extras.md X3.9a): threaded, the compose of a new (tap set, roads) pair runs on the worker; the scene holds
+	// the tap's and the roads' changes until it is in (composeReady). After this long (ms) without it the producer composes on
+	// the calling thread instead (LOUD): the hold never outlives a stalled worker. Worst wait measured: a clear mask in progress
+	// (239 ms live, X3.9) and the compose itself (35 ms).
+	double composeHoldMs = 500.0;
 };
 class SceneRoads
 {
@@ -173,7 +183,20 @@ public:
 	virtual bool settle(double ms) = 0;   // tests and the player: wait for the worker, then refresh()
 	// The tap's set with its route curves dropped and ours added; on any refusal, or before the first production, the tap's
 	// set without its route curves when one is in force, else as it is (LOUD, counted).
+	// Ticket 4934 (W1, extras.md X3.9a): threaded, composeDecals hands back the newest FINISHED set (the previous tap set's or
+	// the previous roads' until the worker's compose of this pair is in) and queues the compose of `tap` with the roads in
+	// force on the worker.
 	virtual std::shared_ptr<const c5r::decal::DecalSet> composeDecals(const std::shared_ptr<const c5r::decal::DecalSet>& tap) = 0;
+	// Ticket 4934 (W1): true when composeDecals(tap) gives the set of exactly this tap set and the roads in force (always when
+	// not threaded, before the first production, or for a null tap). False: the compose is queued (this call queues it when
+	// needed) and the scene holds what must be baked with the new set: the tap's changes (Scene::decalPoll) and the roads'
+	// (takeDecalChanges waits), so that no raised tile bakes with the previous composed set. Bounded: past
+	// SceneRoadsOptions::composeHoldMs the producer composes on the calling thread (LOUD) and answers true.
+	virtual bool composeReady(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
+	{
+		(void)tap;
+		return true;
+	}
 	virtual bool takeDecalChanges(std::vector<RoadsChange>& out) = 0;
 	// The trees' cut (MC #7664, option (A)): our pieces' cells (bit 0x02, ORed into the EXE's grid) and the EXE's route cells
 	// to clear (bit 0x02 where the tap's own route curves ran, on plots with no improvement and no city). null before the
@@ -187,6 +210,13 @@ public:
 	virtual bool restoreSpanInput(const std::string& text, std::string& why) = 0;
 	virtual void totalsLine(char* out, size_t n) const = 0;
 };
+// Ticket 4934 W1 (extras.md X3.9a): the scene's guard (Scene::decalPoll, Scene::roadsDecalPoll): true while the tap set
+// `cur` and every change that must bake with it wait for the roads' compose on the producer's worker. Header only, so a
+// program without server/src/extras/ links (roads is null there).
+inline bool RoadsHoldTap(SceneRoads* roads, const std::shared_ptr<const c5r::decal::DecalSet>& cur)
+{
+	return roads && cur && !roads->composeReady(cur);
+}
 // ---- RoadLayout's bridges (ticket 0808, docs/extras/roads.md 4h) ----
 // With RoadLayout in force the EXE still draws its own CPU-built road and rail bridges, bent along ITS route curves of the
 // session (landmark-renderer.md 8, city-renderer.md 13.11), while the scene draws our roads: a deck lies off our road or
@@ -252,6 +282,100 @@ inline bool IsBridgeTexture(const std::string& t0)
 			return false;
 	}
 	return true;
+}
+
+// ---- RoadClearance's footprints (ticket 4936, research/05-graphics-composition/extras.md X4b) ----
+// The model layer (srv_model_layer_c5r.cpp, accept(): each resolved model tap frame, on the render thread) posts every
+// instance of an improvement or resource model on the frame's scene target that it has not posted since the slot's epoch:
+// the part's vertices in model space (decoded once per part, shared) and the instance's rows. The roads producer takes the
+// posts (refresh), turns them into ground hulls per plot on its worker and lays the roads out again where the hulls on route
+// plots changed (roads::Clearance). City blocks and city pieces are posted as kClearCity: never a reason to move a road (the
+// feed has no city mark, so city plots are left alone), but a move may not take a road farther into them. The CPU-built
+// meshes (the Great Wall, bridges, walls) are never posted. Header only (one slot per program, as BridgePlacerSlot): nothing
+// is posted while no producer has armed it (RoadLayout 0, RoadClearance 0, a program without server/src/extras/).
+enum : uint8_t
+{
+	kClearImprovement = 1,   // a file that landmark rows with an improvement name
+	kClearResource = 2,      // a file that landmark rows with a resource and no improvement name
+	kClearCity = 3           // a city block or city piece file (roads::kHullCity)
+};
+struct ClearancePoints
+{
+	std::vector<float> xyz;      // model space, x y z per vertex (the part's own vertices, once each)
+	std::vector<uint8_t> bone;   // skinned: per vertex the bone of its largest weight (0..31); empty for a rigid part
+};
+struct ClearancePost
+{
+	std::shared_ptr<const ClearancePoints> pts;
+	// rigid: 16 floats, the four instance rows (row vectors: world = x r0 + y r1 + z r2 + r3); skinned: 384 floats, 32 bones of
+	// three rows each (a 3 x 4 transform, the translation in w)
+	std::vector<float> rows;
+	uint32_t file = 0, part = 0;
+	uint8_t kind = 0;   // kClearImprovement or kClearResource
+};
+const size_t kClearancePostsMax = 16384;   // posts waiting in the slot; past it a post is refused (the layer posts it again later)
+struct ClearanceSlotData
+{
+	std::mutex mx;
+	bool armed = false;
+	uint64_t epoch = 0;   // moved on at every arming and every load: the layer then forgets what it posted
+	std::vector<ClearancePost> posts;
+	uint64_t taps = 0;    // tap frames the layer looked at while armed (0: no model tap, so no footprints)
+	uint64_t posted = 0, refused = 0;
+};
+inline ClearanceSlotData& ClearanceSlotRaw()
+{
+	static ClearanceSlotData s;
+	return s;
+}
+// The producer: on (a new epoch, the posts of the last one dropped) or off.
+inline void ArmClearance(bool on)
+{
+	ClearanceSlotData& s = ClearanceSlotRaw();
+	std::lock_guard<std::mutex> lk(s.mx);
+	s.armed = on;
+	s.epoch++;
+	s.posts.clear();
+}
+// The layer: whether posts are wanted, and the epoch they belong to.
+inline bool ClearanceArmed(uint64_t& epoch)
+{
+	ClearanceSlotData& s = ClearanceSlotRaw();
+	std::lock_guard<std::mutex> lk(s.mx);
+	epoch = s.epoch;
+	return s.armed;
+}
+// The layer, once per tap frame it looked at (posts may be empty): appends as many as fit; returns how many were taken
+// (from the front). Nothing is taken for another epoch or while disarmed.
+inline size_t PostClearance(std::vector<ClearancePost>& posts, uint64_t epoch)
+{
+	ClearanceSlotData& s = ClearanceSlotRaw();
+	std::lock_guard<std::mutex> lk(s.mx);
+	if(!s.armed || epoch != s.epoch)
+		return 0;
+	s.taps++;
+	const size_t room = s.posts.size() < kClearancePostsMax ? kClearancePostsMax - s.posts.size() : 0;
+	const size_t n = posts.size() < room ? posts.size() : room;
+	for(size_t i = 0; i < n; ++i)
+		s.posts.push_back(std::move(posts[i]));
+	s.posted += n;
+	s.refused += posts.size() - n;
+	return n;
+}
+inline uint64_t ClearanceTaps()
+{
+	ClearanceSlotData& s = ClearanceSlotRaw();
+	std::lock_guard<std::mutex> lk(s.mx);
+	return s.taps;
+}
+// The producer: the posts waiting (moved out) and the tap frames seen so far.
+inline void TakeClearance(std::vector<ClearancePost>& out, uint64_t& taps)
+{
+	ClearanceSlotData& s = ClearanceSlotRaw();
+	std::lock_guard<std::mutex> lk(s.mx);
+	out.swap(s.posts);
+	s.posts.clear();
+	taps = s.taps;
 }
 
 typedef std::unique_ptr<SceneRoads> (*SceneRoadsFactory)();

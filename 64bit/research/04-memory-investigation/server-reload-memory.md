@@ -28,7 +28,7 @@ Sources: `research/05-graphics-composition/terrain-surface-verification.md` sect
   fdee65668's sources (the layout's tools commit; `shell_composite.dll` BA87A75E..., the bytes differ from 0360's
   04B9815E... only by build path and stamps [I]); D33 by darkred.py with Overlay kept on (D93). The shipped first playable
   build (0324) runs with ServerRenderer = 0 by default: the render=0 control arm below is that configuration's server.
-- **Instance**: c5h-e (Goldberg, `F:/c5-instances`), workstation, RTX 4080, window as the harness sets it.
+- **Instance**: c5h-e (`F:/c5-instances`), workstation, RTX 4080, window as the harness sets it.
 - **Saves** (copies, removed at restore): `C5H-0121-HUGE_0350` of the instance's `C5H-VP8P-HUGE_0350` (SHA-256
   C499D3C6..., turn 350, 128x80) and `C5H-0121-TINY_0018` of `C5H-3000-TINY-T0018` (SHA-256 E337244C..., turn 18).
 - **Driver**: `evidence/0121/run_0121.py` (3311's prep / restore; first load, then 6 reloads of the same save by

@@ -14,7 +14,7 @@ inferred.
 (`shell_server.exe` SHA-256 8016A68F..., `shell_composite.dll` ACCAD524...); every build with
 `VSCMD_SKIP_SENDTELEMETRY=1`, started through `quietlock.py run`.
 
-**Instance.** c5h-e (Goldberg, D root), claimed under 9047, standard set backed up by SHA-256 at
+**Instance.** c5h-e (D root), claimed under 9047, standard set backed up by SHA-256 at
 `D:/c5-64bit-work/9047/backup-standard` (+ `backup-extra` for `viewmask.enabled`, `shell.helper`, `vpproxy.ini`),
 CP/VP/EUI, RTX 4080, game window 2554 x 1411. Other teams' builds, suites and games ran during every run (no hold
 taken: no timing claim here).

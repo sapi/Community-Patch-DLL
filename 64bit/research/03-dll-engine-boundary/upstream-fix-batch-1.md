@@ -223,7 +223,7 @@ Behaviour: `tools/d10/statscmp.py` (every table and column, rowid order, plausib
   request's own check says the 22 row-pointer getters only read]. So the premise holds on 5.4.8. Not taken (the MC's
   brief). What a measurement would take with the project's tools: build ccfd6dd4d + 85b2e7bc4 (plain and `-ia`),
   load the huge save in c5h with `VP_MEMIMPORTS=0` and read `MemDiagnostics`/`DLL live MB` at the first turn and
-  after 50 turns with `tools/i0/memgrowth.py`, A/B against the pin `-ia` build; then one live load on a Goldberg
+  after 50 turns with `tools/i0/memgrowth.py`, A/B against the pin `-ia` build; then one live load on a test
   instance with `addrspace.py` for free address space and the largest free block (what upstream's tester measured:
   +46-48 MB free and +53-56 MB largest block right after a load, the gap gone after 15-30 turns as the CRT heap
   reused the freed blocks); plus `run_d10.py` to show no behaviour change. Risk: low for game state (values are read

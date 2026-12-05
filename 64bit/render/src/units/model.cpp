@@ -531,6 +531,10 @@ Status ModelCache::upload(ID3D11Device* dev) {
         gamefs::DdsImage img;
         C5R_TRY(gamefs::parseDds(t.file.data(), t.file.size(), img));
         C5R_TRY(gamefs::createTexture(dev, img, &t.resource, &t.srv));
+        if (releaseAfterUpload_) {   // ticket 5105: the GPU texture holds it now (srv set: never uploaded again)
+            std::vector<uint8_t>().swap(t.file);
+            std::vector<uint8_t>().swap(t.payload);
+        }
     }
     for (auto& kv : models_)
         for (auto& m : kv.second->meshes) {
@@ -547,8 +551,28 @@ Status ModelCache::upload(ID3D11Device* dev) {
             init.pSysMem = m.indices.data();
             hr = dev->CreateBuffer(&d, &init, &m.ib);
             if (FAILED(hr)) return Status::fail(Err::Device, "index buffer of " + m.name + ": " + std::to_string(hr));
+            if (releaseAfterUpload_)   // ticket 5105: vb and ib made; the draw reads only indices.size() of the CPU side
+                std::vector<uint8_t>().swap(m.vertices);
         }
     return Status::Ok();
+}
+
+ModelCache::CpuBytes ModelCache::cpuBytes() const {   // ticket 5105
+    CpuBytes c;
+    c.models = models_.size();
+    for (auto& kv : models_)
+        for (auto& m : kv.second->meshes) {
+            c.meshes++;
+            c.vertexBytes += m.vertices.capacity();
+            c.indexBytes += m.indices.capacity() * sizeof(uint16_t);
+        }
+    for (auto& kv : textures_) {
+        c.textures++;
+        c.gpuTextures += kv.second->srv ? 1 : 0;
+        c.textureFileBytes += kv.second->file.capacity();
+        c.texturePayloadBytes += kv.second->payload.capacity();
+    }
+    return c;
 }
 
 }}  // namespace c5r::units

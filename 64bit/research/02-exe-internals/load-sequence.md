@@ -260,14 +260,19 @@ is consistent with the above only if the modpack (row 6), the Unit stub and at l
 
 ## 6. The DLL boundary seen from a proxy in the DLL slot (epic 2500, live on c5h-a, 2026-11-10) [L]
 
-Observed by the x86 proxy of epic 2500 (`proxy/`) loaded as the CP mod's DLL in the DX11 EXE (Goldberg instance
+Observed by the x86 proxy of epic 2500 (`proxy/`) loaded as the CP mod's DLL in the DX11 EXE (test instance
 c5h-a, CP 151 + VP 17 + EUI, the proxy's `vpproxy.log` of each boot; runs listed in tracker 2500 and
 `research/03-dll-engine-boundary/proxy-design.md` section 15). Nothing here was read from the EXE's code; it is what
 the EXE did at the DLL's interface.
 
 - **One DLL load per process.** In every run (main menu only, a new game, a save load) the EXE loaded the mod's DLL
-  once, after the patched front end activated the mods (about 50-60 s after start), and called `DllGetGameContext`
-  once, on its main thread (Win32 start address `CivilizationV_DX11.exe+0x527035`).
+  once, after the patched front end activated the mods (about 50-60 s after start), and made its first
+  `DllGetGameContext` call (the boot) on its main thread (Win32 start address `CivilizationV_DX11.exe+0x527035`).
+  *Corrected 2026-12-02 (ticket 5304) [C]: the EXE looks the export up once and keeps the pointer, but its context
+  getter calls `DllGetGameContext` again every time it needs the context (its GetGame helper then calls the
+  context's `GetGame` and `Destroy`s the context), so the function is called many times per frame; the proxy answers
+  every call after the boot with the context it made then (`proxy-design.md` 17.4 and 34.1, `proxy/src/proxy_rt.cpp`).
+  Replaced: "called `DllGetGameContext` once, on its main thread".*
 - **The EXE Destroys the game context** right after its first round of calls (`Init`, `GetPreGame`,
   `setVersionString`/`versionString`, `Destroy` of the pregame and then of the context). The DLL's
   `CvDllGameContext::Destroy` does nothing (a singleton), so this is harmless in process; a proxy that forwarded it
