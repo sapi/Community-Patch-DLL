@@ -1,11 +1,11 @@
 # Idea: a resolution-independent (scaled) interface
 
 Written 2026-12-05 from a design conversation with the owner. No ticket number yet, nothing built; Stage 0 (static
-analysis) done the same day, section 6; the texture checks in section 7; Stage 1 (live, Windows) done the same day,
-section 6a. It
+analysis) done the same day, section 6; the texture checks in section 7; Stages 1 and 2 (live, Windows) done the same
+day, sections 6a and 6b. It
 records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
 (3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
-(6a) the Stage 1 results, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
+(6a) the Stage 1 results, (6b) the Stage 2 results, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
 Addresses are DX11 VAs at ImageBase 0x400000 of build 4390913 unless stated.
 
 ## 1. The goal and why it narrows the problem
@@ -239,6 +239,35 @@ Not checked: the mouse. While scaled, the NDC written at `WM_MOUSEMOVE` is off b
    byte. A route with no hook would need to find where the EXE builds the rectangle, which is static work for later.
 3. Next comes Stage 2 (the mouse), then the scissor hook.
 
+## 6b. Stage 2 results (2026-12-05) [L: same setup and session as 6a]
+
+**Method.** The mouse was not scaled by a window subclass, because that needs code inside the game. Instead the client
+posted `WM_MOUSEMOVE`, `WM_LBUTTONDOWN` and `WM_LBUTTONUP` to the game window with coordinates already divided by s.
+That is exactly what a subclass would hand on to the EXE. Earlier HI work showed that posted moves drive both hex
+picking and UI hover (`../06-tooling-and-workflows/human-input-testing.md` 2). Results were read through the Lua
+channel and from the UIManager's mouse fields. The real cursor has to stay off the game window during a probe: one
+reading picked up a real move and was repeated.
+
+| Check | Result |
+|---|---|
+| Picking: five points across the map, posted at real size (s = 1), then at s = 2 divided by 2, then at s = 2 undivided as a control | Divided: **5 of 5 points gave the same NDC (to four decimals) and the same hex** (`UI.GetMouseOverHex()`) as at the real size. Undivided: NDC up to ±2 and wrong hexes, as expected. After restoring, the s = 1 readings were identical again, so the camera had not moved |
+| Picking against the picture: post at the drawn settler's position, divided by 2 | Hex 13,26, the settler's plot (from `Players[...]:Units()`) |
+| World anchors | At s = 2 the unit flags, barbarian and goody markers and yield icons sit on their models and hexes, as in 6a |
+| UI hover, hover search in layout coordinates (`Controls.X:HasMouseOver()`) | TopPanel gold: x 222-270 at y 13, drawn at real ~447-546. ActionInfoPanel end-turn button: x 948-1260, y 544-576, drawn at real ~1888-2527 and ~1092-1160. Civilopedia button: x 1202-1226, drawn at real ~2405-2455. **Hit rectangles are in layout pixels and line up with the 2x drawing**, for left-, right- and bottom-anchored controls |
+| UI click at a layout position | A click on the Civilopedia button opened the Civilopedia, drawn at 2x. Its article panel was cut by the same scissor problem as in 6a. A second click on its close button closed it |
+| Tooltips | A plot tooltip was placed next to the cursor's drawn position, so tooltip placement works in layout pixels too |
+| Do the scaled values survive other events? | They survived a minimise and restore of the window, and the game being in the background throughout both stages. A window resize was not tried, because it risks crashing the game: Stage 0 shows that it runs the video-mode function, which rewrites the fields from the client rectangle, so the feature must apply the scale again after every run of that function |
+
+Not checked: `WM_MOUSEWHEEL`, which carries screen coordinates; wheel zoom does not depend on where the cursor is,
+but whether a scroll panel's wheel hit test reads that position is open. Also not checked: the cursor image (the EXE
+does not move it; Windows draws the real cursor where the hardware puts it, which is the real pixel, so it stays right
+on screen); drags; and `WM_LBUTTONDBLCLK`.
+
+**What this decides.** Section 6 point 3 holds live. Dividing the client coordinates of mouse messages by s before the
+EXE sees them makes UI hit-testing, tooltips, hex picking and clicks all correct. No change to picking or to the
+anchors is needed. A window subclass in the proxy that does this, for every message carrying client coordinates in
+`lParam` (`WM_MOUSEMOVE`, the button messages and double-clicks), is the whole mouse part of the feature.
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
@@ -285,13 +314,13 @@ summing the UI `.dds` files of the install.*
 
 ## 8. Next steps (2026-12-05)
 
-On the Windows machine with the game (claimed pool instance or a test copy, never the Steam install or the owner's
-saves):
+On a Windows machine with the game: a claimed pool instance or a test copy where there is one. *Stages 1 and 2 ran
+on a contributor's own Steam install, with their consent, without changing any game file or save (6a).*
 
 1. ~~Stage 1~~ done (section 6a): it passes, re-layout comes from ScreenResize, and scissors are in layout pixels.
-2. **Stage 2:** with the mouse scaled at the window (subclass), check hover, clicks, `UI.GetMouseOverHex()` and flag
-   positions (section 4). Also check whether the EXE ever writes the size fields back without a mode change (alt-tab,
-   minimise, toggling windowed mode). Each such write would need the scaled values applied again.
+2. ~~Stage 2~~ done (section 6b): with divided mouse coordinates, picking, anchors, hover, clicks and tooltips are all
+   right, and the scaled values survive a minimise. Still open: `WM_MOUSEWHEEL`, drags, and a live check that a window
+   resize or a windowed/full-screen toggle rewrites the fields (expected from Stage 0).
 3. **Scissors (now required):** an `RSSetScissorRects` hook on the UI list that scales the rectangles by s. Test it in
    the tech tree, the unit panel's unit list and other scroll panels. Check the leader screen and the city screen too.
    Fall back to the redirect of section 2 only if scaling the rectangles is not enough.
