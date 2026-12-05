@@ -64,6 +64,7 @@
 #include "cut_tap.h"         // ticket 4553: the cut-mask tap (the EXE's plot mask grid 0xBA392C into a section per change)
 #include "fow_models.h"      // ticket 0339: the server's fog mask behind the white handle for the EXE's model draws
 #include "unit_filter.h"     // epic 0040, issue 4752: the unit-draw filter (the EXE's pass-0 unit draws dropped while the server draws units)
+#include "shell_exe.h"       // UI scaling (ui_clip_scale): the UI clip shaders' create sites in the build table
 #include "farm_guard.h"      // ticket 0527: the farm builder guard (the builder's listener word; the free-list check after each call)
 #include "landmark_box.h"    // ticket 0792: the EXE's landmark cull box under the patch (the views listener's node word)
 #include "vp_frame.h"        // issue 3304: the publish block, lockstep
@@ -260,6 +261,8 @@ struct Config
 	int tapByteLayer = 1;       // 1 = the material byte layer goes into the tap too (C5HF flag bit 1)
 	int tapChunkKb = 4096;      // largest view of the tap section mapped at once (KiB, 1024 .. 65536)
 	int depthProbe = 0;         // epic 3200, issue 3208: log the EXE's depth clears and depth-stencil states (diagnostic)
+	int uiClipScale = 0;        // UI scaling (research/05-graphics-composition/idea-ui-scaling.md 6d, experimental): 1 = while
+	                            // the UI layout is smaller than the back buffer, scale the UI clip shaders' rectangles to match
 	int lockstepProbe = 0;      // issue 9039: time from UpdateViews to the scene-clear list, per frame (diagnostic)
 	// issue 3304 (lockstep, hand-over, depth; vp_frame.h, research/05-graphics-composition/renderer-in-server-design.md 3-5)
 	int lockstep = 1;           // 1 = publish the camera at UpdateViews (the 9039 hook) and wait for that frame at the insertion; 1 since 0490
@@ -505,6 +508,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"tap_byte_layer", v, MAX_PATH) && v[0]) c.tapByteLayer = _wtoi(v) != 0;
 	if (get(L"tap_chunk_kb", v, MAX_PATH) && v[0]) c.tapChunkKb = std::max(1024, std::min(65536, _wtoi(v)));
 	if (get(L"depth_probe", v, MAX_PATH) && v[0]) c.depthProbe = _wtoi(v) != 0;
+	if (get(L"ui_clip_scale", v, MAX_PATH) && v[0]) c.uiClipScale = _wtoi(v) != 0;
 	if (get(L"lockstep_probe", v, MAX_PATH) && v[0]) c.lockstepProbe = _wtoi(v) != 0;
 	if (get(L"lockstep", v, MAX_PATH) && v[0]) c.lockstep = _wtoi(v) != 0;
 	if (get(L"lockstep_bound_us", v, MAX_PATH) && v[0])
@@ -4321,6 +4325,14 @@ static void Do_ClearDSV(PFN_ClearDSV tr, ID3D11DeviceContext* c, ID3D11DepthSten
 static void Do_OMSet(PFN_OMSetRT tr, ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtvs, ID3D11DepthStencilView* dsv);
 static HRESULT Do_Finish(PFN_Finish tr, ID3D11DeviceContext* c, BOOL restore, ID3D11CommandList** out);
 static void Do_Exec(PFN_ExecCL tr, ID3D11DeviceContext* c, ID3D11CommandList* cl, BOOL restore);
+// UI scaling (ui_clip_scale): the UI clip shaders' rectangles scaled to the layout factor (UiClip*)
+static volatile LONG g_uiClipOn;   // 1 while ui_clip_scale is set, the layout is smaller than the back buffer and a clip shader is known
+struct UiClipSave { ID3D11Buffer* cb; const uint8_t* orig; UINT n; };
+static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s);
+static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
+static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
+static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
+static void UiClipTick();
 
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present(IDXGISwapChain* sc, UINT a, UINT b) { return Do_Present((PFN_Present)g_tr[H_PRESENT][V], sc, a, b); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present1(IDXGISwapChain1* sc, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) { return Do_Present1((PFN_Present1)g_tr[H_PRESENT1][V], sc, a, b, p); }
@@ -4338,18 +4350,18 @@ template <int V> static HRESULT STDMETHODCALLTYPE D_CreateVS(ID3D11Device* d, co
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreatePS(ID3D11Device* d, const void* b, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** o) { return UnitFilter_CreatePS((PFN_UfCreatePS)g_tr[H_CREATE_PS][V], d, b, n, l, o); }
 template <int V> static void STDMETHODCALLTYPE D_VSSet(ID3D11DeviceContext* c, ID3D11VertexShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_VSSet((PFN_UfVSSet)g_tr[H_VSSET][V], c, s, i, n); }
 template <int V> static void STDMETHODCALLTYPE D_PSSet(ID3D11DeviceContext* c, ID3D11PixelShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_PSSet((PFN_UfPSSet)g_tr[H_PSSET][V], c, s, i, n); }
-template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); }
-template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); }
-template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); }
-template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); }
+template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); if (uc) UiClipPost(c, &cs); }
 template <int V> static void STDMETHODCALLTYPE D_DrawIIInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawIIIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_IIIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawInstInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawInstIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_INSTIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) { UnitFilter_DrawAuto((PFN_UfDrawAuto)g_tr[H_DRAW_AUTO][V], c); }
 // ticket 4874: the model tap's detours (bodies in unit_filter.cpp)
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreateBuf(ID3D11Device* d, const D3D11_BUFFER_DESC* bd, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Buffer** o) { return UnitFilter_CreateBuffer((PFN_UfCreateBuffer)g_tr[H_CREATE_BUF][V], d, bd, sd, o); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D** o) { return UnitFilter_CreateTexture2D((PFN_UfCreateTex2D)g_tr[H_CREATE_TEX2D][V], d, td, sd, o); }
-template <int V> static HRESULT STDMETHODCALLTYPE D_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) { return UnitFilter_Map((PFN_UfMap)g_tr[H_MAP][V], c, r, s, t, f, m); }
-template <int V> static void STDMETHODCALLTYPE D_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s) { UnitFilter_Unmap((PFN_UfUnmap)g_tr[H_UNMAP][V], c, r, s); }
+template <int V> static HRESULT STDMETHODCALLTYPE D_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) { HRESULT hr = UnitFilter_Map((PFN_UfMap)g_tr[H_MAP][V], c, r, s, t, f, m); if (g_uiClipOn && SUCCEEDED(hr)) UiClipMap(c, r, s, t, m); return hr; }
+template <int V> static void STDMETHODCALLTYPE D_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s) { if (g_uiClipOn) UiClipUnmap(c, r, s); UnitFilter_Unmap((PFN_UfUnmap)g_tr[H_UNMAP][V], c, r, s); }
 template <int V> static void STDMETHODCALLTYPE D_UpdateSub(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) { UnitFilter_UpdateSubresource((PFN_UfUpdateSub)g_tr[H_UPDATESUB][V], c, r, s, b, p, rp, dp); }
 template <int V> static void STDMETHODCALLTYPE D_CopyRes(ID3D11DeviceContext* c, ID3D11Resource* d, ID3D11Resource* s) { UnitFilter_CopyResource((PFN_UfCopyRes)g_tr[H_COPYRES][V], c, d, s); }
 template <int V> static void STDMETHODCALLTYPE D_CopySub(ID3D11DeviceContext* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* b) { UnitFilter_CopySubresourceRegion((PFN_UfCopySubRegion)g_tr[H_COPYSUB][V], c, d, ds, x, y, z, s, ss, b); }
@@ -5962,6 +5974,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags);
 	t_inPresent = 1;
 	SafeOnPresent(sc);
+	if (g_cfg.uiClipScale && sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
 	if (LsRows() && sc == g_target) g_lsPrevRet = Qpc();
@@ -5975,6 +5988,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags, pp);
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
+	if (g_cfg.uiClipScale && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
 	if (LsRows() && (IDXGISwapChain*)sc == g_target) g_lsPrevRet = Qpc();
@@ -6245,6 +6259,318 @@ static void OnExecAfter(FrameList* f, const Tags& t)
 		}
 	}
 	if (!g_cfg.anchor.empty && Matches(g_cfg.anchor, t)) g_anchorSeen = true;
+}
+
+// ---- UI scaling: the UI clip shaders' rectangles (ui_clip_scale; research/05-graphics-composition/idea-ui-scaling.md 6d) ----
+// The UI is laid out at W/s x H/s (UIManager +0x644/+0x648, the patch's data write) and drawn at 2x by the EXE's own
+// projection. Controls that clip (scroll panels, the unit list, the text inside them) draw with UI pixel shaders that
+// discard every pixel whose SV_Position lies outside a rectangle in their constant buffer 0 (left, right, top, bottom):
+// register 6 for PS 88345e21 (the textured quads), 21 for PS 01864711, 3 for PS d911101e (the clipped text), and so on
+// (RenderDoc captures, 6d; kUiClip lists every program of the EXE with that four-discard shape, three compiles each).
+// The EXE writes that rectangle in layout pixels while SV_Position is in render-target pixels of the UI pass's viewport
+// (the EXE's stored target size, not necessarily the back buffer), so at s = 2 a full-screen panel keeps only the
+// top-left quarter. This maps the rectangle from layout pixels to that viewport (read at each clip draw: its origin
+// plus layout x viewport / layout) for the clip shaders' own draws only: each clip draw gets the EXE's last bytes for that buffer back with the rectangle scaled, and the next
+// draw sees the EXE's bytes again (UiClipPre / UiClipPost), so other shaders sharing that buffer keep their data.
+// The programs are found by content, not address: each blob in the EXE's data by size and FNV-1a, its create site by
+// the `push <blob>` that passes it, the 16-bit handle by the first `mov [handle], ax` (66 A3) after that site's call
+// (a store between push and call is the previous program's), and the object through the EXE's PS object table
+// (uf_ps_obj), confirmed with QueryInterface.
+struct UiClipShader { uint32_t fnv, size; UINT reg; };
+static const UiClipShader kUiClip[] = {
+	{ 0x88345e21u, 1560u, 6u }, { 0x99fb1368u, 1536u, 6u }, { 0x28adbac4u, 1532u, 6u },
+	{ 0xa0d6b4e7u, 1652u, 6u }, { 0x59278836u, 1628u, 6u }, { 0x22cd70e8u, 1624u, 6u },
+	{ 0x29d944e1u, 2596u, 6u }, { 0x70647a1eu, 2548u, 6u }, { 0x7b042a76u, 2544u, 6u },
+	{ 0x1f213e91u, 544u, 6u },  { 0xef944ce6u, 544u, 6u },  { 0x3fc2c57fu, 540u, 6u },
+	{ 0x01864711u, 784u, 21u }, { 0x09fa0850u, 768u, 21u }, { 0xdedf868eu, 764u, 21u },
+	{ 0xd911101eu, 2568u, 3u }, { 0x79f6565cu, 2520u, 3u }, { 0x16772a18u, 2516u, 3u },
+	{ 0xb20d012bu, 1556u, 3u }, { 0x58627078u, 1532u, 3u }, { 0x892dd411u, 1528u, 3u },
+	{ 0x32a5a5beu, 736u, 3u },  { 0x467ffd5fu, 728u, 3u },  { 0x5d03fbbdu, 724u, 3u },
+	{ 0xa99393a1u, 2520u, 2u }, { 0x89ff58d2u, 2472u, 2u }, { 0xbb22dbe7u, 2468u, 2u },
+	{ 0x45c661adu, 1496u, 2u }, { 0xf790e98fu, 1472u, 2u }, { 0xc23e4a61u, 1468u, 2u },
+	{ 0x4458ac86u, 648u, 2u },  { 0xfa138decu, 648u, 2u },  { 0x41e5e40bu, 644u, 2u },
+};
+enum { kUiClipN = sizeof(kUiClip) / sizeof(kUiClip[0]), kUiClipCbMax = 8 };
+static uintptr_t g_uiClipHandle[kUiClipN];        // the address of each program's 16-bit handle (0: no create site found)
+static void* volatile g_uiClipPs[kUiClipN];       // its ID3D11PixelShader* (no reference held: the EXE keeps them alive)
+static void* volatile g_uiClipCb[kUiClipCbMax];   // the constant buffers the clip shaders have drawn with (no reference held)
+static volatile LONG g_uiClipCbN;
+static volatile LONG g_uiClipLw, g_uiClipLh;   // the layout size the tick last read (the rectangle's units)
+static volatile LONG g_uiClipScaled;   // clip draws scaled (30 s log line)
+struct UiClipMapRec { void* c; void* r; void* p; };
+static __declspec(thread) UiClipMapRec t_uiClipMap[4];
+static __declspec(thread) int t_uiClipMapN;
+
+static uint32_t UiClipFnv(const uint8_t* b, uint32_t n) { uint32_t h = 2166136261u; for (uint32_t i = 0; i < n; ++i) { h ^= b[i]; h *= 16777619u; } return h; }
+
+// Once per process: every kUiClip blob in the image's non-executable sections, then its create site and handle
+// address in the executable ones. Returns the number of programs with a handle address.
+static int UiClipScan(uintptr_t base, int* blobsFound)
+{
+	const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+	const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+	const int nsec = nt->FileHeader.NumberOfSections;
+	const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
+	uint32_t blobVa[kUiClipN] = {};
+	int blobs = 0, handles = 0;
+	for (int s = 0; s < nsec; ++s)
+	{
+		if ((sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE) || !(sec[s].Characteristics & IMAGE_SCN_MEM_READ)) continue;
+		const uint8_t* p = (const uint8_t*)(base + sec[s].VirtualAddress);
+		const size_t n = sec[s].Misc.VirtualSize;
+		for (size_t i = 0; i + 32 <= n; ++i)
+		{
+			if (*(const uint32_t*)(p + i) != 0x43425844u) continue;   // "DXBC"
+			const uint32_t size = *(const uint32_t*)(p + i + 24);
+			if (size < 32 || size > n - i) continue;
+			for (int k = 0; k < kUiClipN; ++k)
+				if (!blobVa[k] && kUiClip[k].size == size && UiClipFnv(p + i, size) == kUiClip[k].fnv)
+				{ blobVa[k] = (uint32_t)(uintptr_t)(p + i); ++blobs; break; }
+		}
+	}
+	for (int s = 0; s < nsec; ++s)
+	{
+		if (!(sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
+		const uint8_t* p = (const uint8_t*)(base + sec[s].VirtualAddress);
+		const size_t n = sec[s].Misc.VirtualSize;
+		for (size_t i = 0; i + 0x40 <= n; ++i)
+		{
+			if (p[i] != 0x68) continue;   // push imm32
+			const uint32_t v = *(const uint32_t*)(p + i + 1);
+			for (int k = 0; k < kUiClipN; ++k)
+				if (blobVa[k] == v && !g_uiClipHandle[k])
+				{
+					size_t call = 5;   // the create call; a store between push and call is the previous program's
+					while (call < 0x10 && p[i + call] != 0xE8) ++call;
+					if (call == 0x10) break;
+					for (size_t j = call + 5; j < 0x30; ++j)
+						if (p[i + j] == 0x66 && p[i + j + 1] == 0xA3)
+						{
+							const uint32_t h = *(const uint32_t*)(p + i + j + 2);
+							if (h >= base && h + 2 <= end) { g_uiClipHandle[k] = h; ++handles; }
+							break;
+						}
+					break;
+				}
+		}
+	}
+	*blobsFound = blobs;
+	return handles;
+}
+
+// Reads every found program's object. False with why when the build or the scan gives nothing to scale.
+static bool UiClipResolve(int* objects, char* why, size_t whyN)
+{
+	static int scanned = -1, blobs;
+	static const int kNeed[] = { VPX_uid_uimanager, VPX_uf_ps_obj };
+	const uintptr_t base = g_exeBase;
+	const int build = ShellExeResolve(base, kNeed, (int)(sizeof(kNeed) / sizeof(kNeed[0])), why, whyN);
+	if (build < 0) return false;
+	if (scanned < 0)
+	{
+		scanned = UiClipScan(base, &blobs);
+		Log("ui clip scale: %d of %d clip programs found in the EXE, %d with a create site", blobs, (int)kUiClipN, scanned);
+	}
+	if (!scanned) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program's create site found (%d blobs)", blobs); return false; }
+	const uintptr_t table = ShellExeAddr(build, VPX_uf_ps_obj, base);
+	int found = 0;
+	for (int k = 0; k < kUiClipN; ++k)
+	{
+		void* obj = nullptr;
+		if (g_uiClipHandle[k])
+		{
+			const uint32_t h = *(const uint16_t*)g_uiClipHandle[k];
+			if (h < 1024) obj = *(void* const*)(table + 4 * h);
+			void* q = nullptr;
+			if (obj && SUCCEEDED(((IUnknown*)obj)->QueryInterface(__uuidof(ID3D11PixelShader), &q)) && q) ((IUnknown*)q)->Release();
+			else obj = nullptr;
+		}
+		g_uiClipPs[k] = obj;
+		if (obj) ++found;
+	}
+	*objects = found;
+	if (!found) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program has an object yet (%d create sites)", scanned); return false; }
+	return true;
+}
+
+static void UiClipTick()
+{
+	static DWORD lastResolve, lastLog;
+	static bool resolved, loggedFail;
+	static int loggedObjects;
+	static float loggedSx = 1.0f, loggedSy = 1.0f;
+	const DWORD now = GetTickCount();
+	if (!resolved || now - lastResolve >= 2000)
+	{
+		lastResolve = now;
+		char why[256] = "";
+		bool ok = false;
+		int objects = 0;
+		__try { ok = UiClipResolve(&objects, why, sizeof(why)); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "exception reading the EXE"); }
+		if (ok && objects != loggedObjects) { Log("ui clip scale: %d clip shader objects found", objects); loggedObjects = objects; }
+		if (!ok && !loggedFail) { Log("ui clip scale: off: %s", why); loggedFail = true; }
+		resolved = ok;
+	}
+	float sx = 1.0f, sy = 1.0f;
+	int32_t w = 0, h = 0;
+	const UINT bw = g_bbW, bh = g_bbH;
+	__try
+	{
+		const int build = VPCamBuild();
+		const uintptr_t slot = build == kVpExeBuildUnknown ? 0 : VpExeAddr(build, VPX_uid_uimanager, g_exeBase);
+		void* ui = nullptr; void* a = nullptr; void* b = nullptr;
+		if (slot && SafeReadPtr((const void*)slot, &ui) && ui && SafeReadPtr((const char*)ui + 0x644, &a) && SafeReadPtr((const char*)ui + 0x648, &b))
+		{ w = (int32_t)(intptr_t)a; h = (int32_t)(intptr_t)b; }
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
+	if (bw && bh && w > 0 && h > 0 && (UINT)w <= bw && (UINT)h <= bh && ((UINT)w < bw || (UINT)h < bh))
+	{ sx = (float)bw / (float)w; sy = (float)bh / (float)h; }
+	g_uiClipLw = w; g_uiClipLh = h;
+	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);
+	if (sx != loggedSx || sy != loggedSy)
+	{
+		Log("ui clip scale: layout %dx%d, back buffer %ux%u: factor %.4f x %.4f%s", w, h, bw, bh, sx, sy, sx == 1.0f && sy == 1.0f ? " (off)" : "");
+		loggedSx = sx; loggedSy = sy;
+	}
+	if (now - lastLog >= 30000 && g_uiClipScaled)
+	{
+		Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", InterlockedExchange(&g_uiClipScaled, 0), g_uiClipCbN);
+		lastLog = now;
+	}
+}
+
+static bool UiClipIsCb(void* r)
+{
+	const LONG n = g_uiClipCbN;
+	for (LONG i = 0; i < n; ++i) if (g_uiClipCb[i] == r) return true;
+	return false;
+}
+
+// The last bytes the EXE wrote to each clip shader's constant buffer, per context (copied at its Unmap): a clip draw
+// gets them back with the rectangle scaled (WRITE_DISCARD, the buffer is the EXE's own dynamic buffer), and the draw
+// after it sees the EXE's bytes again, so other shaders on that buffer (the text's) never see the change, whatever
+// order the EXE writes and binds in.
+struct UiClipShadow { void* c; void* r; UINT n; uint8_t d[1024]; };
+static __declspec(thread) UiClipShadow t_uiShadow[8];
+static __declspec(thread) int t_uiShadowN;
+
+static UiClipShadow* UiClipShadowOf(void* c, void* r, bool make)
+{
+	for (int i = 0; i < t_uiShadowN; ++i) if (t_uiShadow[i].c == c && t_uiShadow[i].r == r) return &t_uiShadow[i];
+	if (!make || t_uiShadowN == 8) return nullptr;
+	UiClipShadow* e = &t_uiShadow[t_uiShadowN++]; e->c = c; e->r = r; e->n = 0;
+	return e;
+}
+
+// xf (scaleReg >= 0): x origin, x factor, y origin, y factor, layout pixels to the viewport's render-target pixels
+static bool UiClipUpload(ID3D11DeviceContext* c, ID3D11Buffer* cb, const uint8_t* d, UINT n, int scaleReg, const float* xf)
+{
+	const int saved = t_inComposite; t_inComposite = 1;
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	const bool ok = SUCCEEDED(c->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) && m.pData;
+	if (ok)
+	{
+		memcpy(m.pData, d, n);
+		if (scaleReg >= 0)
+		{
+			float* f = (float*)m.pData + scaleReg * 4;   // left, right, top, bottom
+			f[0] = xf[0] + f[0] * xf[1]; f[1] = xf[0] + f[1] * xf[1]; f[2] = xf[2] + f[2] * xf[3]; f[3] = xf[2] + f[3] * xf[3];
+		}
+		c->Unmap(cb, 0);
+	}
+	t_inComposite = saved;
+	return ok;
+}
+
+static bool UiClipPreInner(ID3D11DeviceContext* c, UiClipSave* s)
+{
+	ID3D11PixelShader* ps = nullptr;
+	c->PSGetShader(&ps, nullptr, nullptr);
+	if (!ps) return false;
+	int which = -1;
+	for (int k = 0; k < kUiClipN; ++k) if (ps == g_uiClipPs[k]) { which = k; break; }
+	ps->Release();
+	if (which < 0) return false;
+	ID3D11Buffer* cb = nullptr;
+	c->PSGetConstantBuffers(0, 1, &cb);
+	if (!cb) return false;
+	cb->Release();   // the EXE keeps it bound and alive across this draw
+	if (!UiClipIsCb(cb))
+	{
+		const LONG i = g_uiClipCbN;   // draw threads only add; a lost race costs one buffer's first frame
+		if (i < kUiClipCbMax) { g_uiClipCb[i] = cb; InterlockedExchange(&g_uiClipCbN, i + 1); }
+		Log("ui clip scale: PS %08x draws with constant buffer %p", kUiClip[which].fnv, (void*)cb);
+	}
+	// The frame SV_Position is in: this draw's viewport (the UI pass's target size; the back buffer when none is set)
+	D3D11_VIEWPORT vp = {};
+	UINT nvp = 1;
+	c->RSGetViewports(&nvp, &vp);
+	if (!nvp || vp.Width <= 0.0f || vp.Height <= 0.0f) { vp.TopLeftX = vp.TopLeftY = 0.0f; vp.Width = (float)g_bbW; vp.Height = (float)g_bbH; }
+	const LONG lw = g_uiClipLw, lh = g_uiClipLh;
+	if (lw <= 0 || lh <= 0) return false;
+	const float xf[4] = { vp.TopLeftX, vp.Width / (float)lw, vp.TopLeftY, vp.Height / (float)lh };
+	if (xf[0] == 0.0f && xf[2] == 0.0f && xf[1] == 1.0f && xf[3] == 1.0f) return false;   // already in the right frame
+	{
+		static volatile LONG loggedVpW = -1, loggedVpH = -1;
+		const LONG vw = (LONG)vp.Width, vh = (LONG)vp.Height;
+		if (vw != loggedVpW || vh != loggedVpH)
+		{
+			loggedVpW = vw; loggedVpH = vh;
+			Log("ui clip scale: UI viewport %ldx%ld at (%.0f, %.0f), back buffer %ux%u, layout %ldx%ld: factor %.4f x %.4f%s", vw, vh,
+			    vp.TopLeftX, vp.TopLeftY, g_bbW, g_bbH, lw, lh, xf[1], xf[3], (UINT)vw != g_bbW || (UINT)vh != g_bbH ? " (viewport is not the back buffer)" : "");
+		}
+	}
+	const UINT reg = kUiClip[which].reg;
+	const UiClipShadow* sh = UiClipShadowOf(c, cb, false);
+	if (!sh || sh->n < (reg + 1) * 16) return false;   // its bytes not seen yet (the first frame)
+	if (!UiClipUpload(c, cb, sh->d, sh->n, (int)reg, xf)) return false;
+	s->cb = cb; s->orig = sh->d; s->n = sh->n;
+	InterlockedIncrement(&g_uiClipScaled);
+	return true;
+}
+
+static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s)
+{
+	if (t_inComposite) return false;
+	__try { return UiClipPreInner(c, s); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); return false; }
+}
+
+static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s)
+{
+	__try { UiClipUpload(c, s->cb, s->orig, s->n, -1, nullptr); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+}
+
+static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m)
+{
+	if (t_inComposite || sub || !r || !m || !m->pData || (t != D3D11_MAP_WRITE_DISCARD && t != D3D11_MAP_WRITE)) return;
+	if (!UiClipIsCb(r)) return;
+	int i = 0; for (; i < t_uiClipMapN; ++i) if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r) break;
+	if (i == t_uiClipMapN) { if (t_uiClipMapN == 4) return; ++t_uiClipMapN; }
+	t_uiClipMap[i].c = c; t_uiClipMap[i].r = r; t_uiClipMap[i].p = m->pData;
+}
+
+static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub)
+{
+	if (t_inComposite || sub) return;
+	for (int i = 0; i < t_uiClipMapN; ++i)
+		if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r)
+		{
+			const UiClipMapRec m = t_uiClipMap[i];
+			t_uiClipMap[i] = t_uiClipMap[--t_uiClipMapN];
+			__try
+			{
+				D3D11_BUFFER_DESC bd; ((ID3D11Buffer*)r)->GetDesc(&bd);
+				UiClipShadow* sh = UiClipShadowOf(c, r, true);
+				if (!sh) return;
+				sh->n = bd.ByteWidth <= sizeof(sh->d) ? bd.ByteWidth : 0;
+				if (sh->n) memcpy(sh->d, m.p, sh->n);
+			}
+			__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+			return;
+		}
 }
 
 // ---- context detours ----
@@ -6564,6 +6890,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("tap_test", "%s", c.tapTest > TAPT_NONE && c.tapTest < TAPT_COUNT ? kTapTestNames[c.tapTest] : "");
 	add("tap_test_load", "%d", c.tapTestLoad);
 	add("depth_probe", "%d", c.depthProbe);
+	add("ui_clip_scale", "%d", c.uiClipScale);
 	add("lockstep_probe", "%d", c.lockstepProbe);
 	add("lockstep", "%d", c.lockstep);
 	add("lockstep_bound_us", "%u", c.boundUs);

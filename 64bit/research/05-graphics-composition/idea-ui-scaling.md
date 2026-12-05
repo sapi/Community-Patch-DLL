@@ -496,6 +496,52 @@ else drawn as the EXE draws it (2x, sharp, the 3D world untouched). What is left
 it is created from an EXE blob before the compositor loads, so the way the unit filter identifies its shaders fits (the
 create site, the handle it stores, `uf_ps_obj[handle]`), with a new catalogue symbol and the tables of both builds.
 
+**`ui_clip_scale`: the clip scaled live (2026-12-05, the turn-91 save, three builds) [L].** A compositor ini key
+`ui_clip_scale` (default 0; needs the Map/Unmap hooks of `hook_models`) reads the layout size from the UIManager each
+frame and, while it is smaller than the back buffer, scales the clip rectangle by back buffer / layout for the clip
+shaders' own draws. What the three builds showed:
+- **Scaling in place at `Unmap` garbles text.** The clip shader's constant buffer is shared with other UI shaders,
+  which keep other data at the same offset. Checking which shader is bound at `Unmap` still lost labels, because the
+  EXE writes a buffer once and draws several shaders from it.
+- **Per draw, with a copy of the EXE's bytes, works.** The build keeps a copy of the bytes the EXE last wrote to each
+  clip buffer (taken at `Unmap`). Each clip draw gets those bytes back with only the rectangle scaled, and the next
+  draw sees the EXE's bytes again. Panels, icons and the unit list are then right; text inside clipped controls
+  was still missing beyond 1277x780.
+- **Clipped text has its own clip shader.** Clipped text uses PS d911101e, the text shader with the same test against
+  `cb0[3]`. A scan of the EXE's pixel shaders found **11 programs with this four-discard clip** (three compiles each,
+  for the feature levels): registers 6 (88345e21 and three others), 21 (01864711), 3 (d911101e and two others) and 2
+  (three). The build finds them by content rather than by catalogue symbol: each blob by size and FNV-1a, its create
+  site by the `push` of the blob, the handle by the first 16-bit store after that site's call (the store between push
+  and call is the previous program's), then `uf_ps_obj[handle]` confirmed as a pixel shader. That finds 29 of the 33
+  blobs' create sites in both builds (all but the 45c661ad program), with the same handles the catalogue symbols gave.
+- **Result at s = 2 [L, screenshots]:** the tech tree (every name, the turn counts, the era header), the Civilopedia
+  (list and article), the city screen (production, buildings, wonders, great people, specialists), social policies and
+  the economic overview are all complete and sharp at 2x, and the HUD and unit list are full. No exception was logged.
+  About 35,000 clip draws were scaled per second with a popup open, and two constant buffers were seen.
+
+**What this decides.** The clip is solved at the D3D level without touching the EXE: with `ui_clip_scale`, the layout
+write and ScreenResize (with EUI's tech tree fix), every screen surveyed draws correctly at 2x. What is left for a
+usable 2x UI is input: at s = 2 clicks land at the layout position (the mouse is not scaled, 6b), so the game cannot
+be used until the divided mouse coordinates of Stage 2 are part of the same build.
+
+**A second resolution, with the viewport as the frame (2026-12-05, the turn-91 save, a 1920x1080 client) [L].** The
+first builds scaled by back buffer / layout, which holds only while the UI pass's viewport (the EXE's stored target
+size, the frame `SV_Position` is in) equals the back buffer. The build now reads each clip draw's viewport and maps
+the rectangle from layout pixels into it (origin + layout x viewport / layout, per axis), and logs when the viewport
+is not the back buffer. In a 1920x1080 window the viewport was 1920x1080 at (0, 0), the same as the back buffer. What
+the screenshots showed:
+- **s = 1.5 (layout 1280x720):** clipping and text right on every screen surveyed (tech tree, Civilopedia, city
+  screen, policies). But the tallest popups do not fit a 720-high layout: the tech tree's era header, Close button and
+  scroll bar, and the policies screen's bottom row, are cut at the screen edges. That is the screens' own fixed sizes
+  (EUI's tree panel is 705 high and centred, and the game's screens assume at least 768); a native 1280x720 screen
+  would do the same.
+- **s = 1.25 (layout 1536x864):** everything fits and is complete, both era headers included.
+
+**What this decides.** Nothing in the clip code depends on one resolution, and fractional factors work. The usable
+factors for a given screen are bounded by the layout, not the clip: s should keep the layout at least 768 high
+(1080 / 768 = 1.4 at most for a 1080-high screen), so a later product setting should cap s at screen height / 768 or
+offer steps that respect it.
+
 ## 7. Higher-resolution textures later: static checks (2026-12-05) [C: Ghidra of build 26577625 unless marked]
 
 Question: with the scaling of section 6 (the UI drawn at full resolution from a smaller layout), can textures be
@@ -550,10 +596,10 @@ on a contributor's own Steam install, with their consent, without changing any g
    right, and the scaled values survive a minimise. Still open: `WM_MOUSEWHEEL`, drags, and a live check that a window
    resize or a windowed/full-screen toggle rewrites the fields (expected from Stage 0).
 3. ~~Scissors~~ tried (section 6c): the EXE sets no scissor rectangles, and test 2 (6c) found no GPU clip at all.
-   **Cause found (6d):** popups are drawn into an offscreen target and blitted with a quad placed from a separate
-   stored size. Two data writes fix the tree and the unit list, but the blit size is shared with the 3D scene, which
-   then breaks. **Next: separate the scene's use of the blit size from the popups'** (6d point 3), then test the
-   tree, the unit list and other scroll panels, the leader screen and the city screen.
+   **Cause found and fixed (6d):** the clip is a pixel-shader test against a rectangle in layout pixels, and
+   `ui_clip_scale` scales it for all 11 clip programs. The tech tree, Civilopedia, city screen, policies and economic
+   overview draw correctly at 2x. **Next: the mouse scaling of Stage 2 in the same build**, so that s = 2 can be used,
+   then the leader screen and the remaining EUI panels.
 3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
    trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
    (6d): stable icon-stack layout and a scroll-bar fit after ScreenResize.** Next: survey the other Lua-built screens
