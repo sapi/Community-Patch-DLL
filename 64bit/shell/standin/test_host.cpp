@@ -110,7 +110,11 @@
 //                              Map / Unmap (register 6 = a rectangle in layout pixels), PSClipProbe drawn into a 1x1
 //                              float target with the back buffer's viewport, then PSClipProbeOther (not a clip program),
 //                              then the buffer copied out; logged when it changes ("fake EXE: clip probe (immediate|
-//                              deferred): clip draw saw L R T B, other draw saw L R T B, buffer after the draws ...")
+//                              deferred): clip draw saw L R T B, other draw saw L R T B, buffer after the draws ...");
+//                              then PSMipProbe (another UI program with the same vertex shader) samples a 4x4 texture whose
+//                              mip level n holds n through a linear / point-mip sampler at a level of detail of 0.6, and the
+//                              level it read is logged when it changes ("fake EXE: mip probe (immediate|deferred): level N";
+//                              1 as drawn, 0 with the composite's -0.49 mip bias, plan-ui-scale-option.md 7)
 //   --fake-ui-clip-obj-on PATH the program's object is published only once PATH exists (else at the first frame)
 // Issue 3304 (lockstep; with --fake-exe):
 //   --fake-uv                  a fake UpdateViews: the fake image gets the bytes the composite's UpdateViews hook checks
@@ -158,6 +162,7 @@
 #include "VSFullscreen.h"
 #include "PSClipProbe.h"
 #include "PSClipProbeOther.h"
+#include "PSMipProbe.h"
 #include "exe_camera.h"
 
 #pragma comment(lib, "d3d11.lib")
@@ -1081,13 +1086,18 @@ struct ClipProbe
 	ID3D11Buffer* cbCopy;     // staging: the buffer after the draws
 	ID3D11Texture2D* rt;      // 1x1 R32G32B32A32_FLOAT
 	ID3D11RenderTargetView* rtv;
-	ID3D11Texture2D* seen[2]; // staging: what the clip draw and the other draw wrote
+	ID3D11Texture2D* seen[3]; // staging: what the clip draw, the other draw and the mip draw wrote
 	char last[512];
+	int lastLevel;
 };
-static ClipProbe g_clipProbe[2] = { { "immediate", nullptr, { 100, 500, 50, 300 } }, { "deferred", nullptr, { 120, 520, 60, 320 } } };
+static ClipProbe g_clipProbe[2] = { { "immediate", nullptr, { 100, 500, 50, 300 }, nullptr, nullptr, nullptr, nullptr, {}, "", -1 },
+                                     { "deferred", nullptr, { 120, 520, 60, 320 }, nullptr, nullptr, nullptr, nullptr, {}, "", -1 } };
 static ID3D11VertexShader* g_clipVs;
 static ID3D11PixelShader* g_clipPs;
 static ID3D11PixelShader* g_clipPsOther;
+static ID3D11PixelShader* g_mipPs;            // PSMipProbe
+static ID3D11ShaderResourceView* g_mipSrv;    // 4x4 R32_FLOAT, 3 levels: level n holds n
+static ID3D11SamplerState* g_mipSmp;          // linear, point mip (the EXE's kind: the nearest level)
 static ID3D11DeviceContext* g_clipDef;
 
 static bool FakeUiClipInit()
@@ -1095,6 +1105,26 @@ static bool FakeUiClipInit()
 	bool ok = SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &g_clipVs));
 	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSClipProbe, sizeof(g_PSClipProbe), nullptr, &g_clipPs));
 	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSClipProbeOther, sizeof(g_PSClipProbeOther), nullptr, &g_clipPsOther));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &g_mipPs));
+	{
+		static float lv[3][16];
+		D3D11_SUBRESOURCE_DATA init[3];
+		for (int n = 0; n < 3; ++n)
+		{
+			for (int i = 0; i < 16; ++i) lv[n][i] = (float)n;
+			init[n].pSysMem = lv[n]; init[n].SysMemPitch = (4u >> n) * 4u; init[n].SysMemSlicePitch = 0;
+		}
+		D3D11_TEXTURE2D_DESC md = { 4, 4, 3, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+		ID3D11Texture2D* mt = nullptr;
+		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&md, init, &mt)) && SUCCEEDED(g_dev->CreateShaderResourceView(mt, nullptr, &g_mipSrv));
+		if (mt) mt->Release();
+		D3D11_SAMPLER_DESC sd = {};
+		sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		sd.MaxLOD = D3D11_FLOAT32_MAX;
+		ok = ok && SUCCEEDED(g_dev->CreateSamplerState(&sd, &g_mipSmp));
+	}
 	ok = ok && SUCCEEDED(g_dev->CreateDeferredContext(0, &g_clipDef));   // after the composite's load: its hooks see it
 	g_clipProbe[0].c = g_ctx; g_clipProbe[1].c = g_clipDef;
 	for (ClipProbe& p : g_clipProbe)
@@ -1106,7 +1136,8 @@ static bool FakeUiClipInit()
 		D3D11_TEXTURE2D_DESC td = { 1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
 		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.rt)) && SUCCEEDED(g_dev->CreateRenderTargetView(p.rt, nullptr, &p.rtv));
 		td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[0])) && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[1]));
+		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[0])) && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[1]))
+		        && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[2]));
 	}
 	if (!ok) Log("fake EXE: --fake-ui-clip: the probe's resources could not be made");
 	return ok;
@@ -1119,6 +1150,10 @@ static void ClipProbeDraw(ClipProbe& p)
 	for (int i = 0; i < 128; ++i) d[i] = 1000.0f + i;
 	memcpy(d + 24, p.rect, 16);   // register 6
 	d[28] = 0.0f;                 // register 7's x (PSClipProbeOther adds it)
+	// register 7's zw (PSMipProbe): the texture coordinate's factor for 2^0.6 texels of the 4-texel level 0 per pixel (the
+	// coordinate goes 0 .. 2 over twice the viewport: 1 / viewport per pixel)
+	d[30] = 1.5157166f * (float)g_bbW / 4.0f;
+	d[31] = 1.5157166f * (float)g_bbH / 4.0f;
 	D3D11_MAPPED_SUBRESOURCE m = {};
 	if (FAILED(c->Map(p.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { Log("fake EXE: clip probe (%s): Map failed", p.name); return; }
 	memcpy(m.pData, d, sizeof(d));
@@ -1139,6 +1174,17 @@ static void ClipProbeDraw(ClipProbe& p)
 	c->PSSetShader(g_clipPsOther, nullptr, 0);
 	c->Draw(3, 0);
 	c->CopyResource(p.seen[1], p.rt);
+	c->PSSetShader(g_mipPs, nullptr, 0);
+	c->PSSetShaderResources(0, 1, &g_mipSrv);
+	c->PSSetSamplers(0, 1, &g_mipSmp);
+	c->Draw(3, 0);
+	c->CopyResource(p.seen[2], p.rt);
+	ID3D11SamplerState* after0 = nullptr;
+	c->PSGetSamplers(0, 1, &after0);   // the host's own sampler back after the draw
+	const bool ownSampler = after0 == g_mipSmp;
+	if (after0) after0->Release();
+	ID3D11ShaderResourceView* noSrv = nullptr;
+	c->PSSetShaderResources(0, 1, &noSrv);
 	c->CopyResource(p.cbCopy, p.cb);
 	if (c != g_ctx)
 	{
@@ -1146,9 +1192,15 @@ static void ClipProbeDraw(ClipProbe& p)
 		if (SUCCEEDED(c->FinishCommandList(FALSE, &cl))) { g_ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
 		else { Log("fake EXE: clip probe (%s): FinishCommandList failed", p.name); return; }
 	}
-	float seen[2][4] = {}, after[128] = {};
-	for (int k = 0; k < 2; ++k)
+	float seen[3][4] = {}, after[128] = {};
+	for (int k = 0; k < 3; ++k)
 		if (SUCCEEDED(g_ctx->Map(p.seen[k], 0, D3D11_MAP_READ, 0, &m))) { memcpy(seen[k], m.pData, 16); g_ctx->Unmap(p.seen[k], 0); }
+	const int level = (int)(seen[2][0] + 0.5f) + (ownSampler ? 0 : 100);   // 100+: the host's sampler was not put back
+	if (level != p.lastLevel)
+	{
+		p.lastLevel = level;
+		Log("fake EXE: mip probe (%s): level %d%s", p.name, level % 100, ownSampler ? "" : " (the host's sampler NOT put back)");
+	}
 	if (SUCCEEDED(g_ctx->Map(p.cbCopy, 0, D3D11_MAP_READ, 0, &m))) { memcpy(after, m.pData, sizeof(after)); g_ctx->Unmap(p.cbCopy, 0); }
 	char line[512];
 	_snprintf_s(line, _TRUNCATE, "clip draw saw %.4f %.4f %.4f %.4f, other draw saw %.4f %.4f %.4f %.4f, buffer after the draws %s",
@@ -1175,8 +1227,9 @@ static void FakeUiClipRelease()
 	for (ClipProbe& p : g_clipProbe)
 	{
 		if (p.cb) p.cb->Release(); if (p.cbCopy) p.cbCopy->Release(); if (p.rtv) p.rtv->Release(); if (p.rt) p.rt->Release();
-		if (p.seen[0]) p.seen[0]->Release(); if (p.seen[1]) p.seen[1]->Release();
+		if (p.seen[0]) p.seen[0]->Release(); if (p.seen[1]) p.seen[1]->Release(); if (p.seen[2]) p.seen[2]->Release();
 	}
+	if (g_mipPs) g_mipPs->Release(); if (g_mipSrv) g_mipSrv->Release(); if (g_mipSmp) g_mipSmp->Release();
 	if (g_clipDef) g_clipDef->Release(); if (g_clipPs) g_clipPs->Release(); if (g_clipPsOther) g_clipPsOther->Release(); if (g_clipVs) g_clipVs->Release();
 }
 

@@ -297,7 +297,7 @@ that exist only for these tests: test_host `--fake-exe-bad`, `--fake-cam-bad`, `
 | no Present 10 s after the hooks (unhooked path) | a plain "no Present seen yet" line at 10 s; WARNING 10 s after a swap chain was created through the hooked factory, or at 120 s (issue 3018 V9, 2026-11-13: the WARNING at 10 s came at every game launch, the DLL loads 16-30 s before the first Present) | **not tested**: needs a host presenting through another DXGI implementation (live: overlays) |
 | more than 128 lists a frame, 128 contexts, 4 implementations per method | frame list full / untagged / not hooked | **not tested**: the stand-in records at most 11 lists on 7 contexts |
 
-**UI scaling** (ini `ui_scale`, `ui_clip_scale`, `ui_mouse_scale`; experimental, all 0 in the shipped ini; `composite/ui_scale.cpp`, research/05-graphics-composition/idea-ui-scaling.md)
+**UI scaling** (ini `ui_scale`, `ui_clip_scale`, `ui_mouse_scale`, experimental, all 0 in the shipped ini; `ui_mip_bias`, -0.49 shipped, acting only while a scale is in force; `composite/ui_scale.cpp`, research/05-graphics-composition/idea-ui-scaling.md)
 
 | Path | Behaviour | Test |
 |---|---|---|
@@ -330,6 +330,11 @@ that exist only for these tests: test_host `--fake-exe-bad`, `--fake-cam-bad`, `
 | another window, a non-mouse message, nothing read, no layout, off | passed through | ui_scale_test `mouse` |
 | `ui_mouse_scale=1` without `ui_scale` (a layout another writer left) | mapped to that layout; no layout written, no clip program looked for | ui_scale `test_mouse_scale_alone_maps_to_the_layout_it_finds` |
 | the module the hook calls is unloaded (the proxy at Exit to Main Menu; before: a crash in its unloaded thunk) | the hook calls user32's PeekMessageW from then on, logged | ui_scale `test_mouse_hook_survives_the_game_dll_unload`, ui_scale_test `unload` |
+| a scale in force (plan-ui-scale-option.md 7): a UI draw, its vertex shader learned from a clip program's draw | its pixel-shader samplers (slots 0-3) replaced by cached copies with `ui_mip_bias` added for that draw, the EXE's back after it: a texture at a level of detail of 0.6 reads level 0 instead of 1 (the 2x and 4x art's finer level at 1.25x and 2.5x) | ui_scale `test_mip_bias_on_the_ui_draws_while_a_scale_is_in_force` (immediate and deferred), ui_scale_test `bias` |
+| no scale in force, `ui_mip_bias=0`, a map draw (its own vertex shader), our own draws, no sampler bound | drawn as the EXE set it | ui_scale `test_shipped_defaults_leave_ui_scaling_off`, `test_mip_bias_zero_leaves_the_ui_draws_alone`, ui_scale_test `bias` |
+| the scale goes off (the full size back, a fault) | no draw biased from that moment; the copies released on the tick | ui_scale `test_mip_bias_on_the_ui_draws_while_a_scale_is_in_force`, ui_scale_test `bias` |
+| another `ui_mip_bias` while on; more than 64 samplers | the copies released and made again with the new bias; the 65th sampler drawn without the bias, logged once | ui_scale_test `bias` |
+| a sampler copy that cannot be made; more than 8 UI vertex shaders | that sampler (or shader) drawn as the EXE set it, logged once | **not tested**: needs a device that refuses a sampler; the EXE has two UI vertex shaders (idea-ui-scaling.md 6d) |
 | the layout changes without a ScreenResize | UIScaleWatch.lua fires one after 10 frames; none when the engine fires its own | `tests/test_ui_scale_watch.py` |
 | a ScreenResize with EUI's tech tree open (before: one-row icons over the tech name, the scroll bar over Close) | the icon stack laid out for its rows at each full refresh; the scroll bar fitted on the next frame, once | `tests/test_eui_techtree_resize.py` |
 

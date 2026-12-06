@@ -415,6 +415,83 @@ def test_clip_draws_scaled_through_the_composites_own_hooks(run, tmp_path):
     run.host.kill()
 
 
+MIP = re.compile(r"fake EXE: mip probe \((immediate|deferred)\): level (\d+)(.*)$")
+
+
+def mips(run, start=0):
+    """Every logged mip probe from host log line `start` on: (context, level, note)."""
+    out = []
+    for ln in run.log_lines("host")[start:]:
+        m = MIP.search(ln)
+        if m:
+            out.append((m.group(1), int(m.group(2)), m.group(3)))
+    return out
+
+
+def wait_mip(run, ctx, level, start=0, timeout_s=20.0):
+    t_end = time.time() + timeout_s
+    while time.time() < t_end:
+        for p in mips(run, start):
+            if p[0] == ctx and p[1] == level:
+                return p
+        time.sleep(0.1)
+    raise TimeoutError("no %s mip probe at level %d; probes: %s; composite: %s" % (ctx, level, mips(run)[-6:], shellrun.tail(run.composite_log, 12)))
+
+
+def test_mip_bias_on_the_ui_draws_while_a_scale_is_in_force(run, tmp_path):
+    """plan-ui-scale-option.md 7 (the owner, 2026-12-06): while a scale is in force, the UI's draws sample through copies
+    of their samplers with ui_mip_bias (-0.49 shipped), so 2x and 4x art gives its finer level at scales between. On the
+    stand-in: the host's PSMipProbe (another UI program on the clip program's vertex shader) samples a texture whose
+    level n holds n at a level of detail of 0.6 through a point-mip sampler: level 1 as drawn, level 0 biased. The vertex
+    shader is learned from the clip program's draws; the host's own sampler is back after each draw; the game's end
+    turns it off (the copy released) and level 1 comes back, on the immediate and a deferred context."""
+    obj_on, grid_off = tmp_path / "obj", tmp_path / "grid_off"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-clip", "--fake-ui-clip-obj-on", str(obj_on),
+                   "--fake-grid-off-on", str(grid_off), seconds=90)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    run.wait_log(r"ui mip bias: -0\.49 on the UI's samplers \(scale 140 %\)", timeout_s=15)
+    # the clip program's object not published yet: no UI vertex shader known, so drawn as the host drew it
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1)
+    time.sleep(1.0)
+    assert not lines_matching(run, r"ui mip bias: UI vertex shader"), "learned before any clip program was known"
+    assert {p[1] for p in mips(run)} == {1}, mips(run)
+    start = len(run.log_lines("host"))
+    obj_on.write_text("")
+    run.wait_log(r"ui mip bias: UI vertex shader [0-9A-Fa-f]+ learned from clip program PS 1f213e91 \(1 known\)", timeout_s=15)
+    run.wait_log(r"ui mip bias: sampler copy 1 made \(filter 0x14, mip LOD bias 0\.00 -> -0\.49\)", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 0, start=start)
+    run.wait_log(r"ui mip bias: \d+ UI draws with biased samplers \(last 30 s\); 1 UI vertex shaders, 1 sampler copies", timeout_s=40)
+    # the game ends: off, the copy released, as drawn again
+    start = len(run.log_lines("host"))
+    grid_off.write_text("")
+    wait_layout(run, 1920, 1080, after=i + 1)
+    run.wait_log(r"ui mip bias: off \(no scale in force; 1 sampler copies released\)", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1, start=start)
+    assert not [p for p in mips(run) if p[2]], mips(run)   # the host's sampler put back after every draw
+    assert len(lines_matching(run, r"ui mip bias: sampler copy \d+ made")) == 1
+    run.host.kill()
+
+
+def test_mip_bias_zero_leaves_the_ui_draws_alone(run, tmp_path):
+    """ui_mip_bias=0 with a scale in force: no copy, no bias, the UI drawn as the host drew it."""
+    run.set_ini(ui_scale="200", ui_mip_bias="0")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-clip", seconds=60)
+    wait_layout(run, 1365, 768, timeout_s=30)
+    run.wait_log(r"ui clip scale: 1 clip shader objects found", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1)
+    time.sleep(1.5)
+    assert {p[1] for p in mips(run)} == {1}, mips(run)
+    assert not lines_matching(run, r"ui mip bias"), lines_matching(run, r"ui mip bias")
+    run.host.kill()
+
+
 def test_a_layout_write_fault_turns_the_scale_off(run):
     """A UIManager the composite can read but not write (its page read-only): one exception line, the scale off for the
     rest of the run, nothing half written (the layout first: g_Viewport untouched), and the host goes on to its end."""
@@ -512,11 +589,11 @@ def test_shipped_defaults_leave_ui_scaling_off(run):
     run.start_server("--rate", "60", seconds=150)
     run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", seconds=6)
     finish(run)
-    assert not lines_matching(run, r"ui (clip |mouse )?scale"), lines_matching(run, r"ui (clip |mouse )?scale")
+    assert not lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)"), lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)")
     assert all(s[:2] == (1920, 1080) for s in layouts(run)), layouts(run)
     assert lines_matching(run, r"mouse probe: cursor at 960,540", which="host")
     ini = (shellrun.SHELL / "composite" / "shell_composite.ini").read_text(encoding="utf-8")
-    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0"):
+    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0", "ui_mip_bias=-0.49"):
         assert re.search(r"^%s$" % line, ini, re.M), line
 
 

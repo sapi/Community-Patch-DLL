@@ -226,3 +226,15 @@ float4 PSClipProbeOther(FsOut i) : SV_Target
 {
 	return float4(g_clipProbe[6].xyz, g_clipProbe[6].w + g_clipProbe[7].x);   // register 7's x is 0
 }
+
+// test_host.exe --fake-ui-clip and ui_scale_test.exe (the mip bias, plan-ui-scale-option.md 7): another UI program (not a
+// clip program) that samples a texture whose mip level n holds n in red, with the texture coordinate times register 7's
+// zw (texels per pixel / the texture's size, chosen by the caller so that the level of detail is about 0.6). With the
+// EXE's point-mip sampler that is level 1; with the composite's -0.49 bias, level 0.
+Texture2D    g_mipProbeTex : register(t0);
+SamplerState g_mipProbeSmp : register(s0);
+
+float4 PSMipProbe(FsOut i) : SV_Target
+{
+	return g_mipProbeTex.Sample(g_mipProbeSmp, i.uv * g_clipProbe[7].zw);
+}

@@ -1,4 +1,4 @@
-// ui_scale.cpp - UI scaling for large resolutions (ui_scale, ui_clip_scale, ui_mouse_scale); see ui_scale.h and
+// ui_scale.cpp - UI scaling for large resolutions (ui_scale, ui_clip_scale, ui_mouse_scale, ui_mip_bias); see ui_scale.h and
 // research/05-graphics-composition/idea-ui-scaling.md. Written 2026-12-06 for this repository (GPL-3.0-or-later).
 // Compiled into shell_composite.dll and into shell/tests/ui_scale_test.exe. No SEH here: the composite's callers guard
 // every call that reads the EXE's memory or its D3D objects.
@@ -320,6 +320,175 @@ bool UiClip_Pre(ID3D11DeviceContext* c, UiClipSave* s)
 }
 
 void UiClip_Post(ID3D11DeviceContext* c, const UiClipSave* s) { UiClipUpload(c, s->cb, s->orig, s->n, -1, nullptr); }
+
+// =========================================================================================================================
+// The mip bias (ui_mip_bias; plan-ui-scale-option.md 7). What and why: ui_scale.h. The copies are keyed by the EXE's
+// sampler, whose reference the cache holds (an address in the cache is never a new object's). One lock guards the cache;
+// the copy is bound under it, so a release by UiBias_Set never frees a copy between its lookup and its bind (the context
+// holds its own reference once bound).
+// =========================================================================================================================
+static volatile LONG g_uiBiasBits;                   // the bias's float bits; 0 = off
+static SRWLOCK g_uiBiasLock = SRWLOCK_INIT;
+static ID3D11VertexShader* volatile g_uiBiasVs[kUiBiasVsMax];
+static volatile LONG g_uiBiasVsN;
+struct UiBiasCopy { ID3D11SamplerState* orig; ID3D11SamplerState* copy; };   // copy null: could not be made (orig used)
+static UiBiasCopy g_uiBiasCopies[kUiBiasCopyMax];
+static int g_uiBiasCopyN;
+static volatile LONG g_uiBiasDraws, g_uiBiasFullLogged, g_uiBiasFailLogged;
+
+static void UiBiasReleaseLocked()
+{
+	for (int i = 0; i < g_uiBiasCopyN; ++i)
+	{
+		if (g_uiBiasCopies[i].copy) g_uiBiasCopies[i].copy->Release();
+		g_uiBiasCopies[i].orig->Release();
+	}
+	g_uiBiasCopyN = 0;
+}
+
+static float UiBiasFloat(LONG bits) { float f; memcpy(&f, &bits, 4); return f; }
+
+bool UiBias_Set(float bias)
+{
+	LONG bits = 0;
+	if (bias == bias && bias != 0.0f) memcpy(&bits, &bias, 4);   // NaN and -0 are off
+	if (bits == g_uiBiasBits) return false;
+	AcquireSRWLockExclusive(&g_uiBiasLock);
+	UiBiasReleaseLocked();
+	InterlockedExchange(&g_uiBiasBits, bits);
+	ReleaseSRWLockExclusive(&g_uiBiasLock);
+	return true;
+}
+
+float UiBias_Get() { return UiBiasFloat(g_uiBiasBits); }
+LONG UiBias_TakeDraws() { return InterlockedExchange(&g_uiBiasDraws, 0); }
+LONG UiBias_VsCount() { return g_uiBiasVsN; }
+LONG UiBias_CopyCount() { AcquireSRWLockShared(&g_uiBiasLock); const LONG n = g_uiBiasCopyN; ReleaseSRWLockShared(&g_uiBiasLock); return n; }
+
+void UiBias_ResetForTest()
+{
+	AcquireSRWLockExclusive(&g_uiBiasLock);
+	UiBiasReleaseLocked();
+	g_uiBiasBits = 0;
+	for (LONG i = 0; i < g_uiBiasVsN; ++i) { g_uiBiasVs[i]->Release(); g_uiBiasVs[i] = nullptr; }
+	g_uiBiasVsN = 0;
+	g_uiBiasDraws = g_uiBiasFullLogged = g_uiBiasFailLogged = 0;
+	ReleaseSRWLockExclusive(&g_uiBiasLock);
+}
+
+static bool UiBiasIsUiVs(ID3D11VertexShader* vs)
+{
+	const LONG n = g_uiBiasVsN;
+	for (LONG i = 0; i < n; ++i) if (g_uiBiasVs[i] == vs) return true;
+	return false;
+}
+
+// Under the lock: the copy for orig (made on first use; orig itself when it cannot be made or the cache is full).
+static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11SamplerState* orig, float bias)
+{
+	for (int i = 0; i < g_uiBiasCopyN; ++i)
+		if (g_uiBiasCopies[i].orig == orig) return g_uiBiasCopies[i].copy ? g_uiBiasCopies[i].copy : orig;
+	if (g_uiBiasCopyN == kUiBiasCopyMax)
+	{
+		if (InterlockedExchange(&g_uiBiasFullLogged, 1) == 0)
+			ULOG("ui mip bias: %d sampler copies held: further samplers drawn without the bias", (int)kUiBiasCopyMax);
+		return orig;
+	}
+	D3D11_SAMPLER_DESC d;
+	orig->GetDesc(&d);
+	const float was = d.MipLODBias;
+	float b = was + bias;
+	if (b < -16.0f) b = -16.0f;
+	if (b > 15.99f) b = 15.99f;
+	d.MipLODBias = b;
+	ID3D11SamplerState* copy = nullptr;
+	ID3D11Device* dev = nullptr;
+	c->GetDevice(&dev);
+	const HRESULT hr = dev ? dev->CreateSamplerState(&d, &copy) : E_FAIL;
+	if (dev) dev->Release();
+	if (FAILED(hr)) copy = nullptr;
+	orig->AddRef();
+	g_uiBiasCopies[g_uiBiasCopyN].orig = orig;
+	g_uiBiasCopies[g_uiBiasCopyN].copy = copy;
+	++g_uiBiasCopyN;
+	if (!copy)
+	{
+		if (InterlockedExchange(&g_uiBiasFailLogged, 1) == 0)
+			ULOG("ui mip bias: a sampler copy could not be made (0x%08X): that sampler drawn without the bias", (unsigned)hr);
+		return orig;
+	}
+	ULOG("ui mip bias: sampler copy %d made (filter 0x%X, mip LOD bias %.2f -> %.2f)", g_uiBiasCopyN, (unsigned)d.Filter, was, b);
+	return copy;
+}
+
+bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
+{
+	const LONG bits = g_uiBiasBits;
+	if (!bits || UiScale_AppliedPct() == 0 || UiOwnGet()) return false;
+	ID3D11VertexShader* vs = nullptr;
+	c->VSGetShader(&vs, nullptr, nullptr);
+	if (!vs) return false;
+	bool ui = UiBiasIsUiVs(vs);
+	if (!ui)
+	{
+		// a clip program's draw: its vertex shader is a UI one (learned once, its reference kept)
+		ID3D11PixelShader* ps = nullptr;
+		c->PSGetShader(&ps, nullptr, nullptr);
+		int which = -1;
+		if (ps)
+		{
+			for (int k = 0; k < kUiClipN; ++k) if (ps == g_uiClipPs[k]) { which = k; break; }
+			ps->Release();
+		}
+		if (which >= 0)
+		{
+			AcquireSRWLockExclusive(&g_uiBiasLock);
+			if (!UiBiasIsUiVs(vs) && g_uiBiasVsN < kUiBiasVsMax)
+			{
+				vs->AddRef();
+				g_uiBiasVs[g_uiBiasVsN] = vs;
+				InterlockedIncrement(&g_uiBiasVsN);
+				ULOG("ui mip bias: UI vertex shader %p learned from clip program PS %08x (%ld known)", (void*)vs, kUiClip[which].fnv, g_uiBiasVsN);
+			}
+			ui = UiBiasIsUiVs(vs);
+			ReleaseSRWLockExclusive(&g_uiBiasLock);
+		}
+	}
+	vs->Release();
+	if (!ui) return false;
+	ID3D11SamplerState* cur[kUiBiasSlots] = {};
+	c->PSGetSamplers(0, kUiBiasSlots, cur);
+	ID3D11SamplerState* rep[kUiBiasSlots] = {};
+	bool any = false;
+	AcquireSRWLockExclusive(&g_uiBiasLock);
+	if (g_uiBiasBits == bits)   // not turned off or changed since the check above
+	{
+		const float bias = UiBiasFloat(bits);
+		for (int i = 0; i < kUiBiasSlots; ++i)
+		{
+			rep[i] = cur[i] ? UiBiasCopyOfLocked(c, cur[i], bias) : nullptr;
+			if (rep[i] != cur[i]) any = true;
+		}
+		if (any) c->PSSetSamplers(0, kUiBiasSlots, rep);
+	}
+	ReleaseSRWLockExclusive(&g_uiBiasLock);
+	if (!any)
+	{
+		for (int i = 0; i < kUiBiasSlots; ++i) if (cur[i]) cur[i]->Release();
+		return false;
+	}
+	for (int i = 0; i < kUiBiasSlots; ++i) s->orig[i] = cur[i];   // references held until Post
+	InterlockedIncrement(&g_uiBiasDraws);
+	return true;
+}
+
+void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s)
+{
+	ID3D11SamplerState* orig[kUiBiasSlots];
+	for (int i = 0; i < kUiBiasSlots; ++i) orig[i] = s->orig[i];
+	c->PSSetSamplers(0, kUiBiasSlots, orig);
+	for (int i = 0; i < kUiBiasSlots; ++i) if (orig[i]) orig[i]->Release();
+}
 
 void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m)
 {

@@ -227,6 +227,31 @@ checks the layout and the art together.
 | 4 | `proxy/src/proxy_uiscale_lua.cpp`, set in `proxy_lua.cpp`'s RegisterScriptLibraries hook after the Exe table | `proxy/tests/uiscale/uiscale_lua_test.cpp` 19 checks against stock Lua 5.1.4 (clang-cl -m32 and ASan) |
 | 5 | A: `UI_bc1/Options/OptionsMenu.lua`/`.xml` (`VP64UIScalePull` in `IFacePanel`), texts in `CoreNewUIText.xml` | `shell/tests/test_ui_scale_control.py` 8 (lupa) |
 | 6 | the live run below; the mouse fix in `shell_composite.cpp` (`g_uiMouseLive`) | `test_ui_scale.py::test_mouse_mapping_off_when_the_scale_is_turned_off` (fails without the fix) |
+| 7 | the UI mip bias (below): `composite/ui_scale.cpp` `UiBias_*`, the draw hooks and the tick in `shell_composite.cpp`, ini `ui_mip_bias` (-0.49) | `ui_scale_test` `bias` (WARP: level 1 as drawn, 0 biased); `test_ui_scale.py::test_mip_bias_*` (stand-in, immediate and deferred) |
+
+**The UI mip bias (2026-12-06; the owner: "Yes, build it", relayed by the fonts session).** The UI samples its art with
+the EXE's samplers, which pick the nearest mip level. With 2x and 4x fonts and art in place, a scale between the levels
+rounds to the coarser one: the fonts session saw 1.25x with the 2x+1x font chain look almost like stock, and the 4x
+chain at 2.5x draw the same pixels as the 2x chain. While a scale is in force
+(`UiScale_AppliedPct() != 0`) each UI draw now samples through cached copies of its pixel-shader samplers (slots 0-3)
+with `ui_mip_bias` (-0.49) added: the finer level unless the coarser one is nearly exact. The copies are released on
+the tick the scale goes off; with no scale in force nothing changes.
+- A UI draw is one whose vertex shader is a UI vertex shader. There are no hashes of the UI's other programs, so the
+  vertex shaders are learned at run time from the clip programs' draws (kUiClip): the UI's clipped and unclipped
+  programs share them (idea-ui-scaling.md 6d). The map's draws use their own vertex shaders and are never touched.
+- Live (the fonts session, 2026-12-06; the turn-91 save, 5114 x 2120, this DLL with a fresh manifest, the font
+  packages installed; top-bar pixel differences):
+
+  | Scale, fonts | Result |
+  |---|---|
+  | 1.25x, 2x+1x chain | differs from stock (almost nothing without the bias): the 2x level drawn, sharp |
+  | 2x, 2x+1x chain | as without the bias (the usual map-edge column) |
+  | 2.5x, 4x+2x+1x chain | differs from the unbiased run (which drew the 2x level): the 4x level drawn |
+  | off (`ui_scale=0`), 4x chain | identical to stock but the edge column; no bias line |
+
+  The text pass shares a vertex shader with a clip program (learned from PS 88345e21). By the first 30-s summary: 3 UI
+  vertex shaders, 4 sampler copies (filters 0x0 and 0x15 among them), about 1.5 to 1.65 million biased UI draws per
+  30 s. Icons without mips are unchanged, as expected.
 
 - Section 5's "to check first" is answered by proxy-design.md 24.2: the engine copies the DLL's globals from the
   registration state into each UI context when the context is made, so the table set in RegisterScriptLibraries (as the
