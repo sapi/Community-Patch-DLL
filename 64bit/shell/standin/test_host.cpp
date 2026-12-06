@@ -97,6 +97,25 @@
 //                              copied as CvGameCore_Expansion2.dll it stands in for the game DLL), loaded before the composite
 //   --fake-peek-unload-on PATH once PATH exists that module is unloaded (FreeLibrary), as the EXE unloads the game DLL when
 //                              it goes back to the main menu; the loop goes on calling through the slot
+//   --fake-ui-layout WxH       the video mode writes WxH into the UIManager and g_Viewport instead of the client size (as
+//                              a Lua re-layout left it before the composite wrote the layout; ui_mouse_scale on its own)
+//   --fake-ui-readonly         the UIManager sits on a page of its own made read-only after the first video mode (an
+//                              object the composite can read but not write); later video modes are skipped and logged
+//   --fake-ui-clip             one clip program in the fake image: two sections (a readable one with a synthetic DXBC
+//                              container whose size and FNV-1a are those of kUiClip[9] in composite/ui_scale.cpp, no
+//                              shader code, and an executable one with its create site: push, call, mov [handle], ax),
+//                              its handle, and the build's uf_ps_obj table, whose slot gets this host's PSClipProbe once
+//                              published. Every frame after the UI pass, a probe draw on the immediate context and one on
+//                              a deferred context (executed at once): the host's 512-byte constant buffer written through
+//                              Map / Unmap (register 6 = a rectangle in layout pixels), PSClipProbe drawn into a 1x1
+//                              float target with the back buffer's viewport, then PSClipProbeOther (not a clip program),
+//                              then the buffer copied out; logged when it changes ("fake EXE: clip probe (immediate|
+//                              deferred): clip draw saw L R T B, other draw saw L R T B, buffer after the draws ...");
+//                              then PSMipProbe (another UI program with the same vertex shader) samples a 4x4 texture whose
+//                              mip level n holds n through a linear / point-mip sampler at a level of detail of 0.6, and the
+//                              level it read is logged when it changes ("fake EXE: mip probe (immediate|deferred): level N";
+//                              1 as drawn, 0 with the composite's -0.49 mip bias, plan-ui-scale-option.md 7)
+//   --fake-ui-clip-obj-on PATH the program's object is published only once PATH exists (else at the first frame)
 // Issue 3304 (lockstep; with --fake-exe):
 //   --fake-uv                  a fake UpdateViews: the fake image gets the bytes the composite's UpdateViews hook checks
 //                              (ls_loop - 12 .. ls_ret + 1 of the build table: push esi; xor esi,esi; lea ecx,
@@ -140,6 +159,10 @@
 #include <algorithm>
 #include "VSHostUi.h"
 #include "PSHostUi.h"
+#include "VSFullscreen.h"
+#include "PSClipProbe.h"
+#include "PSClipProbeOther.h"
+#include "PSMipProbe.h"
 #include "exe_camera.h"
 
 #pragma comment(lib, "d3d11.lib")
@@ -742,6 +765,10 @@ struct FakeOpts
 	bool peek = false;              // --fake-peek
 	wchar_t peekPeer[MAX_PATH] = L"";     // --fake-peek-peer
 	wchar_t peekUnloadOn[MAX_PATH] = L"";  // --fake-peek-unload-on
+	UINT uiLayoutW = 0, uiLayoutH = 0;     // --fake-ui-layout
+	bool uiReadonly = false;               // --fake-ui-readonly
+	bool uiClip = false;                   // --fake-ui-clip
+	wchar_t uiClipObjOn[MAX_PATH] = L"";   // --fake-ui-clip-obj-on
 } FO;
 // --fake-strategic-on PATH (ticket 0880): while PATH exists, the strategic view (GVS+0x758 = 2, no fake UpdateViews); when
 // it is gone again, the map (view mode 1, UpdateViews as before). Looked for every 5 ms by the main thread.
@@ -832,6 +859,8 @@ static DWORD WINAPI FakeWriter(LPVOID)
 	return 0;
 }
 
+static bool FakeUiClipLay(int build, uint32_t clipVa);   // --fake-ui-clip, below
+
 static bool FakeExeInit()
 {
 	// Ticket 4964: the image is laid out as the build --fake-exe-build names, every address from the build table.
@@ -840,6 +869,15 @@ static bool FakeExeInit()
 	uint32_t end = std::max<uint32_t>(VPCAM_VA_VIEWPORT + 24, VpExeSigsEnd(build, kVPCamSigs, kVPCamNumSigs));
 	const int lsSyms[] = { VPX_ls_loop, VPX_ls_thunk, VPX_ls_iat_matinv, VPX_ls_invview0 };
 	for (int s : lsSyms) end = std::max<uint32_t>(end, VpExeVa(build, s) + 0x100);
+	uint32_t clipVa = 0;   // --fake-ui-clip: two pages past everything else (the readable section, the executable one)
+	if (FO.uiClip)
+	{
+		const uint32_t t = VpExeVa(build, VPX_uf_ps_obj);
+		if (!t) { Log("fake EXE: --fake-ui-clip: uf_ps_obj not carried for %s", VpExeBuildLabel(build)); return false; }
+		end = std::max<uint32_t>(end, t + 0x1000);
+		clipVa = (end + 0xFFF) & ~0xFFFu;
+		end = clipVa + 0x2000;
+	}
 	if (!VPCAM_VA_VIEWPORT || !VpExeSigsEnd(build, kVPCamSigs, kVPCamNumSigs))
 	{ Log("fake EXE: %s does not carry every camera symbol (the build table compiled in is incomplete)", VpExeBuildLabel(build)); return false; }
 	const size_t span = (end + 0x1000) - VPEXE_IMAGE_BASE;
@@ -861,6 +899,7 @@ static bool FakeExeInit()
 	uint32_t base = (uint32_t)(uintptr_t)g_fakeBase;
 	if (!VpExeLaySigs(build, base, g_fakeBase, (uint32_t)span, kVPCamSigs, kVPCamNumSigs, -1)) { Log("fake EXE: a camera pattern does not expand for %s", VpExeBuildLabel(build)); return false; }
 	if (FO.bad == 2) FA(VpExeVa(build, kVPCamSigs[3].sym))[1] ^= 0x01;   // a relocated immediate that points elsewhere
+	if (FO.uiClip && !FakeUiClipLay(build, clipVa)) return false;
 	g_fakeApp = (uint8_t*)calloc(1, 0x200);
 	g_fakeGvs = (uint8_t*)calloc(1, VPCAM_GVS_BYTES);
 	*(uint32_t*)(g_fakeApp + VPCAM_APP_GVS) = (uint32_t)(uintptr_t)g_fakeGvs;
@@ -950,9 +989,13 @@ typedef BOOL (WINAPI* PFN_HostPeek)(LPMSG, HWND, UINT, UINT, UINT);
 
 // The EXE's video-mode function: the client size into the UIManager's layout and projection (Ortho(0, W, H, 0, 0, 1)) and
 // into g_Viewport's W/H.
+static bool g_fakeUiLocked;   // --fake-ui-readonly: the page is read-only
 static void FakeUiVideoMode(UINT w, UINT h)
 {
 	if (!g_fakeUi || !w || !h) return;
+	if (g_fakeUiLocked) { Log("fake EXE: video mode %ux%u skipped (--fake-ui-readonly: the UIManager's page is read-only)", w, h); return; }
+	const bool given = FO.uiLayoutW && FO.uiLayoutH;   // --fake-ui-layout
+	if (given) { w = FO.uiLayoutW; h = FO.uiLayoutH; }
 	*(int32_t*)(g_fakeUi + 0x644) = (int32_t)w;
 	*(int32_t*)(g_fakeUi + 0x648) = (int32_t)h;
 	float* m = (float*)(g_fakeUi + 0x5F4);
@@ -960,7 +1003,7 @@ static void FakeUiVideoMode(UINT w, UINT h)
 	m[0] = 2.0f / (float)w; m[5] = -2.0f / (float)h; m[10] = -1.0f; m[12] = -1.0f; m[13] = 1.0f; m[14] = 0.0f; m[15] = 1.0f;
 	uint32_t* vp = (uint32_t*)FA(VPCAM_VA_VIEWPORT);
 	vp[2] = w; vp[3] = h;
-	Log("fake EXE: video mode: UIManager layout %ux%u (the client size)", w, h);
+	Log("fake EXE: video mode: UIManager layout %ux%u (%s)", w, h, given ? "--fake-ui-layout, not the client size" : "the client size");
 }
 
 static void FakeUiVideoModeAtSize(UINT w, UINT h) { FakeUiVideoMode(w, h); }
@@ -969,13 +1012,225 @@ static bool FakeUiInit(HWND hw)
 {
 	const uint32_t slot = VpExeVa(FO.exeBuild, VPX_uid_uimanager);
 	if (!slot || !FakeCommit(slot, 4)) { Log("fake EXE: --fake-ui: uid_uimanager not carried or not committed (%u)", GetLastError()); return false; }
-	g_fakeUi = (uint8_t*)_aligned_malloc(0x800, 16);
+	// --fake-ui-readonly: a page of its own (made read-only below); else the heap
+	g_fakeUi = FO.uiReadonly ? (uint8_t*)VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) : (uint8_t*)_aligned_malloc(0x800, 16);
+	if (!g_fakeUi) { Log("fake EXE: --fake-ui: no memory for the UIManager (%u)", GetLastError()); return false; }
 	memset(g_fakeUi, 0, 0x800);
 	*(uint32_t*)FA(slot) = (uint32_t)(uintptr_t)g_fakeUi;
 	RECT rc = {}; GetClientRect(hw, &rc);
 	Log("fake EXE: UIManager at %p (uid_uimanager 0x%08X)", g_fakeUi, (uint32_t)(uintptr_t)FA(slot));
 	FakeUiVideoMode((UINT)rc.right, (UINT)rc.bottom);
+	if (FO.uiReadonly)
+	{
+		DWORD old = 0;
+		if (!VirtualProtect(g_fakeUi, 0x1000, PAGE_READONLY, &old)) { Log("fake EXE: --fake-ui-readonly: VirtualProtect failed %u", GetLastError()); return false; }
+		g_fakeUiLocked = true;
+		Log("fake EXE: the UIManager's page is read-only (--fake-ui-readonly)");
+	}
 	return true;
+}
+
+// ---- --fake-ui-clip: one clip program in the fake image, its object, the probe draws ----------------------------------
+// The container: "DXBC", its size at +24, zeros, and 5 bytes at the end chosen so that its FNV-1a is kUiClip[9]'s
+// (0x1f213e91, 544 bytes, register 6 in composite/ui_scale.cpp). Not shader code and nothing of the EXE: the composite
+// only matches size and hash, then reads the program's object from the build's table.
+static const uint32_t kClipFnv = 0x1f213e91u, kClipSize = 544u;
+static const uint8_t kClipTail[5] = { 0x03, 0x16, 0x16, 0x61, 0xC3 };
+static const uint16_t kClipHandle = 7;
+static uint8_t* g_fakePsTable;   // the build's uf_ps_obj table in the fake image
+
+static bool FakeUiClipLay(int build, uint32_t clipVa)
+{
+	const uint32_t table = VpExeVa(build, VPX_uf_ps_obj), soi = VpExeBuildInfoOf(build)->sizeOfImage;
+	if (clipVa + 0x2000 - VPEXE_IMAGE_BASE > soi)
+	{ Log("fake EXE: --fake-ui-clip: the clip pages (0x%08X) lie past SizeOfImage 0x%X", clipVa, soi); return false; }
+	if (!FakeCommit(table, 0x1000) || !FakeCommit(clipVa, 0x2000)) { Log("fake EXE: --fake-ui-clip: commit failed %u", GetLastError()); return false; }
+	uint8_t* blob = FA(clipVa + 0x100);
+	memset(blob, 0, kClipSize);
+	memcpy(blob, "DXBC", 4);
+	memcpy(blob + 24, &kClipSize, 4);
+	memcpy(blob + kClipSize - 5, kClipTail, 5);
+	uint32_t h = 2166136261u;
+	for (uint32_t i = 0; i < kClipSize; ++i) { h ^= blob[i]; h *= 16777619u; }
+	if (h != kClipFnv) { Log("fake EXE: --fake-ui-clip: the container's FNV-1a is %08x, not %08x", h, kClipFnv); return false; }
+	const uint32_t handleVa = clipVa + 0x80;
+	*(uint16_t*)FA(handleVa) = kClipHandle;
+	// the create site, as the EXE's: push <blob>; call <create>; mov [handle], ax (never run)
+	uint8_t* code = FA(clipVa + 0x1000 + 0x10);
+	const uint32_t blobAbs = (uint32_t)(uintptr_t)blob, handleAbs = (uint32_t)(uintptr_t)FA(handleVa);
+	code[0] = 0x68; memcpy(code + 1, &blobAbs, 4);
+	code[5] = 0xE8; memset(code + 6, 0, 4);
+	code[10] = 0x66; code[11] = 0xA3; memcpy(code + 12, &handleAbs, 4);
+	// two sections over the fake header's one empty entry: the readable one (the container, the handle), the executable one
+	uint8_t* b = g_fakeBase;
+	const uint32_t e = *(uint32_t*)(b + 0x3C);
+	*(uint16_t*)(b + e + 6) = 2;
+	IMAGE_SECTION_HEADER* sec = (IMAGE_SECTION_HEADER*)(b + e + 24 + *(uint16_t*)(b + e + 20));
+	memset(sec, 0, 2 * sizeof(IMAGE_SECTION_HEADER));
+	memcpy(sec[0].Name, ".rdata", 6); sec[0].VirtualAddress = clipVa - VPEXE_IMAGE_BASE; sec[0].Misc.VirtualSize = 0x1000;
+	sec[0].Characteristics = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ;
+	memcpy(sec[1].Name, ".text", 5); sec[1].VirtualAddress = clipVa + 0x1000 - VPEXE_IMAGE_BASE; sec[1].Misc.VirtualSize = 0x1000;
+	sec[1].Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
+	g_fakePsTable = FA(table);
+	Log("fake EXE: --fake-ui-clip: a clip program's container (%u bytes, FNV-1a %08x) at 0x%08X, its create site at 0x%08X, handle %u at 0x%08X; "
+		"the uf_ps_obj table at 0x%08X", kClipSize, h, blobAbs, (uint32_t)(uintptr_t)code, kClipHandle, handleAbs, (uint32_t)(uintptr_t)g_fakePsTable);
+	return true;
+}
+
+struct ClipProbe
+{
+	const char* name;
+	ID3D11DeviceContext* c;   // the immediate context or a deferred one
+	float rect[4];            // register 6: left, right, top, bottom (layout pixels)
+	ID3D11Buffer* cb;
+	ID3D11Buffer* cbCopy;     // staging: the buffer after the draws
+	ID3D11Texture2D* rt;      // 1x1 R32G32B32A32_FLOAT
+	ID3D11RenderTargetView* rtv;
+	ID3D11Texture2D* seen[3]; // staging: what the clip draw, the other draw and the mip draw wrote
+	char last[512];
+	int lastLevel;
+};
+static ClipProbe g_clipProbe[2] = { { "immediate", nullptr, { 100, 500, 50, 300 }, nullptr, nullptr, nullptr, nullptr, {}, "", -1 },
+                                     { "deferred", nullptr, { 120, 520, 60, 320 }, nullptr, nullptr, nullptr, nullptr, {}, "", -1 } };
+static ID3D11VertexShader* g_clipVs;
+static ID3D11PixelShader* g_clipPs;
+static ID3D11PixelShader* g_clipPsOther;
+static ID3D11PixelShader* g_mipPs;            // PSMipProbe
+static ID3D11ShaderResourceView* g_mipSrv;    // 4x4 R32_FLOAT, 3 levels: level n holds n
+static ID3D11SamplerState* g_mipSmp;          // linear, point mip (the EXE's kind: the nearest level)
+static ID3D11DeviceContext* g_clipDef;
+
+static bool FakeUiClipInit()
+{
+	bool ok = SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &g_clipVs));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSClipProbe, sizeof(g_PSClipProbe), nullptr, &g_clipPs));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSClipProbeOther, sizeof(g_PSClipProbeOther), nullptr, &g_clipPsOther));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &g_mipPs));
+	{
+		static float lv[3][16];
+		D3D11_SUBRESOURCE_DATA init[3];
+		for (int n = 0; n < 3; ++n)
+		{
+			for (int i = 0; i < 16; ++i) lv[n][i] = (float)n;
+			init[n].pSysMem = lv[n]; init[n].SysMemPitch = (4u >> n) * 4u; init[n].SysMemSlicePitch = 0;
+		}
+		D3D11_TEXTURE2D_DESC md = { 4, 4, 3, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+		ID3D11Texture2D* mt = nullptr;
+		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&md, init, &mt)) && SUCCEEDED(g_dev->CreateShaderResourceView(mt, nullptr, &g_mipSrv));
+		if (mt) mt->Release();
+		D3D11_SAMPLER_DESC sd = {};
+		sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+		sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+		sd.MaxLOD = D3D11_FLOAT32_MAX;
+		ok = ok && SUCCEEDED(g_dev->CreateSamplerState(&sd, &g_mipSmp));
+	}
+	ok = ok && SUCCEEDED(g_dev->CreateDeferredContext(0, &g_clipDef));   // after the composite's load: its hooks see it
+	g_clipProbe[0].c = g_ctx; g_clipProbe[1].c = g_clipDef;
+	for (ClipProbe& p : g_clipProbe)
+	{
+		D3D11_BUFFER_DESC bd = { 512, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+		ok = ok && SUCCEEDED(g_dev->CreateBuffer(&bd, nullptr, &p.cb));
+		D3D11_BUFFER_DESC sd = { 512, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0 };
+		ok = ok && SUCCEEDED(g_dev->CreateBuffer(&sd, nullptr, &p.cbCopy));
+		D3D11_TEXTURE2D_DESC td = { 1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.rt)) && SUCCEEDED(g_dev->CreateRenderTargetView(p.rt, nullptr, &p.rtv));
+		td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[0])) && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[1]))
+		        && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &p.seen[2]));
+	}
+	if (!ok) Log("fake EXE: --fake-ui-clip: the probe's resources could not be made");
+	return ok;
+}
+
+static void ClipProbeDraw(ClipProbe& p)
+{
+	ID3D11DeviceContext* c = p.c;
+	float d[128];
+	for (int i = 0; i < 128; ++i) d[i] = 1000.0f + i;
+	memcpy(d + 24, p.rect, 16);   // register 6
+	d[28] = 0.0f;                 // register 7's x (PSClipProbeOther adds it)
+	// register 7's zw (PSMipProbe): the texture coordinate's factor for 2^0.6 texels of the 4-texel level 0 per pixel (the
+	// coordinate goes 0 .. 2 over twice the viewport: 1 / viewport per pixel)
+	d[30] = 1.5157166f * (float)g_bbW / 4.0f;
+	d[31] = 1.5157166f * (float)g_bbH / 4.0f;
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (FAILED(c->Map(p.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { Log("fake EXE: clip probe (%s): Map failed", p.name); return; }
+	memcpy(m.pData, d, sizeof(d));
+	c->Unmap(p.cb, 0);
+	D3D11_VIEWPORT vp = { 0, 0, (float)g_bbW, (float)g_bbH, 0, 1 };
+	c->OMSetRenderTargets(1, &p.rtv, nullptr);
+	c->RSSetViewports(1, &vp);
+	c->RSSetState(nullptr);
+	c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+	c->OMSetDepthStencilState(nullptr, 0);
+	c->IASetInputLayout(nullptr);
+	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	c->VSSetShader(g_clipVs, nullptr, 0);
+	c->PSSetConstantBuffers(0, 1, &p.cb);
+	c->PSSetShader(g_clipPs, nullptr, 0);
+	c->Draw(3, 0);
+	c->CopyResource(p.seen[0], p.rt);
+	c->PSSetShader(g_clipPsOther, nullptr, 0);
+	c->Draw(3, 0);
+	c->CopyResource(p.seen[1], p.rt);
+	c->PSSetShader(g_mipPs, nullptr, 0);
+	c->PSSetShaderResources(0, 1, &g_mipSrv);
+	c->PSSetSamplers(0, 1, &g_mipSmp);
+	c->Draw(3, 0);
+	c->CopyResource(p.seen[2], p.rt);
+	ID3D11SamplerState* after0 = nullptr;
+	c->PSGetSamplers(0, 1, &after0);   // the host's own sampler back after the draw
+	const bool ownSampler = after0 == g_mipSmp;
+	if (after0) after0->Release();
+	ID3D11ShaderResourceView* noSrv = nullptr;
+	c->PSSetShaderResources(0, 1, &noSrv);
+	c->CopyResource(p.cbCopy, p.cb);
+	if (c != g_ctx)
+	{
+		ID3D11CommandList* cl = nullptr;
+		if (SUCCEEDED(c->FinishCommandList(FALSE, &cl))) { g_ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
+		else { Log("fake EXE: clip probe (%s): FinishCommandList failed", p.name); return; }
+	}
+	float seen[3][4] = {}, after[128] = {};
+	for (int k = 0; k < 3; ++k)
+		if (SUCCEEDED(g_ctx->Map(p.seen[k], 0, D3D11_MAP_READ, 0, &m))) { memcpy(seen[k], m.pData, 16); g_ctx->Unmap(p.seen[k], 0); }
+	const int level = (int)(seen[2][0] + 0.5f) + (ownSampler ? 0 : 100);   // 100+: the host's sampler was not put back
+	if (level != p.lastLevel)
+	{
+		p.lastLevel = level;
+		Log("fake EXE: mip probe (%s): level %d%s", p.name, level % 100, ownSampler ? "" : " (the host's sampler NOT put back)");
+	}
+	if (SUCCEEDED(g_ctx->Map(p.cbCopy, 0, D3D11_MAP_READ, 0, &m))) { memcpy(after, m.pData, sizeof(after)); g_ctx->Unmap(p.cbCopy, 0); }
+	char line[512];
+	_snprintf_s(line, _TRUNCATE, "clip draw saw %.4f %.4f %.4f %.4f, other draw saw %.4f %.4f %.4f %.4f, buffer after the draws %s",
+		seen[0][0], seen[0][1], seen[0][2], seen[0][3], seen[1][0], seen[1][1], seen[1][2], seen[1][3],
+		memcmp(after, d, sizeof(d)) ? "NOT the host's bytes" : "the host's bytes");
+	if (strcmp(line, p.last)) { strcpy_s(p.last, line); Log("fake EXE: clip probe (%s): %s", p.name, line); }
+}
+
+// Once per frame after the UI pass: the object published (when PATH exists), then both probes
+static void FakeUiClipFrame(double el)
+{
+	static bool published;
+	if (!published && g_fakePsTable && (!FO.uiClipObjOn[0] || GetFileAttributesW(FO.uiClipObjOn) != INVALID_FILE_ATTRIBUTES))
+	{
+		published = true;
+		*(uint32_t*)(g_fakePsTable + 4 * kClipHandle) = (uint32_t)(uintptr_t)g_clipPs;
+		Log("fake EXE: the clip program's object (PSClipProbe %p) published at %.3f s", (void*)g_clipPs, el);
+	}
+	for (ClipProbe& p : g_clipProbe) if (p.c) ClipProbeDraw(p);
+}
+
+static void FakeUiClipRelease()
+{
+	for (ClipProbe& p : g_clipProbe)
+	{
+		if (p.cb) p.cb->Release(); if (p.cbCopy) p.cbCopy->Release(); if (p.rtv) p.rtv->Release(); if (p.rt) p.rt->Release();
+		if (p.seen[0]) p.seen[0]->Release(); if (p.seen[1]) p.seen[1]->Release(); if (p.seen[2]) p.seen[2]->Release();
+	}
+	if (g_mipPs) g_mipPs->Release(); if (g_mipSrv) g_mipSrv->Release(); if (g_mipSmp) g_mipSmp->Release();
+	if (g_clipDef) g_clipDef->Release(); if (g_clipPs) g_clipPs->Release(); if (g_clipPsOther) g_clipPsOther->Release(); if (g_clipVs) g_clipVs->Release();
 }
 
 // Once per frame: what the UIManager and g_Viewport hold, logged when it changed (the composite's writes)
@@ -1189,6 +1444,11 @@ static int ParseArgs()
 		else if (!wcscmp(a, L"--fake-grid-off-on")) wcsncpy_s(FO.gridOffOn, v, _TRUNCATE);
 		else if (!wcscmp(a, L"--fake-peek-peer")) wcsncpy_s(FO.peekPeer, v, _TRUNCATE);
 		else if (!wcscmp(a, L"--fake-peek-unload-on")) wcsncpy_s(FO.peekUnloadOn, v, _TRUNCATE);
+		else if (!wcscmp(a, L"--fake-ui-clip-obj-on")) wcsncpy_s(FO.uiClipObjOn, v, _TRUNCATE);
+		else if (!wcscmp(a, L"--fake-ui-layout"))
+		{
+			if (swscanf_s(v, L"%ux%u", &FO.uiLayoutW, &FO.uiLayoutH) != 2 || !FO.uiLayoutW || !FO.uiLayoutH) { fwprintf(stderr, L"bad --fake-ui-layout %s\n", v); return 2; }
+		}
 		else if (!wcscmp(a, L"--fake-exe-bad"))
 		{
 			FO.bad = !wcscmp(v, L"tds") ? 1 : !wcscmp(v, L"sig") ? 2 : !wcscmp(v, L"mz") ? 3 : !wcscmp(v, L"pe") ? 4 : !wcscmp(v, L"soi") ? 5 : -1;
@@ -1221,6 +1481,8 @@ static int ParseArgs()
 			else if (!wcscmp(a, L"--fake-uv")) FO.uv = true;
 			else if (!wcscmp(a, L"--fake-ui")) FO.ui = true;
 			else if (!wcscmp(a, L"--fake-peek")) FO.peek = true;
+			else if (!wcscmp(a, L"--fake-ui-readonly")) FO.uiReadonly = true;
+			else if (!wcscmp(a, L"--fake-ui-clip")) FO.uiClip = true;
 			else if (!wcscmp(a, L"--fake-cam-move-after-uv")) FO.moveAfterUv = true;
 			else if (!wcscmp(a, L"--fake-uv-thread")) FO.uvThread = true;
 			else if (!wcscmp(a, L"--fatal-sink")) O.fatalSink = true;
@@ -1392,6 +1654,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	if (FO.uv && (!FO.on || !FakeUvInit())) { Log("--fake-uv needs --fake-exe and the build's d3dx9_4x.dll"); return 1; }
 	if ((FO.peek || FO.peekPeer[0] || FO.ui) && !FO.on) { Log("--fake-ui and --fake-peek need --fake-exe"); return 1; }
 	if (FO.peekPeer[0] && !FO.peek) { Log("--fake-peek-peer needs --fake-peek"); return 1; }
+	if ((FO.uiLayoutW || FO.uiReadonly || FO.uiClip || FO.uiClipObjOn[0]) && !FO.ui) { Log("--fake-ui-layout, --fake-ui-readonly and --fake-ui-clip need --fake-ui"); return 1; }
+	if (FO.uiClipObjOn[0] && !FO.uiClip) { Log("--fake-ui-clip-obj-on needs --fake-ui-clip"); return 1; }
 	if (FO.peek && !FakePeekInit()) return 1;
 	if (O.load == 0) LoadCompositeDll("before device creation");
 
@@ -1432,6 +1696,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	g_dev->CreateDepthStencilState(&dd, &g_dss);
 	if (!g_vs || !g_ps || !g_cb || !g_bs || !g_rs || !g_dss) { Log("resource creation failed"); return 1; }
 	if (O.deferred && FAILED(g_dev->CreateDeferredContext(0, &g_def))) { Log("CreateDeferredContext failed"); return 1; }
+	if (FO.uiClip && !FakeUiClipInit()) return 1;   // UI scaling (nothing otherwise)
 	if (O.game) { if (!GameInit()) return 1; GameStartWorkers(); }
 	bool recreated = false, extraMade = false;
 	LogMemory("start");
@@ -1547,6 +1812,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 			g_ctx->PSSetShader(g_ps, nullptr, 0);
 			g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
 			g_ctx->DrawInstanced(6, nRects, 0, 0);
+			if (FO.uiClip) FakeUiClipFrame(el);   // UI scaling: the clip probes (nothing otherwise)
 		}
 		hr = g_sc->Present(O.vsync ? 1 : 0, 0);
 		if (hr == DXGI_STATUS_OCCLUDED) { if (!occluded++) Log("Present: occluded"); if (O.occludedSleep > 0) Sleep(O.occludedSleep); }
@@ -1594,6 +1860,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	if (g_uvThread) { g_uvQuit = true; SetEvent(g_uvGo); WaitForSingleObject(g_uvThread, 2000); CloseHandle(g_uvThread); CloseHandle(g_uvGo); CloseHandle(g_uvDone); }
 	BOOL fs = FALSE; if (g_sc) { g_sc->GetFullscreenState(&fs, nullptr); if (fs) g_sc->SetFullscreenState(FALSE, nullptr); }
 	if (O.game) GameRelease();
+	if (FO.uiClip) FakeUiClipRelease();
 	ReleaseExtraChains();
 	SafeRelease(g_factory);
 	SafeRelease(g_sceneRtv); SafeRelease(g_sceneTex);

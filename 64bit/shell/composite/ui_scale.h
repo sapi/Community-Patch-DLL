@@ -1,4 +1,4 @@
-// ui_scale.h - UI scaling for large resolutions (ini keys ui_scale, ui_clip_scale, ui_mouse_scale of [composite];
+// ui_scale.h - UI scaling for large resolutions (ini keys ui_scale, ui_clip_scale, ui_mouse_scale, ui_mip_bias of [composite];
 // experimental): research/05-graphics-composition/idea-ui-scaling.md. Written 2026-12-06 for this repository
 // (GPL-3.0-or-later); the logic moved here from shell_composite.cpp unchanged, so that shell/tests/ui_scale_test.cpp can
 // test it without the game. Behaviour only (D83): nothing of the EXE is copied; the clip programs are known by size and
@@ -11,7 +11,9 @@
 //     gets that rectangle mapped from layout pixels to the render-target pixels of its draw's viewport, for its own
 //     draws only (UiClip*);
 //   - the mouse (ui_mouse_scale): the EXE's PeekMessageW import hooked, mouse messages Windows made for the game window
-//     mapped from client to layout pixels (UiMouse*).
+//     mapped from client to layout pixels (UiMouse*);
+//   - the mip bias (ui_mip_bias): while a scale is in force, the UI's draws sample through copies of their samplers with
+//     a mip LOD bias, so that 2x and 4x art and fonts give their sharper level at scales between (UiBias*).
 // The composite keeps the parts that need its own state (the build table, the camera read, the log, SEH guards).
 #pragma once
 #include <windows.h>
@@ -45,13 +47,14 @@ struct UiScaleState
 {
 	bool active;        // our size is written (the game view was there)
 	void* ui;           // the UIManager it was written to
+	int32_t ww, wh;     // the size written there (to tell our layout from the EXE's own after the scale changes)
 	LONG seenUnloads;   // the game DLL unload count last seen
 	bool waitNewGame;   // the game DLL was unloaded: the next scale needs the grid to go first
 };
 // Every tick, first: whether a game view is there. camView: the camera status is one of a game view (OK, NOT_MAP,
 // INCONSISTENT, TORN); grid: the map grid is valid; unloads: UiMouse_GameUnloads().
 bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
-enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_FULL_BACK, UISA_LEFT };
+enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_RESCALE, UISA_FULL_BACK, UISA_LEFT };
 struct UiScaleIn
 {
 	bool view;              // UiScaleView's answer
@@ -60,11 +63,19 @@ struct UiScaleIn
 	void* ui;               // the UIManager now
 	int32_t w, h;           // the layout it holds
 	int32_t cw, ch;         // the client size
-	int32_t nw, nh;         // the layout for the scale (UiScaleLayout)
+	int32_t nw, nh;         // the layout for the scale (UiScaleLayout; cw x ch while off)
+	bool on;                // the scale is wanted (above 100 %); it may change during a game (plan-ui-scale-option.md 4.1)
 };
-// What to write this tick (the caller writes: WRITE and WRITE_AGAIN nw x nh, FULL_BACK cw x ch, LEFT nothing). *why names
-// the end for FULL_BACK and LEFT. Updates s->active and s->ui.
+// What to write this tick (the caller writes: WRITE, WRITE_AGAIN and RESCALE nw x nh, FULL_BACK cw x ch, LEFT nothing).
+// RESCALE: our layout is there and the scale (or the client) changed, so nw x nh differs from it. Turning the scale off
+// while active ends it as the game's end does (FULL_BACK when our layout is still there, else LEFT). *why names the end
+// for FULL_BACK and LEFT. Updates s->active, s->ui, s->ww and s->wh.
 UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
+// The scale UiScaleDecide last put in force, in percent (client height / layout height, rounded down; 141 for a cap at
+// 1.41), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
+// RESCALE, cleared by FULL_BACK and LEFT; any thread may read it (the UI art swap follows it, plan-ui-scale-option.md 7).
+LONG UiScale_AppliedPct();
+void UiScale_ResetApplied();   // tests
 
 // ---- the clip shaders (ui_clip_scale) -------------------------------------------------------------------------------------
 struct UiClipShader { uint32_t fnv, size; UINT reg; };
@@ -105,6 +116,29 @@ void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t
 void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 // For the tests: forget the buffers, objects and this thread's shadows and map records.
 void UiClip_ResetForTest();
+
+// ---- the mip bias (ui_mip_bias; plan-ui-scale-option.md 7) ---------------------------------------------------------------
+// The UI samples its art with the EXE's samplers, whose mip choice is the nearest level. With 2x (or 4x) art and fonts
+// in place, a scale between the levels (1.25x, 2.5x) rounds to the coarser one: 1.25x looks like stock. While the bias
+// is set, each UI draw has the samplers of its pixel-shader slots 0..kUiBiasSlots-1 replaced by cached copies with
+// MipLODBias + bias (-0.49: the finer level unless the coarser one is nearly exact), and the EXE's samplers put back
+// after the draw. A UI draw is one whose vertex shader is a UI vertex shader: learned from the clip programs' draws
+// (UiClip_SetObjects), whose vertex shader the UI's other programs share (idea-ui-scaling.md 6d: "the same shader
+// without that input and test"). The map's draws use their own vertex shaders and are never touched.
+enum { kUiBiasSlots = 4, kUiBiasVsMax = 8, kUiBiasCopyMax = 64 };
+struct UiBiasSave { ID3D11SamplerState* orig[kUiBiasSlots]; };
+// From the Present tick: the bias wanted now (the ini's while UiScale_AppliedPct() != 0, else 0). A change releases the
+// copies (they hold the old bias); 0 turns it off. Returns true when the value changed.
+bool UiBias_Set(float bias);
+float UiBias_Get();
+// The draw hooks: Pre before a draw, true when samplers were replaced (then Post after the draw puts the EXE's back).
+// Draws are biased only while the bias is set and UiScale_AppliedPct() != 0.
+bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s);
+void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s);
+LONG UiBias_TakeDraws();     // UI draws biased since the last call
+LONG UiBias_VsCount();       // UI vertex shaders learned (references held, so an address is never reused)
+LONG UiBias_CopyCount();     // sampler copies held now
+void UiBias_ResetForTest();  // the copies and the learned shaders released
 
 // ---- the mouse (ui_mouse_scale) -------------------------------------------------------------------------------------------
 enum UiMouseKind { UIMK_NONE, UIMK_CLIENT, UIMK_SCREEN };

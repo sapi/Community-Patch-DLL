@@ -609,6 +609,77 @@ the cause of a stutter or a crash; switching them off would save no measurable t
 
 Default line, as the patch writes it: `KeepRuns = 10`.
 
+### [Interface] UIScaling
+
+On a high-resolution screen (1440p, 4K) the game draws its interface at the same pixel size as on a small screen, so
+its text and buttons become small. With interface scaling the patch draws the whole interface larger: every screen,
+popup and tooltip, laid out as the game lays it out for a smaller screen and drawn sharp at the full resolution. Clicks
+and the mouse pointer match the larger drawing.
+
+This option and the five below decide which sizes you can choose. The size in use is `UIScale`, which you change in
+the game: in the game's Options screen, Interface tab (with EUI). The change takes effect at once. The installer shows these options as one box,
+"Scale the interface", with the five sizes under it.
+
+| Value | Meaning |
+|---|---|
+| `1` | On (the default): the sizes ticked below can be chosen in the game. |
+| `0` | Off: the interface keeps the game's own size, and the game offers no size to choose. |
+
+Default line, as the patch writes it: `UIScaling = 1`.
+
+### [Interface] UIScale125, UIScale150, UIScale200, UIScale250, UIScale300
+
+One line per size: whether the game offers the interface at 1.25, 1.5, 2, 2.5 or 3 times its size. When the patch is
+installed, sharper interface images and text are made for every size ticked here, and only these sizes can be chosen
+in the game. Ticking more sizes takes more disk space and video memory. Each line needs `UIScaling = 1`.
+
+The interface needs at least 768 pixels of height, so each size fits only a tall enough game window:
+
+| Line | Size | Fits a window at least this high | For example |
+|---|---|---|---|
+| `UIScale125` | 1.25x | 960 pixels | 1080p and up |
+| `UIScale150` | 1.5x | 1152 pixels | 1440p and up |
+| `UIScale200` | 2x | 1536 pixels | 4K (2160p) and up |
+| `UIScale250` | 2.5x | 1920 pixels | 4K and up |
+| `UIScale300` | 3x | 2304 pixels | 5K (2880p) and up |
+
+In a window the game's area is a little smaller than the screen (the title bar and the taskbar take some height). The
+game offers a size only when it fits the window it runs in.
+
+| Value | Meaning |
+|---|---|
+| `1` | Offered. The default for `UIScale150` and `UIScale200`. |
+| `0` | Not offered. The default for `UIScale125`, `UIScale250` and `UIScale300`. |
+
+Default lines, as the patch writes them: `UIScale125 = 0`, `UIScale150 = 1`, `UIScale200 = 1`, `UIScale250 = 0`,
+`UIScale300 = 0`.
+
+### [Interface] UIScale
+
+The interface size in use. You normally change it in the game, not here: the game saves your choice into this line
+at once, and the next start uses it. The installer sets it at the install to the largest offered size that fits the
+screen it runs on (for example 2x on a 4K screen with the default sizes, 1.5x on a 1440p screen, and off on a 1080p
+screen, where neither 1.5x nor 2x fits).
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): the game's own size. |
+| `1` | 1.25x. |
+| `2` | 1.5x. |
+| `3` | 2x. |
+| `4` | 2.5x. |
+| `5` | 3x. |
+
+A size that is not offered (its line above is `0`), or any size while `UIScaling = 0`, counts as off; `vpproxy.log`
+says so in the line that starts with `UIScale:`. A size larger than the game window allows is drawn at the largest
+that fits, and the compositor's log says so (`capped so the layout stays 768 high`).
+
+The patch reads this file once, when the game starts (as for every option). A change made in the game is kept by the
+patch for the rest of the session and written into this line; editing the line while the game runs changes nothing
+until the next start.
+
+Default line, as the patch writes it: `UIScale = 0`.
+
 ### [Shell] WindowTitlePrefix
 
 Text put in front of the game window's title while the patch runs, so that the taskbar, Alt+Tab and screen

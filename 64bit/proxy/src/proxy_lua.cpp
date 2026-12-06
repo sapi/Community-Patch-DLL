@@ -17,6 +17,7 @@
 #include "proxy_ifaces.gen.h"
 #include "proxy_local.h"
 #include "proxy_luaexec.h"  // ticket 0805: ProxyLuaExec::InertImageValues
+#include "proxy_uiscale.h"  // plan-ui-scale-option.md stage 4: VP64UIScale
 #include "proxy_luamultret.h"  // kRtE_LuaCall with LUA_MULTRET: every result kept
 #include "proxy_purity.h"
 #include "proxy_ui_bridge_rt.h"
@@ -1737,6 +1738,8 @@ int ExeTryUsage(lua_State* L)
 	return 2;
 }
 
+void UiScaleLine(const char* line) { Log("%s", line); }
+
 // Replaces the functions of the Exe table the DLL registered in L (nothing when there is none): upstream's 11 names.
 void ReplaceExeTable(lua_State* L)
 {
@@ -1932,6 +1935,8 @@ void ProxyHook_ICvScriptSystemUtility1_RegisterScriptLibraries(Proxy_ICvScriptSy
 			InterlockedExchange(&g_exeUiThread, (LONG)GetCurrentThreadId());
 		ReplaceExeTable(L);
 	}
+	// plan-ui-scale-option.md stage 4: the interface size control's table (proxy_uiscale.h)
+	ProxyUiScale::RegisterLua(L, ProxyRtInt::ProxyOptions(), UiScaleLine);
 	// Issue 0178: the Lua bridge reads its switches here and learns the main thread (vpproxy.ini ui_bridge=1; nothing
 	// otherwise); it installs later, from FuncThunk, into the in-game context (proxy_ui_bridge.h).
 	ProxyUiBridgeRt::OnStateRegistered(L);

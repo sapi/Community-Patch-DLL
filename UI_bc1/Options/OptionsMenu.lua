@@ -302,6 +302,62 @@ function OnResetTutorial()
 end
 Controls.ResetTutorialButton:RegisterCallback( Mouse.eLClick, OnResetTutorial);
 
+----------------------------------------------------------------
+-- VP64: the interface size (64bit/research/05-graphics-composition/plan-ui-scale-option.md; the same choice as the
+-- Community Patch's UIScalePanel.lua). Shown only in a game with VP64 (its proxy's table VP64UIScale) and a size offered
+-- at the install. A pick is applied at once (not with the screen's Accept) and VP64 saves it for the next start. A size
+-- that does not fit the game window is greyed, its tooltip naming the height it needs.
+----------------------------------------------------------------
+local VP64UIScale = VP64UIScale
+
+local function VP64UIScaleText( c )
+	if c.index == 0 then
+		return Locale.ConvertTextKey( "TXT_KEY_VP64_UISCALE_OFF" )
+	end
+	local s = string_format( "%.2f", c.percent / 100 )
+	s = s:gsub( "0+$", "" )
+	s = s:gsub( "%.$", "" )
+	return s .. "x"
+end
+
+local function VP64UIScaleRefresh( note )
+	local pull = Controls.VP64UIScalePull
+	local choices = g_isInGame and VP64UIScale and VP64UIScale.GetChoices() or {}
+	pull:SetHide( #choices == 0 )
+	if #choices == 0 then
+		return
+	end
+	table_insert( choices, 1, { index = 0, percent = 0, fits = true } )
+	local current, currentText = VP64UIScale.Get()
+	pull:ClearEntries()
+	for _, c in ipairs( choices ) do
+		local controlTable = {}
+		pull:BuildEntry( "InstanceOne", controlTable )
+		local text = VP64UIScaleText( c )
+		controlTable.Button:SetText( text )
+		controlTable.Button:SetVoid1( c.index )
+		controlTable.Button:SetDisabled( not c.fits )
+		controlTable.Button:SetToolTipString( not c.fits and Locale.ConvertTextKey( "TXT_KEY_VP64_UISCALE_TOO_TALL_TT", math.ceil( 768 * c.percent / 100 ) ) or nil )
+		if c.index == current then
+			currentText = text
+		end
+	end
+	pull:CalculateInternals()
+	pull:GetButton():SetText( currentText or "?" )
+	pull:GetButton():SetToolTipString( note or Locale.ConvertTextKey( "TXT_KEY_VP64_UISCALE_HELP" ) )
+end
+
+Controls.VP64UIScalePull:RegisterSelectionCallback( function( index )
+	local ok, why = VP64UIScale.Set( index )
+	if not ok then
+		VP64UIScaleRefresh( Locale.ConvertTextKey( "TXT_KEY_VP64_UISCALE_REFUSED", why or "" ) )
+	elseif why then
+		VP64UIScaleRefresh( Locale.ConvertTextKey( "TXT_KEY_VP64_UISCALE_NOT_SAVED", why ) )
+	else
+		VP64UIScaleRefresh()
+	end
+end )
+
 -------------------------------------------------
 -------------------------------------------------
 function OnOptionsEvent()
@@ -335,6 +391,7 @@ function( isHide, isInit )
 			CacheAudioVolumes();
 			SavePreviousResolutionSettings();
 			UpdateOptionsDisplay();
+			VP64UIScaleRefresh();
 
 			if g_isInGame and (PreGame.IsMultiplayerGame() or PreGame.IsHotSeatGame()) then
 				Controls.TutorialPull:SetDisabled( true );

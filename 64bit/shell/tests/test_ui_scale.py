@@ -19,18 +19,21 @@ research/05-graphics-composition/idea-ui-scaling.md): shell/composite/ui_scale.c
 Skipped counts as failed (conftest.py).
 """
 import ctypes
+import os
 import re
 import shutil
+import struct
 import time
 from ctypes import wintypes
 
 import pytest
 
+import camblock
 import desktops
 import shellrun
 
 MIN_UNIT_CHECKS = 300   # 2026-12-06: a lower bound
-SECTIONS = ("layout", "state", "clip-math", "scan", "objects", "draw", "mouse", "unload")
+SECTIONS = ("layout", "state", "clip-math", "scan", "objects", "draw", "contexts", "mouse", "unload")
 # The camera (and with it the scale) is read only while a server's section exists, as in the game: each run starts one.
 HOST = ("--vsync", "0", "--occluded-sleep", "0", "--borderless", "--size", "1920x1080")
 
@@ -127,6 +130,11 @@ def check_ortho(state):
     assert (vw, vh) == (w, h), state
 
 
+def desktops_post_f3(run):
+    """F3 (the stand-in's resize to 1600 x 900) posted to the host's window on its desktop."""
+    return desktops.on_desktop(run.desktop, _post_key, run.host.pid, VK_F3, timeout=10) == 1
+
+
 def finish(run, seconds=40):
     code = run.host.wait(seconds)
     assert code == 0, (code, shellrun.tail(run.host_log, 10), shellrun.tail(run.composite_log, 10))
@@ -171,6 +179,101 @@ def test_scale_written_rewritten_after_resize_and_ended_with_the_grid(run, tmp_p
     run.host.kill()
 
 
+def test_scale_changed_during_a_game(run):
+    """plan-ui-scale-option.md 4.1: the ini's ui_scale changed while a game is on screen (the ini is re-read live). Another
+    size -> our layout written again at once (before: nothing until the EXE wrote the client size); off -> the full size
+    back at once and the clip factor off (before: the tick stopped and the layout stayed small); on again -> written."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    i, s = wait_layout(run, 1365, 768, timeout_s=30)
+    run.set_ini(ui_scale="125")
+    i, s = wait_layout(run, 1536, 864, after=i + 1)
+    check_ortho(s)
+    run.wait_log(r"ui scale: layout 1536x864 written again \(the scale or the client changed\) \(client 1920x1080, scale 1\.250, camera OK\)")
+    run.wait_log(r"ui clip scale: layout 1536x864, back buffer 1920x1080: factor 1\.2500 x 1\.2500")
+    run.set_ini(ui_scale="0")
+    i, s = wait_layout(run, 1920, 1080, after=i + 1)
+    check_ortho(s)
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+    run.wait_log(r"ui clip scale: layout 1920x1080, back buffer 1920x1080: factor 1\.0000 x 1\.0000 \(off\)")
+    time.sleep(1.5)
+    assert [x[:2] for x in layouts(run)[i:]] == [(1920, 1080)] * len(layouts(run)[i:]), layouts(run)[i:]   # stays full size
+    run.set_ini(ui_scale="125")
+    _, s = wait_layout(run, 1536, 864, after=i + 1)
+    check_ortho(s)
+    assert len(lines_matching(run, r"ui scale: layout 1536x864 written \(client")) == 1
+    assert not lines_matching(run, r"ui scale: EXCEPTION")
+    run.host.kill()
+
+
+UISCALE_OFFSET = 960   # shell_shared.h VPSHELL_UISCALE_OFFSET (VPShellUiScale, plan-ui-scale-option.md 4.2)
+
+
+def write_uiscale(sec, seq, pct, index, mask=0x6, changes=0):
+    """The proxy's part of VPShellUiScale as proxy_uiscale.cpp writes it: seqP odd, the fields, seqP even."""
+    sec.write(UISCALE_OFFSET, struct.pack("<I", seq | 1))
+    sec.write(UISCALE_OFFSET + 4, struct.pack("<6I", 1, os.getpid(), pct, index, mask, changes))
+    sec.write(UISCALE_OFFSET, struct.pack("<I", seq))
+
+
+def read_uiscale_composite(sec):
+    """The compositor's part: clientW, clientH, appliedPct, compositePid, ticks."""
+    return struct.unpack("<5I", sec.read(UISCALE_OFFSET + 32, 20))
+
+
+def test_the_proxys_block_sets_the_size_and_the_ini_overrides_it(run):
+    """plan-ui-scale-option.md 4.2: the size wanted comes from the proxy's VPShellUiScale block (here written by the test, as
+    the proxy does); shell_composite.ini's ui_scale, when not 0, wins; a torn block is not taken; the compositor writes the
+    client size and the applied scale back."""
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+    try:
+        assert not lines_matching(run, r"ui scale: layout")   # nothing before the block
+        write_uiscale(sec, 2, 200, 3)
+        i, s = wait_layout(run, 1365, 768, timeout_s=30)
+        check_ortho(s)
+        run.wait_log(r"ui scale: the proxy's size 200 % \(UIScale 3, offered mask 0x6, 0 changes from the game\)$")
+        run.wait_log(r"ui scale: layout 1365x768 written \(client 1920x1080, scale 1\.406, capped")
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[2] != 140:
+            time.sleep(0.1)
+        cw, ch, applied, cpid, ticks = read_uiscale_composite(sec)
+        assert (cw, ch, applied) == (1920, 1080, 140) and cpid == run.host.pid, read_uiscale_composite(sec)
+        time.sleep(0.5)
+        assert read_uiscale_composite(sec)[4] > ticks   # written at every Present
+        # the game's control: another size
+        write_uiscale(sec, 4, 125, 1, changes=1)
+        i, s = wait_layout(run, 1536, 864, after=i + 1)
+        run.wait_log(r"ui scale: layout 1536x864 written again \(the scale or the client changed\)")
+        # the developer override wins, and gives the block back when it is 0 again
+        run.set_ini(ui_scale="150")
+        i, s = wait_layout(run, 1365, 768, after=i + 1)
+        run.wait_log(r"ui scale: the size wanted is now 150 % \(ui_scale in shell_composite\.ini\)")
+        run.set_ini(ui_scale="0")
+        i, s = wait_layout(run, 1536, 864, after=i + 1)
+        run.wait_log(r"ui scale: the size wanted is now 125 % \(the proxy's block\)")
+        # off from the game: the full size back
+        write_uiscale(sec, 6, 0, 0, changes=2)
+        i, s = wait_layout(run, 1920, 1080, after=i + 1)
+        run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[2] != 0:
+            time.sleep(0.1)
+        assert read_uiscale_composite(sec)[2] == 0
+        # a block being written (seqP odd) is not taken
+        sec.write(UISCALE_OFFSET, struct.pack("<I", 7))
+        sec.write(UISCALE_OFFSET + 12, struct.pack("<I", 200))
+        time.sleep(1.5)
+        assert [x[:2] for x in layouts(run)[i:]] == [(1920, 1080)] * len(layouts(run)[i:]), layouts(run)[i:]
+        assert not lines_matching(run, r"ui scale: EXCEPTION")
+    finally:
+        sec.close()
+    run.host.kill()
+
+
 def test_mouse_probes_mapped_and_the_repost_left_alone(run, tmp_path):
     grid_off = tmp_path / "grid_off"
     run.set_ini(ui_scale="200")
@@ -192,6 +295,27 @@ def test_mouse_probes_mapped_and_the_repost_left_alone(run, tmp_path):
     grid_off.write_text("")
     run.wait_log(r"ui mouse scale: off \(layout 1920x1080, client 1920x1080\)", timeout_s=15)
     run.wait_log(r"mouse probe: cursor at 960,540", which="host", timeout_s=15, start=start)
+    run.host.kill()
+
+
+def test_mouse_mapping_off_when_the_scale_is_turned_off(run):
+    """The scale turned off during a game (the game's control, or the ini): the full size back and the mouse mapping off
+    with it. Before: the turn-off made the mapping unwanted on the same tick the full size came back, so its tick never ran
+    again and the mapping stayed on with the old factor - clicks at 1x landed at half the position (found live)."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", seconds=60)
+    run.wait_log(r"ui mouse scale: on \(layout 1365x768, client 1920x1080\)", timeout_s=30)
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15)
+    start = len(run.log_lines("host"))
+    run.set_ini(ui_scale="0")
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)", timeout_s=15)
+    run.wait_log(r"ui mouse scale: off \(layout 1920x1080, client 1920x1080\)", timeout_s=15)
+    run.wait_log(r"mouse probe: cursor at 960,540", which="host", timeout_s=15, start=start)
+    run.set_ini(ui_scale="200")   # and on again: mapped again
+    start = len(run.log_lines("host"))
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15, start=start)
+    assert len(lines_matching(run, r"ui mouse scale: on \(layout 1365x768")) == 2
     run.host.kill()
 
 
@@ -225,6 +349,202 @@ def test_mouse_hook_survives_the_game_dll_unload(run, tmp_path, built, host_clos
     time.sleep(1.0)
     assert host_closer(run.host.pid) >= 1
     finish(run)
+
+
+PROBE = re.compile(r"fake EXE: clip probe \((immediate|deferred)\): clip draw saw (\S+) (\S+) (\S+) (\S+), other draw saw (\S+) (\S+) (\S+) (\S+), "
+                   r"buffer after the draws (.*)$")
+PROBE_RECT = {"immediate": (100.0, 500.0, 50.0, 300.0), "deferred": (120.0, 520.0, 60.0, 320.0)}
+
+
+def probes(run, start=0):
+    """Every logged clip probe from host log line `start` on: (context, clip draw's rect, other draw's rect, buffer note)."""
+    out = []
+    for ln in run.log_lines("host")[start:]:
+        m = PROBE.search(ln)
+        if m:
+            g = m.groups()
+            out.append((g[0], tuple(float(x) for x in g[1:5]), tuple(float(x) for x in g[5:9]), g[9]))
+    return out
+
+
+def wait_probe(run, ctx, want, start=0, timeout_s=20.0):
+    """The first probe of ctx from line `start` whose clip draw saw `want` (within 1e-3), else TimeoutError."""
+    t_end = time.time() + timeout_s
+    while time.time() < t_end:
+        for p in probes(run, start):
+            if p[0] == ctx and all(abs(a - b) < 1e-3 for a, b in zip(p[1], want)):
+                return p
+        time.sleep(0.1)
+    raise TimeoutError("no %s probe saw %s; probes: %s; composite: %s" % (ctx, want, probes(run)[-6:], shellrun.tail(run.composite_log, 12)))
+
+
+def test_clip_draws_scaled_through_the_composites_own_hooks(run, tmp_path):
+    """The composite's clip path end to end on the stand-in (Codex's review, 2026-12-06): the scan finds a program in the
+    fake image (a synthetic container of kUiClip[9]'s size and FNV-1a, its create site and handle), the object read from
+    the build's uf_ps_obj table once it is there (not at the first try), the draw hooks scale register 6 for that program's
+    draws on the immediate and on a deferred context (the probe shader writes what it read), another program on the same
+    buffer reads the host's bytes, the buffer holds the host's bytes after the draws, and the end of a game ends it."""
+    obj_on, grid_off = tmp_path / "obj", tmp_path / "grid_off"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-clip", "--fake-ui-clip-obj-on", str(obj_on),
+                   "--fake-grid-off-on", str(grid_off), seconds=90)
+    run.wait_log(r"ui clip scale: 1 of 33 clip programs found in the EXE, 1 with a create site", timeout_s=30)
+    run.wait_log(r"ui clip scale: off: no clip program has an object yet \(1 create sites\)", timeout_s=30)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    # no object yet: every draw reads the host's rectangle
+    for ctx, rect in PROBE_RECT.items():
+        p = wait_probe(run, ctx, rect)
+        assert p[2] == rect and p[3] == "the host's bytes", p
+    start = len(run.log_lines("host"))
+    obj_on.write_text("")
+    run.wait_log(r"fake EXE: the clip program's object \(PSClipProbe [0-9A-Fa-f]+\) published", which="host", timeout_s=15)
+    run.wait_log(r"ui clip scale: 1 clip shader objects found", timeout_s=15)
+    fx, fy = 1920.0 / 1365.0, 1080.0 / 768.0   # the back buffer's viewport over the layout
+    for ctx, (l, r, t, b) in PROBE_RECT.items():
+        p = wait_probe(run, ctx, (l * fx, r * fx, t * fy, b * fy), start=start)
+        assert p[2] == PROBE_RECT[ctx], p                 # another program on the same buffer: the host's rectangle
+        assert p[3] == "the host's bytes", p              # restored after the clip draw
+    assert not [x for x in probes(run) if x[3] != "the host's bytes"], probes(run)
+    # the game ends: the full size back, the clip draws as the host wrote them again
+    start = len(run.log_lines("host"))
+    grid_off.write_text("")
+    wait_layout(run, 1920, 1080, after=i + 1)
+    for ctx, rect in PROBE_RECT.items():
+        wait_probe(run, ctx, rect, start=start)
+    run.host.kill()
+
+
+MIP = re.compile(r"fake EXE: mip probe \((immediate|deferred)\): level (\d+)(.*)$")
+
+
+def mips(run, start=0):
+    """Every logged mip probe from host log line `start` on: (context, level, note)."""
+    out = []
+    for ln in run.log_lines("host")[start:]:
+        m = MIP.search(ln)
+        if m:
+            out.append((m.group(1), int(m.group(2)), m.group(3)))
+    return out
+
+
+def wait_mip(run, ctx, level, start=0, timeout_s=20.0):
+    t_end = time.time() + timeout_s
+    while time.time() < t_end:
+        for p in mips(run, start):
+            if p[0] == ctx and p[1] == level:
+                return p
+        time.sleep(0.1)
+    raise TimeoutError("no %s mip probe at level %d; probes: %s; composite: %s" % (ctx, level, mips(run)[-6:], shellrun.tail(run.composite_log, 12)))
+
+
+def test_mip_bias_on_the_ui_draws_while_a_scale_is_in_force(run, tmp_path):
+    """plan-ui-scale-option.md 7 (the owner, 2026-12-06): while a scale is in force, the UI's draws sample through copies
+    of their samplers with ui_mip_bias (-0.49 shipped), so 2x and 4x art gives its finer level at scales between. On the
+    stand-in: the host's PSMipProbe (another UI program on the clip program's vertex shader) samples a texture whose
+    level n holds n at a level of detail of 0.6 through a point-mip sampler: level 1 as drawn, level 0 biased. The vertex
+    shader is learned from the clip program's draws; the host's own sampler is back after each draw; the game's end
+    turns it off (the copy released) and level 1 comes back, on the immediate and a deferred context."""
+    obj_on, grid_off = tmp_path / "obj", tmp_path / "grid_off"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-clip", "--fake-ui-clip-obj-on", str(obj_on),
+                   "--fake-grid-off-on", str(grid_off), seconds=90)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    run.wait_log(r"ui mip bias: -0\.49 on the UI's samplers \(scale 140 %\)", timeout_s=15)
+    # the clip program's object not published yet: no UI vertex shader known, so drawn as the host drew it
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1)
+    time.sleep(1.0)
+    assert not lines_matching(run, r"ui mip bias: UI vertex shader"), "learned before any clip program was known"
+    assert {p[1] for p in mips(run)} == {1}, mips(run)
+    start = len(run.log_lines("host"))
+    obj_on.write_text("")
+    run.wait_log(r"ui mip bias: UI vertex shader [0-9A-Fa-f]+ learned from clip program PS 1f213e91 \(1 known\)", timeout_s=15)
+    run.wait_log(r"ui mip bias: sampler copy 1 made \(filter 0x14, mip LOD bias 0\.00 -> -0\.49\)", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 0, start=start)
+    run.wait_log(r"ui mip bias: \d+ UI draws with biased samplers \(last 30 s\); 1 UI vertex shaders, 1 sampler copies", timeout_s=40)
+    # the game ends: off, the copy released, as drawn again
+    start = len(run.log_lines("host"))
+    grid_off.write_text("")
+    wait_layout(run, 1920, 1080, after=i + 1)
+    run.wait_log(r"ui mip bias: off \(no scale in force; 1 sampler copies released\)", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1, start=start)
+    assert not [p for p in mips(run) if p[2]], mips(run)   # the host's sampler put back after every draw
+    assert len(lines_matching(run, r"ui mip bias: sampler copy \d+ made")) == 1
+    run.host.kill()
+
+
+def test_mip_bias_zero_leaves_the_ui_draws_alone(run, tmp_path):
+    """ui_mip_bias=0 with a scale in force: no copy, no bias, the UI drawn as the host drew it."""
+    run.set_ini(ui_scale="200", ui_mip_bias="0")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-clip", seconds=60)
+    wait_layout(run, 1365, 768, timeout_s=30)
+    run.wait_log(r"ui clip scale: 1 clip shader objects found", timeout_s=15)
+    for ctx in ("immediate", "deferred"):
+        wait_mip(run, ctx, 1)
+    time.sleep(1.5)
+    assert {p[1] for p in mips(run)} == {1}, mips(run)
+    assert not lines_matching(run, r"ui mip bias"), lines_matching(run, r"ui mip bias")
+    run.host.kill()
+
+
+def test_a_layout_write_fault_turns_the_scale_off(run):
+    """A UIManager the composite can read but not write (its page read-only): one exception line, the scale off for the
+    rest of the run, nothing half written (the layout first: g_Viewport untouched), and the host goes on to its end."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-readonly", seconds=8)
+    finish(run)
+    assert lines_matching(run, r"fake EXE: the UIManager's page is read-only", which="host")
+    assert lines_matching(run, r"camera: status .* -> OK")
+    exc = lines_matching(run, r"ui scale: EXCEPTION 0x[0-9A-F]{8} writing the layout - scale off")
+    assert len(exc) == 1 and "0xC0000005" in exc[0], exc
+    assert not lines_matching(run, r"ui scale: layout")
+    assert layouts(run) and all(s[0:2] == (1920, 1080) and s[3:5] == (1920, 1080) for s in layouts(run)), layouts(run)
+    assert len(lines_matching(run, r"^.*1s: frames \d+", which="host")) >= 6   # Presents went on after it
+
+
+def test_strategic_view_keeps_the_scale_and_the_mouse(run, tmp_path):
+    """The camera NOT_MAP (the Strategic View) with the grid still there: the layout stays scaled and the mouse mapped, and
+    the EXE's own write (a resize) is scaled again while the camera says NOT_MAP."""
+    strategic = tmp_path / "strategic"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", "--fake-strategic-on", str(strategic), seconds=60)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15)
+    strategic.write_text("")
+    run.wait_log(r"fake EXE: strategic view ON", which="host", timeout_s=15)
+    run.wait_log(r"camera: status \S+ -> NOT_MAP", timeout_s=15)
+    time.sleep(1.5)
+    assert layouts(run)[-1][:2] == (1365, 768), layouts(run)[-3:]
+    assert not lines_matching(run, r"ui mouse scale: off|full size back")
+    assert desktops_post_f3(run)
+    j, _ = wait_layout(run, 1600, 900, after=i + 1)
+    _, s = wait_layout(run, 1365, 768, after=j + 1)
+    check_ortho(s)
+    run.wait_log(r"ui scale: layout 1365x768 written again \(the EXE wrote the client size\) \(client 1600x900, scale 1\.172.*camera NOT_MAP\)")
+    assert not lines_matching(run, r"ui mouse scale: off")
+    run.host.kill()
+
+
+def test_mouse_scale_alone_maps_to_the_layout_it_finds(run):
+    """ui_mouse_scale=1 without ui_scale: the layout another writer left (1365 x 768 in a 1920 x 1080 client) maps the
+    probe; the composite writes no layout and resolves no clip program."""
+    run.set_ini(ui_mouse_scale="1")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-ui-layout", "1365x768", "--fake-peek", seconds=8)
+    run.wait_log(r"ui mouse scale: on \(layout 1365x768, client 1920x1080\)", timeout_s=30)
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15)
+    run.wait_log(r"mouse probe: repost at 480,270", which="host", timeout_s=15)
+    finish(run)
+    # no layout write and no clip program looked for (the shared tick only logs the factor it would use)
+    assert not lines_matching(run, r"ui scale:|clip programs found|clip shader objects|ui clip scale: off")
+    assert layouts(run) and all(s[:2] == (1365, 768) for s in layouts(run)), layouts(run)
 
 
 def test_a_client_768_high_or_less_is_not_scaled(run):
@@ -269,11 +589,11 @@ def test_shipped_defaults_leave_ui_scaling_off(run):
     run.start_server("--rate", "60", seconds=150)
     run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", seconds=6)
     finish(run)
-    assert not lines_matching(run, r"ui (clip |mouse )?scale"), lines_matching(run, r"ui (clip |mouse )?scale")
+    assert not lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)"), lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)")
     assert all(s[:2] == (1920, 1080) for s in layouts(run)), layouts(run)
     assert lines_matching(run, r"mouse probe: cursor at 960,540", which="host")
     ini = (shellrun.SHELL / "composite" / "shell_composite.ini").read_text(encoding="utf-8")
-    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0"):
+    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0", "ui_mip_bias=-0.49"):
         assert re.search(r"^%s$" % line, ini, re.M), line
 
 

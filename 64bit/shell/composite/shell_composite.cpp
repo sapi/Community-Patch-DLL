@@ -270,6 +270,8 @@ struct Config
 	                            // and ui_clip_scale and ui_mouse_scale act as if set
 	int uiMouseScale = 0;       // UI scaling (idea-ui-scaling.md 6b, experimental): 1 = while the UI layout is smaller than the
 	                            // window's client area, the game window's mouse messages carry layout coordinates (UiMouse*)
+	float uiMipBias = -0.49f;   // UI scaling (plan-ui-scale-option.md 7): while a scale is in force, the UI's samplers get this
+	                            // mip LOD bias (UiBias*; -4 .. 4, 0 = off); nothing changes while no scale is in force
 	int lockstepProbe = 0;      // issue 9039: time from UpdateViews to the scene-clear list, per frame (diagnostic)
 	// issue 3304 (lockstep, hand-over, depth; vp_frame.h, research/05-graphics-composition/renderer-in-server-design.md 3-5)
 	int lockstep = 1;           // 1 = publish the camera at UpdateViews (the 9039 hook) and wait for that frame at the insertion; 1 since 0490
@@ -521,6 +523,11 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"depth_probe", v, MAX_PATH) && v[0]) c.depthProbe = _wtoi(v) != 0;
 	if (get(L"ui_clip_scale", v, MAX_PATH) && v[0]) c.uiClipScale = _wtoi(v) != 0;
 	if (get(L"ui_mouse_scale", v, MAX_PATH) && v[0]) c.uiMouseScale = _wtoi(v) != 0;
+	if (get(L"ui_mip_bias", v, MAX_PATH) && v[0])
+	{
+		const double b = _wtof(v);
+		c.uiMipBias = b == b ? (float)std::max(-4.0, std::min(4.0, b)) : 0.0f;
+	}
 	if (get(L"ui_scale", v, MAX_PATH) && v[0]) c.uiScalePct = std::max(0, std::min(400, _wtoi(v)));
 	if (get(L"lockstep_probe", v, MAX_PATH) && v[0]) c.lockstepProbe = _wtoi(v) != 0;
 	if (get(L"lockstep", v, MAX_PATH) && v[0]) c.lockstep = _wtoi(v) != 0;
@@ -4343,14 +4350,71 @@ static void Do_OMSet(PFN_OMSetRT tr, ID3D11DeviceContext* c, UINT n, ID3D11Rende
 static HRESULT Do_Finish(PFN_Finish tr, ID3D11DeviceContext* c, BOOL restore, ID3D11CommandList** out);
 static void Do_Exec(PFN_ExecCL tr, ID3D11DeviceContext* c, ID3D11CommandList* cl, BOOL restore);
 // UI scaling (ui_clip_scale): the UI clip shaders' rectangles scaled to the layout factor (UiClip*)
-static inline bool UiClipWanted() { return g_cfg.uiClipScale || g_cfg.uiScalePct > 100; }
-static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || g_cfg.uiScalePct > 100; }
+// g_uiScaleActive: a layout of ours is still written (the scale was turned off during a game and the full size is not back
+// yet): the tick, the clip scale and the mouse mapping keep running until it is (plan-ui-scale-option.md 4.1).
+static volatile LONG g_uiScaleActive;
+// The size wanted (plan-ui-scale-option.md 4.2): the proxy's VPShellUiScale block (VP64Options.ini [Interface], changed by
+// the game's control), unless this ini's ui_scale is not 0 (a developer override, logged); 0 for the rest of the process
+// after an exception writing the layout (g_uiScaleFault).
+static volatile LONG g_uiBlockPct;      // the block's pct at the last read (render thread writes; any thread reads)
+static volatile LONG g_uiScaleFault;
+static inline int UiScalePct() { return g_uiScaleFault ? 0 : g_cfg.uiScalePct ? g_cfg.uiScalePct : (int)g_uiBlockPct; }
+static inline bool UiClipWanted() { return g_cfg.uiClipScale || UiScalePct() > 100 || g_uiScaleActive; }
+// g_uiMouseLive: the mapping is on (UiMouseTick's last call): its tick runs once more after the scale is turned off, to
+// turn it off (the turn-off makes the rest false on the same tick that writes the full size back).
+static volatile LONG g_uiMouseLive;
+static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || UiScalePct() > 100 || g_uiScaleActive || g_uiMouseLive; }
+
+// Every Present of the target, first: the proxy's part of VPShellUiScale read under its seqlock (a torn or unwritten block
+// keeps the last value), and the compositor's part written (the client size every 15th Present, the applied scale).
+static void UiScaleBlockTick()
+{
+	static uint32_t loggedSeq, presents;
+	static int loggedWanted = -1;
+	if (!g_hdr) return;
+	VPShellUiScale* b = VPSHELL_UISCALE(g_hdr);
+	for (int i = 0; i < 4; ++i)
+	{
+		const uint32_t s0 = b->seqP;
+		if (s0 == 0 || (s0 & 1)) continue;
+		MemoryBarrier();
+		const uint32_t version = b->version, pct = b->pct, index = b->index, mask = b->offeredMask, changes = b->changes;
+		MemoryBarrier();
+		if (b->seqP != s0) continue;
+		if (version != VPSHELL_UISCALE_VERSION) break;
+		InterlockedExchange(&g_uiBlockPct, (LONG)(pct > 400 ? 0 : pct));
+		if (s0 != loggedSeq)
+		{
+			loggedSeq = s0;
+			Log("ui scale: the proxy's size %u %% (UIScale %u, offered mask 0x%X, %u changes from the game)%s", pct, index, mask,
+			    changes, g_cfg.uiScalePct ? " - ui_scale in shell_composite.ini wins (a developer override)" : "");
+		}
+		break;
+	}
+	const int wanted = UiScalePct();
+	if (wanted != loggedWanted)
+	{
+		if (loggedWanted >= 0) Log("ui scale: the size wanted is now %d %% (%s)", wanted, g_uiScaleFault ? "off after the exception" : g_cfg.uiScalePct ? "ui_scale in shell_composite.ini" : "the proxy's block");
+		loggedWanted = wanted;
+	}
+	if ((presents++ % 15) == 0 && g_targetHwnd)
+	{
+		RECT rc = {};
+		if (GetClientRect(g_targetHwnd, &rc)) { b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
+	}
+	b->appliedPct = (uint32_t)UiScale_AppliedPct();
+	b->compositePid = GetCurrentProcessId();
+	b->ticks = b->ticks + 1;
+}
 static volatile LONG g_uiClipOn;   // 1 while ui_clip_scale is set, the layout is smaller than the back buffer and a clip shader is known
 static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s);
 static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
 static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 static void UiClipTick();
+static volatile LONG g_uiBiasOn;   // 1 while the mip bias is set (UiBias_Set from the tick): the draw hooks call UiBias_Pre
+static bool UiBiasPre(ID3D11DeviceContext* c, UiBiasSave* s);
+static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s);
 
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present(IDXGISwapChain* sc, UINT a, UINT b) { return Do_Present((PFN_Present)g_tr[H_PRESENT][V], sc, a, b); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present1(IDXGISwapChain1* sc, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) { return Do_Present1((PFN_Present1)g_tr[H_PRESENT1][V], sc, a, b, p); }
@@ -4368,10 +4432,10 @@ template <int V> static HRESULT STDMETHODCALLTYPE D_CreateVS(ID3D11Device* d, co
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreatePS(ID3D11Device* d, const void* b, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** o) { return UnitFilter_CreatePS((PFN_UfCreatePS)g_tr[H_CREATE_PS][V], d, b, n, l, o); }
 template <int V> static void STDMETHODCALLTYPE D_VSSet(ID3D11DeviceContext* c, ID3D11VertexShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_VSSet((PFN_UfVSSet)g_tr[H_VSSET][V], c, s, i, n); }
 template <int V> static void STDMETHODCALLTYPE D_PSSet(ID3D11DeviceContext* c, ID3D11PixelShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_PSSet((PFN_UfPSSet)g_tr[H_PSSET][V], c, s, i, n); }
-template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
 template <int V> static void STDMETHODCALLTYPE D_DrawIIInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawIIIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_IIIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawInstInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawInstIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_INSTIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) { UnitFilter_DrawAuto((PFN_UfDrawAuto)g_tr[H_DRAW_AUTO][V], c); }
@@ -6002,6 +6066,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags);
 	t_inPresent = 1;
 	SafeOnPresent(sc);
+	if (sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
@@ -6016,6 +6081,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags, pp);
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
+	if ((IDXGISwapChain*)sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
@@ -6355,6 +6421,7 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 	if (hw) GetClientRect(hw, &rc);
 	const bool on = UiMouseOnFor(w, h, rc.right, rc.bottom);
 	UiMouse_Set(g_targetHwnd, w, h, on);
+	InterlockedExchange(&g_uiMouseLive, on ? 1 : 0);
 	if ((LONG)on != loggedOn)
 	{
 		Log("ui mouse scale: %s (layout %dx%d, client %ldx%ld)", on ? "on" : "off", w, h, rc.right, rc.bottom);
@@ -6387,7 +6454,10 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	if (!g_targetHwnd || !GetClientRect(g_targetHwnd, &rc) || rc.right <= 0 || rc.bottom <= UISCALE_MIN_LAYOUT_H) return;
 	const int32_t cw = rc.right, ch = rc.bottom;
 	int32_t nw = 0, nh = 0;
-	const double s = UiScaleLayout(cw, ch, g_cfg.uiScalePct, &nw, &nh);
+	const int pct = UiScalePct();
+	const bool on = pct > 100;   // may change during a game (the ini re-read, the game's control; plan-ui-scale-option.md 4)
+	double s = 1.0;
+	if (on) s = UiScaleLayout(cw, ch, pct, &nw, &nh); else { nw = cw; nh = ch; }
 	void* ui = nullptr;
 	const int build = VPCamBuild();
 	const uintptr_t slot = build == kVpExeBuildUnknown ? 0 : VpExeAddr(build, VPX_uid_uimanager, g_exeBase);
@@ -6396,25 +6466,33 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	char buf[128];
 	__try
 	{
-		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh };
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on };
 		const char* why = nullptr;
 		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
 		switch (UiScaleDecide(&g_uiScale, in, &why))
 		{
 		case UISA_WRITE: UiScaleWrite(ui, vp, nw, nh); what = "written"; break;
 		case UISA_WRITE_AGAIN: UiScaleWrite(ui, vp, nw, nh); what = "written again (the EXE wrote the client size)"; break;
+		case UISA_RESCALE: UiScaleWrite(ui, vp, nw, nh); what = "written again (the scale or the client changed)"; break;
 		case UISA_FULL_BACK: UiScaleWrite(ui, vp, cw, ch); _snprintf_s(buf, _TRUNCATE, "full size back (%s)", why); what = buf; break;
 		case UISA_LEFT: _snprintf_s(buf, _TRUNCATE, "left as the EXE wrote it (%s)", why); what = buf; break;
 		default: break;
 		}
 	}
-	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); Log("ui scale: EXCEPTION 0x%08X writing the layout - scale off", GetExceptionCode()); g_cfg.uiScalePct = 0; return; }
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		AsanAfterSeh(); Log("ui scale: EXCEPTION 0x%08X writing the layout - scale off", GetExceptionCode());
+		InterlockedExchange(&g_uiScaleFault, 1);   // for the rest of the process
+		g_uiScale.active = false; g_uiScale.ui = nullptr; UiScale_ResetApplied(); InterlockedExchange(&g_uiScaleActive, 0);   // no write back into what faulted
+		return;
+	}
+	InterlockedExchange(&g_uiScaleActive, g_uiScale.active ? 1 : 0);
 	if (what)
 	{
 		__try { *w = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W); *h = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W + 4); }
 		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); *w = *h = 0; }
 		Log("ui scale: layout %dx%d %s (client %dx%d, scale %.3f%s, camera %s)", *w, *h, what, cw, ch, s,
-		    s * 100.0 + 0.5 < g_cfg.uiScalePct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
+		    on && s * 100.0 + 0.5 < pct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
 	}
 }
 
@@ -6450,7 +6528,7 @@ static void UiClipTick()
 		{ w = (int32_t)(intptr_t)a; h = (int32_t)(intptr_t)b; }
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
-	if (g_cfg.uiScalePct > 100) UiScaleApply(&w, &h);
+	if (UiScalePct() > 100 || g_uiScale.active) UiScaleApply(&w, &h);   // active: to write the full size back after a turn-off
 	UiClipFactor(bw, bh, w, h, &sx, &sy);
 	UiClip_SetLayout(w, h, bw, bh);
 	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);
@@ -6463,8 +6541,22 @@ static void UiClipTick()
 	{
 		const LONG n = UiClip_TakeScaled();
 		if (n) { Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", n, UiClip_CbCount()); lastLog = now; }
+		const LONG nb = UiBias_TakeDraws();
+		if (nb) { Log("ui mip bias: %ld UI draws with biased samplers (last 30 s); %ld UI vertex shaders, %ld sampler copies", nb, UiBias_VsCount(), UiBias_CopyCount()); lastLog = now; }
 	}
-	if (UiMouseWanted()) UiMouseTick(w, h, now);
+	// The mip bias follows the scale in force (plan-ui-scale-option.md 7): set while a layout of ours is written, off (the
+	// copies released) on the tick that writes the full size back
+	{
+		const LONG applied = UiScale_AppliedPct();
+		const LONG copies = UiBias_CopyCount();
+		if (UiBias_Set(applied ? g_cfg.uiMipBias : 0.0f))
+		{
+			if (UiBias_Get() != 0.0f) Log("ui mip bias: %.2f on the UI's samplers (scale %ld %%)", UiBias_Get(), applied);
+			else Log("ui mip bias: off (%s; %ld sampler copies released)", applied ? "ui_mip_bias=0" : "no scale in force", copies);
+		}
+		InterlockedExchange(&g_uiBiasOn, UiBias_Get() != 0.0f ? 1 : 0);
+	}
+	if (UiMouseWanted()) UiMouseTick(w, h, now);   // after a turn-off once more (g_uiMouseLive), to turn it off
 }
 
 // The context hooks' guards (the EXE's buffers and shaders may be freed under a hook)
@@ -6478,6 +6570,19 @@ static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s)
 static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s)
 {
 	__try { UiClip_Post(c, s); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+}
+
+static bool UiBiasPre(ID3D11DeviceContext* c, UiBiasSave* s)
+{
+	if (t_inComposite) return false;
+	__try { return UiBias_Pre(c, s); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); return false; }
+}
+
+static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s)
+{
+	__try { UiBias_Post(c, s); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
@@ -6812,6 +6917,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("depth_probe", "%d", c.depthProbe);
 	add("ui_clip_scale", "%d", c.uiClipScale);
 	add("ui_mouse_scale", "%d", c.uiMouseScale);
+	add("ui_mip_bias", "%.2f", c.uiMipBias);
 	add("ui_scale", "%d", c.uiScalePct);
 	add("lockstep_probe", "%d", c.lockstepProbe);
 	add("lockstep", "%d", c.lockstep);

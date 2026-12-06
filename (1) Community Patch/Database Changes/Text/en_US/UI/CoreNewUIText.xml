@@ -3940,5 +3940,25 @@
 		<Row Tag="TXT_KEY_MP_FILL_AI_BUTTON_TT">
 			<Text>Turn every open slot nobody has joined into an AI player, up to the player limit of the map.</Text>
 		</Row>
+
+		<!-- VP64 interface size (EUI OptionsMenu.lua) -->
+		<Row Tag="TXT_KEY_VP64_UISCALE_TITLE">
+			<Text>Interface Size</Text>
+		</Row>
+		<Row Tag="TXT_KEY_VP64_UISCALE_HELP">
+			<Text>Makes the interface larger for high-resolution screens (VP64). Only the sizes chosen when VP64 was installed are offered. A change takes effect at once and is kept for the next game.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_VP64_UISCALE_OFF">
+			<Text>Off (1x)</Text>
+		</Row>
+		<Row Tag="TXT_KEY_VP64_UISCALE_TOO_TALL_TT">
+			<Text>This size does not fit the game window: it needs a window at least {1_Rows} pixels high.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_VP64_UISCALE_REFUSED">
+			<Text>Not changed: {1_Reason}.</Text>
+		</Row>
+		<Row Tag="TXT_KEY_VP64_UISCALE_NOT_SAVED">
+			<Text>Changed for now, but {1_Reason}.</Text>
+		</Row>
 	</Language_en_US>
 </GameData>

@@ -188,6 +188,10 @@
 				<PullDown ID="BindMousePull" Anchor="R,T" Style="GenericPullDown" ScrollThreshold="200" SpaceForScroll="0" Size="200,32" ToolTip="TXT_KEY_BIND_MOUSE_TT" >
 					<Label Anchor="L,C" AnchorSide="o,i" Offset="10,0" String="TXT_KEY_BIND_MOUSE" />
 				</PullDown>
+				<!-- VP64: the interface size (OptionsMenu.lua VP64UIScaleRefresh); hidden without VP64 and in the front end -->
+				<PullDown ID="VP64UIScalePull" Anchor="R,T" Style="GenericPullDown" ScrollThreshold="200" SpaceForScroll="0" Size="200,32" ToolTip="TXT_KEY_VP64_UISCALE_HELP" Hidden="1" >
+					<Label Anchor="L,C" AnchorSide="o,i" Offset="10,0" String="TXT_KEY_VP64_UISCALE_TITLE" />
+				</PullDown>
 				<CheckBox ID="EnableMapInertiaCheck" Anchor="R,C" String="TXT_KEY_OPSCREEN_ENABLE_MAP_INERTIA" IsChecked="1" ToolTip="TXT_KEY_OPSCREEN_ENABLE_MAP_INERTIA_TT" />
 				<Label ID="DragSpeedValue" Anchor="C,C" ToolTip="TXT_KEY_DRAG_SPEED_TT" />
 				<Slider ID="DragSpeedSlider" Anchor="C,C" Length="300" Style="Slider" WheelSteps="10" ToolTip="TXT_KEY_DRAG_SPEED_TT" />

@@ -257,6 +257,18 @@ enum Id
 	                             // drawn at 0.65 (over the farm tracks' 0.6, under every road and railroad), on both
 	                             // ServerFarmFields paths (srvrender::CapFieldPriorities in the scene's decal compose,
 	                             // render_config render_farm_fields_under_routes); 0 = as stock VP: such fields cover the roads
+	// ids 55-61 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06): the UI scale. Not extras
+	// (CONTRIBUTING-extras.md 1.1: the interface). Consumers ask UIScaleInForce(), not the raw lines. The proxy reads them
+	// at start; the in-game control changes the size during a game through the proxy, which saves UIScale with
+	// SetValueInFile (the file itself is never re-read during a game)
+	kUIScaling = 55,             // [Interface] UIScaling: 1 = on (default), the ticked sizes can be chosen; 0 = off
+	kUIScale125 = 56,            // [Interface] UIScale125: 1 = 1.25x is offered (scaled art built for it); default 0
+	kUIScale150 = 57,            // [Interface] UIScale150: 1.5x offered; default 1
+	kUIScale200 = 58,            // [Interface] UIScale200: 2x offered; default 1
+	kUIScale250 = 59,            // [Interface] UIScale250: 2.5x offered; default 0
+	kUIScale300 = 60,            // [Interface] UIScale300: 3x offered; default 0
+	kUIScale = 61,               // [Interface] UIScale: the size in use, 0 = off (default), 1 = 1.25x, 2 = 1.5x, 3 = 2x,
+	                             // 4 = 2.5x, 5 = 3x; in force only when UIScaling = 1 and that size is offered
 	kCount
 };
 
@@ -404,6 +416,23 @@ int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap);
 // the cap in force in seconds (0 = off: every air fight at its stock length) and writes the one log line.
 int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap);
 
+// ================================================================================================ the UI scale (55-61)
+// research/05-graphics-composition/plan-ui-scale-option.md 3. The sizes are indexes 1..kUIScaleSizes of UIScale.
+enum { kUIScaleSizes = 5 };
+// The percent of a size index (1 -> 125, 2 -> 150, 3 -> 200, 4 -> 250, 5 -> 300); 0 for 0 or an index out of range.
+int UIScalePercent(int index);
+// The option that offers a size index (kUIScale125 .. kUIScale300); kCount for an index out of 1..kUIScaleSizes.
+Id UIScaleKey(int index);
+// Whether a size index can be chosen: UIScaling = 1, the index in 1..kUIScaleSizes and its line 1.
+bool UIScaleOffered(const Options& o, int index);
+// The size index in force: UIScale when UIScaleOffered, else 0 (off). Writes the start log's one line (snprintf
+// semantics; buf may be NULL with cap 0):
+//   "UIScale: 2x in force (UIScale = 3 from the file; offered: 1.5x 2x)"
+//   "UIScale: off: UIScale = 0 (default)"
+//   "UIScale: off: UIScaling = 0 (from the file) switches off interface scaling"
+//   "UIScale: off: UIScale = 4 (2.5x) is not an offered size (UIScale250 = 0); offered: 1.5x 2x"
+int UIScaleInForce(const Options& o, char* buf, size_t cap);
+
 // The values in force. fromFile[i] is 1 when the file set option i to a valid value, 0 when the default is used.
 struct Options
 {
@@ -444,6 +473,7 @@ struct Options
 	int ModelCaptureStaging() const { return value[kModelCaptureStaging]; }      // 0 = off, 1 = on (0925; default 1, 0980)
 	int MaxFrameRate() const { return value[kMaxFrameRate]; }                    // 0 = no cap, 1..1000 fps (0959)
 	int AirAnimationMaxSeconds() const { return value[kAirAnimationMaxSeconds]; }  // the raw line (4988): ask the State
+	int UIScale() const { return value[kUIScale]; }                              // the raw line: ask UIScaleInForce
 	const char* Text(TextId id) const { return text[id]; }                       // ticket 0680
 	const char* WindowTitlePrefix() const { return text[kWindowTitlePrefix]; }   // "" = the EXE's title unchanged
 	ExtraState Extra(Id id) const;                                             // Vp64Opt::Extra(*this, id)
@@ -475,6 +505,14 @@ unsigned Parse(const char* text, size_t len, Options& out, WarnFn warn, void* ct
 // the NUL), as snprintf does. CRLF line ends (Notepad-friendly).
 size_t DefaultFileText(char* buf, size_t cap);
 
+// One option's line set in an options file's text, every other byte kept (plan-ui-scale-option.md 5: the in-game control
+// saves UIScale). In order: every line that sets the key ("Key = ..." in any section, as Parse reads it) becomes
+// "Key = value"; else the key's commented line in its home section ("; Key = ...", as the default file has it) becomes
+// it; else the line goes at the end of the home section's first block; else a new "[Section]" block is added at the end.
+// The text's own line end (CRLF unless the text has only LF) is used. snprintf semantics: at most cap-1 bytes and a NUL
+// (when cap > 0); returns the full length. The value is not checked here (SetValueInFile checks it).
+size_t SetValueText(const char* text, size_t len, Id id, int value, char* buf, size_t cap);
+
 // ================================================================================================ files (Win32)
 enum { kMaxFileBytes = 64 * 1024 };  // a larger file is not read (warning; defaults)
 
@@ -498,6 +536,19 @@ enum CreateStatus
 // Creates the file with the default text (CREATE_NEW: never replaces a file). Does not create folders. *error (may be
 // NULL) gets GetLastError() on kCreateFailed.
 CreateStatus CreateDefaultFile(const wchar_t* path, unsigned long* error);
+
+enum SetStatus
+{
+	kSet = 0,             // written
+	kSetBadValue = 1,     // no such option (or a reserved row), or the value is outside its range: nothing written
+	kSetUnreadable = 2,   // the file exists but cannot be read, is larger than kMaxFileBytes or is UTF-16 big-endian
+	kSetWriteFailed = 3   // the new file could not be written or moved over the old one: the old file is unchanged
+};
+// Sets one option in the file with SetValueText. A missing file is created first with DefaultFileText; a UTF-16LE file
+// (Notepad's "Unicode") is edited as UTF-8 and written back as UTF-16LE with its byte order mark; a UTF-8 BOM is kept.
+// Written to "<path>.tmp" and moved over the file (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), so a failure
+// leaves the old file. *error (may be NULL) gets GetLastError() for kSetUnreadable and kSetWriteFailed.
+SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* error);
 
 // The file name and where it lives.
 #define VP64OPT_FILE_NAME L"VP64Options.ini"

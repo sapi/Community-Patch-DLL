@@ -8,7 +8,8 @@
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
 //              UIManager changed, a game DLL unload ends it and the next game waits for the grid to go and come back,
-//              the camera OK in the front end without a grid never scales;
+//              the camera OK in the front end without a grid never scales; the scale changed during a game (rescaled
+//              when our layout is there, the full size back on off, on again with the map camera), the applied percent;
 //   clip-math  UiClipFactor, UiClipViewXf (viewport origin and size, no viewport = back buffer, identity, no layout),
 //              UiClipScaleRect;
 //   scan       UiClipScan on a synthetic PE32 image with test blobs: the handle after the create call (a store between
@@ -21,6 +22,14 @@
 //              and the EXE's bytes back after it, a viewport offset, no viewport, the identity, another shader, our own
 //              calls (ownFlag), WRITE_NO_OVERWRITE and sub-resources ignored, a register past the buffer, a buffer over
 //              1024 bytes, no layout, at most 8 buffers;
+//   contexts   one buffer written on two deferred contexts: each draw gets its own context's rectangle scaled and its own
+//              bytes back; the immediate context, which wrote nothing, is not scaled;
+//   bias       UiBias_Set / Pre / Post on a WARP device, drawing a texture whose mip level n holds n at a level of detail of
+//              0.6 through a point-mip sampler: level 1 as drawn; level 0 once the bias is set, a scale is in force and the
+//              draw's vertex shader was learned from a clip program's draw (on the immediate and a deferred context); a
+//              map vertex shader never biased; the EXE's sampler back after each draw; one copy per sampler, its
+//              description the original's with the bias added; another bias releases the copies; off (0, no scale in
+//              force) draws level 1 again and holds no copy; no sampler bound; our own calls; at most 64 copies;
 //   mouse      UiMouseKindOf, UiMouseMapPoint, UiMouseOnFor, UiMouse_ImportSlot on synthetic images (by name, case, an
 //              ordinal entry, a descriptor without names, none); the hook through a scripted PeekMessageW: client and
 //              wheel messages mapped (lParam and pt), negative positions, a re-posted message (position not the cursor's)
@@ -45,6 +54,9 @@
 #include "PSComposite.h"
 #include "PSServer.h"
 #include "PSGrid.h"
+#include "VSFullscreen.h"
+#include "VSGrid.h"
+#include "PSMipProbe.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fails; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -111,10 +123,12 @@ static void TestLayout()
 
 // =========================================================================================================================
 struct Tick { bool camView, camOk, grid; LONG unloads; void* ui; int32_t w, h; };
-static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int32_t cw = 3840, int32_t ch = 2160)
+static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160)
 {
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, 1920, 1080 };
+	int32_t nw = cw, nh = ch;
+	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100 };
 	return UiScaleDecide(s, in, why);
 }
 
@@ -178,6 +192,39 @@ static void TestState()
 		// a second unload while not scaled only arms the wait
 		UiScaleState t = {};
 		CHECK(Step(&t, { true, true, true, 2, ui, 3840, 2160 }, &why) == UISA_NONE && t.waitNewGame);
+	}
+	// the scale changed during a game (plan-ui-scale-option.md 4.1): our layout there -> written again at the new size; off
+	// -> the full size back at once; on again -> written on the next tick with the map camera; the applied percent follows
+	{
+		UiScale_ResetApplied();
+		UiScaleState s = {};
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE && s.ww == 1920 && s.wh == 1080);
+		CHECK(UiScale_AppliedPct() == 200);
+		CHECK(Step(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 200) == UISA_NONE && UiScale_AppliedPct() == 200);
+		CHECK(Step(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 150) == UISA_RESCALE && s.ww == 2560 && s.wh == 1440 && s.active);
+		CHECK(UiScale_AppliedPct() == 150);
+		CHECK(Step(&s, { true, true, true, 0, ui, 2560, 1440 }, &why, 150) == UISA_NONE);
+		CHECK(Step(&s, { true, false, true, 0, ui, 2560, 1440 }, &why, 250) == UISA_RESCALE && s.ww == 1536 && s.wh == 864);   // in the Strategic View too
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 250) == UISA_WRITE_AGAIN && s.ww == 1536);   // the EXE's own write after it
+		CHECK(Step(&s, { true, true, true, 0, ui, 1536, 864 }, &why, 0) == UISA_FULL_BACK && !s.active && !s.ui && s.ww == 0);
+		CHECK(why && strstr(why, "turned off") && UiScale_AppliedPct() == 0);
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE && !s.active);
+		CHECK(Step(&s, { true, false, true, 0, ui, 3840, 2160 }, &why, 150) == UISA_NONE);   // on again in the Strategic View: waits for the map
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 150) == UISA_WRITE && s.ww == 2560 && UiScale_AppliedPct() == 150);
+		CHECK(Step(&s, { true, true, true, 0, ui, 2000, 1000 }, &why, 200) == UISA_NONE && s.ww == 2560);   // a size of its own: not ours, left
+		CHECK(Step(&s, { true, true, true, 0, ui, 2000, 1000 }, &why, 0) == UISA_LEFT && !s.active && UiScale_AppliedPct() == 0);
+		// off before any game: nothing; off at the game's end: the end's own reason
+		UiScaleState t = {};
+		CHECK(Step(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE && !t.active);
+		CHECK(Step(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(Step(&t, { true, true, false, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK && why && strstr(why, "turned off"));
+		// capped: a 1080-high client at 200 % -> 768 high, applied 140 (1080 / 768 = 1.406, rounded down); a change of the
+		// client while ours (the window resized before the EXE wrote) -> rescaled to it
+		UiScaleState c = {};
+		CHECK(Step(&c, { true, true, true, 0, ui, 1920, 1080 }, &why, 200, 1920, 1080) == UISA_WRITE && c.wh == 768 && UiScale_AppliedPct() == 140);
+		CHECK(Step(&c, { true, true, true, 0, ui, 1365, 768 }, &why, 200, 3840, 2160) == UISA_RESCALE && c.ww == 1920 && c.wh == 1080 && UiScale_AppliedPct() == 200);
+		UiScale_ResetApplied();
 	}
 	// UiScaleView on its own: the grid and the camera both needed
 	{
@@ -576,6 +623,309 @@ static void TestDraw()
 }
 
 // =========================================================================================================================
+// contexts: one buffer written on two deferred contexts (recorded on this thread, run later in order). Each context's draw
+// gets its own write's rectangle scaled and its own bytes back after it; the immediate context, which wrote nothing, is not
+// scaled. A shadow kept per buffer only would hand context A the bytes context B wrote last.
+static void CtxWrite(ID3D11DeviceContext* c, ID3D11Buffer* cb, const float* f, UINT n)
+{
+	const D3D11_MAP type = D3D11_MAP_WRITE_DISCARD;
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (FAILED(c->Map(cb, 0, type, 0, &m))) { CHECK(!"deferred Map"); return; }
+	UiClip_Map(c, cb, 0, type, &m);
+	memcpy(m.pData, f, n);
+	UiClip_Unmap(c, cb, 0);
+	c->Unmap(cb, 0);
+}
+static ID3D11Buffer* Staging(UINT bytes)
+{
+	D3D11_BUFFER_DESC bd = { bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0 };
+	ID3D11Buffer* b = nullptr;
+	g_dev->CreateBuffer(&bd, nullptr, &b);
+	return b;
+}
+static void ReadStaging(ID3D11Buffer* st, float* out, UINT n)
+{
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { memcpy(out, m.pData, n); g_ctx->Unmap(st, 0); }
+	else CHECK(!"staging Map");
+}
+
+// ---- the mip bias -----------------------------------------------------------------------------------------------------
+struct MipRig
+{
+	ID3D11VertexShader *vsUi, *vsMap;
+	ID3D11PixelShader *psClip, *psMip;
+	ID3D11ShaderResourceView* srv;
+	ID3D11SamplerState* smp;
+	ID3D11Buffer* cb;
+	ID3D11Texture2D *rt, *st;
+	ID3D11RenderTargetView* rtv;
+};
+static MipRig g_mip;
+
+static bool MipRigMake()
+{
+	MipRig& r = g_mip;
+	bool ok = SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &r.vsUi));
+	ok = ok && SUCCEEDED(g_dev->CreateVertexShader(g_VSGrid, sizeof(g_VSGrid), nullptr, &r.vsMap));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &r.psClip));
+	ok = ok && SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &r.psMip));
+	static float lv[3][16];
+	D3D11_SUBRESOURCE_DATA init[3];
+	for (int n = 0; n < 3; ++n)
+	{
+		for (int i = 0; i < 16; ++i) lv[n][i] = (float)n;
+		init[n].pSysMem = lv[n]; init[n].SysMemPitch = (4u >> n) * 4u; init[n].SysMemSlicePitch = 0;
+	}
+	D3D11_TEXTURE2D_DESC md = { 4, 4, 3, 1, DXGI_FORMAT_R32_FLOAT, { 1, 0 }, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	ID3D11Texture2D* mt = nullptr;
+	ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&md, init, &mt)) && SUCCEEDED(g_dev->CreateShaderResourceView(mt, nullptr, &r.srv));
+	if (mt) mt->Release();
+	D3D11_SAMPLER_DESC sd = {};
+	sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+	sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+	sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+	sd.MipLODBias = 0.0f;
+	sd.MaxLOD = D3D11_FLOAT32_MAX;
+	ok = ok && SUCCEEDED(g_dev->CreateSamplerState(&sd, &r.smp));
+	// register 7's zw: 2^0.6 texels of the 4-texel level 0 per pixel in a 256 x 256 viewport (the coordinate goes 0 .. 2
+	// over twice the viewport)
+	float d[32] = {};
+	d[30] = d[31] = 1.5157166f * 256.0f / 4.0f;
+	D3D11_BUFFER_DESC bd = { sizeof(d), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+	D3D11_SUBRESOURCE_DATA cd = { d, 0, 0 };
+	ok = ok && SUCCEEDED(g_dev->CreateBuffer(&bd, &cd, &r.cb));
+	D3D11_TEXTURE2D_DESC td = { 1, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+	ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &r.rt)) && SUCCEEDED(g_dev->CreateRenderTargetView(r.rt, nullptr, &r.rtv));
+	td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	ok = ok && SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &r.st));
+	return ok;
+}
+
+static void MipRigFree()
+{
+	MipRig& r = g_mip;
+	IUnknown* all[] = { r.vsUi, r.vsMap, r.psClip, r.psMip, r.srv, r.smp, r.cb, r.rt, r.st, r.rtv };
+	for (IUnknown* u : all) if (u) u->Release();
+	memset(&r, 0, sizeof(r));
+}
+
+// One draw as the EXE makes it (the hooks around it as the composite's draw hooks call them): ps, vs, the rig's sampler
+// (or smp) in slot 0. *biased: UiBias_Pre's answer. Returns the level read (0..2), or -1 when the sampler was not put back.
+static int MipDraw(ID3D11DeviceContext* c, ID3D11VertexShader* vs, ID3D11PixelShader* ps, bool* biased, ID3D11SamplerState* smp = nullptr)
+{
+	MipRig& r = g_mip;
+	if (!smp) smp = r.smp;
+	D3D11_VIEWPORT vp = { 0, 0, 256, 256, 0, 1 };
+	c->OMSetRenderTargets(1, &r.rtv, nullptr);
+	c->RSSetViewports(1, &vp);
+	c->IASetInputLayout(nullptr);
+	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	c->VSSetShader(vs, nullptr, 0);
+	c->PSSetShader(ps, nullptr, 0);
+	c->PSSetConstantBuffers(0, 1, &r.cb);
+	c->PSSetShaderResources(0, 1, &r.srv);
+	c->PSSetSamplers(0, 1, &smp);
+	UiBiasSave bs = {};
+	const bool b = UiBias_Pre(c, &bs);
+	if (biased) *biased = b;
+	c->Draw(3, 0);
+	if (b) UiBias_Post(c, &bs);
+	ID3D11SamplerState* after = nullptr;
+	c->PSGetSamplers(0, 1, &after);
+	const bool back = after == smp;
+	if (after) after->Release();
+	c->CopyResource(r.st, r.rt);
+	if (c != g_ctx)
+	{
+		ID3D11CommandList* cl = nullptr;
+		if (SUCCEEDED(c->FinishCommandList(FALSE, &cl)) && cl) { g_ctx->ExecuteCommandList(cl, FALSE); cl->Release(); }
+		else CHECK(!"FinishCommandList");
+	}
+	float got[4] = { -1, -1, -1, -1 };
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (SUCCEEDED(g_ctx->Map(r.st, 0, D3D11_MAP_READ, 0, &m))) { memcpy(got, m.pData, 16); g_ctx->Unmap(r.st, 0); }
+	return back ? (int)(got[0] + 0.5f) : -1;
+}
+
+static void SetApplied(int pct)
+{
+	UiScale_ResetApplied();
+	if (!pct) return;
+	int a = 0;
+	UiScaleState s = {};
+	const char* why = nullptr;
+	Step(&s, { true, true, true, 0, &a, 3840, 2160 }, &why, pct);
+}
+
+static void TestBias()
+{
+	UiClip_ResetForTest();
+	UiBias_ResetForTest();
+	if (!MipRigMake()) { CHECK(!"the mip rig"); MipRigFree(); return; }
+	MipRig& r = g_mip;
+	void* objs[kUiClipN] = {};
+	objs[0] = r.psClip;   // 88345e21: a clip program
+	UiClip_SetObjects(objs);
+	bool b = true;
+
+	// off: as drawn (level 1), nothing replaced
+	SetApplied(0);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b);
+	// the bias set but no scale in force: still as drawn
+	CHECK(UiBias_Set(-0.49f) && !UiBias_Set(-0.49f) && UiBias_Get() == -0.49f);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b && UiBias_VsCount() == 0);
+	// a scale in force, the vertex shader not known yet: as drawn
+	SetApplied(200);
+	CHECK(UiScale_AppliedPct() == 200);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b);
+	// a clip program's draw: its vertex shader learned (and that draw biased too)
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psClip, &b) >= 0 && b && UiBias_VsCount() == 1);
+	CHECK(LogHas("ui mip bias: UI vertex shader") && LogHas("learned from clip program PS 88345e21 (1 known)"));
+	// now another UI program on that vertex shader: the finer level, the EXE's sampler back after the draw
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 0 && b);
+	CHECK(UiBias_CopyCount() == 1);
+	CHECK(LogHas("ui mip bias: sampler copy 1 made (filter 0x14, mip LOD bias 0.00 -> -0.49)"));
+	// a map draw (its own vertex shader) with the same sampler and program: untouched
+	CHECK(MipDraw(g_ctx, r.vsMap, r.psMip, &b) >= 0 && !b);
+	// a deferred context: the same, through the same copy
+	ID3D11DeviceContext* dc = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &dc)) && dc);
+	if (dc) CHECK(MipDraw(dc, r.vsUi, r.psMip, &b) == 0 && b);
+	CHECK(UiBias_CopyCount() == 1 && UiBias_TakeDraws() == 3 && UiBias_TakeDraws() == 0);
+	// the copy's description: the original's, the bias added to its own
+	D3D11_SAMPLER_DESC sd;
+	r.smp->GetDesc(&sd);
+	sd.MipLODBias = 0.25f;
+	ID3D11SamplerState* own = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateSamplerState(&sd, &own)) && own);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b, own) == 0 && b);   // 0.6 + 0.25 - 0.49 = 0.36: level 0 (0.85 unbiased: level 1)
+	CHECK(LogHas("mip LOD bias 0.25 -> -0.24") && UiBias_CopyCount() == 2);
+	// our own calls are never biased
+	t_own = 1;
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b);
+	t_own = 0;
+	// no sampler bound: nothing to replace
+	{
+		ID3D11SamplerState* none = nullptr;
+		g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+		g_ctx->PSSetSamplers(0, 1, &none);
+		UiBiasSave bs = {};
+		CHECK(!UiBias_Pre(g_ctx, &bs));
+	}
+	// another bias: the copies released, a new one made with it
+	CHECK(UiBias_Set(-0.2f) && UiBias_CopyCount() == 0);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 0 && b && UiBias_CopyCount() == 1);   // 0.6 - 0.2 = 0.4: level 0
+	CHECK(LogHas("mip LOD bias 0.00 -> -0.20"));
+	// the scale turned off (no layout of ours): level 1 at once, even before the tick sets the bias to 0
+	SetApplied(0);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b);
+	// the tick turns it off: no copy held, the original sampler's reference count as before
+	r.smp->AddRef();
+	const ULONG held = r.smp->Release();
+	CHECK(UiBias_Set(0.0f) && UiBias_Get() == 0.0f && UiBias_CopyCount() == 0);
+	r.smp->AddRef();
+	CHECK(r.smp->Release() == held - 1);   // the cache's reference gone
+	SetApplied(200);
+	CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 1 && !b);   // bias 0: off even with a scale in force
+	CHECK(!UiBias_Set(-0.0f) && UiBias_Get() == 0.0f);        // -0 is off too
+	// at most 64 copies: the 65th sampler drawn as it is, logged once
+	CHECK(UiBias_Set(-0.49f));
+	ID3D11SamplerState* many[kUiBiasCopyMax + 1] = {};
+	int madeOk = 0;
+	for (int i = 0; i <= kUiBiasCopyMax; ++i)
+	{
+		r.smp->GetDesc(&sd);
+		sd.MaxLOD = 100.0f + (float)i;   // a distinct sampler each (the runtime shares identical descriptions)
+		if (SUCCEEDED(g_dev->CreateSamplerState(&sd, &many[i])) && many[i]) ++madeOk;
+	}
+	CHECK(madeOk == kUiBiasCopyMax + 1);
+	int lv0 = 0;
+	for (int i = 0; i < kUiBiasCopyMax && many[i]; ++i) if (MipDraw(g_ctx, r.vsUi, r.psMip, &b, many[i]) == 0 && b) ++lv0;
+	CHECK(lv0 == kUiBiasCopyMax && UiBias_CopyCount() == kUiBiasCopyMax);
+	if (many[kUiBiasCopyMax]) CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b, many[kUiBiasCopyMax]) == 1 && !b);
+	CHECK(LogHas("ui mip bias: 64 sampler copies held: further samplers drawn without the bias"));
+	UiBias_ResetForTest();
+	CHECK(UiBias_CopyCount() == 0 && UiBias_VsCount() == 0);
+	for (ID3D11SamplerState* s : many) if (s) s->Release();
+	if (own) own->Release();
+	if (dc) dc->Release();
+	ID3D11ShaderResourceView* noSrv = nullptr;
+	g_ctx->PSSetShaderResources(0, 1, &noSrv);
+	ID3D11SamplerState* noSmp = nullptr;
+	g_ctx->PSSetSamplers(0, 1, &noSmp);
+	g_ctx->ClearState();
+	UiClip_ResetForTest();
+	UiScale_ResetApplied();
+	MipRigFree();
+	printf("ui_scale_test: bias: done\n");
+}
+
+static void TestContexts()
+{
+	UiClip_ResetForTest();
+	ID3D11PixelShader* ps6 = nullptr;
+	g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &ps6);
+	ID3D11DeviceContext *a = nullptr, *b = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &a)) && a);
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &b)) && b);
+	ID3D11Buffer* cb = Cb(512);
+	ID3D11Buffer* st[4] = { Staging(512), Staging(512), Staging(512), Staging(512) };
+	CHECK(ps6 && cb && st[0] && st[1] && st[2] && st[3]);
+	if (!ps6 || !a || !b || !cb || !st[0] || !st[1] || !st[2] || !st[3]) return;
+	void* objs[kUiClipN] = {};
+	objs[0] = ps6;   // 88345e21: register 6
+	UiClip_SetObjects(objs);
+	UiClip_SetLayout(1920, 1080, 3840, 2160);
+	float da[128], db[128], got[128];
+	for (int i = 0; i < 128; ++i) { da[i] = 1000.0f + i; db[i] = 2000.0f + i; }
+	da[24] = 100; da[25] = 500; da[26] = 50; da[27] = 300;
+	db[24] = 10; db[25] = 20; db[26] = 30; db[27] = 40;
+	const D3D11_VIEWPORT vp = { 0, 0, 3840, 2160, 0, 1 };
+	for (ID3D11DeviceContext* c : { a, b, g_ctx }) { c->PSSetShader(ps6, nullptr, 0); c->PSSetConstantBuffers(0, 1, &cb); c->RSSetViewports(1, &vp); }
+	UiClipSave sv = {};
+	CHECK(!UiClip_Pre(a, &sv) && UiClip_CbCount() == 1);   // the buffer becomes known
+	CtxWrite(a, cb, da, sizeof(da));
+	CtxWrite(b, cb, db, sizeof(db));   // B writes after A, before either draw
+	CHECK(!UiClip_Pre(g_ctx, &sv));     // the immediate context wrote nothing: no bytes of its own
+	CHECK(UiClip_Pre(a, &sv) && sv.cb == cb);
+	a->CopyResource(st[0], cb);         // what A's draw reads
+	UiClip_Post(a, &sv);
+	a->CopyResource(st[1], cb);         // what A's next draw reads
+	CHECK(UiClip_Pre(b, &sv) && sv.cb == cb);
+	b->CopyResource(st[2], cb);
+	UiClip_Post(b, &sv);
+	b->CopyResource(st[3], cb);
+	ID3D11CommandList *la = nullptr, *lb = nullptr;
+	CHECK(SUCCEEDED(a->FinishCommandList(FALSE, &la)) && la);
+	CHECK(SUCCEEDED(b->FinishCommandList(FALSE, &lb)) && lb);
+	if (la) { g_ctx->ExecuteCommandList(la, FALSE); la->Release(); }
+	ReadStaging(st[0], got, sizeof(got));
+	CHECK(got[24] == 200 && got[25] == 1000 && got[26] == 100 && got[27] == 600);   // A's rectangle x 2
+	bool rest = true;
+	for (int i = 0; i < 128; ++i) if ((i < 24 || i > 27) && got[i] != da[i]) rest = false;
+	CHECK(rest);
+	ReadStaging(st[1], got, sizeof(got));
+	CHECK(!memcmp(got, da, sizeof(da)));
+	if (lb) { g_ctx->ExecuteCommandList(lb, FALSE); lb->Release(); }
+	ReadStaging(st[2], got, sizeof(got));
+	CHECK(got[24] == 20 && got[25] == 40 && got[26] == 60 && got[27] == 80);        // B's rectangle x 2
+	rest = true;
+	for (int i = 0; i < 128; ++i) if ((i < 24 || i > 27) && got[i] != db[i]) rest = false;
+	CHECK(rest);
+	ReadStaging(st[3], got, sizeof(got));
+	CHECK(!memcmp(got, db, sizeof(db)));
+	CHECK(UiClip_TakeScaled() == 2);
+	ID3D11Buffer* none = nullptr;
+	g_ctx->PSSetConstantBuffers(0, 1, &none);
+	g_ctx->PSSetShader(nullptr, nullptr, 0);
+	for (ID3D11Buffer* s : st) s->Release();
+	cb->Release(); a->Release(); b->Release(); ps6->Release();
+	UiClip_ResetForTest();
+	printf("ui_scale_test: contexts: done\n");
+}
+
+// =========================================================================================================================
 static HWND g_wnd;
 static MSG g_next;
 static BOOL g_nextGot;
@@ -824,7 +1174,7 @@ int wmain(int argc, wchar_t** argv)
 	TestState();
 	TestClipMath();
 	TestScan();
-	if (g_dev) { TestObjects(); TestDraw(); }
+	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); }
 	if (g_wnd) { TestMouse(); TestUnload(argv[1]); }
 	// the log's null case: no crash without a log
 	UiScaleEnv quiet = {};

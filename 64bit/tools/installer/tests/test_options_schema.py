@@ -93,7 +93,7 @@ class VerbOutput(unittest.TestCase):
         self.assertNotIn(3, ids)   # a reserved id (empty key); 14 is FixUnknownWonderBase since 0613
         self.assertNotIn(39, ids)   # ticket 0896 (D316): reserved, was 0784's HideTreadEffect
         self.assertTrue(all(len(r) == 10 for r in rows + text_rows))
-        self.assertEqual(ids[-21:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54])   # 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
+        self.assertEqual(ids[-28:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61])   # plan-ui-scale-option.md: UIScaling, the five sizes, UIScale (55-61); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
                                                                    # LeaderScenes, RenderFrameJobs; ticket 0755: FixSmoothWheel;
                                                                    # 0747: KeepRuns; 39 reserved since 0896 (D316); ticket 0789:
                                                                    # ModelStore; ticket 0787: DeferAIDiplomacy (41) and
@@ -126,8 +126,24 @@ class ThePage(unittest.TestCase):
         # the trap: ServerPath's help has the line "; ServerRenderer = 1)." in [Renderer]
         self.assertIn('; ServerRenderer = 1).\r\n', STATE['ini'])
         # [Renderer] three times in the file; [Shell] since ticket 0680's WindowTitlePrefix (main 964849f24; this pin was
-        # not updated then and failed on main until ticket 4984, 2026-11-24); [Logs] since ticket 0747's KeepRuns
-        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Shell', 'Extras'])
+        # not updated then and failed on main until ticket 4984, 2026-11-24); [Logs] since ticket 0747's KeepRuns;
+        # [Interface] since plan-ui-scale-option.md's UI scale (the whole-number sections come before the text ones)
+        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Interface', 'Shell', 'Extras'])
+
+    def test_interface_scale_tree(self):
+        # plan-ui-scale-option.md 3 (the owner, 2026-12-06): "Scale the interface" with the five sizes and the size in use
+        # under it (their help's "needs UIScaling = 1"); 1.5x and 2x ticked; UIScale's buttons cover 0..5 one by one
+        s = osch.summary(page('i3'))
+        i = s.index('[Interface]')
+        self.assertEqual(s[i:i + 8], ['[Interface]', '  UIScaling = 1 (checkbox)', '    UIScale125 = 0 (checkbox)',
+                                      '    UIScale150 = 1 (checkbox)', '    UIScale200 = 1 (checkbox)',
+                                      '    UIScale250 = 0 (checkbox)', '    UIScale300 = 0 (checkbox)',
+                                      '    UIScale = 0 (radio 0, 1, 2, 3, 4, 5)'])
+        titles = {r.split('\t')[2]: r.split('\t')[8] for r in STATE['schema'].split('\n') if r}
+        self.assertEqual([titles[k] for k in ('UIScaling', 'UIScale125', 'UIScale300', 'UIScale')],
+                         ['Scale the interface', 'Interface size 1.25x', 'Interface size 3x', 'Interface size in use'])
+        # the player's own file starts the page in patch64.iss (OptLoad), not here; the size in use is preselected there
+        # (OptUiPreselect), from the ticks and the monitor, until the player or their file chooses it
 
     def test_tree(self):
         p = page('i3', {('renderer', 'serverunits'): 1, ('performance', 'hiddenembarks'): 1})

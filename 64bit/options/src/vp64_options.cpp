@@ -529,6 +529,62 @@ const Def kDefs[kCount] = {
 	 "Used only while the patch's server draws the world (ServerRenderer = 1).",
 	 kCatBugfix, NULL,
 	 "Roads over rice farm fields"},
+	// ids 55-61 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06): the UI scale. Not extras
+	// (CONTRIBUTING-extras.md 1.1: the interface). UIScaling and the five sizes are the installer's checkboxes (the sizes
+	// under UIScaling by their "needs UIScaling = 1"); 1.5x and 2x ticked by default (the owner). UIScale is the size in
+	// use: the installer preselects the largest offered size that fits the monitor, the in-game control changes it during
+	// a game (the proxy saves it with SetValueInFile). Consumers ask UIScaleInForce()
+	{"Interface", "UIScaling", kTypeInt, 1, 0, 1,
+	 "Whether the patch can draw the game's interface larger on a high-resolution screen (1440p,\n"
+	 "4K), so that its text and buttons keep a readable size. The sizes it offers are the ones\n"
+	 "ticked below; the size in use (UIScale) is chosen in the game: in the game's Options,\n"
+	 "Interface tab (with EUI), or in the VP64 entry of the menu at the top right.\n"
+	 "  1 = on (default): the offered sizes can be chosen.\n"
+	 "  0 = off: the interface keeps the game's own size.",
+	 kCatNone, NULL, "Scale the interface"},
+	{"Interface", "UIScale125", kTypeInt, 0, 0, 1,
+	 "Offers the interface at 1.25 times its size (needs UIScaling = 1). Sharper interface\n"
+	 "images and text are made for every offered size when the patch is installed. Fits a screen\n"
+	 "at least 960 pixels high.\n"
+	 "  0 = not offered (default).\n"
+	 "  1 = offered.",
+	 kCatNone, NULL, "Interface size 1.25x"},
+	{"Interface", "UIScale150", kTypeInt, 1, 0, 1,
+	 "Offers the interface at 1.5 times its size (needs UIScaling = 1). Fits a screen at least\n"
+	 "1152 pixels high (1440p and up).\n"
+	 "  1 = offered (default).\n"
+	 "  0 = not offered.",
+	 kCatNone, NULL, "Interface size 1.5x"},
+	{"Interface", "UIScale200", kTypeInt, 1, 0, 1,
+	 "Offers the interface at 2 times its size (needs UIScaling = 1). Fits a screen at least\n"
+	 "1536 pixels high (4K and up).\n"
+	 "  1 = offered (default).\n"
+	 "  0 = not offered.",
+	 kCatNone, NULL, "Interface size 2x"},
+	{"Interface", "UIScale250", kTypeInt, 0, 0, 1,
+	 "Offers the interface at 2.5 times its size (needs UIScaling = 1). Fits a screen at least\n"
+	 "1920 pixels high (4K and up).\n"
+	 "  0 = not offered (default).\n"
+	 "  1 = offered.",
+	 kCatNone, NULL, "Interface size 2.5x"},
+	{"Interface", "UIScale300", kTypeInt, 0, 0, 1,
+	 "Offers the interface at 3 times its size (needs UIScaling = 1). Fits a screen at least\n"
+	 "2304 pixels high (5K and up).\n"
+	 "  0 = not offered (default).\n"
+	 "  1 = offered.",
+	 kCatNone, NULL, "Interface size 3x"},
+	{"Interface", "UIScale", kTypeInt, 0, 0, 5,
+	 "The interface size in use (needs UIScaling = 1). Change it in the game; the change takes\n"
+	 "effect at once and is saved here. A size that is not offered above counts as off. A size\n"
+	 "larger than the game window allows is drawn at the largest that fits (the interface needs\n"
+	 "at least 768 pixels of height).\n"
+	 "  0 = off (default): the game's own size.\n"
+	 "  1 = 1.25x.\n"
+	 "  2 = 1.5x.\n"
+	 "  3 = 2x.\n"
+	 "  4 = 2.5x.\n"
+	 "  5 = 3x.",
+	 kCatNone, NULL, "Interface size in use"},
 };
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -1190,6 +1246,54 @@ int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap)
 	return RouteSExtraState(o, kAirAnimationMaxSeconds, buf, cap);
 }
 
+// ================================================================================================ the UI scale (55-61)
+static const int kUIScalePct[kUIScaleSizes + 1] = {0, 125, 150, 200, 250, 300};
+static const char* const kUIScaleName[kUIScaleSizes + 1] = {"off", "1.25x", "1.5x", "2x", "2.5x", "3x"};
+
+int UIScalePercent(int index) { return index >= 1 && index <= kUIScaleSizes ? kUIScalePct[index] : 0; }
+
+Id UIScaleKey(int index) { return index >= 1 && index <= kUIScaleSizes ? (Id)(kUIScale125 + index - 1) : kCount; }
+
+bool UIScaleOffered(const Options& o, int index)
+{
+	const Id k = UIScaleKey(index);
+	return k != kCount && o.value[kUIScaling] == 1 && o.value[k] == 1;
+}
+
+int UIScaleInForce(const Options& o, char* buf, size_t cap)
+{
+	char offered[64] = "";
+	for (int i = 1; i <= kUIScaleSizes; ++i)
+		if (o.value[UIScaleKey(i)] == 1)
+		{
+			if (offered[0]) strcat_s(offered, sizeof(offered), " ");
+			strcat_s(offered, sizeof(offered), kUIScaleName[i]);
+		}
+	if (!offered[0]) strcpy_s(offered, sizeof(offered), "none");
+	const int v = o.value[kUIScale];
+	const char* from = o.fromFile[kUIScale] ? "from the file" : "default";
+	char line[300];
+	int inForce = 0;
+	if (v == 0)
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = 0 (%s)", kDefs[kUIScale].key, kDefs[kUIScale].key, from);
+	else if (o.value[kUIScaling] != 1)
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = %d (%s) switches off interface scaling", kDefs[kUIScale].key,
+		            kDefs[kUIScaling].key, o.value[kUIScaling], o.fromFile[kUIScaling] ? "from the file" : "default");
+	else if (!UIScaleOffered(o, v))
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: off: %s = %d (%s) is not an offered size (%s = 0); offered: %s",
+		            kDefs[kUIScale].key, kDefs[kUIScale].key, v, kUIScaleName[v], kDefs[UIScaleKey(v)].key, offered);
+	else
+	{
+		inForce = v;
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "%s: %s in force (%s = %d %s; offered: %s)", kDefs[kUIScale].key,
+		            kUIScaleName[v], kDefs[kUIScale].key, v, from, offered);
+	}
+	Appender a = {buf, cap, 0};
+	a.Put(line);
+	a.Finish();
+	return inForce;
+}
+
 // ================================================================================================ files
 LoadStatus LoadFile(const wchar_t* path, Options& out, WarnFn warn, void* ctx, unsigned* warnings)
 {
@@ -1307,6 +1411,239 @@ CreateStatus CreateDefaultFile(const wchar_t* path, unsigned long* error)
 		return kCreateFailed;
 	}
 	return kCreated;
+}
+
+// ================================================================================================ one line set
+namespace
+{
+// s[0..e) starts with key (case-insensitive), then spaces or tabs, then '='.
+bool KeyThenEquals(const char* s, size_t e, const char* key)
+{
+	const size_t kl = strlen(key);
+	if (e < kl) return false;
+	for (size_t i = 0; i < kl; ++i)
+		if (Lower(s[i]) != Lower(key[i])) return false;
+	size_t i = kl;
+	while (i < e && IsSpace(s[i])) ++i;
+	return i < e && s[i] == '=';
+}
+}  // namespace
+
+size_t SetValueText(const char* text, size_t len, Id id, int value, char* buf, size_t cap)
+{
+	const Def& d = kDefs[id];
+	char line[160];
+	_snprintf_s(line, sizeof(line), _TRUNCATE, "%s = %d", d.key, value);
+	const size_t lineLen = strlen(line);
+	bool crlf = len == 0;
+	for (size_t i = 0; i + 1 < len; ++i)
+		if (text[i] == '\r' && text[i + 1] == '\n') { crlf = true; break; }
+	const char* eol = crlf ? "\r\n" : "\n";
+	// pass 1: the lines that set the key, else the home section's commented line, else the end of its first block
+	enum { kMaxHits = 32 };
+	size_t hitA[kMaxHits], hitB[kMaxHits];
+	int hits = 0;
+	size_t candA = (size_t)-1, candB = 0, homeEnd = (size_t)-1;
+	bool inHome = false, homeSeen = false, homeClosed = false;
+	size_t pos = (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) ? 3 : 0;
+	while (pos < len)
+	{
+		size_t le = pos;
+		while (le < len && text[le] != '\r' && text[le] != '\n') ++le;
+		size_t next = le;
+		if (next < len && text[next] == '\r') ++next;
+		if (next < len && text[next] == '\n') ++next;
+		size_t s = pos, e = le;
+		Trim(text, s, e);
+		if (s < e && text[s] == '[')
+		{
+			size_t ns = s + 1, ne = ns;
+			while (ne < e && text[ne] != ']') ++ne;
+			Trim(text, ns, ne);
+			inHome = EqualNoCase(text + ns, ne - ns, d.section);
+			if (inHome && !homeSeen) { homeSeen = true; homeEnd = next; }
+			else if (!inHome && homeSeen) homeClosed = true;
+		}
+		else if (s < e && (text[s] == ';' || text[s] == '#'))
+		{
+			size_t c = s + 1;
+			while (c < e && IsSpace(text[c])) ++c;
+			if (inHome && candA == (size_t)-1 && KeyThenEquals(text + c, e - c, d.key)) { candA = pos; candB = le; }
+			if (inHome && !homeClosed) homeEnd = next;
+		}
+		else if (s < e)
+		{
+			if (KeyThenEquals(text + s, e - s, d.key) && hits < kMaxHits) { hitA[hits] = pos; hitB[hits] = le; ++hits; }
+			if (inHome && !homeClosed) homeEnd = next;
+		}
+		pos = next;
+	}
+	// pass 2: the text with the line set
+	Appender a = {buf, cap, 0};
+	if (hits || candA != (size_t)-1)
+	{
+		if (!hits) { hitA[0] = candA; hitB[0] = candB; hits = 1; }
+		size_t at = 0;
+		for (int i = 0; i < hits; ++i)
+		{
+			a.Put(text + at, hitA[i] - at);
+			a.Put(line, lineLen);
+			at = hitB[i];
+		}
+		a.Put(text + at, len - at);
+	}
+	else if (homeSeen)
+	{
+		a.Put(text, homeEnd);
+		if (homeEnd == len && len && text[len - 1] != '\n' && text[len - 1] != '\r') a.Put(eol);   // the last line had none
+		a.Put(line, lineLen);
+		a.Put(eol);
+		a.Put(text + homeEnd, len - homeEnd);
+	}
+	else
+	{
+		a.Put(text, len);
+		if (len && text[len - 1] != '\n' && text[len - 1] != '\r') a.Put(eol);
+		if (len) a.Put(eol);
+		a.Put("[");
+		a.Put(d.section);
+		a.Put("]");
+		a.Put(eol);
+		a.Put(line, lineLen);
+		a.Put(eol);
+	}
+	a.Finish();
+	return a.len;
+}
+
+SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* error)
+{
+	if (error) *error = 0;
+	if ((int)id < 0 || id >= kCount || !kDefs[id].key || !kDefs[id].key[0] || value < kDefs[id].minValue ||
+	    value > kDefs[id].maxValue)
+		return kSetBadValue;
+	HANDLE heap = GetProcessHeap();
+	char* data = NULL;   // the file's bytes, or the default text
+	size_t len = 0;
+	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+	                       FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+	{
+		const DWORD err = GetLastError();
+		if (err != ERROR_FILE_NOT_FOUND)
+		{
+			if (error) *error = err;
+			return err == ERROR_PATH_NOT_FOUND ? kSetWriteFailed : kSetUnreadable;
+		}
+		len = DefaultFileText(NULL, 0);
+		if ((data = (char*)HeapAlloc(heap, 0, len + 1)) == NULL) { if (error) *error = ERROR_NOT_ENOUGH_MEMORY; return kSetUnreadable; }
+		DefaultFileText(data, len + 1);
+	}
+	else
+	{
+		LARGE_INTEGER size;
+		DWORD got = 0;
+		bool ok = GetFileSizeEx(h, &size) && size.QuadPart <= kMaxFileBytes &&
+		          (data = (char*)HeapAlloc(heap, 0, (SIZE_T)size.QuadPart + 1)) != NULL &&
+		          ReadFile(h, data, (DWORD)size.QuadPart, &got, NULL) && got == (DWORD)size.QuadPart;
+		const DWORD err = ok ? 0 : GetLastError();
+		CloseHandle(h);
+		if (!ok)
+		{
+			if (data) HeapFree(heap, 0, data);
+			if (error) *error = err ? err : ERROR_FILE_TOO_LARGE;
+			return kSetUnreadable;
+		}
+		len = got;
+	}
+	// UTF-16: big-endian refused; little-endian edited as UTF-8
+	bool utf16 = false;
+	char* utf8 = NULL;
+	const char* text = data;
+	size_t tlen = len;
+	if (len >= 2 && (unsigned char)data[0] == 0xFE && (unsigned char)data[1] == 0xFF)
+	{
+		HeapFree(heap, 0, data);
+		if (error) *error = ERROR_UNSUPPORTED_TYPE;
+		return kSetUnreadable;
+	}
+	if (len >= 2 && (unsigned char)data[0] == 0xFF && (unsigned char)data[1] == 0xFE)
+	{
+		utf16 = true;
+		const int wn = (int)((len - 2) / 2);
+		const wchar_t* ws = (const wchar_t*)(data + 2);
+		const int need = wn ? WideCharToMultiByte(CP_UTF8, 0, ws, wn, NULL, 0, NULL, NULL) : 0;
+		if (wn && (need <= 0 || (utf8 = (char*)HeapAlloc(heap, 0, (SIZE_T)need)) == NULL ||
+		           WideCharToMultiByte(CP_UTF8, 0, ws, wn, utf8, need, NULL, NULL) != need))
+		{
+			if (utf8) HeapFree(heap, 0, utf8);
+			HeapFree(heap, 0, data);
+			if (error) *error = ERROR_NO_UNICODE_TRANSLATION;
+			return kSetUnreadable;
+		}
+		text = utf8 ? utf8 : "";
+		tlen = (size_t)need;
+	}
+	const size_t n = SetValueText(text, tlen, id, value, NULL, 0);
+	char* out = (char*)HeapAlloc(heap, 0, n + 1);
+	char* wout = NULL;   // the UTF-16LE bytes to write, BOM first
+	const char* put = out;
+	size_t putLen = n;
+	DWORD err = 0;
+	if (!out)
+		err = ERROR_NOT_ENOUGH_MEMORY;
+	else
+	{
+		SetValueText(text, tlen, id, value, out, n + 1);
+		if (utf16)
+		{
+			const int wn = n ? MultiByteToWideChar(CP_UTF8, 0, out, (int)n, NULL, 0) : 0;
+			if ((n && wn <= 0) || (wout = (char*)HeapAlloc(heap, 0, 2 + (SIZE_T)wn * 2)) == NULL ||
+			    (n && MultiByteToWideChar(CP_UTF8, 0, out, (int)n, (wchar_t*)(wout + 2), wn) != wn))
+				err = ERROR_NO_UNICODE_TRANSLATION;
+			else
+			{
+				wout[0] = '\xFF';
+				wout[1] = '\xFE';
+				put = wout;
+				putLen = 2 + (size_t)wn * 2;
+			}
+		}
+	}
+	if (!err)
+	{
+		wchar_t tmp[1024];
+		const size_t pl = wcslen(path);
+		if (pl + 5 > sizeof(tmp) / sizeof(tmp[0]))
+			err = ERROR_FILENAME_EXCED_RANGE;
+		else
+		{
+			memcpy(tmp, path, pl * sizeof(wchar_t));
+			memcpy(tmp + pl, L".tmp", 5 * sizeof(wchar_t));
+			HANDLE w = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+			if (w == INVALID_HANDLE_VALUE)
+				err = GetLastError();
+			else
+			{
+				DWORD wrote = 0;
+				const BOOL ok = WriteFile(w, put, (DWORD)putLen, &wrote, NULL) && wrote == (DWORD)putLen && FlushFileBuffers(w);
+				if (!ok) err = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+				CloseHandle(w);
+				if (!err && !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) err = GetLastError();
+				if (err) DeleteFileW(tmp);
+			}
+		}
+	}
+	if (wout) HeapFree(heap, 0, wout);
+	if (out) HeapFree(heap, 0, out);
+	if (utf8) HeapFree(heap, 0, utf8);
+	HeapFree(heap, 0, data);
+	if (err)
+	{
+		if (error) *error = err;
+		return kSetWriteFailed;
+	}
+	return kSet;
 }
 
 PathSource DefaultPath(wchar_t* buf, size_t cap)
