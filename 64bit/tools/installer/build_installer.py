@@ -30,6 +30,8 @@ Populi's DLL, `(1) Community Patch`:
     vp64helper.exe              the build's proxy/bin
     vp64fonts.exe               the x64 build's bin (the optional step "Sharper interface text for UI scaling"; a build
                                 without it is refused; the installer runs it only when the player ticks the box)
+    vp64uiart.exe               the x64 build's bin (the art step: the sharper interface images for the interface sizes
+                                ticked in VP64Options.ini [Interface]; a build without it is refused)
     vpproxy.ini                 mode=on, fallback_dll=CvGameCore_Expansion2_x86.dll, x64_dir=VP64, pack=1 (CRLF; 0324)
     VP64-LICENSE.txt            GPL-3.0 (this repository's LICENSE, CRLF)
     VP64-NOTICE.txt             tools/installer/notices.py
@@ -103,6 +105,7 @@ VPPROXY_INI = ('# vpproxy.ini of the Vox Populi 64-bit patch, written by its ins
 PROXY = 'CvGameCore_Expansion2.dll'
 HELPER = 'vp64helper.exe'
 FONTS = 'vp64fonts.exe'                   # the optional fonts step's generator (64bit/fonts/), x64, in the layout's bin/
+UIART = 'vp64uiart.exe'                   # the art step's generator (64bit/uiart/), x64, in the layout's bin/
 COMPOSITE = 'shell_composite.dll'
 COMPOSITE_SHA = 'shell_composite.sha256'
 COMPOSITE_INI = 'shell_composite.ini'   # ticket 0490: shipped beside the compositor (its built-in defaults are the same values)
@@ -248,6 +251,7 @@ class Work:
                           'issue 3520 cannot be installed')
         self.layout = Path(self.build.get('x64_layout') or self.proxy.parent.parent.parent)
         self.fonts = require_fonts(self.layout, self.path)
+        self.uiart = require_uiart(self.layout, self.path)
         self.composite = None
         self.composite_ini = None
         if self.config in COMPOSITE_CONFIGS:
@@ -384,11 +388,22 @@ def require_fonts(layout, where) -> Path:
     return exe
 
 
+def require_uiart(layout, where) -> Path:
+    """The art generator of the x64 build (<layout>/bin/vp64uiart.exe); a build without it is refused, because the
+    installer's art step runs it from the payload for the interface sizes the player ticked."""
+    exe = Path(layout) / 'bin' / UIART
+    if not exe.is_file():
+        raise Refused(f'{where}: the x64 build has no {UIART} ({exe}): a build older than the art step cannot be '
+                      'installed')
+    return exe
+
+
 def stage_variant(work: Work, dst: Path, notice_bytes: bytes):
     dst.mkdir(parents=True)
     shutil.copyfile(work.proxy, dst / PROXY)
     shutil.copyfile(work.helper, dst / HELPER)
     shutil.copyfile(work.fonts, dst / FONTS)
+    shutil.copyfile(work.uiart, dst / UIART)
     (dst / 'vpproxy.ini').write_bytes(VPPROXY_INI.encode('ascii'))
     (dst / 'VP64-LICENSE.txt').write_bytes(notices.licence_bytes())
     (dst / 'VP64-NOTICE.txt').write_bytes(notice_bytes)
@@ -930,6 +945,7 @@ def build(a):
                       'x64_commit': w.build.get('x64_commit'), 'proxy_sha256': sha256_file(w.proxy),
                       'helper_sha256': sha256_file(w.helper),
                       'fonts_sha256': sha256_file(w.fonts),
+                      'uiart_sha256': sha256_file(w.uiart),
                       'composite_sha256': sha256_file(w.composite) if w.composite else None}
                   for v, w in works.items()},
         'd162': art or 'not checked (--test-build)',

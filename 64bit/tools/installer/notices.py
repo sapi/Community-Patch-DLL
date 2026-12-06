@@ -199,8 +199,8 @@ patch again, putting back every file it replaced.
 Reporting problems: {REPORT_URL} (say what you did just before, and attach the report folder the patch names when
 it shows its error window).
 
-Licence: the patch (the proxy CvGameCore_Expansion2.dll, vp64helper.exe, vp64fonts.exe, server.exe, CvGameDatabase_x64.dll,
-CvLocalization_x64.dll{', shell_composite.dll' if shell_config in COMPOSITE_CONFIGS else ''} and the tools that made them) is free
+Licence: the patch (the proxy CvGameCore_Expansion2.dll, vp64helper.exe, vp64fonts.exe, vp64uiart.exe, server.exe,
+CvGameDatabase_x64.dll, CvLocalization_x64.dll{', shell_composite.dll' if shell_config in COMPOSITE_CONFIGS else ''} and the tools that made them) is free
 software under the GNU General Public License, version 3 or (at your option) any later version; the text is
 VP64-LICENSE.txt. There is NO WARRANTY, to the extent permitted by law.
 

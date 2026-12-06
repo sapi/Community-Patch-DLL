@@ -74,7 +74,7 @@ type
 
 var
   P64FaultAt: Integer;     // tests only (tools/installer/tests/p64test.iss): N > 0 makes the N-th install step fail
-  P64FaultKill: Boolean;   // tests only (fonts_step_test.iss): the fonts step's failure leaves everything as it is, like a killed process
+  P64FaultKill: Boolean;   // tests only (fonts_step_test.iss, uiart_step_test.iss): the fonts or art step's failure leaves everything as it is, like a killed process
   P64StepCount: Integer;
   P64Head: TP64Head;
   P64Steps: TP64Entries;   // the journal of the install in progress
@@ -207,11 +207,34 @@ begin
   if Result then P64Log('deleted ' + FileName) else P64Log('cannot delete ' + FileName);
 end;
 
-// Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (MoveFileEx,
-// replace existing, write through). Dest is never left half written.
+// Renames the installer's own temporary file Tmp over Dest (MoveFileEx, replace existing, write through). As
+// P64DeleteOwn (ticket 5162), a refused rename is tried again P64DeleteRetries times, P64DeleteWaitMs apart, one log
+// line per retry: an antivirus scan of the file just written can refuse it for a moment (seen as "Access is denied" on
+// record.partial in the art step's whole-installer tests). Code = the last error when it still fails.
+function P64MoveOver(const Tmp, Dest: String; var Code: Integer): Boolean;
+var
+  Tries: Integer;
+begin
+  Tries := 0;
+  Code := 0;
+  repeat
+    Result := P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough);
+    if Result then Break;
+    Code := DLLGetLastError;
+    if Tries >= P64DeleteRetries then Break;
+    Tries := Tries + 1;
+    P64Log('cannot rename yet (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '), retry ' + IntToStr(Tries) +
+      ' of ' + IntToStr(P64DeleteRetries) + ' in ' + IntToStr(P64DeleteWaitMs) + ' ms: ' + Tmp);
+    Sleep(P64DeleteWaitMs);
+  until False;
+end;
+
+// Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (P64MoveOver).
+// Dest is never left half written.
 function P64PlaceFile(const Src, Dest, WantSha: String; var Err: String): Boolean;
 var
   Tmp, H: String;
+  Code: Integer;
 begin
   Result := False;
   Tmp := Dest + P64TmpSuffix;
@@ -229,8 +252,8 @@ begin
     Err := 'the copy ' + Tmp + ' has SHA-256 ' + H + ', expected ' + WantSha;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveOver(Tmp, Dest, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;
@@ -525,7 +548,7 @@ function P64WriteRecord(const FileName: String; const H: TP64Head; const E: TP64
   var Err: String): Boolean;
 var
   L: TArrayOfString;
-  i, n: Integer;
+  i, n, Code: Integer;
   Tmp, Mode: String;
 begin
   Result := False;
@@ -549,8 +572,8 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveOver(Tmp, FileName, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;
@@ -2496,6 +2519,19 @@ begin
   E[k].H2 := '';
 end;
 
+// Appends every entry of Src to Dst, all four fields (a 'replaced' or 'ini' line's H2 is what its removal checks: a
+// record written again without it would leave the patch's files behind as "changed since the install").
+procedure P64AppendEntries(var Dst: TP64Entries; const Src: TP64Entries);
+var
+  i, k: Integer;
+begin
+  for i := 0 to GetArrayLength(Src) - 1 do begin
+    k := GetArrayLength(Dst);
+    SetArrayLength(Dst, k + 1);
+    Dst[k] := Src[i];
+  end;
+end;
+
 // The folders that Dir needs and that do not exist yet (the caller made sure that a folder above exists), outermost
 // first, each once, appended to Plan as dir entries. Nothing is created.
 procedure P64FontsPlanDirs(const Dir: String; var Plan: TP64Entries);
@@ -2509,17 +2545,23 @@ begin
   P64AddEntry(Plan, 'dir', Dir, '');
 end;
 
-// Creates Dir and the folders above it that are missing; they were planned (and recorded) before.
-procedure P64FontsMakeDirs(const Dir: String);
+// Creates Dir and the folders above it that are missing; they were planned (and recorded) before. Tag starts the log
+// line ('fonts', 'ui art').
+procedure P64MakeDirsFor(const Dir, Tag: String);
 begin
   if DirExists(Dir) then Exit;
-  P64FontsMakeDirs(ExtractFileDir(Dir));
+  P64MakeDirsFor(ExtractFileDir(Dir), Tag);
   if not CreateDir(Dir) then RaiseException('cannot create the folder ' + Dir);
-  P64Log('fonts: created the folder ' + Dir);
+  P64Log(Tag + ': created the folder ' + Dir);
 end;
 
-// Takes back what a failed P64PlaceFonts put in (some of the planned files and folders may not exist yet): its files,
-// then its folders (only while empty).
+procedure P64FontsMakeDirs(const Dir: String);
+begin
+  P64MakeDirsFor(Dir, 'fonts');
+end;
+
+// Takes back what a failed P64PlaceFonts or P64PlaceUiArt put in (some of the planned files and folders may not exist
+// yet): its files, then its folders (only while empty).
 procedure P64FontsUndo(const Added: TP64Entries);
 var
   i: Integer;
@@ -2530,17 +2572,18 @@ begin
     end else if DirExists(Added[i].Path) then RemoveDir(Added[i].Path);
 end;
 
-// The generator's own log (vp64fonts.exe --log <file>): its lines go into the Setup log, because Exec cannot hand over the
-// program's output (Inno Setup 6.2.2 has no ExecAndLogOutput). At most 80 lines of 500 characters; the text can name
-// files and sizes of the player's install and stays in the log, it is never shipped.
-procedure P64FontsCopyLog(const FileName: String);
+// A generator's own log (vp64fonts.exe or vp64uiart.exe --log <file>): its lines go into the Setup log, because Exec
+// cannot hand over the program's output (Inno Setup 6.2.2 has no ExecAndLogOutput). At most 80 lines of 500 characters;
+// the text can name files and sizes of the player's install and stays in the log, it is never shipped. Tag starts each
+// line ('fonts', 'ui art').
+procedure P64CopyGenLog(const FileName, Tag: String);
 var
   L: TArrayOfString;
   i, n: Integer;
   S: String;
 begin
   if not LoadStringsFromFile(FileName, L) then begin
-    P64Log('fonts: the generator left no log (' + FileName + ')');
+    P64Log(Tag + ': the generator left no log (' + FileName + ')');
     Exit;
   end;
   n := 0;
@@ -2549,12 +2592,17 @@ begin
     if S = '' then continue;
     n := n + 1;
     if n > 80 then begin
-      P64Log('fonts: generator: ... (' + IntToStr(GetArrayLength(L) - i) + ' more lines)');
+      P64Log(Tag + ': generator: ... (' + IntToStr(GetArrayLength(L) - i) + ' more lines)');
       Exit;
     end;
     if Length(S) > 500 then S := Copy(S, 1, 500) + '...';
-    P64Log('fonts: generator: ' + S);
+    P64Log(Tag + ': generator: ' + S);
   end;
+end;
+
+procedure P64FontsCopyLog(const FileName: String);
+begin
+  P64CopyGenLog(FileName, 'fonts');
 end;
 
 // Src = the generator's --out folder: files.txt, lines "<path relative to Src><TAB><SHA-256>", every path under
@@ -2631,10 +2679,8 @@ begin
     for i := 0 to GetArrayLength(Rels) - 1 do
       P64AddEntry(Added, 'added', AddBackslash(Dlc) + Rels[i], Shas[i]);
     // the record first: the install's entries and the plan, before anything is placed (E itself stays as it was)
-    for i := 0 to GetArrayLength(E) - 1 do
-      P64AddEntry(Full, E[i].Kind, E[i].Path, E[i].H1);
-    for i := 0 to GetArrayLength(Added) - 1 do
-      P64AddEntry(Full, Added[i].Kind, Added[i].Path, Added[i].H1);
+    P64AppendEntries(Full, E);
+    P64AppendEntries(Full, Added);
     H.Complete := True;
     Recorded := True;
     if not P64WriteRecord(P64RecordFile(H.MyGames), H, Full, True, E2) then RaiseException(E2);
@@ -2663,6 +2709,182 @@ begin
       H.Complete := True;
       if not P64WriteRecord(P64RecordFile(H.MyGames), H, E, True, E2) then
         P64Log('fonts: the install record could not be put back: ' + E2);
+    end;
+  end;
+end;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The art step (the sharper interface images for the interface sizes the player ticked). The main script runs
+// vp64uiart.exe into a temporary folder after P64Install (and the fonts step); P64PlaceUiArt then puts what it wrote
+// into the game folder with P64PlaceFile and records it, as P64PlaceFonts does, with two roots of its own:
+//   VP64_HiDPI_Art\...  (the package)  -> <game>\Assets\DLC\VP64_HiDPI_Art\...
+//   ui-art\<pct>\...    (the stores)   -> <game>\VP64\ui-art\<pct>\...
+// Each root is checked on its own: one that exists and is not named by the install record is left alone (only that
+// root's files are left out). The removal (and the removal an update does first) takes away the recorded files, then
+// the folders while they are empty; <game>\VP64 only when this install created it (it is then a dir line). The step
+// never fails the install: the caller logs the failure and nothing of it stays recorded.
+
+const
+  P64UiArtPkgName = 'VP64_HiDPI_Art';
+  P64UiArtStoresName = 'ui-art';
+  P64UiArtListName = 'files.txt';
+
+var
+  // what P64PlaceUiArt did, for the log ('' = the step was not run or failed)
+  P64UiArtSummary: String;
+  // the roots left out because they exist and are not from this installer, for the finished page ('' = none)
+  P64UiArtLeftOut: String;
+
+procedure P64UiArtCopyLog(const FileName: String);
+begin
+  P64CopyGenLog(FileName, 'ui art');
+end;
+
+// True = Root may be filled (it does not exist yet). False = it exists: named by the install record as a folder of the
+// install (Note '', it stays as it is), or not (Note says it is left out).
+function P64UiArtRootFree(const Root: String; const E: TP64Entries; var Note: String): Boolean;
+var
+  i: Integer;
+begin
+  Note := '';
+  Result := not DirExists(Root);
+  if Result then Exit;
+  for i := 0 to GetArrayLength(E) - 1 do
+    if (E[i].Kind = 'dir') and P64SameText(E[i].Path, Root) then begin
+      P64Log('ui art: ' + Root + ' is named by the install record: nothing to do there');
+      Exit;
+    end;
+  Note := 'left out: ' + Root + ' exists and is not from this installer (it is not in the install record), so it was ' +
+    'left as it is';
+  P64Log('ui art: ' + Note);
+end;
+
+// OutDir = the generator's --out folder: files.txt, lines "<path relative to OutDir><TAB><SHA-256>", every path under
+// VP64_HiDPI_Art\ or ui-art\. GameDir = the game folder. After P64Install succeeded (its record is complete). True = the
+// step is done or left out on purpose (P64UiArtSummary says what was placed, P64UiArtLeftOut which root was left out).
+// False = the list is not right or a file could not be placed: Err says why, and nothing of the step is left in the
+// game folder or the record. The whole list is checked before anything changes; the record names every folder and
+// file of the plan before the first one is placed (a killed install leaves nothing the removal does not take away),
+// and is written back as it was when the step fails.
+function P64PlaceUiArt(const OutDir, GameDir: String; var Err: String): Boolean;
+var
+  H: TP64Head;
+  E, Full, Added: TP64Entries;
+  L, Rels, Shas, Dests: TArrayOfString;
+  Game, Dlc, PkgRoot, StoreRoot, Rel, Sha, Line, Dest, E2, PkgNote, StoreNote: String;
+  i, k, NPkg, NStore: Integer;
+  Recorded, DoPkg, DoStore, IsPkg: Boolean;
+begin
+  Result := False;
+  Err := '';
+  P64UiArtSummary := '';
+  P64UiArtLeftOut := '';
+  SetArrayLength(Added, 0);
+  SetArrayLength(Full, 0);
+  Recorded := False;
+  try
+    if (GameDir = '') or (P64Head.MyGames = '') then RaiseException('the game folder or My Games folder is not known');
+    if not P64ReadRecord(P64Head.MyGames, H, E, E2) then RaiseException('the install record: ' + E2);
+    Game := P64Norm(GameDir);
+    Dlc := AddBackslash(Game) + 'Assets\DLC';
+    if not DirExists(Dlc) then RaiseException('the game has no ' + Dlc);
+    PkgRoot := AddBackslash(Dlc) + P64UiArtPkgName;
+    StoreRoot := AddBackslash(Game) + 'VP64\' + P64UiArtStoresName;
+    // the whole list is checked before anything changes
+    if not LoadStringsFromFile(AddBackslash(OutDir) + P64UiArtListName, L) then
+      RaiseException('cannot read ' + AddBackslash(OutDir) + P64UiArtListName);
+    SetArrayLength(Rels, 0);
+    SetArrayLength(Shas, 0);
+    for i := 0 to GetArrayLength(L) - 1 do begin
+      Line := L[i];
+      if Line = '' then continue;
+      Rel := P64Field(Line, 0);
+      StringChangeEx(Rel, '/', '\', True);
+      Sha := Lowercase(P64Field(Line, 1));
+      if (Rel = '') or (Pos('..', Rel) > 0) or (Pos(':', Rel) > 0) or P64StartsText(Rel, '\') or
+         not (P64StartsText(Rel, P64UiArtPkgName + '\') or P64StartsText(Rel, P64UiArtStoresName + '\')) or
+         not P64IsHex64(Sha) then
+        RaiseException(P64UiArtListName + ': a line not understood: ' + Line);
+      if P64Sha(AddBackslash(OutDir) + Rel) <> Sha then
+        RaiseException('the generated file ' + Rel + ' is not the one ' + P64UiArtListName + ' names');
+      k := GetArrayLength(Rels);
+      SetArrayLength(Rels, k + 1);
+      SetArrayLength(Shas, k + 1);
+      Rels[k] := Rel;
+      Shas[k] := Sha;
+    end;
+    if GetArrayLength(Rels) = 0 then RaiseException(P64UiArtListName + ' lists no file');
+    // each root on its own
+    DoPkg := P64UiArtRootFree(PkgRoot, E, PkgNote);
+    DoStore := P64UiArtRootFree(StoreRoot, E, StoreNote);
+    if PkgNote <> '' then P64UiArtLeftOut := PkgNote;
+    if StoreNote <> '' then begin
+      if P64UiArtLeftOut <> '' then P64UiArtLeftOut := P64UiArtLeftOut + '; ';
+      P64UiArtLeftOut := P64UiArtLeftOut + StoreNote;
+    end;
+    // the files of the roots to fill, with their places in the game folder
+    SetArrayLength(Dests, GetArrayLength(Rels));
+    NPkg := 0;
+    NStore := 0;
+    for i := 0 to GetArrayLength(Rels) - 1 do begin
+      IsPkg := P64StartsText(Rels[i], P64UiArtPkgName + '\');
+      Dests[i] := '';
+      if IsPkg and DoPkg then begin
+        Dests[i] := AddBackslash(Dlc) + Rels[i];
+        NPkg := NPkg + 1;
+      end else if not IsPkg and DoStore then begin
+        Dests[i] := AddBackslash(AddBackslash(Game) + 'VP64') + Rels[i];
+        NStore := NStore + 1;
+      end;
+    end;
+    if NPkg + NStore = 0 then begin
+      P64UiArtSummary := 'nothing placed';
+      if P64UiArtLeftOut <> '' then P64UiArtSummary := P64UiArtSummary + ': ' + P64UiArtLeftOut
+      else P64UiArtSummary := P64UiArtSummary + ': already in place (named by the install record)';
+      P64Log('ui art: ' + P64UiArtSummary);
+      Result := True;
+      Exit;
+    end;
+    // the plan: every folder to create (outermost first, each once), then every file
+    for i := 0 to GetArrayLength(Rels) - 1 do
+      if Dests[i] <> '' then P64FontsPlanDirs(ExtractFileDir(Dests[i]), Added);
+    for i := 0 to GetArrayLength(Rels) - 1 do
+      if Dests[i] <> '' then P64AddEntry(Added, 'added', Dests[i], Shas[i]);
+    // the record first: the install's entries and the plan, before anything is placed (E itself stays as it was)
+    P64AppendEntries(Full, E);
+    P64AppendEntries(Full, Added);
+    H.Complete := True;
+    Recorded := True;
+    if not P64WriteRecord(P64RecordFile(H.MyGames), H, Full, True, E2) then RaiseException(E2);
+    P64Log('ui art: the install record now names the ' + IntToStr(GetArrayLength(Added)) + ' folders and files to place');
+    for i := 0 to GetArrayLength(Rels) - 1 do begin
+      Dest := Dests[i];
+      if Dest = '' then continue;
+      P64MakeDirsFor(ExtractFileDir(Dest), 'ui art');
+      if not P64PlaceFile(AddBackslash(OutDir) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
+      P64Checkpoint('ui art ' + Dest);   // tests only: P64FaultAt makes the N-th step fail
+    end;
+    P64UiArtSummary := IntToStr(NPkg) + ' files placed in ' + PkgRoot + ', ' + IntToStr(NStore) + ' files placed in ' +
+      StoreRoot;
+    if P64UiArtLeftOut <> '' then P64UiArtSummary := P64UiArtSummary + '; ' + P64UiArtLeftOut;
+    P64Log('ui art: ' + P64UiArtSummary + ', recorded');
+    Result := True;
+  except
+    Err := GetExceptionMessage;
+    P64UiArtSummary := '';
+    P64UiArtLeftOut := '';
+    Result := False;
+    if P64FaultKill then begin
+      P64Log('ui art: FAILED: ' + Err + '; (test: left as a killed process would leave it)');
+      Exit;
+    end;
+    P64Log('ui art: FAILED: ' + Err + '; taking back ' + IntToStr(GetArrayLength(Added)) + ' steps');
+    P64FontsUndo(Added);
+    if Recorded then begin
+      // the record as it was before the step (E was not changed)
+      H.Complete := True;
+      if not P64WriteRecord(P64RecordFile(H.MyGames), H, E, True, E2) then
+        P64Log('ui art: the install record could not be put back: ' + E2);
     end;
   end;
 end;

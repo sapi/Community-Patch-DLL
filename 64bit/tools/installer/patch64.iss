@@ -111,6 +111,11 @@ const
   FontsExeName = 'vp64fonts.exe';
   FontsOutName = 'fonts-out';
   FontsLogName = 'fonts-log.txt';
+  { the art step (the sharper interface images for the interface sizes ticked in VP64Options.ini [Interface]): the
+    generator in the extracted payload, its output folder and log in Setup's temp folder }
+  UiArtExeName = 'vp64uiart.exe';
+  UiArtOutName = 'uiart-out';
+  UiArtLogName = 'uiart-log.txt';
 
 var
   X86Std, X86M43, VerRows, FileRows, VpFixDlls: TStringList;
@@ -128,6 +133,8 @@ var
   FontsPage: TInputOptionWizardPage;
   FontsNote: String;
   FontsDefaultFor: String;
+  { what the art step said for the finished page ('' = not run, or placed without a remark) }
+  UiArtNote: String;
   GameDirPage: TInputDirWizardPage;
   ChecksPage: TOutputMsgMemoWizardPage;
   TestMode: Boolean;
@@ -2025,6 +2032,8 @@ begin
       VpFixFinished;
     if FontsNote <> '' then
       Details := Details + FontsNote + #13#10#13#10;
+    if UiArtNote <> '' then
+      Details := Details + UiArtNote + #13#10#13#10;
     if GreyWorldText <> '' then
       Details := Details + GreyWorldText + #13#10#13#10;   { ticket 0872 (K15) }
     if VpuiWarn <> '' then
@@ -2418,6 +2427,163 @@ begin
   Result := '"' + Result + '"';
 end;
 
+{ One key of the [Interface] section of the options file's lines L, on an uncommented line (the last one wins): its value
+  with a trailing " ;" or " #" comment and surrounding quotes taken off. False = not set. }
+function UiArtKey(const L: TArrayOfString; const Key: String; var Value: String): Boolean;
+var
+  I, P: Integer;
+  T, S: String;
+  InSec: Boolean;
+begin
+  Result := False;
+  Value := '';
+  InSec := False;
+  for I := 0 to GetArrayLength(L) - 1 do
+  begin
+    T := Trim(L[I]);
+    if (T = '') or (T[1] = ';') or (T[1] = '#') then
+      Continue;
+    if T[1] = '[' then
+    begin
+      InSec := CompareText(T, '[Interface]') = 0;
+      Continue;
+    end;
+    P := Pos('=', T);
+    if not InSec or (P = 0) or (CompareText(Trim(Copy(T, 1, P - 1)), Key) <> 0) then
+      Continue;
+    S := Trim(Copy(T, P + 1, Length(T)));
+    P := Pos(' ;', S);
+    if P = 0 then P := Pos(' #', S);
+    if P > 0 then
+      S := Trim(Copy(S, 1, P - 1));
+    if (Length(S) >= 2) and (S[1] = '"') and (S[Length(S)] = '"') then
+      S := Trim(Copy(S, 2, Length(S) - 2));
+    Value := S;
+    Result := True;
+  end;
+end;
+
+{ True when the options file has the UI scaling page's keys ([Interface] UIScaling): without them the page has not
+  chosen anything (it is not in this installer, or the player's file has no such section). }
+function UiArtChosen(const OptionsIni: String): Boolean;
+var
+  L: TArrayOfString;
+  V: String;
+begin
+  Result := LoadStringsFromFile(OptionsIni, L) and UiArtKey(L, 'UIScaling', V);
+end;
+
+{ The interface sizes the art step makes, from the options file's [Interface] section: "150,200" for UIScaling=1 with
+  UIScale150=1 and UIScale200=1; '' when UIScaling is not 1 (or not set) or no size is ticked. A size key that is not
+  set takes the UI scaling work's default (UIScale150 and UIScale200 ticked, the others not). }
+function UiArtSizes(const OptionsIni: String): String;
+var
+  L: TArrayOfString;
+  V, Pct, Def: String;
+  I: Integer;
+begin
+  Result := '';
+  if not LoadStringsFromFile(OptionsIni, L) or not UiArtKey(L, 'UIScaling', V) or (StrToIntDef(V, 0) <> 1) then
+    Exit;
+  for I := 0 to 4 do
+  begin
+    case I of
+      0: Pct := '125';
+      1: Pct := '150';
+      2: Pct := '200';
+      3: Pct := '250';
+    else
+      Pct := '300';
+    end;
+    if (Pct = '150') or (Pct = '200') then Def := '1' else Def := '0';
+    if not UiArtKey(L, 'UIScale' + Pct, V) then
+      V := Def;
+    if StrToIntDef(V, 0) = 1 then
+    begin
+      if Result <> '' then
+        Result := Result + ',';
+      Result := Result + Pct;
+    end;
+  end;
+end;
+
+{ The art step, after the fonts step: vp64uiart.exe makes the sharper interface images for the sizes ticked in
+  VP64Options.ini (read after P64Install wrote the options page's choices into it) into a folder in Setup's temp
+  folder; P64PlaceUiArt puts them into the game folder and records them. No size chosen: no generator run (an update
+  has removed the earlier install's art with the earlier install). It never fails the install: whatever goes wrong is
+  one WARNING line in the log (with the generator's own lines above it) and one sentence on the finished page, and
+  nothing of the art is recorded. }
+procedure UiArtStep;
+var
+  Ini, Sizes, Exe, OutDir, LogFile, Err, Args, OldStatus: String;
+  Code: Integer;
+  Started: Boolean;
+begin
+  UiArtNote := '';
+  Ini := AddBackslash(MyGames) + 'VP64Options.ini';
+  if not UiArtChosen(Ini) then
+  begin
+    Log('ui art: no interface sizes chosen, step skipped');
+    Exit;
+  end;
+  Sizes := UiArtSizes(Ini);
+  if Sizes = '' then
+  begin
+    Log('ui art: UIScaling is not 1 or no interface size is ticked in ' + Ini + ', step skipped (no generator run)');
+    Exit;
+  end;
+  Exe := ExpandConstant('{tmp}\payload\') + Variant + '\' + UiArtExeName;
+  OutDir := ExpandConstant('{tmp}\') + UiArtOutName;
+  LogFile := ExpandConstant('{tmp}\') + UiArtLogName;
+  { the generator refuses an output folder that exists (exit 5) }
+  DelTree(OutDir, True, True, True);
+  DelTree(OutDir + '.partial', True, True, True);
+  DeleteFile(LogFile);
+  Code := -1;
+  Args := '--game ' + FontsQuote(GameDir) +
+    ' --mods ' + FontsQuote(AddBackslash(MyGames) + 'MODS') +
+    ' --db ' + FontsQuote(AddBackslash(MyGames) + 'cache\Civ5DebugDatabase.db') +
+    ' --out ' + FontsQuote(OutDir) +
+    ' --sizes ' + Sizes +
+    ' --log ' + FontsQuote(LogFile);
+  Log('ui art: interface sizes ' + Sizes + ' (' + Ini + '); run ' + Exe + ' ' + Args);
+  { the generator takes a minute or two with no window: say so, or the installer looks hung }
+  OldStatus := WizardForm.StatusLabel.Caption;
+  WizardForm.StatusLabel.Caption := 'Building sharper interface images (this takes a few minutes)...';
+  WizardForm.Refresh;
+  try
+    Started := Exec(Exe, Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  finally
+    WizardForm.StatusLabel.Caption := OldStatus;
+  end;
+  { the generator's own words (its reason on a failure) go into this log; Exec cannot hand over its output }
+  if Started then
+    P64UiArtCopyLog(LogFile);
+  DeleteFile(LogFile);
+  if not Started then
+    Err := 'the generator could not be started: ' + SysErrorMessage(Code)
+  else if Code <> 0 then
+    Err := 'the generator exited with code ' + IntToStr(Code) + ' (2 usage, 3 an input missing, 4 an input not as ' +
+           'expected or the coverage check failed, 5 the output cannot be written); its own reason is in the log ' +
+           'lines above'
+  else if not P64PlaceUiArt(OutDir, GameDir, Err) then
+    Err := 'placing its files failed: ' + Err
+  else
+  begin
+    Err := '';
+    Log('ui art: ' + P64UiArtSummary);
+    if P64UiArtLeftOut <> '' then
+      UiArtNote := 'Sharper interface images: ' + P64UiArtLeftOut + '.';
+  end;
+  if Err <> '' then
+  begin
+    Log('WARNING: sharper interface images not installed: ' + Err);
+    UiArtNote := 'The sharper interface images could not be installed (the patch itself is installed): details are in the install log.';
+  end;
+  DelTree(OutDir, True, True, True);
+  DelTree(OutDir + '.partial', True, True, True);
+end;
+
 { The optional fonts step, after P64Install succeeded: vp64fonts.exe rebuilds the interface fonts into a folder in
   Setup's temp folder, P64PlaceFonts puts them into the game's Assets\DLC and records them. It never fails the
   install: whatever goes wrong is one WARNING line in the log and one sentence on the finished page, and nothing
@@ -2537,6 +2703,7 @@ begin
       if P64VpFixSummary <> '' then
         Log('vpfix: ' + P64VpFixSummary);
       FontsStep;
+      UiArtStep;
     end;
   end;
   if P64Exit <> 0 then

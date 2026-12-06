@@ -122,8 +122,10 @@ class StagingTests(unittest.TestCase):
             (pack / 'manifest.json').write_bytes(manifest)
             for n in ('proxy.dll', 'helper.exe'):
                 (t / n).write_bytes(b'fixture ' + n.encode())
+            (layout / 'bin' / bi.UIART).write_bytes(b'fixture: vp64uiart.exe')   # the art step's generator (Task 11)
             work = types.SimpleNamespace(proxy=t / 'proxy.dll', helper=t / 'helper.exe', fonts=exe, pack=pack,
-                                         config='thin', options=None, manifest_bytes=manifest)
+                                         uiart=layout / 'bin' / bi.UIART, config='thin', options=None,
+                                         manifest_bytes=manifest)
             dst = t / 'payload' / 'std'
             bi.stage_variant(work, dst, b'notice')
             self.assertEqual((dst / 'vp64fonts.exe').read_bytes(), b'fixture: vp64fonts.exe')

@@ -33,3 +33,33 @@ other file of the earlier install, and builds it again when the box is ticked (i
 install had it). To remove
 only the fonts, delete the `VP64_HiDPI_Fonts` folder from `Assets\DLC` yourself (the installer's later removal then
 finds the files already gone).
+
+## Sharper interface images for UI scaling
+
+When you scale the game's interface up, its pictures (frames, buttons, icons) are drawn larger and look soft. The
+installer can make sharper copies of them for the interface sizes you choose.
+
+- It follows the interface sizes chosen in `VP64Options.ini`, section `[Interface]`: when `UIScaling=1`, it makes the
+  images for every size whose key is 1 (`UIScale125`, `UIScale150`, `UIScale200`, `UIScale250`, `UIScale300`). With
+  `UIScaling=0`, or no size ticked, it makes none. When the file has no `[Interface]` section (this version of the
+  installer has no page for it yet), the step is skipped and the install log says `ui art: no interface sizes chosen,
+  step skipped`.
+- It works from your own copy of the game and your mods: the installer runs `vp64uiart.exe`, which reads the game's
+  interface pictures and makes the larger ones on your computer. Nothing of the game is included in the installer. It
+  takes a few minutes and needs several GB of free space in your temporary folder while it works; the installer's
+  progress text says "Building sharper interface images".
+- It puts the folder `VP64_HiDPI_Art` into the game's `Assets\DLC` folder and the folder `ui-art` (one folder per
+  size) into the game folder's `VP64` folder. The game's own files are not changed. The patch records every folder and
+  file it puts in, like every other file it installs.
+- If it cannot finish, the patch is still installed. The finished page says "The sharper interface images could not be
+  installed (the patch itself is installed): details are in the install log.", and the install log has one
+  `WARNING: sharper interface images not installed` line, with the program's own reason in the `ui art: generator:`
+  lines just above it (the log can name files of your game folder; it stays on your computer).
+- If a `VP64_HiDPI_Art` folder or a `VP64\ui-art` folder is already there and the patch did not put it there, the
+  installer leaves that folder as it is (and puts in only the other one) and says so.
+
+### Removing them
+
+Choosing Remove in the installer removes them with the rest of the patch (only the files it recorded; a folder is
+removed when it is empty). An update removes them first, like every other file of the earlier install, and makes them
+again for the sizes chosen then: untick a size, or set `UIScaling=0`, and the next update leaves those images out.

@@ -20,6 +20,9 @@ var
   P64OptSecs, P64OptKeys, P64OptVals, P64OptDefs: TArrayOfString;
   // the optional fonts step (install.iss): what P64PlaceFonts did, for the log and the finished page
   P64FontsSummary: String;
+  // the art step (install.iss): what P64PlaceUiArt did, and the roots it left out
+  P64UiArtSummary: String;
+  P64UiArtLeftOut: String;
   P64StubMyGames: String;
 
 function P64StubFail(const What: String): Boolean;
@@ -130,6 +133,30 @@ begin
     Err := 'cannot write the stub record'
   else
     P64FontsSummary := 'stub: nothing placed';
+end;
+
+// The art step: places nothing; it writes one line "uiart <OutDir> <GameDir>" into the stub record.
+// /P64STUBFAIL=uiart (test mode) makes it fail with an error text.
+procedure P64UiArtCopyLog(const FileName: String);
+begin
+  Log('stub: generator log ' + FileName);
+end;
+
+function P64PlaceUiArt(const OutDir, GameDir: String; var Err: String): Boolean;
+begin
+  Result := False;
+  P64UiArtSummary := '';
+  P64UiArtLeftOut := '';
+  if P64StubFail('uiart') then
+  begin
+    Err := 'the stub art placement was told to fail (/P64STUBFAIL=uiart)';
+    Exit;
+  end;
+  Result := SaveStringToFile(AddBackslash(P64StubMyGames) + P64StubRecord, 'uiart ' + OutDir + ' ' + GameDir + #13#10, True);
+  if not Result then
+    Err := 'cannot write the stub record'
+  else
+    P64UiArtSummary := 'stub: nothing placed';
 end;
 
 function P64Remove(const MyGames: String; RemoveLogs: Boolean; var Err: String): Boolean;
