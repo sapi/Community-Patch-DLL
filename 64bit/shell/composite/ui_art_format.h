@@ -37,10 +37,11 @@ namespace UiArtFmt
 	inline uint64_t HashRows(const uint8_t* p, uint32_t rowPitch, uint32_t w, uint32_t h)
 	{
 		uint64_t x = 0xcbf29ce484222325ull;
+		const size_t rowBytes = (size_t)w * 4;
 		for (uint32_t y = 0; y < h; ++y)
 		{
 			const uint8_t* row = p + (size_t)y * rowPitch;
-			for (uint32_t i = 0; i < w * 4; ++i) { x ^= row[i]; x *= 0x100000001b3ull; }
+			for (size_t i = 0; i < rowBytes; ++i) { x ^= row[i]; x *= 0x100000001b3ull; }
 		}
 		return x;
 	}
@@ -88,18 +89,28 @@ namespace UiArtFmt
 		return true;
 	}
 
+	// The record with this key, or null. Records are read with memcpy (recs may point into an unaligned buffer): callers copy the
+	// result out with memcpy too.
 	inline const IndexRecord* Find(const IndexRecord* recs, uint32_t count, uint64_t hash, uint32_t w, uint32_t h, uint32_t format)
 	{
+		if (!recs) return nullptr;
 		IndexRecord key = {};
 		key.hash = hash; key.w = w; key.h = h; key.format = format;
 		uint32_t lo = 0, hi = count;
 		while (lo < hi)
 		{
 			const uint32_t mid = lo + (hi - lo) / 2;
-			if (Less(recs[mid], key)) lo = mid + 1;
+			IndexRecord m;
+			memcpy(&m, &recs[mid], sizeof m);
+			if (Less(m, key)) lo = mid + 1;
 			else hi = mid;
 		}
-		if (lo < count && !Less(key, recs[lo])) return &recs[lo];
+		if (lo < count)
+		{
+			IndexRecord m;
+			memcpy(&m, &recs[lo], sizeof m);
+			if (!Less(key, m)) return &recs[lo];
+		}
 		return nullptr;
 	}
 

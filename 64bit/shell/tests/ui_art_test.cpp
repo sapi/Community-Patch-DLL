@@ -1,13 +1,23 @@
-// ui_art_test.cpp - unit test of composite/ui_art_format.h (the UI art store format and texture hash). Written 2026-12-06 for
-// this repository (GPL-3.0-or-later). Synthetic data only; started by shell/tests/test_ui_art.py on the tests' hidden desktop.
-// Sections: format (sizes, hash and its parity vector, index and file header parsing, lookup, file names).
+// ui_art_test.cpp - unit test of composite/ui_art_format.h (the UI art store format and texture hash) and composite/ui_art.cpp
+// (the compositor's art switch, on WARP D3D11 devices). Written 2026-12-06 for this repository (GPL-3.0-or-later). Synthetic data
+// only; started by shell/tests/test_ui_art.py on the tests' hidden desktop.
+// Sections: format (sizes, hash and its parity vector, index and file header parsing, lookup, file names); then the art switch,
+// each on a synthetic store under <scratch>\<section>\<a non-ASCII folder, kStoreLeaf>: pick, record, notrecorded, reused, viewonly, held, bindargs, written,
+// rebind, otherdevice, damaged, thread, late.
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
+#include <windows.h>
+#include <d3d11.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
+#include <string>
+#include <thread>
 #include <vector>
 #include "ui_art_format.h"
+#include "ui_art.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fails; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -187,12 +197,676 @@ static void TestFormat()
 	printf("ui_art_test: format: done\n");
 }
 
+// =========================================================================================================================
+// The art switch (ui_art.cpp) on WARP devices and synthetic stores
+// =========================================================================================================================
+static ID3D11Device* g_dev;
+static ID3D11DeviceContext* g_ctx;
+static std::wstring g_scratch;
+static const wchar_t kStoreLeaf[] = L"\u00fcn\u00ef c\u00f6d\u00e9";   // the store root's last folder (non-ASCII, with a space)
+
+static std::string g_logText;
+static void Log(const char* fmt, ...)
+{
+	char b[2048];
+	va_list ap; va_start(ap, fmt); _vsnprintf_s(b, _TRUNCATE, fmt, ap); va_end(ap);
+	g_logText += b; g_logText += "\n";
+}
+static bool LogHas(const char* s) { return g_logText.find(s) != std::string::npos; }
+static __declspec(thread) int t_own;
+static int* OwnFlag() { return &t_own; }
+
+// a synthetic w x h image of seed s (4x4 unless said), and its art at pct (OutSize(w, pct) x OutSize(h, pct))
+static Bytes PixelsOf(int seed, uint32_t w = 4, uint32_t h = 4)
+{
+	Bytes b((size_t)w * h * 4);
+	for (size_t i = 0; i < b.size(); ++i) b[i] = (uint8_t)(i * 29 + seed * 53 + 7);
+	return b;
+}
+static void Pixels(uint8_t* p, int seed) { const Bytes b = PixelsOf(seed); memcpy(p, b.data(), b.size()); }
+static uint64_t PixHash(int seed, uint32_t w = 4, uint32_t h = 4) { return UiArtFmt::HashRows(PixelsOf(seed, w, h).data(), w * 4, w, h); }
+static Bytes ArtBytes(int seed, uint32_t pct, uint32_t w = 4, uint32_t h = 4)
+{
+	Bytes b((size_t)UiArtFmt::OutSize(w, (int)pct) * UiArtFmt::OutSize(h, (int)pct) * 4);
+	for (size_t i = 0; i < b.size(); ++i) b[i] = (uint8_t)(i * 13 + seed * 7 + pct);
+	return b;
+}
+
+static bool WriteAll(const std::wstring& path, const Bytes& b)
+{
+	FILE* f = nullptr;
+	if (_wfopen_s(&f, path.c_str(), L"wb") || !f) return false;
+	const bool ok = b.empty() || fwrite(b.data(), 1, b.size(), f) == b.size();
+	fclose(f);
+	return ok;
+}
+
+enum ImgKind { IK_GOOD, IK_DELETED, IK_TRUNCATED, IK_WRONG_W };
+struct StoreImg { int seed; ImgKind kind; uint32_t w, h; };
+static void WriteStore(const std::wstring& root, uint32_t pct, const std::vector<StoreImg>& imgs)
+{
+	const std::wstring dir = root + L"\\" + std::to_wstring(pct);
+	CreateDirectoryW(dir.c_str(), nullptr);
+	std::vector<UiArtFmt::IndexRecord> recs;
+	for (const StoreImg& m : imgs) recs.push_back(Rec(PixHash(m.seed, m.w ? m.w : 4, m.h ? m.h : 4), m.w ? m.w : 4, m.h ? m.h : 4, pct));
+	std::sort(recs.begin(), recs.end(), UiArtFmt::Less);
+	CHECK(WriteAll(dir + L"\\index.bin", MakeIndex(pct, recs)));
+	for (const StoreImg& m : imgs)
+	{
+		if (m.kind == IK_DELETED) continue;
+		const uint32_t w = m.w ? m.w : 4, h = m.h ? m.h : 4;
+		const UiArtFmt::IndexRecord r = Rec(PixHash(m.seed, w, h), w, h, pct);
+		const Bytes art = ArtBytes(m.seed, pct, w, h);
+		Bytes f = MakeFile(r, 0, (uint32_t)art.size(), art.size());
+		memcpy(&f[32], art.data(), art.size());
+		if (m.kind == IK_TRUNCATED) f.resize(f.size() - 5);
+		if (m.kind == IK_WRONG_W) { const uint32_t ow = r.outW + 1; memcpy(&f[12], &ow, 4); }
+		char name[48];
+		UiArtFmt::FileName(name, r.hash, w, h);
+		CHECK(WriteAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f));
+	}
+}
+
+static std::wstring MakeRoot(const wchar_t* section)
+{
+	std::wstring d = g_scratch + L"\\" + section;
+	CreateDirectoryW(g_scratch.c_str(), nullptr);
+	CreateDirectoryW(d.c_str(), nullptr);
+	d += L"\\"; d += kStoreLeaf;
+	CreateDirectoryW(d.c_str(), nullptr);
+	return d;
+}
+
+// the standard store: seed 1 at 150 and 200; seed 2 is in no store
+static std::wstring StdRoot(const wchar_t* section)
+{
+	const std::wstring root = MakeRoot(section);
+	WriteStore(root, 150, { { 1, IK_GOOD } });
+	WriteStore(root, 200, { { 1, IK_GOOD } });
+	return root;
+}
+
+static int Begin(const std::wstring& root, bool listMisses = false)
+{
+	UiArt_ResetForTest();
+	UiArtEnv e;
+	e.log = Log; e.ownFlag = OwnFlag; e.storeRoot = root; e.listMisses = listMisses;
+	UiArt_SetEnv(e);
+	const int n = UiArt_LoadStores();
+	g_logText.clear();
+	return n;
+}
+
+static D3D11_TEXTURE2D_DESC Desc4()
+{
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = 4; td.Height = 4; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+	td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	return td;
+}
+
+// creates the texture (seed's pixels; a second level of 2x2 for 2 mips) and calls the hook
+static ID3D11Texture2D* Create(ID3D11Device* d, const D3D11_TEXTURE2D_DESC& td, int seed, bool data = true)
+{
+	uint8_t px[64], px1[16];
+	Pixels(px, seed);
+	memset(px1, 0x5a, sizeof px1);
+	D3D11_SUBRESOURCE_DATA sd[2] = { { px, 16, 0 }, { px1, 8, 0 } };
+	ID3D11Texture2D* t = nullptr;
+	const HRESULT hr = d->CreateTexture2D(&td, data ? sd : nullptr, &t);
+	CHECK(SUCCEEDED(hr) && t);
+	if (t) UiArt_OnCreateTex2D(d, &td, data ? sd : nullptr, t);
+	return t;
+}
+static ID3D11Texture2D* Create(int seed) { return Create(g_dev, Desc4(), seed); }
+
+static D3D11_SHADER_RESOURCE_VIEW_DESC ViewDesc()
+{
+	D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+	vd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; vd.Texture2D.MipLevels = 1;
+	return vd;
+}
+// hookNullDesc: the hook is told the view had no description (a null description on a TYPELESS texture is refused by D3D11, so
+// the view itself is made with one)
+static ID3D11ShaderResourceView* View(ID3D11Device* d, ID3D11Texture2D* t, bool hookNullDesc = false)
+{
+	const D3D11_SHADER_RESOURCE_VIEW_DESC vd = ViewDesc();
+	ID3D11ShaderResourceView* v = nullptr;
+	const HRESULT hr = d->CreateShaderResourceView(t, &vd, &v);
+	CHECK(SUCCEEDED(hr) && v);
+	if (v) UiArt_OnCreateSRV(d, t, hookNullDesc ? nullptr : &vd, v);
+	return v;
+}
+static ID3D11ShaderResourceView* View(ID3D11Texture2D* t, bool hookNullDesc = false) { return View(g_dev, t, hookNullDesc); }
+
+static UINT TexWidth(ID3D11ShaderResourceView* v)
+{
+	ID3D11Resource* r = nullptr;
+	v->GetResource(&r);
+	ID3D11Texture2D* t = nullptr;
+	UINT w = 0;
+	if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)))
+	{
+		D3D11_TEXTURE2D_DESC td;
+		t->GetDesc(&td);
+		w = td.Width;
+		t->Release();
+	}
+	if (r) r->Release();
+	return w;
+}
+
+// the substitute's texture holds exactly the stored art of seed at pct
+static bool ArtMatches(ID3D11ShaderResourceView* v, int seed, uint32_t pct)
+{
+	ID3D11Resource* r = nullptr;
+	v->GetResource(&r);
+	ID3D11Texture2D* t = nullptr;
+	bool ok = false;
+	if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)))
+	{
+		D3D11_TEXTURE2D_DESC td;
+		t->GetDesc(&td);
+		const uint32_t n = UiArtFmt::OutSize(4, (int)pct);
+		D3D11_TEXTURE2D_DESC sd = td;
+		sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0;
+		ID3D11Texture2D* st = nullptr;
+		if (td.Width == n && td.Height == n && SUCCEEDED(g_dev->CreateTexture2D(&sd, nullptr, &st)))
+		{
+			g_ctx->CopyResource(st, t);
+			D3D11_MAPPED_SUBRESOURCE m;
+			if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m)))
+			{
+				const Bytes want = ArtBytes(seed, pct);
+				ok = true;
+				for (uint32_t y = 0; y < n; ++y)
+					if (memcmp((const uint8_t*)m.pData + (size_t)y * m.RowPitch, &want[(size_t)y * n * 4], n * 4)) ok = false;
+				g_ctx->Unmap(st, 0);
+			}
+			st->Release();
+		}
+		t->Release();
+	}
+	if (r) r->Release();
+	return ok;
+}
+
+// the width of v's substitute at bind, 0 when BeginBind passes it through; *matches: its art is seed 1's at pct
+static UINT SubWidth(ID3D11ShaderResourceView* v, uint32_t pct = 0, bool* matches = nullptr)
+{
+	UiArtBind b;
+	ID3D11ShaderResourceView* in[1] = { v };
+	UINT w = 0;
+	if (UiArt_BeginBind(0, 1, in, &b))
+	{
+		if (b.n == 1 && b.views[0] && b.views[0] != v && b.nHeld == 1 && b.held[0] == b.views[0]) w = TexWidth(b.views[0]);
+		if (matches) *matches = w && ArtMatches(b.views[0], 1, pct);
+	}
+	UiArt_EndBind(&b);
+	CHECK(b.nHeld == 0);
+	return w;
+}
+
+static void Rel(IUnknown* p) { if (p) p->Release(); }
+
+// -------------------------------------------------------------------------------------------------------------------------
+static void TestPickPct()
+{
+	int b[] = { 150, 200 };
+	CHECK(UiArtPickPct(200, b, 2) == 200 && UiArtPickPct(187, b, 2) == 150 && UiArtPickPct(150, b, 2) == 150);
+	CHECK(UiArtPickPct(141, b, 2) == 0 && UiArtPickPct(0, b, 2) == 0 && UiArtPickPct(100, b, 2) == 0 && UiArtPickPct(300, b, 2) == 200);
+	int one[] = { 100 };
+	CHECK(UiArtPickPct(150, one, 1) == 0);   // 100 is never a size in use
+	CHECK(UiArtPickPct(200, nullptr, 0) == 0 && UiArtPickPct(-5, b, 2) == 0);
+	int unsorted[] = { 250, 125, 200 };
+	CHECK(UiArtPickPct(240, unsorted, 3) == 200 && UiArtPickPct(124, unsorted, 3) == 0);
+	printf("ui_art_test: pick: done\n");
+}
+
+static void TestRecordAndSubstitute()
+{
+	CHECK(Begin(StdRoot(L"record")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	CHECK(UiArt_Counts().recorded == 1);
+	ID3D11ShaderResourceView* v = View(t);
+	CHECK(UiArt_ViewCountForTest() == 1);
+	CHECK(UiArt_CurrentPct() == 0 && SubWidth(v) == 0);   // no size in use
+	bool m = false;
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_CurrentPct() == 200);
+	CHECK(SubWidth(v, 200, &m) == 8 && m);
+	UiArt_Tick(g_dev, g_ctx, 150);
+	m = false;
+	CHECK(UiArt_CurrentPct() == 150 && SubWidth(v, 150, &m) == 6 && m);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	CHECK(UiArt_CurrentPct() == 0 && SubWidth(v) == 0);   // the original view comes back
+	const UiArtCounts c = UiArt_Counts();
+	CHECK(c.switched == 3 && c.failed == 0 && c.oom == 0 && c.substitutedBinds == 2);
+	Rel(v); Rel(t);
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_ViewCountForTest() == 0);
+	printf("ui_art_test: record: done\n");
+}
+
+static void TestNotRecorded()
+{
+	const std::wstring root = StdRoot(L"notrecorded");
+	CHECK(Begin(root) == 2);
+	D3D11_TEXTURE2D_DESC td;
+	std::vector<ID3D11Texture2D*> keep;
+	keep.push_back(Create(2));   // pixels in no store
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 1 && g_logText.empty());
+	td = Desc4(); td.Usage = D3D11_USAGE_DYNAMIC; td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	keep.push_back(Create(g_dev, td, 1));
+	CHECK(UiArt_Counts().recorded == 0);
+	td = Desc4(); td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+	keep.push_back(Create(g_dev, td, 1));
+	CHECK(UiArt_Counts().recorded == 0);
+	td = Desc4(); td.MipLevels = 2;
+	keep.push_back(Create(g_dev, td, 1));
+	CHECK(UiArt_Counts().recorded == 0);
+	td = Desc4(); td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	keep.push_back(Create(g_dev, td, 1));
+	CHECK(UiArt_Counts().recorded == 0);
+	keep.push_back(Create(g_dev, Desc4(), 1, false));   // no initial data
+	CHECK(UiArt_Counts().recorded == 0);
+	t_own = 1;
+	keep.push_back(Create(1));   // our own creation
+	t_own = 0;
+	CHECK(UiArt_Counts().recorded == 0);
+	{
+		td = Desc4();
+		uint8_t px[64]; Pixels(px, 1);
+		D3D11_SUBRESOURCE_DATA sd = { px, 16, 0 };
+		UiArt_OnCreateTex2D(g_dev, &td, &sd, nullptr);   // a validation call
+		UiArt_OnCreateTex2D(g_dev, nullptr, &sd, keep[0]);
+		// CPU access on its own (D3D11 refuses it with DEFAULT usage, so only the hook sees this description)
+		td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		UiArt_OnCreateTex2D(g_dev, &td, &sd, keep[0]);
+		td = Desc4(); td.ArraySize = 2;   // an array (hook only)
+		UiArt_OnCreateTex2D(g_dev, &td, &sd, keep[0]);
+		td = Desc4(); td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0;   // staging (hook only)
+		UiArt_OnCreateTex2D(g_dev, &td, &sd, keep[0]);
+		td = Desc4(); td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;   // depth (hook only)
+		UiArt_OnCreateTex2D(g_dev, &td, &sd, keep[0]);
+		td = Desc4();
+		const D3D11_SUBRESOURCE_DATA noPixels = { nullptr, 16, 0 };
+		UiArt_OnCreateTex2D(g_dev, &td, &noPixels, keep[0]);
+		const D3D11_SUBRESOURCE_DATA shortPitch = { px, 12, 0 };   // a pitch below the row (hook only)
+		UiArt_OnCreateTex2D(g_dev, &td, &shortPitch, keep[0]);
+	}
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 1 && g_logText.empty());
+	keep.push_back(Create(1));   // the control: the same pixels, qualifying
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_Counts().notInStore == 1);
+	for (ID3D11Texture2D* t : keep) Rel(t);
+	keep.clear();
+
+	CHECK(Begin(root, true) == 2);   // listMisses
+	keep.push_back(Create(2));
+	char want[96];
+	snprintf(want, sizeof want, "ui art: miss %016llx %ux%u\n", (unsigned long long)PixHash(2), 4u, 4u);
+	CHECK(g_logText == want && UiArt_Counts().notInStore == 1);
+	g_logText.clear();
+	td = Desc4(); td.MipLevels = 2;
+	keep.push_back(Create(g_dev, td, 2));   // not qualifying: no miss line
+	CHECK(g_logText.empty() && UiArt_Counts().notInStore == 1);
+	for (ID3D11Texture2D* t : keep) Rel(t);
+	printf("ui_art_test: notrecorded: done\n");
+}
+
+static void* g_keyA;
+static void* g_keyB;
+static void* g_keyVA;
+static void* g_keyVB;
+static void* ReuseMap(void* o)
+{
+	if (o && (o == g_keyA || o == g_keyB)) return (void*)0x1000;
+	if (o && (o == g_keyVA || o == g_keyVB)) return (void*)0x2000;
+	return o;
+}
+
+static void TestReusedAddressNotSubstituted()
+{
+	CHECK(Begin(StdRoot(L"reused")) == 2);
+	UiArt_SetKeyMapForTest(ReuseMap);
+	const D3D11_TEXTURE2D_DESC td = Desc4();
+	uint8_t px[64]; Pixels(px, 1);
+	const D3D11_SUBRESOURCE_DATA sd = { px, 16, 0 };
+	const D3D11_SHADER_RESOURCE_VIEW_DESC vd = ViewDesc();
+	ID3D11Texture2D* a = nullptr;
+	ID3D11ShaderResourceView* va = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &a)));
+	g_keyA = a;
+	UiArt_OnCreateTex2D(g_dev, &td, &sd, a);
+	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(a, &vd, &va)));
+	g_keyVA = va;
+	UiArt_OnCreateSRV(g_dev, a, &vd, va);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_ViewCountForTest() == 1);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(SubWidth(va) == 8);
+	Rel(va); Rel(a);
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_ViewCountForTest() == 0);   // the record is gone
+
+	// a new texture and view with the old ones' keys, never recorded (the same pixels, but no OnCreateTex2D)
+	ID3D11Texture2D* b = nullptr;
+	ID3D11ShaderResourceView* vb = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &b)));
+	g_keyB = b;
+	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(b, &vd, &vb)));
+	g_keyVB = vb;
+	UiArt_OnCreateSRV(g_dev, b, &vd, vb);
+	CHECK(ReuseMap(b) == ReuseMap(g_keyA) && ReuseMap(vb) == ReuseMap(g_keyVA));
+	CHECK(UiArt_ViewCountForTest() == 0 && SubWidth(vb) == 0);   // passed through
+	UiArt_OnWrite(b);
+	CHECK(UiArt_Counts().droppedWritten == 0);
+	UiArt_SetKeyMapForTest(nullptr);
+	Rel(vb); Rel(b);
+	g_keyA = g_keyB = g_keyVA = g_keyVB = nullptr;
+	printf("ui_art_test: reused: done\n");
+}
+
+static void TestViewOnlyDestroyed()
+{
+	CHECK(Begin(StdRoot(L"viewonly")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v1 = View(t);
+	ID3D11ShaderResourceView* v2 = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_ViewCountForTest() == 2 && SubWidth(v1) == 8 && SubWidth(v2) == 8);
+	ID3D11ShaderResourceView* gone = v1;
+	Rel(v1);
+	CHECK(UiArt_ViewCountForTest() == 1 && UiArt_Counts().recorded == 1);
+	CHECK(SubWidth(v2) == 8);
+	{
+		UiArtBind b;
+		ID3D11ShaderResourceView* in[1] = { gone };   // the freed view's pointer value only: never dereferenced
+		CHECK(!UiArt_BeginBind(0, 1, in, &b));
+		UiArt_EndBind(&b);
+	}
+	Rel(v2); Rel(t);
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_ViewCountForTest() == 0);
+	printf("ui_art_test: viewonly: done\n");
+}
+
+static DWORD WINAPI SwitchOffThread(void*)
+{
+	UiArt_Tick(g_dev, g_ctx, 0);
+	return 0;
+}
+
+static void TestBindHeldAcrossSwitch()
+{
+	CHECK(Begin(StdRoot(L"held")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	UiArtBind b;
+	ID3D11ShaderResourceView* in[1] = { v };
+	CHECK(UiArt_BeginBind(0, 1, in, &b) && b.nHeld == 1 && b.views[0] != v);
+	ID3D11ShaderResourceView* s = b.views[0];
+	HANDLE h = CreateThread(nullptr, 0, SwitchOffThread, nullptr, 0, nullptr);
+	CHECK(h != nullptr);
+	if (h)
+	{
+		CHECK(WaitForSingleObject(h, 10000) == WAIT_OBJECT_0);   // no deadlock
+		CloseHandle(h);
+	}
+	CHECK(UiArt_CurrentPct() == 0);
+	if (b.nHeld == 1)
+	{
+		const ULONG up = s->AddRef();   // still a live object: the bind's reference holds it
+		const ULONG down = s->Release();
+		CHECK(up >= 2 && down >= 1);
+		CHECK(TexWidth(s) == 8);
+	}
+	UiArt_EndBind(&b);
+	CHECK(b.nHeld == 0 && SubWidth(v) == 0);
+	Rel(v); Rel(t);
+	printf("ui_art_test: held: done\n");
+}
+
+static void TestBindArgs()
+{
+	CHECK(Begin(StdRoot(L"bindargs")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	ID3D11ShaderResourceView* v0 = View(t, true);   // the hook sees a null description
+	UiArt_Tick(g_dev, g_ctx, 200);
+	ID3D11ShaderResourceView* arr[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
+	arr[127] = v;
+	UiArtBind b;
+	CHECK(!UiArt_BeginBind(0, 1, nullptr, &b) && b.nHeld == 0);
+	UiArt_EndBind(&b);
+	CHECK(!UiArt_BeginBind(1, 128, arr, &b) && b.nHeld == 0);    // start + n = 129
+	CHECK(!UiArt_BeginBind(0, 129, arr, &b) && b.nHeld == 0);
+	CHECK(!UiArt_BeginBind(0xffffffffu, 2, arr, &b) && b.nHeld == 0);   // wraps in 32 bits
+	CHECK(UiArt_BeginBind(0, 128, arr, &b) && b.n == 128 && b.nHeld == 1 && b.views[127] != v && !b.views[0] && !b.views[126]);
+	UiArt_EndBind(&b);
+	CHECK(UiArt_BeginBind(127, 1, &arr[127], &b) && b.nHeld == 1);
+	UiArt_EndBind(&b);
+	CHECK(SubWidth(v0) == 8);   // a null description is the texture's default view
+	t_own = 1;
+	CHECK(!UiArt_BeginBind(0, 1, &v, &b) && b.nHeld == 0);   // our own call
+	UiArt_EndBind(&b);
+	t_own = 0;
+	ID3D11ShaderResourceView* none[2] = {};
+	CHECK(!UiArt_BeginBind(0, 2, none, &b) && b.nHeld == 0);   // nothing to substitute
+	UiArt_EndBind(&b);
+	Rel(v0); Rel(v); Rel(t);
+	printf("ui_art_test: bindargs: done\n");
+}
+
+static void TestWrittenDropped()
+{
+	CHECK(Begin(StdRoot(L"written")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11Texture2D* other = Create(2);
+	ID3D11ShaderResourceView* v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(SubWidth(v) == 8);
+	UiArt_OnWrite(nullptr);
+	UiArt_OnWrite(other);   // not recorded
+	CHECK(UiArt_Counts().droppedWritten == 0 && SubWidth(v) == 8);
+	UiArt_OnWrite(t);
+	CHECK(UiArt_Counts().droppedWritten == 1 && UiArt_Counts().recorded == 0 && UiArt_ViewCountForTest() == 0);
+	CHECK(SubWidth(v) == 0);
+	UiArt_OnWrite(t);   // once only
+	CHECK(UiArt_Counts().droppedWritten == 1);
+	Rel(v); Rel(other); Rel(t);
+	printf("ui_art_test: written: done\n");
+}
+
+static void TestRebindAtSwitch()
+{
+	CHECK(Begin(StdRoot(L"rebind")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	g_ctx->PSSetShaderResources(3, 1, &v);
+	ID3D11ShaderResourceView* s = nullptr;
+	UiArt_Tick(g_dev, g_ctx, 200);
+	g_ctx->PSGetShaderResources(3, 1, &s);
+	CHECK(s && s != v && TexWidth(s) == 8);
+	Rel(s); s = nullptr;
+	UiArt_Tick(g_dev, g_ctx, 150);   // an old substitute is replaced by the new one
+	g_ctx->PSGetShaderResources(3, 1, &s);
+	CHECK(s && s != v && TexWidth(s) == 6);
+	Rel(s); s = nullptr;
+	UiArt_Tick(g_dev, g_ctx, 0);
+	g_ctx->PSGetShaderResources(3, 1, &s);
+	CHECK(s == v);
+	Rel(s);
+	ID3D11ShaderResourceView* null1 = nullptr;
+	g_ctx->PSSetShaderResources(3, 1, &null1);
+	Rel(v); Rel(t);
+	printf("ui_art_test: rebind: done\n");
+}
+
+static void TestOtherDevicePassesThrough()
+{
+	CHECK(Begin(StdRoot(L"otherdevice")) == 2);
+	ID3D11Device* d2 = nullptr;
+	ID3D11DeviceContext* c2 = nullptr;
+	CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &d2, nullptr, &c2)));
+	if (!d2) return;
+	ID3D11Texture2D* t = Create(1);   // the first device seen
+	CHECK(UiArt_Counts().recorded == 1);
+	ID3D11Texture2D* t2 = Create(d2, Desc4(), 1);
+	ID3D11ShaderResourceView* v2 = View(d2, t2);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_ViewCountForTest() == 0);
+	UiArt_Tick(d2, c2, 200);   // another device: nothing
+	CHECK(UiArt_CurrentPct() == 0 && UiArt_Counts().switched == 0);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_CurrentPct() == 200 && SubWidth(v2) == 0);
+	UiArt_OnWrite(t2);
+	CHECK(UiArt_Counts().droppedWritten == 0);
+	Rel(v2); Rel(t2); Rel(t); Rel(c2); Rel(d2);
+	printf("ui_art_test: otherdevice: done\n");
+}
+
+static void TestDamagedStore()
+{
+	const std::wstring root = MakeRoot(L"damaged");
+	WriteStore(root, 150, { { 1, IK_GOOD } });
+	// seed 6 is 8200 x 1: its art at 200 would be 16400 wide, above D3D11's limit (the file itself is sound)
+	WriteStore(root, 200, { { 1, IK_GOOD }, { 3, IK_DELETED }, { 4, IK_TRUNCATED }, { 5, IK_WRONG_W }, { 6, IK_GOOD, 8200, 1 } });
+	WriteStore(root, 250, { { 1, IK_GOOD } });
+	CHECK(Begin(root) == 3);
+	ID3D11Texture2D* t[4] = { Create(1), Create(3), Create(4), Create(5) };
+	ID3D11ShaderResourceView* v[4] = { View(t[0]), View(t[1]), View(t[2]), View(t[3]) };
+	ID3D11Texture2D* wide = nullptr;
+	ID3D11ShaderResourceView* wv = nullptr;
+	{
+		D3D11_TEXTURE2D_DESC td = Desc4();
+		td.Width = 8200; td.Height = 1;
+		const Bytes px = PixelsOf(6, 8200, 1);
+		const D3D11_SUBRESOURCE_DATA sd = { px.data(), 8200 * 4, 0 };
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &wide)) && wide);
+		if (wide) { UiArt_OnCreateTex2D(g_dev, &td, &sd, wide); wv = View(wide); }
+	}
+	CHECK(UiArt_Counts().recorded == 5);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_Counts().failed == 4 && UiArt_Counts().oom == 0);
+	CHECK(LogHas("16400x2 refused"));   // refused by size, before any read or creation
+	CHECK(SubWidth(v[0]) == 8 && SubWidth(v[1]) == 0 && SubWidth(v[2]) == 0 && SubWidth(v[3]) == 0 && wv && SubWidth(wv) == 0);
+	UiArt_Tick(g_dev, g_ctx, 300);   // no store folder for 300: everything original
+	CHECK(UiArt_CurrentPct() == 0);
+	for (int i = 0; i < 4; ++i) CHECK(SubWidth(v[i]) == 0);
+	UiArt_Tick(g_dev, g_ctx, 250);   // seeds 3..5 are not in 250's store: not failures
+	CHECK(UiArt_CurrentPct() == 250 && SubWidth(v[0]) == 10 && SubWidth(v[1]) == 0 && UiArt_Counts().failed == 4);
+	for (int i = 0; i < 4; ++i) { Rel(v[i]); Rel(t[i]); }
+	Rel(wv); Rel(wide);
+
+	// 250's index short by one byte: that size is not loaded, and a tick to it leaves everything original
+	{
+		const std::wstring idx = root + L"\\250\\index.bin";
+		FILE* f = nullptr;
+		Bytes b;
+		if (!_wfopen_s(&f, idx.c_str(), L"rb") && f)
+		{
+			uint8_t buf[256];
+			size_t n;
+			while ((n = fread(buf, 1, sizeof buf, f)) > 0) b.insert(b.end(), buf, buf + n);
+			fclose(f);
+		}
+		CHECK(b.size() == 64);
+		if (!b.empty()) b.pop_back();
+		CHECK(WriteAll(idx, b));
+	}
+	g_logText.clear();
+	UiArt_ResetForTest();
+	UiArtEnv e;
+	e.log = Log; e.ownFlag = OwnFlag; e.storeRoot = root; e.listMisses = false;
+	UiArt_SetEnv(e);
+	CHECK(UiArt_LoadStores() == 2);
+	CHECK(LogHas("index: size does not match the count") && LogHas("250"));
+	ID3D11Texture2D* t1 = Create(1);
+	ID3D11ShaderResourceView* v1 = View(t1);
+	UiArt_Tick(g_dev, g_ctx, 250);
+	CHECK(UiArt_CurrentPct() == 0 && SubWidth(v1) == 0);
+	UiArt_Tick(g_dev, g_ctx, 150);
+	CHECK(UiArt_CurrentPct() == 150 && SubWidth(v1) == 6);
+	Rel(v1); Rel(t1);
+
+	// no store at all
+	CHECK(Begin(MakeRoot(L"empty")) == 0);
+	t1 = Create(1);
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 0);   // no size of any store
+	Rel(t1);
+	printf("ui_art_test: damaged: done\n");
+}
+
+static void TestSecondThread()
+{
+	CHECK(Begin(StdRoot(L"thread")) == 2);
+	ID3D11Texture2D* t = nullptr;
+	ID3D11ShaderResourceView* v = nullptr;
+	std::thread th([&] { t = Create(1); v = View(t); });
+	th.join();
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_ViewCountForTest() == 1);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(SubWidth(v) == 8);
+	Rel(v); Rel(t);
+	printf("ui_art_test: thread: done\n");
+}
+
+static void TestLateCreation()
+{
+	CHECK(Begin(StdRoot(L"late")) == 2);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_CurrentPct() == 200);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	bool m = false;
+	CHECK(SubWidth(v, 200, &m) == 8 && m);   // at once
+	ID3D11ShaderResourceView* v2 = View(t);  // a second view: the same art
+	CHECK(SubWidth(v2) == 8);
+	ID3D11Texture2D* t2 = nullptr;
+	ID3D11ShaderResourceView* w2 = nullptr;
+	std::thread th([&] { t2 = Create(1); w2 = View(t2); });   // late, on another thread
+	th.join();
+	CHECK(SubWidth(w2) == 8);
+	UiArt_Tick(g_dev, g_ctx, 150);
+	CHECK(SubWidth(v) == 6 && SubWidth(v2) == 6 && SubWidth(w2) == 6);
+	Rel(w2); Rel(t2); Rel(v2); Rel(v); Rel(t);
+	printf("ui_art_test: late: done\n");
+}
+
+static void TestArtSwitch(const char* scratch)
+{
+	wchar_t w[MAX_PATH];
+	MultiByteToWideChar(CP_ACP, 0, scratch, -1, w, MAX_PATH);
+	g_scratch = w;
+	CreateDirectoryW(g_scratch.c_str(), nullptr);
+	TestPickPct();
+	HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_dev, nullptr, &g_ctx);
+	CHECK(SUCCEEDED(hr) && g_dev && g_ctx);
+	if (!g_dev) return;
+	TestRecordAndSubstitute();
+	TestNotRecorded();
+	TestReusedAddressNotSubstituted();
+	TestViewOnlyDestroyed();
+	TestBindHeldAcrossSwitch();
+	TestBindArgs();
+	TestWrittenDropped();
+	TestRebindAtSwitch();
+	TestOtherDevicePassesThrough();
+	TestDamagedStore();
+	TestSecondThread();
+	TestLateCreation();
+	UiArt_ResetForTest();
+	UiArtEnv quiet;
+	quiet.log = nullptr; quiet.ownFlag = nullptr; quiet.listMisses = false;
+	UiArt_SetEnv(quiet);   // no crash without a log or an own flag
+	Rel(g_ctx); Rel(g_dev);
+	g_ctx = nullptr; g_dev = nullptr;
+}
+
 int main(int argc, char** argv)
 {
 	setvbuf(stdout, nullptr, _IONBF, 0);
 	if (argc < 2 || !argv[1][0] || argv[1][0] == '-') { printf("usage: ui_art_test.exe <scratch folder> [--expect-fail]\n"); return 2; }
 	const bool expectFail = argc > 2 && !strcmp(argv[2], "--expect-fail");
 	TestFormat();
+	TestArtSwitch(argv[1]);
 	if (expectFail) CHECK(!"--expect-fail: this check must fail");
 	if (g_fails) { printf("ui_art_test: %d of %d checks FAILED\n", g_fails, g_checks); return 1; }
 	printf("ui_art_test: OK %d checks\n", g_checks);
