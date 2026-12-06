@@ -3,7 +3,8 @@
 // Written 2026-12-06 for this repository; see ui_art.h. Compiled into shell_composite.dll and shell/tests/ui_art_test.exe.
 //
 // Locks: one CRITICAL_SECTION (g_cs) guards the registry, the stores' state and the size in use; one SRWLOCK (g_srw) guards the
-// pointer to the bind-side table. g_srw is only ever taken inside g_cs (publishing) or alone (BeginBind), so they cannot deadlock.
+// pointer to the bind-side table. g_cs also guards the bind queue (g_queue); the bind cache (g_cache) takes no lock. g_srw is
+// only ever taken inside g_cs (publishing) or alone (BeginBind), so they cannot deadlock.
 // No D3D object is released while either lock is held: every release is collected and done after leaving, so a lifetime object's
 // final Release (which takes g_cs) never runs under g_srw, and never re-enters a registry walk. The only D3D call made under a
 // lock is AddRef, so g_cs never waits on a D3D lock that a thread running a lifetime object's final Release might hold. File reads and D3D creations run
@@ -22,6 +23,8 @@ namespace
 {
 	// {8d3f6c1a-5b2e-4f7d-9a41-c6e2b07d3f58}
 	const GUID kLifetimeGuid = { 0x8d3f6c1a, 0x5b2e, 0x4f7d, { 0x9a, 0x41, 0xc6, 0xe2, 0xb0, 0x7d, 0x3f, 0x58 } };
+	// {3b7e91d4-0c6a-4f25-8e13-5d9a2f64c7b0}: the "checked" marker (ui_art.h, recognition at first bind)
+	const GUID kCheckedGuid = { 0x3b7e91d4, 0x0c6a, 0x4f25, { 0x8e, 0x13, 0x5d, 0x9a, 0x2f, 0x64, 0xc7, 0xb0 } };
 	const UINT kSlots = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
 	const uint64_t kMaxIndexBytes = 256ull << 20;
 
@@ -93,6 +96,48 @@ namespace
 	};
 
 	void* Key(void* p) { return g_keyMap ? g_keyMap(p) : p; }
+
+	// ---- the marker and the description check (recognition at first bind) ------------------------------------------------------
+	void Mark(ID3D11DeviceChild* o) { const BYTE one = 1; if (o) o->SetPrivateData(kCheckedGuid, 1, &one); }
+	bool IsMarked(ID3D11DeviceChild* o)
+	{
+		BYTE b = 0;
+		UINT n = 1;
+		return SUCCEEDED(o->GetPrivateData(kCheckedGuid, &n, &b)) && n == 1;
+	}
+	volatile LONG g_anyStore;   // a store is loaded (NoteBind's quick refusal); g_sizes is written only by UiArt_LoadStores
+
+	// Could a texture of this description have art? The one place that says which originals the switch accepts, at creation and at
+	// the check of a texture queued at a bind (the design's 5.5 and 5.8 fix 1): DEFAULT or IMMUTABLE usage, no CPU access (so never
+	// DYNAMIC or STAGING), no render-target, depth or UAV bind (draws would write it unseen), one sample, an array size of 1, a size
+	// in some store, and for now format 27 with 1 mip. Task 17 widens the format (UiArtFmt::IsArtFormat already names BC1-3) and the
+	// mip count here, and nowhere else.
+	bool ArtDescCould(const D3D11_TEXTURE2D_DESC& td)
+	{
+		if (td.Usage != D3D11_USAGE_DEFAULT && td.Usage != D3D11_USAGE_IMMUTABLE) return false;
+		if (td.CPUAccessFlags) return false;
+		if (!UiArtFmt::IsArtFormat((uint32_t)td.Format) || td.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS) return false;   // 27 only, for now
+		if (td.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)) return false;
+		if (td.MipLevels != 1 || td.ArraySize != 1 || td.SampleDesc.Count != 1) return false;   // 1 mip, for now
+		if (!td.Width || !td.Height) return false;
+		return std::binary_search(g_sizes.begin(), g_sizes.end(), (uint64_t)td.Width << 32 | td.Height);
+	}
+
+	// The bind cache: views whose answer is settled (recorded, or their texture marked). Direct-mapped by the view's address; each
+	// entry is one aligned pointer, read and written without a lock (a lost or torn race only costs another look). A view the
+	// creation hook sees is evicted (an address reused by a new view); UiArt_ReleaseDevice empties it.
+	const uint32_t kCacheSize = 1024;
+	void* volatile g_cache[kCacheSize];
+	uint32_t CacheSlot(void* p) { return (uint32_t)(((uint64_t)(uintptr_t)p * 0x9E3779B97F4A7C15ull) >> 32) & (kCacheSize - 1); }
+	bool CacheHas(void* p) { return g_cache[CacheSlot(p)] == p; }
+	void CacheSet(void* p) { g_cache[CacheSlot(p)] = p; }
+	void CacheEvict(void* p) { InterlockedCompareExchangePointer((PVOID volatile*)&g_cache[CacheSlot(p)], nullptr, p); }
+	void CacheClear() { for (uint32_t i = 0; i < kCacheSize; ++i) g_cache[i] = nullptr; }
+
+	// The bind queue (under g_cs): one entry per texture, each holding one reference on the texture and one on the view it was seen
+	// with (ui_art.h explains why references and not lifetime objects). Released outside the locks.
+	struct Queued { void* key; ID3D11Texture2D* tex; ID3D11ShaderResourceView* view; D3D11_TEXTURE2D_DESC desc; };
+	std::vector<Queued> g_queue;
 
 	int SizeIndex(int pct)
 	{
@@ -401,6 +446,7 @@ namespace
 			ALOG("ui art: %d%%\\%s: texture refused (%08lx)", pct, name, (unsigned long)hr);
 			return LA_FAIL;
 		}
+		Mark(tex);   // the art itself: a bind of its view (the game rebinding what it read back) never queues it
 		const LoadResult vr = MakeViews(dev, tex, s.views, out);
 		if (vr != LA_OK)
 		{
@@ -598,6 +644,7 @@ int UiArt_LoadStores()
 	}
 	std::sort(g_sizes.begin(), g_sizes.end());
 	g_sizes.erase(std::unique(g_sizes.begin(), g_sizes.end()), g_sizes.end());
+	g_anyStore = !g_sizes.empty();
 	ALOG("ui art: %d store(s) loaded, %u texture size(s)", n, (unsigned)g_sizes.size());
 	return n;
 }
@@ -620,162 +667,396 @@ int UiArtPickPct(LONG appliedPct, const int* built, int n)
 	return best;
 }
 
+namespace
+{
+	// any loaded store holds this key
+	bool InStore(uint64_t hash, UINT w, UINT h, DXGI_FORMAT f)
+	{
+		for (int i = 0; i < UiArtFmt::kSizeCount; ++i)
+			if (g_stores[i].loaded && UiArtFmt::Find(g_stores[i].recs, g_stores[i].count, hash, w, h, (uint32_t)f)) return true;
+		return false;
+	}
+
+	void CountMiss(uint64_t hash, UINT w, UINT h)
+	{
+		InterlockedIncrement(&g_counts.notInStore);
+		if (g_env.listMisses) ALOG("ui art: miss %016llx %ux%u", (unsigned long long)hash, w, h);
+	}
+
+	// Records a texture whose hash is in a store (any thread, outside the locks): at its creation, or at the check of a texture
+	// queued at a bind. False when it could not be (no lifetime object attached, out of memory): the caller marks it.
+	bool RecordTex(ID3D11Texture2D* created, const D3D11_TEXTURE2D_DESC& td, uint64_t hash)
+	{
+		void* key = Key(created);
+		uint64_t id;
+		{
+			Lock l;
+			id = g_nextId++;
+		}
+		if (!Attach(created, false, key, id)) return false;
+		RelList rel;
+		Table* old = nullptr;
+		bool ok = false;
+		{
+			Lock l;
+			rel.reserve(64);
+			auto it = g_tex.find(key);
+			if (it != g_tex.end() && DropTex(it, rel)) old = Publish();   // a stale record under this key (never expected)
+			TexRec r;
+			r.id = id; r.hash = hash; r.w = td.Width; r.h = td.Height; r.format = td.Format; r.usage = td.Usage; r.bind = td.BindFlags;
+			r.art = nullptr; r.artAt = 0; r.tried = 0;
+			try { g_tex.emplace(key, r); ok = true; }
+			catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
+			g_counts.recorded = (LONG)g_tex.size();
+			g_recCount = (LONG)g_tex.size();
+		}
+		FreeTable(old);
+		ReleaseAll(rel);
+		return ok;
+	}
+
+	// Records a view of a recorded texture (any thread, outside the locks): at its creation, at a bind (a view of a texture recorded
+	// late), or with the texture at the check. Loads its art when a size is in use, on this thread.
+	void RecordView(ID3D11Device* d, void* texKey, ID3D11ShaderResourceView* created)
+	{
+		void* viewKey = Key(created);
+		uint64_t id;
+		{
+			Lock l;
+			if (d != g_dev || g_tex.find(texKey) == g_tex.end()) return;
+			id = g_nextId++;
+		}
+		D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+		created->GetDesc(&desc);
+		if (!Attach(created, true, viewKey, id)) return;
+
+		enum { PLAN_NONE, PLAN_VIEW, PLAN_FULL } plan = PLAN_NONE;
+		Snap snap;
+		ID3D11Texture2D* artTex = nullptr;
+		int pct = 0;
+		uint64_t epoch = 0;
+		RelList rel;
+		Table* old = nullptr;
+		{
+			Lock l;
+			rel.reserve(64);
+			auto it = g_tex.find(texKey);
+			if (it == g_tex.end()) return;   // dropped meanwhile (its lifetime object is ignored when it goes)
+			try
+			{
+				auto vit = g_views.find(viewKey);
+				if (vit != g_views.end() && DropView(vit, rel)) old = Publish();   // a stale record under this key (never expected)
+				ViewRec v;
+				v.id = id; v.tex = texKey; v.obj = created; v.desc = desc; v.art = nullptr;
+				g_views.emplace(viewKey, v);
+				try { it->second.views.push_back(viewKey); }
+				catch (const std::bad_alloc&) { g_views.erase(viewKey); throw; }
+				TexRec& t = it->second;
+				pct = g_cur; epoch = g_epoch;
+				if (pct)
+				{
+					if (t.art && t.artAt == pct)
+					{
+						plan = PLAN_VIEW;
+						artTex = t.art;
+						artTex->AddRef();
+						snap.key = texKey; snap.id = t.id;
+						SnapView sv = { viewKey, id, desc };
+						snap.views.push_back(sv);
+					}
+					else if (t.tried != pct)
+					{
+						plan = PLAN_FULL;
+						t.tried = pct;
+						SnapOf(texKey, t, &snap);
+					}
+				}
+			}
+			catch (const std::bad_alloc&)
+			{
+				InterlockedIncrement(&g_counts.oom);
+				if (artTex) { Rel(rel, artTex); artTex = nullptr; }
+				plan = PLAN_NONE;
+			}
+		}
+		FreeTable(old);
+		old = nullptr;
+		ReleaseAll(rel);
+		if (plan == PLAN_NONE) return;
+
+		// a texture recorded while a size is in use: its art, on this thread
+		ID3D11Device* dev = d;
+		Loaded L;
+		L.key = texKey; L.id = snap.id; L.tex = nullptr;
+		LoadResult lr;
+		if (plan == PLAN_VIEW)
+		{
+			lr = MakeViews(dev, artTex, snap.views, &L);
+			if (lr == LA_OK) L.tex = artTex;
+			else artTex->Release();
+		}
+		else
+			lr = LoadTexArt(dev, snap, pct, &L);
+		CountLoad(lr);
+		if (lr == LA_STOP) ALOG("ui art: out of video memory loading a new texture at %d%%", pct);
+		if (lr != LA_OK) return;
+		{
+			Lock l;
+			rel.reserve(64);
+			if (g_epoch == epoch)
+			{
+				Install(L, pct, rel);
+				old = Publish();
+			}
+			else
+				ReleaseLoaded(L);
+		}
+		FreeTable(old);
+		ReleaseAll(rel);
+		// another view of this texture recorded while its art loaded (it found the load under way) gets its view now
+		FillMissingViews(dev, texKey);
+	}
+
+	// One bound view the cache does not know (NoteBind; any thread, outside the locks).
+	void NoteView(ID3D11ShaderResourceView* v)
+	{
+		ID3D11Device* dev = nullptr;
+		{
+			Lock l;
+			if (g_views.find(Key(v)) != g_views.end()) { CacheSet(v); return; }
+		}
+		ID3D11Resource* r = nullptr;
+		v->GetResource(&r);
+		if (!r) return;
+		D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+		r->GetType(&dim);
+		ID3D11Texture2D* t = nullptr;
+		if (dim != D3D11_RESOURCE_DIMENSION_TEXTURE2D || FAILED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t || IsMarked(t))
+		{
+			// a buffer or another dimension, or a texture decided about: settled
+			if (t) t->Release();
+			r->Release();
+			CacheSet(v);
+			return;
+		}
+		r->Release();   // t holds its own reference
+		void* tk = Key(t);
+		bool recorded;
+		{
+			Lock l;
+			recorded = g_tex.find(tk) != g_tex.end();
+			dev = g_dev;
+		}
+		if (recorded)
+		{
+			// a view of a texture recorded late (or of one whose view creation went unseen): recorded now, substituted at this bind
+			if (dev) RecordView(dev, tk, v);
+			CacheSet(v);
+			t->Release();
+			return;
+		}
+		D3D11_TEXTURE2D_DESC td;
+		t->GetDesc(&td);
+		v->AddRef();   // the entry's references: this one on the view, t's (from QueryInterface) on the texture
+		bool queued = false;
+		{
+			Lock l;
+			bool dup = false;
+			for (const Queued& q : g_queue)
+				if (q.key == tk) { dup = true; break; }
+			if (!dup && g_queue.size() < (size_t)kUiArtQueueCap)
+			{
+				const Queued q = { tk, t, v, td };
+				try { g_queue.push_back(q); queued = true; }
+				catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
+			}
+			else if (!dup)
+				InterlockedIncrement(&g_counts.queueFull);
+		}
+		if (!queued) { v->Release(); t->Release(); }   // not cached either: looked at again at its next bind
+	}
+
+	// After textures were recorded at the check (render thread, immediate context): a PS slot holding the game's original of a view
+	// that now has a substitute gets it, with the original kept as the slot's shadow (as UiArt_Tick does at a switch), so a view the
+	// game keeps bound changes this frame.
+	void RebindNew(ID3D11DeviceContext* immediate)
+	{
+		ID3D11ShaderResourceView* slots[kSlots] = {};
+		ID3D11ShaderResourceView* to[kSlots] = {};
+		bool set[kSlots] = {};
+		immediate->PSGetShaderResources(0, kSlots, slots);
+		RelList rel;
+		{
+			Lock l;
+			rel.reserve(kSlots + 16);
+			for (UINT i = 0; i < kSlots; ++i)
+			{
+				ID3D11ShaderResourceView* v = slots[i];
+				Entry* e = v ? Lookup(g_table, Key(v)) : nullptr;   // g_table changes only under g_cs
+				if (!e) continue;
+				to[i] = e->sub; to[i]->AddRef(); set[i] = true;
+				ID3D11ShaderResourceView* sh = g_shadow[i];
+				if (sh != v) { if (sh) Rel(rel, sh); v->AddRef(); g_shadow[i] = v; }
+			}
+		}
+		{
+			OwnScope own;
+			for (UINT i = 0; i < kSlots; ++i)
+				if (set[i]) immediate->PSSetShaderResources(i, 1, &to[i]);
+		}
+		for (UINT i = 0; i < kSlots; ++i)
+		{
+			if (to[i]) to[i]->Release();
+			if (slots[i]) slots[i]->Release();
+		}
+		ReleaseAll(rel);
+	}
+
+	void ReleaseQueued(std::vector<Queued>& q)
+	{
+		for (Queued& e : q) { e.view->Release(); e.tex->Release(); }
+		q.clear();
+	}
+}
+
 void UiArt_OnCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D* created)
 {
-	if (!d || !td || !created || Own()) return;
+	if (!d || !td || !created) return;
+	if (Own()) { Mark(created); return; }   // the compositor's own textures are never checked at a bind
+	bool other;
 	{
 		Lock l;
 		if (!g_dev) g_dev = d;
-		if (d != g_dev) return;
+		other = d != g_dev;
 	}
-	// spec 5.5's qualification
-	if (!sd || !sd->pSysMem) return;
-	if (td->Usage != D3D11_USAGE_DEFAULT && td->Usage != D3D11_USAGE_IMMUTABLE) return;
-	if (td->CPUAccessFlags) return;
-	if (td->Format != DXGI_FORMAT_R8G8B8A8_TYPELESS) return;
-	if (td->BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL)) return;
-	if (td->MipLevels != 1 || td->ArraySize != 1 || td->SampleDesc.Count != 1) return;
-	if (!td->Width || !td->Height || sd->SysMemPitch < (uint64_t)td->Width * 4) return;
-	if (!std::binary_search(g_sizes.begin(), g_sizes.end(), (uint64_t)td->Width << 32 | td->Height)) return;
-
+	// every creation decided about here that is not recorded is marked, so a bind never queues it
+	if (other) { Mark(created); return; }
+	// spec 5.5's qualification: initial data and a description that could have art
+	if (!sd || !sd->pSysMem || !ArtDescCould(*td) || sd->SysMemPitch < (uint64_t)td->Width * 4) { Mark(created); return; }
 	const uint64_t hash = UiArtFmt::HashRows((const uint8_t*)sd->pSysMem, sd->SysMemPitch, td->Width, td->Height);
-	bool known = false;
-	for (int i = 0; i < UiArtFmt::kSizeCount && !known; ++i)
-		known = g_stores[i].loaded && UiArtFmt::Find(g_stores[i].recs, g_stores[i].count, hash, td->Width, td->Height, (uint32_t)td->Format);
-	if (!known)
+	if (!InStore(hash, td->Width, td->Height, td->Format))
 	{
-		InterlockedIncrement(&g_counts.notInStore);
-		if (g_env.listMisses) ALOG("ui art: miss %016llx %ux%u", (unsigned long long)hash, td->Width, td->Height);
+		CountMiss(hash, td->Width, td->Height);
+		Mark(created);
 		return;
 	}
-
-	void* key = Key(created);
-	uint64_t id;
-	{
-		Lock l;
-		id = g_nextId++;
-	}
-	if (!Attach(created, false, key, id)) return;
-	RelList rel;
-	Table* old = nullptr;
-	{
-		Lock l;
-		rel.reserve(64);
-		auto it = g_tex.find(key);
-		if (it != g_tex.end() && DropTex(it, rel)) old = Publish();   // a stale record under this key (never expected)
-		TexRec r;
-		r.id = id; r.hash = hash; r.w = td->Width; r.h = td->Height; r.format = td->Format; r.usage = td->Usage; r.bind = td->BindFlags;
-		r.art = nullptr; r.artAt = 0; r.tried = 0;
-		try { g_tex.emplace(key, r); }
-		catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
-		g_counts.recorded = (LONG)g_tex.size();
-		g_recCount = (LONG)g_tex.size();
-	}
-	FreeTable(old);
-	ReleaseAll(rel);
+	if (!RecordTex(created, *td, hash)) Mark(created);
 }
 
 void UiArt_OnCreateSRV(ID3D11Device* d, ID3D11Resource* r, const D3D11_SHADER_RESOURCE_VIEW_DESC* vd, ID3D11ShaderResourceView* created)
 {
 	(void)vd;   // the created view's own description is stored (a null vd is the texture's default view)
-	if (!d || !r || !created || Own()) return;
-	void* texKey = Key(r);
-	void* viewKey = Key(created);
-	uint64_t id;
-	{
-		Lock l;
-		if (d != g_dev || g_tex.find(texKey) == g_tex.end()) return;
-		id = g_nextId++;
-	}
-	D3D11_SHADER_RESOURCE_VIEW_DESC desc;
-	created->GetDesc(&desc);
-	if (!Attach(created, true, viewKey, id)) return;
+	if (!created) return;
+	CacheEvict(created);   // a new view: the bind cache may know its address from an older one
+	if (!d || !r || Own()) return;
+	RecordView(d, Key(r), created);
+}
 
-	enum { PLAN_NONE, PLAN_VIEW, PLAN_FULL } plan = PLAN_NONE;
-	Snap snap;
-	ID3D11Texture2D* artTex = nullptr;
-	int pct = 0;
-	uint64_t epoch = 0;
-	RelList rel;
-	Table* old = nullptr;
+void UiArt_NoteBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in)
+{
+	if (!in || n > kSlots || start > kSlots - n) return;
+	if (!g_anyStore || Own()) return;
+	for (UINT i = 0; i < n; ++i)
+	{
+		ID3D11ShaderResourceView* v = in[i];
+		if (v && !CacheHas(v)) NoteView(v);
+	}
+}
+
+void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxPerFrame)
+{
+	if (!d || !immediate) return;
+	std::vector<Queued> refuse, check, views;
 	{
 		Lock l;
-		rel.reserve(64);
-		auto it = g_tex.find(texKey);
-		if (it == g_tex.end()) return;   // dropped meanwhile (its lifetime object is ignored when it goes)
+		if (!g_dev) g_dev = d;   // as UiArt_Tick
+		if (d != g_dev || g_queue.empty()) return;
 		try
 		{
-			auto vit = g_views.find(viewKey);
-			if (vit != g_views.end() && DropView(vit, rel)) old = Publish();   // a stale record under this key (never expected)
-			ViewRec v;
-			v.id = id; v.tex = texKey; v.obj = created; v.desc = desc; v.art = nullptr;
-			g_views.emplace(viewKey, v);
-			try { it->second.views.push_back(viewKey); }
-			catch (const std::bad_alloc&) { g_views.erase(viewKey); throw; }
-			TexRec& t = it->second;
-			pct = g_cur; epoch = g_epoch;
-			if (pct)
-			{
-				if (t.art && t.artAt == pct)
-				{
-					plan = PLAN_VIEW;
-					artTex = t.art;
-					artTex->AddRef();
-					snap.key = texKey; snap.id = t.id;
-					SnapView sv = { viewKey, id, desc };
-					snap.views.push_back(sv);
-				}
-				else if (t.tried != pct)
-				{
-					plan = PLAN_FULL;
-					t.tried = pct;
-					SnapOf(texKey, t, &snap);
-				}
-			}
+			refuse.reserve(g_queue.size());
+			check.reserve(g_queue.size());
+			views.reserve(g_queue.size());
 		}
-		catch (const std::bad_alloc&)
+		catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); return; }
+		size_t keep = 0;
+		for (size_t i = 0; i < g_queue.size(); ++i)
 		{
-			InterlockedIncrement(&g_counts.oom);
-			if (artTex) { Rel(rel, artTex); artTex = nullptr; }
-			plan = PLAN_NONE;
+			const Queued& q = g_queue[i];
+			if (g_tex.find(q.key) != g_tex.end()) views.push_back(q);   // recorded meanwhile: only its view to record
+			else if (!ArtDescCould(q.desc)) refuse.push_back(q);         // never read back (DYNAMIC, STAGING, BC, mipped, ...)
+			else if ((int)check.size() < maxPerFrame) check.push_back(q);
+			else g_queue[keep++] = q;                                     // a later frame (order kept)
 		}
+		g_queue.resize(keep);
 	}
-	FreeTable(old);
-	old = nullptr;
-	ReleaseAll(rel);
-	if (plan == PLAN_NONE) return;
 
-	// a texture recorded while a size is in use: its art, on this (the creating) thread
-	ID3D11Device* dev = d;
-	Loaded L;
-	L.key = texKey; L.id = snap.id; L.tex = nullptr;
-	LoadResult lr;
-	if (plan == PLAN_VIEW)
+	const unsigned refused = (unsigned)refuse.size();
+	for (Queued& q : refuse) { Mark(q.tex); InterlockedIncrement(&g_counts.refusedAtBind); }
+
+	// level 0 of each candidate copied to a staging texture; every copy is issued before the first Map, so the GPU is waited on once
+	std::vector<ID3D11Texture2D*> st(check.size(), nullptr);
+	for (size_t i = 0; i < check.size(); ++i)
 	{
-		lr = MakeViews(dev, artTex, snap.views, &L);
-		if (lr == LA_OK) L.tex = artTex;
-		else artTex->Release();
-	}
-	else
-		lr = LoadTexArt(dev, snap, pct, &L);
-	CountLoad(lr);
-	if (lr == LA_STOP) ALOG("ui art: out of video memory loading a new texture at %d%%", pct);
-	if (lr != LA_OK) return;
-	{
-		Lock l;
-		rel.reserve(64);
-		if (g_epoch == epoch)
+		Queued& q = check[i];
+		if (IsMarked(q.tex)) continue;   // decided meanwhile
+		ID3D11Device* td = nullptr;
+		q.tex->GetDevice(&td);
+		const bool same = td == d;
+		if (td) td->Release();
+		if (!same) { Mark(q.tex); continue; }
+		D3D11_TEXTURE2D_DESC sd = q.desc;
+		sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0;
+		HRESULT hr;
 		{
-			Install(L, pct, rel);
-			old = Publish();
+			OwnScope own;
+			hr = d->CreateTexture2D(&sd, nullptr, &st[i]);
+			if (SUCCEEDED(hr) && st[i]) immediate->CopySubresourceRegion(st[i], 0, 0, 0, 0, q.tex, 0, nullptr);
 		}
-		else
-			ReleaseLoaded(L);
+		if (FAILED(hr) || !st[i])
+		{
+			st[i] = nullptr;
+			Mark(q.tex);
+			ALOG("ui art: bind check: staging texture refused (%08lx)", (unsigned long)hr);
+		}
 	}
-	FreeTable(old);
-	ReleaseAll(rel);
-	// another view of this texture recorded while its art loaded (it found the load under way) gets its view now
-	FillMissingViews(dev, texKey);
+	int checked = 0, recorded = 0;
+	for (size_t i = 0; i < check.size(); ++i)
+	{
+		if (!st[i]) continue;
+		Queued& q = check[i];
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		HRESULT hr;
+		{
+			OwnScope own;
+			hr = immediate->Map(st[i], 0, D3D11_MAP_READ, 0, &m);
+		}
+		uint64_t hash = 0;
+		const bool mapped = SUCCEEDED(hr) && m.pData && m.RowPitch >= (uint64_t)q.desc.Width * 4;
+		if (mapped) hash = UiArtFmt::HashRows((const uint8_t*)m.pData, m.RowPitch, q.desc.Width, q.desc.Height);
+		if (SUCCEEDED(hr))
+		{
+			OwnScope own;
+			immediate->Unmap(st[i], 0);
+		}
+		st[i]->Release();
+		st[i] = nullptr;
+		if (!mapped) { Mark(q.tex); ALOG("ui art: bind check: readback refused (%08lx)", (unsigned long)hr); continue; }
+		++checked;
+		InterlockedIncrement(&g_counts.checkedAtBind);
+		if (!InStore(hash, q.desc.Width, q.desc.Height, q.desc.Format)) { CountMiss(hash, q.desc.Width, q.desc.Height); Mark(q.tex); continue; }
+		if (!RecordTex(q.tex, q.desc, hash)) { Mark(q.tex); continue; }
+		++recorded;
+		InterlockedIncrement(&g_counts.recordedAtBind);
+		RecordView(d, q.key, q.view);   // the view it was seen with; its others are recorded at their next bind
+	}
+	for (Queued& q : views) RecordView(d, q.key, q.view);
+	ReleaseQueued(refuse);
+	ReleaseQueued(check);
+	const bool any = recorded || !views.empty();
+	ReleaseQueued(views);
+	if (any) RebindNew(immediate);
+	if (checked || refused || recorded)
+		ALOG("ui art: bind check: %d checked, %d recorded, %u refused by description", checked, recorded, refused);
 }
 
 bool UiArt_BeginBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, UiArtBind* b)
@@ -830,6 +1111,7 @@ void UiArt_OnWrite(ID3D11Resource* r)
 	}
 	FreeTable(old);
 	ReleaseAll(rel);
+	Mark(r);   // the written-later rule: never queued at a bind again (its hash would be of the written content)
 }
 
 void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b)
@@ -996,8 +1278,10 @@ void UiArt_ReleaseDevice()
 {
 	RelList rel;
 	Table* old = nullptr;
+	std::vector<Queued> queued;
 	{
 		Lock l;
+		queued.swap(g_queue);
 		rel.reserve(g_tex.size() + g_views.size() + 16);
 		for (auto& kv : g_views) Rel(rel, kv.second.art);
 		for (auto& kv : g_tex) Rel(rel, kv.second.art);
@@ -1017,6 +1301,8 @@ void UiArt_ReleaseDevice()
 	FreeTable(old);
 	ReleaseAll(rel);
 	ReleaseShadows();
+	ReleaseQueued(queued);
+	CacheClear();
 }
 
 void UiArt_SwitchOff(ID3D11Device* d, ID3D11DeviceContext* immediate)
@@ -1033,6 +1319,7 @@ void UiArt_ResetForTest()
 	memset(&g_counts, 0, sizeof g_counts);
 	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
 	g_sizes.clear();
+	g_anyStore = 0;
 }
 
 void UiArt_SetKeyMapForTest(void* (*map)(void* obj))
@@ -1045,4 +1332,10 @@ int UiArt_ViewCountForTest()
 {
 	Lock l;
 	return (int)g_views.size();
+}
+
+int UiArt_QueueCountForTest()
+{
+	Lock l;
+	return (int)g_queue.size();
 }

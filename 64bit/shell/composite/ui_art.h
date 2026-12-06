@@ -14,6 +14,29 @@
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
 // - Binding (any thread): UiArt_BeginBind / UiArt_EndBind around the PSSetShaderResources trampoline, and on the immediate context
 //   UiArt_AfterImmediateBind, which keeps a reference on each substituted original for the rebind at a switch.
+// - Recognition at first bind (the design's 5.8 fix 1; written 2026-12-07): textures the game created before this DLL loaded (the
+//   base icon font FontIcons, made in the front end before mod activation) are never seen at creation.
+//   - The marker: every texture decided about carries private data under its own GUID {3b7e91d4-0c6a-4f25-8e13-5d9a2f64c7b0}
+//     ("checked"): each creation the hooks see that is not recorded (also the compositor's own creations and its art), each
+//     texture checked at a bind and not recorded, and each recorded texture dropped by a write. A texture is read back at most once.
+//   - UiArt_NoteBind (any thread, any context, before BeginBind): for each bound view that a pointer cache does not know, the view
+//     is looked up in the registry, then its texture: a view of a recorded texture is recorded on the spot (so BeginBind substitutes
+//     it at this very bind); a texture neither recorded nor marked is queued with this view and its description. The cache
+//     (1024 view pointers, direct-mapped) holds only views that are settled (recorded, or their texture marked); every view the
+//     creation hook sees is evicted from it, so an address reused by a new view is never taken for the old one. A view whose
+//     texture is only queued is not cached, so it is looked at again at its next bind (and recorded then, once its texture is).
+//   - The queue: at most kUiArtQueueCap entries, one per texture (deduplicated by texture). An entry HOLDS A REFERENCE on the
+//     texture and the view until it is checked, dropped or released by UiArt_ReleaseDevice: the check must copy the texture on the
+//     render thread, and only a reference makes that safe while the game may free it on another thread (a lifetime object would
+//     only report the death; taking a reference from a raw pointer then could touch an object whose destruction is under way). A
+//     texture the game frees while queued is thus checked as usual; if it is recorded, our release is its last and its lifetime
+//     object drops the record. A full queue counts the refusal and caches nothing, so the texture is queued at a later bind.
+//   - UiArt_CheckQueued (render thread, immediate context, own flag set, before UiArt_Tick): an entry whose description cannot match
+//     (ArtDescCould in ui_art.cpp, one predicate shared with the creation check: R8G8B8A8_TYPELESS, 1 mip, DEFAULT or IMMUTABLE,
+//     no CPU access, no render-target, depth or UAV bind, array size 1, a store size) is marked at no cost: DYNAMIC and STAGING
+//     textures are never read back. At most maxPerFrame others are copied (level 0) to staging textures, mapped and hashed. A hit
+//     records the texture and the queued view (with art at once when a size is in use, and the immediate context's slots holding
+//     the view are rebound to it); a miss marks it. The written-later rule holds from the recording on.
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
@@ -66,8 +89,23 @@ void UiArt_EndBind(UiArtBind* b);
 void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b);
 
 // A write into r after its creation (UpdateSubresource, CopyResource, CopySubresourceRegion or Map as a destination): a recorded
-// texture is dropped, since its hash no longer stands for its pixels.
+// texture is dropped, since its hash no longer stands for its pixels, and marked, so no bind queues it again.
 void UiArt_OnWrite(ID3D11Resource* r);
+
+// ---- recognition at first bind (the design's 5.8 fix 1; see the note at the top) -------------------------------------------
+const int kUiArtQueueCap = 256;        // textures waiting for a check
+// Readbacks per Present. 4: the ~11 R8G8B8A8 interface textures a session makes before the DLL loads (about 33 once block-
+// compressed and mipped originals qualify) are all recognised within 3 (9) frames of their first bind, while one frame never
+// stalls on more than four small copies (all copies are issued before the first Map, so the GPU is waited on once).
+const int kUiArtChecksPerFrame = 4;
+// In the PSSetShaderResources hook, before UiArt_BeginBind, on any context and thread: queues the textures of views in[0..n) that
+// are neither recorded nor marked, and records a view of a recorded texture. Nothing with in null, start + n past the slot
+// count, *ownFlag() set or no store loaded. The bind itself is not changed.
+void UiArt_NoteBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in);
+// From the Present tick, before UiArt_Tick, on the thread that owns the immediate context, with *ownFlag() set: up to maxPerFrame
+// queued textures read back and recorded or marked; those whose description cannot match marked without a readback. One log line
+// per batch that took anything from the queue. Calls from another device do nothing (the first call latches it, as UiArt_Tick).
+void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxPerFrame);
 
 // Once per Present on the adopted swap chain's device, after the layout tick: when targetPct (UiArtPickPct's answer) differs from
 // the last one asked for, switches to it (a size whose store is not loaded, or 0, means no art), then rebinds the immediate
@@ -86,18 +124,23 @@ struct UiArtCounts
 	LONG substitutedBinds;   // BeginBind calls that substituted at least one view
 	LONG droppedWritten;     // recorded textures dropped by a write
 	LONG oom;                // loads stopped by out of memory or a removed device
+	LONG checkedAtBind;      // textures queued at a bind and read back (UiArt_CheckQueued)
+	LONG recordedAtBind;     // of those, recorded
+	LONG refusedAtBind;      // textures queued at a bind and marked by their description, without a readback
+	LONG queueFull;          // textures not queued because the queue was full (queued at a later bind)
 };
 UiArtCounts UiArt_Counts();
 
-// The device is going (or the swap chain changed devices): every art object, table, record and slot reference is released and the
-// device forgotten; the stores stay loaded. Call it on the thread that owns the immediate context.
+// The device is going (or the swap chain changed devices): every art object, table, record, slot reference and queued texture is
+// released, the bind cache emptied and the device forgotten; the stores stay loaded. Call it on the thread that owns the immediate
+// context.
 void UiArt_ReleaseDevice();
 
 // The switch went off at run time (ui_art=0, or a fault): UiArt_Tick(d, immediate, 0), so the immediate context's slots get the
 // game's originals back, then UiArt_ReleaseDevice. Every record goes too: with the switch off the creation and write hooks may
-// be off, so a texture written meanwhile would otherwise get its art from before the write when the switch is on again. Only
-// textures created after that are recorded (in the game: the next load). Safe to call again or with nothing recorded; call it
-// on the thread that owns the immediate context.
+// be off, so a texture written meanwhile would otherwise get its art from before the write when the switch is on again. Turned on
+// again, textures created after that are recorded, and the others (not marked) are checked with their content at their next bind.
+// The queue goes too. Safe to call again or with nothing recorded; call it on the thread that owns the immediate context.
 void UiArt_SwitchOff(ID3D11Device* d, ID3D11DeviceContext* immediate);
 
 // ---- for the tests --------------------------------------------------------------------------------------------------------
@@ -108,3 +151,4 @@ void UiArt_ResetForTest();
 // make a new object take an old one's key deterministically.
 void UiArt_SetKeyMapForTest(void* (*map)(void* obj));
 int UiArt_ViewCountForTest();   // views recorded now
+int UiArt_QueueCountForTest();  // textures queued now
