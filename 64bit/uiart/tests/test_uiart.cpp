@@ -1513,6 +1513,70 @@ void TestMemoryBudget()
 	CHECK(ReadAll(base + L"\\out wide\\files.txt", f1) && ReadAll(base + L"\\out serial\\files.txt", f2) && f1 == f2 && !f1.empty());
 }
 
+// The log without what may differ between runs: times, the memory budget, the thread count, the textures in flight, peak memory.
+std::string StableLog(const std::string& log)
+{
+	std::istringstream in(log);
+	std::string line, out;
+	while (std::getline(in, line))
+	{
+		if (line.compare(0, 14, "memory budget:") == 0 || line.compare(0, 8, "threads:") == 0 || line.compare(0, 12, "stage times:") == 0 ||
+		    line.compare(0, 12, "peak memory:") == 0)
+			continue;
+		for (const char* cut : {" in ", "; total ", ", at most "})
+		{
+			const size_t at = line.find(cut);
+			if (at != std::string::npos && (line.compare(0, 7, "opened ") == 0 || line.compare(0, 7, "loaded ") == 0 ||
+			                                 line.compare(0, 5, "made ") == 0 || line.compare(0, 6, "wrote ") == 0))
+				line.resize(at);
+		}
+		out += line + "\n";
+	}
+	return out;
+}
+
+void TestThreadsDeterministic()
+{
+	const std::wstring base = g_scratch + L"\\threads det";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// more textures than threads, of different costs, with duplicate pixels across mods (the first in name order is kept)
+	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && MakeDirs(si.mods + L"\\Mod B\\Art"));
+	for (int i = 0; i < 9; ++i)
+	{
+		const Rgba img = Smooth(8 + 7 * i, 6 + 5 * (8 - i), 20 + i);
+		const std::wstring n = L"t" + std::to_wstring(i) + L".dds";
+		CHECK(WriteFileBytes(si.mods + L"\\Mod A\\Art\\" + n, WriteUntaggedA8R8G8B8(img)));
+		if (i % 3 == 0) CHECK(WriteFileBytes(si.mods + L"\\Mod B\\Art\\d" + n, WriteUntaggedA8R8G8B8(img)));
+	}
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {125, 150, 200, 300};
+	std::string logs[3];
+	Bytes ft[3];
+	const int threads[3] = {1, 4, 3};
+	for (int k = 0; k < 3; ++k)
+	{
+		a.threads = threads[k];
+		a.out = base + L"\\out " + std::to_wstring(threads[k]);
+		CHECK(RunGenerator(a, logs[k]) == kExitOk);
+		CHECK(ReadAll(a.out + L"\\files.txt", ft[k]) && !ft[k].empty());
+	}
+	CHECK(ft[0] == ft[1] && ft[0] == ft[2]);
+	CHECK(StableLog(logs[0]) == StableLog(logs[1]) && StableLog(logs[0]) == StableLog(logs[2]));
+	CHECK(logs[0].find("excluded, duplicate: 4\n") != std::string::npos);
+	// negative: the comparison sees a changed output
+	a.threads = 4;
+	a.sizes = {125, 150, 200};
+	a.out = base + L"\\out other";
+	std::string other;
+	Bytes fo;
+	CHECK(RunGenerator(a, other) == kExitOk && ReadAll(a.out + L"\\files.txt", fo) && fo != ft[0] && StableLog(other) != StableLog(logs[0]));
+	// the stage times and the peak memory are logged
+	CHECK(logs[0].find("stage times: ") != std::string::npos && logs[0].find("peak memory: ") != std::string::npos);
+}
+
 void TestTooLargeForD3D11()
 {
 	const std::wstring base = g_scratch + L"\\toolarge";
@@ -1955,6 +2019,7 @@ int wmain(int argc, wchar_t** argv)
 	TestStoresRoundTrip();
 	TestDuplicateKeys();
 	TestMemoryBudget();
+	TestThreadsDeterministic();
 	TestTooLargeForD3D11();
 	TestColourWithinAlpha();
 	TestThreeCellsAt125();

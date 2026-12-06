@@ -6,6 +6,7 @@
 #include "../../shell/composite/ui_art_format.h"
 #include "c5r/gamefs/gamefiles.h"
 #include <windows.h>
+#include <psapi.h>
 #include <stdio.h>
 #include <string.h>
 #include "vp64_fonts.h"
@@ -134,6 +135,16 @@ std::string Mb(size_t n)
 	return Fmt("%.0f", (double)n / (1024.0 * 1024.0));
 }
 
+// The process's peak working set and peak committed memory so far, for the log.
+std::string PeakMemory()
+{
+	PROCESS_MEMORY_COUNTERS pmc;
+	memset(&pmc, 0, sizeof pmc);
+	pmc.cb = sizeof pmc;
+	if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc)) return "unknown";
+	return Mb(pmc.PeakWorkingSetSize) + " MB working set, " + Mb(pmc.PeakPagefileUsage) + " MB committed";
+}
+
 bool SameCells(const std::vector<Cell>& a, const std::vector<Cell>& b)
 {
 	if (a.size() != b.size()) return false;
@@ -165,6 +176,8 @@ int Run(const GenArgs& a, std::string& log)
 	Line(log, "opened the install and " + std::to_string(modRoots.size()) + " mod folders: " + std::to_string(files.fileCount()) +
 	              " names in " + Fmt("%.1f", Now() - t0) + " s");
 
+	const double t1 = Now();
+
 	// 2. the icon atlas and icon font tables
 	AtlasTables tables;
 	if (!a.db.empty() && GetFileAttributesW(a.db.c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -179,6 +192,8 @@ int Run(const GenArgs& a, std::string& log)
 		Line(log, "atlas tables: from XML (no database)");
 		Line(log, "  " + std::to_string(tables.atlases.size()) + " atlas rows, " + std::to_string(tables.fontFiles.size()) + " icon fonts");
 	}
+
+	const double t2 = Now();
 
 	// 3. the candidates, and the coverage check: each is to be made or excluded with a reason
 	Enumeration en = Enumerate(files, modRoots, tables);
@@ -199,6 +214,8 @@ int Run(const GenArgs& a, std::string& log)
 	if (accounted != en.seen)
 		throw Fail(kExitBadInput, "coverage: " + std::to_string(en.seen > accounted ? en.seen - accounted : accounted - en.seen) +
 		                              " candidates unaccounted");
+
+	const double t3 = Now();
 
 	// 3b. the package of untagged copies, decided before any size is produced: a tagged candidate that is not the one copied is excluded
 	// here, so it never gets a store record (the copy's upload hash is the key of the tagged atlas's art)
@@ -345,6 +362,7 @@ int Run(const GenArgs& a, std::string& log)
 			MakeTexture(files, fsLock, en.todo[t], keys[t].w, keys[t].h, keys[t].hash, a.sizes, store, outcomes[(size_t)i]);
 		});
 		maxInFlight = gate.MaxInFlight();
+		const double t6 = Now();
 		store.Finish();
 
 		// 6. the accounting, in index order: a texture made at any size is made; one made at none is excluded with its first reason
@@ -388,7 +406,12 @@ int Run(const GenArgs& a, std::string& log)
 			                              " candidates unaccounted after making");
 
 		w.Commit();
-		Line(log, "wrote " + std::to_string(w.ListedCount()) + " files and files.txt; total " + Fmt("%.1f", Now() - t0) + " s");
+		const double t7 = Now();
+		Line(log, "wrote " + std::to_string(w.ListedCount()) + " files and files.txt; total " + Fmt("%.1f", t7 - t0) + " s");
+		Line(log, "stage times: open " + Fmt("%.1f", t1 - t0) + " s, tables " + Fmt("%.1f", t2 - t1) + " s, candidates " + Fmt("%.1f", t3 - t2) +
+		              " s, package " + Fmt("%.1f", t4 - t3) + " s, load and hash " + Fmt("%.1f", t5 - t4) + " s, make " + Fmt("%.1f", t6 - t5) +
+		              " s, index and files.txt " + Fmt("%.1f", t7 - t6) + " s");
+		Line(log, "peak memory: " + PeakMemory());
 	}
 	catch (const OutputError& e)
 	{

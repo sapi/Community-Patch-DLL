@@ -1,0 +1,127 @@
+# Interface images (not fonts) at 2x: probes and an upscaling spike (2026-12-06)
+
+Status: probes and spike done; the install-time generator `vp64uiart` (64bit/uiart) is built and was run on a real
+install (section 6). Branch `claude/scale-game-assets-eaab6f` (on top of
+`vp64-ui-scaling-idea`). Companion to [ui-fonts-2x.md](ui-fonts-2x.md) (fonts) and [idea-ui-scaling.md](idea-ui-scaling.md)
+section 7 (why a dropped-in 2x image breaks layouts). Measured on build 26577625, VP 5.5 with CP, VP and EUI, the turn-91
+save of the UI scaling tests, windowed 5114x2120 client, UI at 2x (layout 2557x1060) unless marked.
+
+Rule D83 / G2 governs all of it: no texture, picture or number taken from the game's art is committed or shipped. The
+spike, the probe logs, the hash table and the shots stay local (`c5-rc/vp64-work/image-spike`, `.../image-probe`,
+`civ5-dev-tools/shots/uiart`).
+
+## 1. How the game draws interface images at 2x today [C: the EXE's dumped UI pixel shaders, disassembled; L]
+
+- **One shader family, two paths.** The UI pixel shader takes the tile size n from a constant (cb0[4].x). With n > 0.5
+  (a block-tagged texture) it finds the tile from the index texture's dimensions (cb0[6]), reads the 16-bit tile id at
+  the tile centre with `sample_l` at level 0, turns it into atlas texel coordinates in units of n, floors them and adds
+  0.5, divides by the atlas size (cb0[7]) and fetches with `sample_l` at level 0: a manual nearest-texel fetch. With
+  n = 0 it is a plain `sample` of the texture.
+- **Both come out nearest-neighbour at 2x [L].** The tagged path is point by construction; the plain path's sampler
+  is evidently point too: an untagged button shows hard nearest-neighbour blocks on screen. So today's 2x UI is blocky,
+  not blurred.
+- **A higher-resolution tagged atlas cannot work.** Texel positions are computed in units of the n the EXE sets from
+  the file's tag, and the stored size is index size x n (idea-ui-scaling.md 7). A 2x atlas with the same tag is
+  addressed as if it were 1x; a doubled tag doubles the stored size. Tagged textures must reach the GPU untagged
+  before they can be swapped for 2x versions.
+
+## 2. The texture census [L: the composite's CreateTexture2D hook, `[uitex] probe=1` TEST ONLY build]
+
+The probe logged every `CreateTexture2D` (size, format, usage, FNV-1a 64 of level 0's rows) and the log was joined
+with the same hash of every DDS in the three UI packs, `Assets/UI`, `Assets/DLC` and the MODS folder.
+
+- **Every UI texture checked arrives through the hooked call, with its pixels, after the composite has loaded:** the
+  in-game textures are created during the game load (8-19 s after the composite's start in run 1), not inherited from
+  the front end. Usage DEFAULT, one level.
+- **Formats:** 32-bit art arrives as `R8G8B8A8_TYPELESS` (27) with the DDS's B,G,R,A bytes swapped to R,G,B,A by the
+  EXE; tagged atlases the same; index textures as `R16_UNORM` (56) or `R8_UNORM` (61) for small indexes; compressed
+  art as BC1/BC2/BC3 typeless (70/73/76).
+- **Scope of one session (load plus every screen of `survey.py`, the city screen and the Civilopedia):** several
+  hundred distinct UI textures, tagged and plain. All of them at 2x in RGBA would cost a large share of video memory.
+  The largest are full-panel or full-screen art (atlases, loading images, the Dawn of Man picture, popup backgrounds),
+  which a scope rule should leave out or treat apart.
+
+## 3. Swapping textures on the GPU at creation [L: runs 2 and 3]
+
+| Test | Texture | Result |
+|---|---|---|
+| solid magenta, same size | a plain top-bar button texture | the top-bar menu button is a solid square of the right size and place |
+| solid magenta, same size | a tagged minimap frame texture | the frame area is magenta: a tagged atlas can be replaced at its own size |
+| solid magenta, same size | a tagged icon font texture | applied (log), but the top bar's inline icons did not change: VP draws them from another atlas |
+| 2x, two levels: level 0 doubled with a one-pixel checker, level 1 the original with green raised | two plain button textures | at UI 2x the checker shows one screen pixel wide, the buttons keep their size and place: **the EXE keeps the logical size, the GPU texture's real size is not read** |
+| the same, UI scaling off | same | no green tint: level 1 is not used at 1x, presumably because the EXE's view covers the one level it parsed [I] |
+
+So a swap at creation gives 2x art with no layout risk (a missed swap is today's picture), but only for textures that
+reach the GPU untagged, and it should be made only when the UI is scaled (the composite knows `ui_scale` before the
+game loads its textures), since the half-size level is not reached.
+
+## 4. Upscaling methods [O: the offline spike, 8 samples, metrics in its README]
+
+Samples: unit portraits and tech icons (each with the game's larger file), unit actions, icon-font glyphs, a button
+strip, nine-patch button art, the city health bar, white unit-flag cutouts.
+
+- **The game's own larger icons are the same art at 2x:** the larger files' cells shrunk to the smaller size match the
+  smaller files' cells closely, with no outliers. They hold real detail outside the 1x
+  neighbourhood's range that no interpolator can make, so they win wherever they exist. A bicubic downscale matches the
+  small files slightly better than an area average.
+- **Constrained classical upscale (chosen for the rest):** directional cubic convolution on premultiplied RGBA, then
+  back-projection against the 2x2 box (corrections spread bilinearly: replicating them left 2x2 blocks on diagonals),
+  then each pixel clamped to its source neighbourhood, per atlas cell. Shrinks back to the original closely, no pixel
+  outside the source range (no halos or ringing), sharpest of the faithful methods, and the closest of the methods tried
+  to the game's real 2x art (ahead of Lanczos, then nearest). Starting from Lanczos instead of the directional step is
+  close behind and twice as fast; the directional step shows on diagonals and round rims.
+- **Rejected:** Lanczos-3 alone (rings: an echo stripe inside the health bar, many pixels out of range); the fonts'
+  alpha rebuild applied to cutouts (hard black rims around soft shadows and font icons, thin strokes broken into dots,
+  much of the nine-patch glow out of range); bilinear (soft, and a pale fringe on straight alpha).
+- **Cost:** about 17 s per output megapixel in numpy for the chosen method (80 back-projection rounds dominate);
+  the whole interface set would take the better part of an hour in numpy. A native version is expected to be 50-100x
+  faster [I until measured].
+
+## 5. What follows for the route
+
+- R1 (swap on the GPU) is shown to work for plain textures, with no layout risk. Tagged textures, much of the
+  in-game set, also need an untagged copy of the game's own 1x file under the same name in a package folder, as the
+  fonts already do (the EXE takes untagged replacements by name, ui-fonts-2x.md 4); the swap then replaces that copy.
+- R2 (package folder of 2x files plus seeding the EXE's texture cache with logical sizes) was not probed; R1 makes it
+  unnecessary unless the swap has a cost not yet seen.
+- Open: the order of the package against EUI's and VP's own files of the same name (copy only names whose winning file
+  is a base pack); fractional scales (1.25-1.75) draw level 0 point-sampled; memory per scope rule; where VP's own
+  font icons live; the front end, never scaled, needs nothing.
+
+## 6. The generator on a real install [L: 2026-12-06, `vp64uiart --sizes 150,200`, release build]
+
+The game (Steam, build as above) with 8 mod folders (CP, VP, EUI compatibility files, Squads, Modpack Maker, More Unique
+Components, Ingame Editor, Quick Turns) and the game's debug database for the atlas tables; 32 hardware threads, half the
+available memory as the budget (about 9.3 GB). Read only; the output and its log stay local
+(`c5-rc/vp64-work/uiart-run`). Counts, sizes and times only.
+
+- **Exit 0 in 102 s** (wall clock, cold file cache): open 0.5 s, atlas tables under 0.1 s, candidates 21.2 s (reading
+  every .xml and .lua for .dds names; 0.9 s with a warm cache), package 4.6 s, load and hash 0.5 s, making both sizes
+  75.5 s, the indexes and files.txt under 0.1 s. Peak memory 5.9 GB
+  (working set). With `--threads 7` (warm cache): 98 s, making 91 s, peak 2.6 GB: one large atlas sets the floor of the
+  making stage, so more threads gain little.
+- **Deterministic:** `--threads 7` gives a byte-identical files.txt (every file's SHA-256) to the default 32.
+- **Coverage:** about half the candidates were made; most of the rest were excluded as block-compressed (not yet
+  made then) or as not in the package, with smaller groups for loading screens, fonts, duplicates (those with
+  different cell metadata logged), front-end-only art, no gain at 150, unsupported formats, loose files that win,
+  8-bit and 1x1 textures.
+- **Per size:** at both sizes most textures came from the upscale and the rest from the game's larger copy. **No
+  "check failed" at either size.** Some larger copies named by the tables were not used: block-compressed ones (not
+  read then) and atlases with no larger file beside them.
+- **Package:** the untagged copies were written; the tagged candidates not copied are not in the package (a loose or
+  mod winner, or a shadowed variant) or lose to a loose file.
+- **Disk:** the stores and the package fitted the spec's estimate, a little above it with these mods.
+
+### Compression: kept raw
+
+XPRESS_HUFF (Windows Compression API, buffer mode) over each image's payload:
+
+- **Ratio:** both stores came out well over half smaller; compressing store 200 takes 7 s on one thread. The first
+  condition (at least 40 % smaller) holds.
+- **Decompression, one thread, data in memory:** the whole store 200 in 3.13 s. This is an upper bound for any
+  in-game set; scaled to the session census of section 2, the turn-91 set would take about 1.0 s. The switch loads
+  the art of every recorded texture before it publishes the new size, so this time adds to it: more than the 0.5 s
+  allowed. The second condition fails.
+- **Decision: codec 0 (raw) stays.** Codec 1 remains reserved in the format (`ParseFileHeader` rejects it). It would be
+  worth revisiting if the switch decoded on worker threads or loaded art lazily at first bind; the disk saving at 200
+  would be large.
