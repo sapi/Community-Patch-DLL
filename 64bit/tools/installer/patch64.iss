@@ -116,6 +116,8 @@ const
   UiArtExeName = 'vp64uiart.exe';
   UiArtOutName = 'uiart-out';
   UiArtLogName = 'uiart-log.txt';
+  { the generator's per-texture report (spec 5.8), written beside its log; kept in <My Games>\Logs\VP64 for bug reports }
+  UiArtReportName = 'uiart-log.tsv';
 
 var
   X86Std, X86M43, VerRows, FileRows, VpFixDlls: TStringList;
@@ -2583,12 +2585,15 @@ end;
   nothing of the art is recorded. }
 procedure UiArtStep;
 var
-  Ini, Sizes, Exe, OutDir, LogFile, Err, Args, OldStatus: String;
+  Ini, Sizes, Exe, OutDir, LogFile, ReportTmp, Report, Err, Args, OldStatus: String;
   Code: Integer;
   Started: Boolean;
 begin
   UiArtNote := '';
   Ini := AddBackslash(MyGames) + 'VP64Options.ini';
+  { an earlier run's report is never left to be mistaken for this run's, also when this run skips the generator }
+  Report := AddBackslash(MyGames) + 'Logs\VP64\' + UiArtReportName;
+  DeleteFile(Report);
   if not UiArtChosen(Ini) then
   begin
     Log('ui art: no interface sizes chosen, step skipped');
@@ -2603,10 +2608,12 @@ begin
   Exe := ExpandConstant('{tmp}\payload\') + Variant + '\' + UiArtExeName;
   OutDir := ExpandConstant('{tmp}\') + UiArtOutName;
   LogFile := ExpandConstant('{tmp}\') + UiArtLogName;
+  ReportTmp := ExpandConstant('{tmp}\') + UiArtReportName;
   { the generator refuses an output folder that exists (exit 5) }
   DelTree(OutDir, True, True, True);
   DelTree(OutDir + '.partial', True, True, True);
   DeleteFile(LogFile);
+  DeleteFile(ReportTmp);
   Code := -1;
   Args := '--game ' + FontsQuote(GameDir) +
     ' --mods ' + FontsQuote(AddBackslash(MyGames) + 'MODS') +
@@ -2628,6 +2635,16 @@ begin
   if Started then
     P64UiArtCopyLog(LogFile);
   DeleteFile(LogFile);
+  { the per-texture report (written only by a successful run) goes where the patch's logs are, so it is in every bug report;
+    the removal takes Logs\VP64 away with the patch's logs }
+  if FileExists(ReportTmp) then
+  begin
+    if ForceDirectories(ExtractFileDir(Report)) and FileCopy(ReportTmp, Report, False) then
+      Log('ui art: the per-texture report is ' + Report)
+    else
+      Log('ui art: the per-texture report could not be copied to ' + Report);
+  end;
+  DeleteFile(ReportTmp);
   if not Started then
     Err := 'the generator could not be started: ' + SysErrorMessage(Code)
   else if Code <> 0 then

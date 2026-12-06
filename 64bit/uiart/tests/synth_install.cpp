@@ -178,7 +178,7 @@ SynthInstall MakeSynthInstall(const std::wstring& root)
 	const std::wstring fe = root + L"\\Assets\\UI\\FrontEnd", ingame = root + L"\\Assets\\UI\\InGame";
 	const std::wstring icons = root + L"\\Assets\\UI\\Fonts\\SynthIcons", art = root + L"\\Assets\\Art";
 	const std::wstring xp2 = root + L"\\Assets\\DLC\\Expansion2", mod = si.mods + L"\\Synth Mod";
-	const std::wstring dirs[] = {xmlDir, dx9, fe, ingame, icons, art, xp2, mod + L"\\Art", mod + L"\\Fonts"};
+	const std::wstring dirs[] = {xmlDir, dx9, fe, ingame, icons, art, xp2, mod + L"\\Art", mod + L"\\Fonts", mod + L"\\UI"};
 	for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
 		if (!MakeDirs(dirs[i])) return si.err = "cannot make the install folders", si;
 	const std::string xml =
@@ -215,7 +215,9 @@ SynthInstall MakeSynthInstall(const std::wstring& root)
 	pack.push_back(std::make_pair(std::string("shared_fe.dds"), PlainDds(2, 4, 4)));
 	pack.push_back(std::make_pair(std::string("loading_x.dds"), PlainDds(4, 4, 5)));
 	pack.push_back(std::make_pair(std::string("dom_test.dds"), PlainDds(4, 4, 6)));
-	pack.push_back(std::make_pair(std::string("dxt1.dds"), MakeFourCC(8, 8, "DXT1")));
+	Bytes dxt1 = MakeFourCC(8, 8, "DXT1");  // varied blocks (not all zero) so that the DXT1 art is made, not "no gain"
+	for (size_t i = 128; i < dxt1.size(); ++i) dxt1[i] = (uint8_t)(i * 37 + 11);
+	pack.push_back(std::make_pair(std::string("dxt1.dds"), dxt1));
 	pack.push_back(std::make_pair(std::string("a8.dds"), MakeDdsMasks(4, 4, 8, 0x2, 0, 0, 0, 0xFF)));
 	pack.push_back(std::make_pair(std::string("onepx.dds"), PlainDds(1, 1, 9)));
 	pack.push_back(std::make_pair(std::string("r5g6b5.dds"), MakeDdsMasks(4, 4, 16, 0x40, 0xF800, 0x07E0, 0x001F, 0)));
@@ -235,7 +237,8 @@ SynthInstall MakeSynthInstall(const std::wstring& root)
 	    "    <glyph ch=\"65\" u=\"0\" v=\"0\" width=\"8\" height=\"8\" a=\"0\" b=\"8\" c=\"0\" originx=\"0\" originy=\"8\" />\n"
 	    "  </glyphs>\n</glyphgen>\n";
 	if (!WriteFileBytes(mod + L"\\Art\\modtex.dds", PlainDds(4, 4, 14)) || !WriteText(mod + L"\\Fonts\\SynthFont14.ggxml", fontGg) ||
-	    !WriteFileBytes(mod + L"\\Fonts\\SynthFont14.dds", PlainDds(8, 8, 15)))
+	    !WriteFileBytes(mod + L"\\Fonts\\SynthFont14.dds", PlainDds(8, 8, 15)) ||
+	    !WriteText(mod + L"\\UI\\SynthMod.lua", "Controls.A:SetTexture(\"modtex.dds\")\nlocal f = \"SynthFont14.dds\"\n"))
 		return si.err = "cannot write the mod", si;
 	si.ok = true;
 	return si;

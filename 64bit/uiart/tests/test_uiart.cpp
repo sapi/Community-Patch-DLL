@@ -557,6 +557,17 @@ void TestOutputWriter()
 	CHECK(threw && Exists(base + L"\\a\\files.txt"));
 }
 
+// A mod's texture is a candidate only when something names it (spec 5.8 fix 4): <mods>/Names Mod/Names.lua naming each of names
+// (a space-separated list), replacing an earlier list.
+bool NameInLua(const SynthInstall& si, const std::string& names)
+{
+	std::string list = names;  // each name its own string: a run of name characters gives only its last .dds name
+	for (size_t i = 0; i < list.size(); ++i)
+		if (list[i] == ' ') list.replace(i, 1, "', '"), i += 3;
+	const std::string lua = "local names = { '" + list + "' }\n";
+	return MakeDirs(si.mods + L"\\Names Mod") && WriteFileBytes(si.mods + L"\\Names Mod\\Names.lua", Bytes(lua.begin(), lua.end()));
+}
+
 // ---- Enumerate ----
 struct Disc
 {
@@ -667,9 +678,10 @@ void TestShadowedCandidatesBothGenerated()
 	CHECK(e.seen == 19 && e.seen == e.todo.size() + e.excluded.size());
 }
 
-void TestInactiveModDdsFound()
+// Spec 5.8 fix 4: a mod folder's .dds that no XML, Lua, SQL or table names (a 3D model's texture) is not seen at all.
+void TestModelTextureNotCandidate()
 {
-	SynthInstall si = MakeSynthInstall(g_scratch + L"\\inactive\\install");
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\model tex\\install");
 	CHECK(si.ok);
 	CHECK(MakeDirs(si.mods + L"\\Inactive Mod\\Art\\Deep") && WriteFileBytes(si.mods + L"\\Inactive Mod\\Art\\Deep\\Orphan.dds", PlainDds(4, 2, 41)));
 	Disc d;
@@ -677,15 +689,29 @@ void TestInactiveModDdsFound()
 	CHECK(d.ok && d.roots.size() == 2);
 	AtlasTables t;
 	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
 	const Enumeration e = Enumerate(d.fs, d.roots, t);
-	const Candidate* o = FindTodo(e, "orphan.dds");
-	CHECK(o && o->origin.find("Inactive Mod/Art/Deep/Orphan.dds") != std::string::npos && o->cells.empty());
-	// without the mods folder it is not a candidate at all
+	CHECK(!FindTodo(e, "orphan.dds") && ReasonOf(e, "orphan.dds") == "(not excluded)");
+	CHECK(e.seen == 18 && e.seen == e.todo.size() + e.excluded.size());
+	// the mod's files that something names are still seen (modtex.dds and SynthFont14.dds through the mod's Lua)
+	const Candidate* mt = FindTodo(e, "modtex.dds");
+	CHECK(mt && mt->origin.find("Synth Mod/Art/modtex.dds") != std::string::npos);
+	CHECK(ReasonOf(e, "synthfont14.dds") == "font");
+	// the same file named by a Lua file of its (inactive) mod is a candidate
+	const std::string panel = "t:SetTexture('Orphan.dds')\n";
+	CHECK(MakeDirs(si.mods + L"\\Inactive Mod\\UI") &&
+	      WriteFileBytes(si.mods + L"\\Inactive Mod\\UI\\Panel.lua", Bytes(panel.begin(), panel.end())));
+	Disc d2;
+	OpenDisc(d2, si);
+	const Enumeration e2 = Enumerate(d2.fs, d2.roots, t);
+	const Candidate* o = FindTodo(e2, "orphan.dds");
+	CHECK(o && o->origin.find("Inactive Mod/Art/Deep/Orphan.dds") != std::string::npos && o->cells.empty() && e2.seen == 19);
+	// without the mods folder no mod file is a candidate
 	Disc bare;
 	std::string err;
 	CHECK(OpenDiscovery(bare.fs, si.root, std::vector<std::wstring>(), err));
-	const Enumeration e2 = Enumerate(bare.fs, std::vector<std::wstring>(), t);
-	CHECK(!FindTodo(e2, "orphan.dds") && !FindTodo(e2, "modtex.dds") && ReasonOf(e2, "synthfont14.dds") == "(not excluded)");
+	const Enumeration e3 = Enumerate(bare.fs, std::vector<std::wstring>(), t);
+	CHECK(!FindTodo(e3, "orphan.dds") && !FindTodo(e3, "modtex.dds") && ReasonOf(e3, "synthfont14.dds") == "(not excluded)");
 	CHECK(ModRoots(L"").empty() && ModRoots(g_scratch + L"\\no such mods").empty());
 }
 
@@ -790,6 +816,399 @@ void TestCoverageFails()
 	CHECK(!Exists(a.out) && !Exists(a.out + L".partial"));
 	a.dropCandidateForTest = 0;
 	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+}
+
+// ---- spec 5.8 fix 4: atlas rows from every mod's SQL, map art, the per-texture report ----
+bool WriteTextFile(const std::wstring& path, const std::string& s)
+{
+	return WriteFileBytes(path, Bytes(s.begin(), s.end()));
+}
+const AtlasInfo* FindAtlas(const AtlasTables& t, const std::string& atlas, int size)
+{
+	for (size_t i = 0; i < t.atlases.size(); ++i)
+		if (t.atlases[i].atlas == atlas && t.atlases[i].iconSize == size) return &t.atlases[i];
+	return NULL;
+}
+
+// An atlas that only an inactive mod's .sql adds: the column-list and the positional forms, several rows per statement, quotes
+// and comments.
+void TestInactiveModSqlAtlas()
+{
+	const std::wstring base = g_scratch + L"\\sql atlas \u00fc";
+	SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Inactive SQL Mod";
+	CHECK(MakeDirs(mod + L"\\Art") && MakeDirs(mod + L"\\Core\\Deep"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\InactAtlas4.dds", PlainDds(8, 8, 50)) && WriteFileBytes(mod + L"\\Art\\InactAtlas8.dds", PlainDds(16, 16, 51)));
+	const std::string sql =
+	    "\xEF\xBB\xBF-- INSERT INTO IconTextureAtlases VALUES ('COMMENTED_SQL', 4, 'commented_sql.dds', 1, 1);\r\n"
+	    "/* INSERT INTO IconTextureAtlases VALUES ('BLOCK_COMMENTED', 4, 'block_commented.dds', 1, 1); */\r\n"
+	    "INSERT INTO IconTextureAtlases\r\n"
+	    "\t\t(Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) -- the columns\r\n"
+	    "VALUES\t('INACT_ATLAS', 4, 'InactAtlas4.dds', '2', '2'), /* quoted numbers */\r\n"
+	    "\t\t('INACT_ATLAS', 008, 'InactAtlas8.dds', 2, 2);\r\n"
+	    "insert or replace into \"IconTextureAtlases\" values ('POS_ATLAS', 2, 'Pos''Atlas.dds', 3, 1), ('POS_ATLAS2', 2, "
+	    "'semi;colon(paren)--x.dds', 1, 1);\n"
+	    "INSERT INTO [IconTextureAtlases] (Filename, Atlas, IconSize, IconsPerRow, IconsPerColumn) VALUES ('Reordered.dds', 'REORDERED', 4, 1, 2);\n"
+	    "INSERT INTO IconTextureAtlases VALUES ('SYNTH_ATLAS', 64, 'dupe_of_xml.dds', 2, 1);\n"
+	    "INSERT INTO IconTextureAtlases VALUES ('SHORT_ROW', 4, 'short_row.dds');\n"
+	    "INSERT INTO Units (Type, IconAtlas) VALUES ('UNIT_X', 'not_an_atlas.dds');\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) SELECT 'SEL', 4, 'selected.dds', 1, 1;\n"
+	    "INSERT INTO IconFontTextures (IconFontTexture, IconFontTextureFile) VALUES ('ICON_FONT_TEXTURE_INACT', 'InactIcons');\n"
+	    "INSERT INTO IconFontTextures VALUES ('ICON_FONT_TEXTURE_SYNTH2', 'synthicons');\n"
+	    "UPDATE IconTextureAtlases SET Filename = 'updated.dds' WHERE Atlas = 'INACT_ATLAS';\n";
+	CHECK(WriteTextFile(mod + L"\\Core\\Deep\\Atlases.sql", sql));
+	// the same text in a file that is not .sql is no SQL source
+	CHECK(WriteTextFile(mod + L"\\Core\\notes.txt", "INSERT INTO IconTextureAtlases VALUES ('TXT_ATLAS', 4, 'txt_atlas.dds', 1, 1);\n"));
+	Disc d;
+	OpenDisc(d, si);
+	CHECK(d.ok && d.roots.size() == 2);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	CHECK(t.atlases.size() == 2 && t.fontFiles.size() == 1);
+	ReadAtlasSqlText(d.roots, t);
+	CHECK(t.source == "xml" && t.atlases.size() == 8 && t.fontFiles.size() == 2);
+	const AtlasInfo* i4 = FindAtlas(t, "INACT_ATLAS", 4);
+	const AtlasInfo* i8 = FindAtlas(t, "INACT_ATLAS", 8);
+	CHECK(i4 && i4->file == "InactAtlas4.dds" && i4->perRow == 2 && i4->perCol == 2);
+	CHECK(i8 && i8->file == "InactAtlas8.dds" && i8->perRow == 2 && i8->perCol == 2);
+	const AtlasInfo* p1 = FindAtlas(t, "POS_ATLAS", 2);
+	const AtlasInfo* p2 = FindAtlas(t, "POS_ATLAS2", 2);
+	CHECK(p1 && p1->file == "Pos'Atlas.dds" && p1->perRow == 3 && p1->perCol == 1);
+	CHECK(p2 && p2->file == "semi;colon(paren)--x.dds");
+	const AtlasInfo* ro = FindAtlas(t, "REORDERED", 4);
+	CHECK(ro && ro->file == "Reordered.dds" && ro->perRow == 1 && ro->perCol == 2);
+	const AtlasInfo* dup = FindAtlas(t, "SYNTH_ATLAS", 64);
+	CHECK(dup && dup->file == "synthatlas64.dds");  // (Atlas, IconSize) already known: the first row stays
+	CHECK(!FindAtlas(t, "COMMENTED_SQL", 4) && !FindAtlas(t, "BLOCK_COMMENTED", 4) && !FindAtlas(t, "SHORT_ROW", 4) &&
+	      !FindAtlas(t, "TXT_ATLAS", 4));
+	const AtlasInfo* sel = FindAtlas(t, "SEL", 4);  // INSERT ... SELECT of literals is a row (review M3)
+	CHECK(sel && sel->file == "selected.dds" && sel->perRow == 1 && sel->perCol == 1);
+	// the duplicate's file is still a name (review M4)
+	CHECK(std::find(t.files.begin(), t.files.end(), "dupe_of_xml.dds") != t.files.end());
+	CHECK(t.fontFiles.size() == 2 && t.fontFiles[1] == "InactIcons");
+	// the candidates: the SQL-only atlas with its cells and its larger size
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* a4 = FindTodo(e, "inactatlas4.dds");
+	const Candidate* a8 = FindTodo(e, "inactatlas8.dds");
+	CHECK(a4 && a4->origin.find("Inactive SQL Mod/Art/InactAtlas4.dds") != std::string::npos && a4->cells.size() == 4);
+	CHECK(a4 && a4->cells.size() == 4 && a4->cells[3].x == 4 && a4->cells[3].y == 4 && a4->cells[3].w == 4 && a4->larger == "inactatlas8.dds" &&
+	      a4->largerSize == 8);
+	CHECK(a8 && a8->cells.size() == 4 && a8->cells[1].x == 8 && a8->larger.empty());
+	CHECK(!FindTodo(e, "dupe_of_xml.dds") && !FindTodo(e, "not_an_atlas.dds"));
+	// negative: without the SQL rows the atlas is not seen (no folder scan)
+	AtlasTables x;
+	ReadAtlasXml(d.fs, d.roots, x);
+	const Enumeration ex = Enumerate(d.fs, d.roots, x);
+	CHECK(!FindTodo(ex, "inactatlas4.dds") && ReasonOf(ex, "inactatlas4.dds") == "(not excluded)" && e.seen == ex.seen + 2);
+	// no mod roots: nothing added
+	AtlasTables y = x;
+	ReadAtlasSqlText(std::vector<std::wstring>(), y);
+	CHECK(y.atlases.size() == x.atlases.size() && y.fontFiles.size() == x.fontFiles.size());
+	// the run: merged with the database's rows (deduplicated) and logged
+	const std::wstring dbPath = base + L"\\db.db";
+	CHECK(MakeDb(dbPath, true));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.db = dbPath;
+	a.sizes.push_back(150);
+	a.threads = 1;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("atlas tables: from the database (3 atlas rows, 1 icon fonts)") != std::string::npos);
+	CHECK(log.find("atlas rows from mod SQL: 6 added, 1 icon fonts added") != std::string::npos);
+	// 21 seen as before; block-compressed art is made now (Task 15), which moves the pack's DXT1 texture from excluded to made: 14 / 7
+	CHECK(log.find("candidates: 21 seen, 14 to make, 7 excluded") != std::string::npos);
+}
+
+// Review M1: an interface image named only in a mod's SQL row of an interface table (not an atlas) is a candidate; ArtDefine_*,
+// other tables, comments and files nothing names are not.
+void TestSqlInterfaceImages()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql images\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Images Mod";
+	CHECK(MakeDirs(mod + L"\\Art"));
+	const char* const files[] = {"WonderNalandaSplash.dds", "GW_Thing.dds", "MapFoo512.dds", "VictoryBg.dds",
+	                             "MonolithicChurchIcon_128.dds", "UnitOnly.dds", "CommentedSplash.dds", "YieldThing.dds"};
+	for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
+		CHECK(WriteFileBytes(mod + L"\\Art\\" + std::wstring(files[i], files[i] + strlen(files[i])), PlainDds(4, 4, 70 + (int)i)));
+	const std::string sql =
+	    "UPDATE Buildings SET WonderSplashImage = 'WonderNalandaSplash.dds' WHERE Type = 'BUILDING_PARTHENON';\n"
+	    "INSERT INTO GreatWorks (Type, Image) VALUES ('GREAT_WORK_X', 'Art/Interface\\GW_Thing.dds');\n"
+	    "INSERT INTO \"Civilizations\" (Type, MapImage, DawnOfManImage) VALUES ('CIVILIZATION_X', 'MapFoo512.dds', 'NotThere.dds');\n"
+	    "insert or replace into Victories (Type, VictoryBackground) select 'VICTORY_X', 'VictoryBg.dds';\n"
+	    "INSERT INTO ArtDefine_StrategicView (StrategicViewType, TileType, Asset) VALUES ('ART_DEF_X', 'Improvement', "
+	    "'MonolithicChurchIcon_128.dds');\n"
+	    "INSERT INTO Units (Type, Thing) VALUES ('UNIT_X', 'UnitOnly.dds');\n"
+	    "INSERT INTO Yields (Type, ImageTexture) VALUES ('YIELD_X', 'YieldThing.dds');\n"
+	    "-- UPDATE Buildings SET WonderSplashImage = 'CommentedSplash.dds';\n"
+	    "UPDATE Buildings SET Description = 'TXT_KEY_X';\n";
+	CHECK(MakeDirs(mod + L"\\Core") && WriteTextFile(mod + L"\\Core\\Images.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	CHECK(t.atlases.size() == 2 && t.files.size() == 5);  // the five names of interface tables (NotThere.dds has no file)
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* ws = FindTodo(e, "wondernalandasplash.dds");
+	CHECK(ws && ws->origin.find("Images Mod/Art/WonderNalandaSplash.dds") != std::string::npos && ws->cells.empty());
+	CHECK(FindTodo(e, "gw_thing.dds") && FindTodo(e, "mapfoo512.dds") && FindTodo(e, "victorybg.dds"));
+	// negatives: Strategic View art, other tables, map yields, a comment
+	CHECK(ReasonOf(e, "monolithicchurchicon_128.dds") == "(not excluded)" && !FindTodo(e, "monolithicchurchicon_128.dds"));
+	CHECK(!FindTodo(e, "unitonly.dds") && !FindTodo(e, "yieldthing.dds") && !FindTodo(e, "commentedsplash.dds"));
+	CHECK(e.seen == 18 + 4 && e.seen == e.todo.size() + e.excluded.size());
+	// without the SQL names they are not seen
+	AtlasTables x;
+	ReadAtlasXml(d.fs, d.roots, x);
+	CHECK(!FindTodo(Enumerate(d.fs, d.roots, x), "wondernalandasplash.dds"));
+}
+
+// Review M3: INSERT ... SELECT <literals> [UNION [ALL] SELECT <literals>]... gives rows; a value that is not a literal is dropped.
+void TestSqlInsertSelect()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql select\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Select Mod";
+	CHECK(MakeDirs(mod + L"\\Art"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\SelAtlas4.dds", PlainDds(8, 8, 80)) && WriteFileBytes(mod + L"\\Art\\SelAtlas8.dds", PlainDds(16, 16, 81)));
+	const std::string sql =
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn)\n"
+	    "SELECT 'SEL_ATLAS', 4, 'SelAtlas4.dds', 2, 2 UNION ALL SELECT 'SEL_ATLAS', 8, 'SelAtlas8.dds', 2, 2\n"
+	    "UNION SELECT 'SEL_ATLAS3' AS Atlas, 4 AS IconSize, 'SelAtlas3.dds' AS Filename, 1, 3;\n"
+	    "INSERT INTO IconTextureAtlases SELECT Type || '_ATLAS', 64, Type || '.dds', 1, 1 FROM Units;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) SELECT Type, 4, 'ColumnAtlas.dds', 1, 1 FROM Units;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) SELECT 'COND_ATLAS', 4, 'Cond.dds', 1, 1\n"
+	    "  WHERE EXISTS (SELECT 1 FROM Units UNION SELECT 2) UNION SELECT 'AFTER_WHERE', 4, 'AfterWhere.dds', 1, 1;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename) SELECT 'TOO_FEW', 4;\n"
+	    "INSERT INTO IconFontTextures (IconFontTexture, IconFontTextureFile) SELECT 'ICON_FONT_SEL', 'SelIcons';\n";
+	CHECK(MakeDirs(mod + L"\\Core") && WriteTextFile(mod + L"\\Core\\Select.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	const AtlasInfo* s4 = FindAtlas(t, "SEL_ATLAS", 4);
+	const AtlasInfo* s8 = FindAtlas(t, "SEL_ATLAS", 8);
+	const AtlasInfo* s3 = FindAtlas(t, "SEL_ATLAS3", 4);
+	CHECK(s4 && s4->file == "SelAtlas4.dds" && s4->perRow == 2 && s4->perCol == 2 && s8 && s8->file == "SelAtlas8.dds");
+	CHECK(s3 && s3->file == "SelAtlas3.dds" && s3->perRow == 1 && s3->perCol == 3);
+	const AtlasInfo* c = FindAtlas(t, "COND_ATLAS", 4);
+	const AtlasInfo* aw = FindAtlas(t, "AFTER_WHERE", 4);
+	CHECK(c && c->file == "Cond.dds" && aw && aw->file == "AfterWhere.dds");
+	// negatives: non-literal values give no row (a column as the Atlas: the file is named only), a short list no row
+	CHECK(t.atlases.size() == 2 + 5 && !FindAtlas(t, "TOO_FEW", 4) && !FindAtlas(t, "", 64) && !FindAtlas(t, "", 4));
+	CHECK(t.files.size() == 1 && t.files[0] == "ColumnAtlas.dds");
+	CHECK(t.fontFiles.size() == 2 && t.fontFiles[1] == "SelIcons");
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* a4 = FindTodo(e, "selatlas4.dds");
+	CHECK(a4 && a4->cells.size() == 4 && a4->larger == "selatlas8.dds" && a4->largerSize == 8);
+}
+
+// Review M4: a row whose (Atlas, IconSize) is already known keeps the known grid, but its own file is still generated (no cells);
+// a row without an Atlas name is never merged under "" but its file is named.
+void TestAtlasDedupKeepsFile()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql dedup\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Dedup Mod";
+	CHECK(MakeDirs(mod + L"\\Art") && MakeDirs(mod + L"\\Core"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\OtherAtlas64.dds", PlainDds(128, 64, 90)) && WriteFileBytes(mod + L"\\Art\\NoAtlas.dds", PlainDds(4, 4, 91)) &&
+	      WriteFileBytes(mod + L"\\Art\\NoAtlas2.dds", PlainDds(4, 4, 92)) && WriteFileBytes(mod + L"\\Art\\Orphan2.dds", PlainDds(4, 4, 93)));
+	const std::string sql =
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) VALUES\n"
+	    "  ('SYNTH_ATLAS', 64, 'OtherAtlas64.dds', 2, 1), ('', 4, 'NoAtlas.dds', 1, 1), ('NOATLAS_B', 4, 'NoAtlas2.dds', 1, 1),\n"
+	    "  ('NOATLAS_C', 4, 'NoAtlas3.dds', 1, 1);\n"
+	    "INSERT INTO IconTextureAtlases (IconSize, Filename, IconsPerRow, IconsPerColumn) VALUES (4, 'NoAtlas2.dds', 1, 1);\n";
+	CHECK(WriteTextFile(mod + L"\\Core\\Dedup.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	const AtlasInfo* s64 = FindAtlas(t, "SYNTH_ATLAS", 64);
+	CHECK(s64 && s64->file == "synthatlas64.dds" && !FindAtlas(t, "", 4));
+	CHECK(t.atlases.size() == 2 + 2 && FindAtlas(t, "NOATLAS_B", 4) && FindAtlas(t, "NOATLAS_C", 4));
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* oa = FindTodo(e, "otheratlas64.dds");
+	CHECK(oa && oa->origin.find("Dedup Mod/Art/OtherAtlas64.dds") != std::string::npos && oa->cells.empty() && oa->larger.empty());
+	const Candidate* a64 = FindTodo(e, "synthatlas64.dds");
+	CHECK(a64 && a64->cells.size() == 2 && a64->larger == "synthatlas128.dds");  // the known grid is unchanged
+	const Candidate* na = FindTodo(e, "noatlas.dds");
+	CHECK(na && na->cells.empty());
+	const Candidate* nb = FindTodo(e, "noatlas2.dds");
+	CHECK(nb && nb->cells.size() == 1);  // its own row (NOATLAS_B) gives the grid; the row without an Atlas adds nothing
+	// negative: a file no row names stays unseen
+	CHECK(!FindTodo(e, "orphan2.dds") && ReasonOf(e, "orphan2.dds") == "(not excluded)");
+	// MergeAtlasTables: the same for rows of the other table
+	AtlasTables into, more;
+	AtlasInfo r;
+	r.atlas = "A";
+	r.iconSize = 4;
+	r.file = "a4.dds";
+	into.atlases.push_back(r);
+	r.file = "a4b.dds";
+	more.atlases.push_back(r);
+	r.atlas.clear();
+	r.file = "blank.dds";
+	more.atlases.push_back(r);
+	more.files.push_back("named.dds");
+	MergeAtlasTables(into, more);
+	CHECK(into.atlases.size() == 1 && into.atlases[0].file == "a4.dds" && into.files.size() == 3 && into.files[0] == "a4b.dds" &&
+	      into.files[1] == "blank.dds" && into.files[2] == "named.dds");
+}
+
+// Map art by name: sv_* and yieldatlas*, case-insensitive, before any format rule.
+void TestMapArtExcluded()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\map art\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Map Mod";
+	CHECK(MakeDirs(mod + L"\\Art") && MakeDirs(mod + L"\\UI"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\SV_Unit.dds", PlainDds(4, 4, 60)) && WriteFileBytes(mod + L"\\Art\\YieldAtlas.dds", MakeFourCC(8, 8, "DXT1")) &&
+	      WriteFileBytes(mod + L"\\Art\\yieldatlas_128.dds", PlainDds(4, 4, 61)) && WriteFileBytes(mod + L"\\Art\\csv_icons.dds", PlainDds(4, 4, 62)) &&
+	      WriteFileBytes(mod + L"\\Art\\myyieldatlas.dds", PlainDds(4, 4, 63)) && WriteFileBytes(mod + L"\\Art\\sv.dds", PlainDds(4, 4, 64)));
+	CHECK(WriteTextFile(mod + L"\\UI\\Map.lua", "a = 'SV_Unit.dds'\nb = 'YieldAtlas.dds'\nc = 'YIELDATLAS_128.DDS'\nd = 'csv_icons.dds'\n"
+	                                            "e = 'myyieldatlas.dds'\nf = 'sv.dds'\n"));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	CHECK(ReasonOf(e, "sv_unit.dds") == "map art" && !FindTodo(e, "sv_unit.dds"));
+	CHECK(ReasonOf(e, "yieldatlas.dds") == "map art");  // block-compressed too: the name rule comes first
+	CHECK(ReasonOf(e, "yieldatlas_128.dds") == "map art");
+	// negatives: the prefix only
+	CHECK(FindTodo(e, "csv_icons.dds") && FindTodo(e, "myyieldatlas.dds") && FindTodo(e, "sv.dds"));
+	CHECK(e.seen == 24 && e.seen == e.todo.size() + e.excluded.size());
+}
+
+size_t CountOf(const std::string& s, const std::string& sub)
+{
+	size_t n = 0;
+	for (size_t p = s.find(sub); p != std::string::npos; p = s.find(sub, p + 1)) ++n;
+	return n;
+}
+std::vector<std::string> Split(const std::string& s, char sep)
+{
+	std::vector<std::string> v;
+	size_t a = 0;
+	for (;;)
+	{
+		const size_t b = s.find(sep, a);
+		v.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
+		if (b == std::string::npos) return v;
+		a = b + 1;
+	}
+}
+// The number after "<key>" in log ("coverage: 18 seen, ...": key "coverage: "), or -1.
+long NumberAfter(const std::string& log, const std::string& key, size_t from = 0)
+{
+	const size_t p = log.find(key, from);
+	return p == std::string::npos ? -1 : strtol(log.c_str() + p + key.size(), NULL, 10);
+}
+
+Bytes Dx10Dds(int w, int h, uint32_t dxgi);  // defined below
+
+// With --log <f>, <f without extension>.tsv: one line per seen candidate, verdicts and reasons as the log counts them.
+void TestReportTsv()
+{
+	const std::wstring base = g_scratch + L"\\report \u00fc";
+	SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a BC7 texture named by an interface Lua: a format exclusion that stays excluded (a DXT1 is made now, Task 15)
+	const std::string bcLua = "Controls.X:SetTexture(\"rep_bc7.dds\")\n";
+	CHECK(MakeDirs(si.mods + L"\\Rep Mod\\UI") && WriteFileBytes(si.mods + L"\\Rep Mod\\UI\\Rep.lua", Bytes(bcLua.begin(), bcLua.end())) &&
+	      WriteFileBytes(si.mods + L"\\Rep Mod\\UI\\rep_bc7.dds", Dx10Dds(4, 4, 98)));
+	CHECK(MakeDirs(base + L"\\logs \u00fc"));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes.push_back(150);
+	a.sizes.push_back(200);
+	a.threads = 1;
+	a.out = base + L"\\out";
+	a.logFile = base + L"\\logs \u00fc\\uiart-log.txt";
+	const std::wstring tsv = base + L"\\logs \u00fc\\uiart-log.tsv";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	Bytes b;
+	CHECK(ReadAll(tsv, b) && !Exists(tsv + L".partial"));
+	const std::string text(b.begin(), b.end());
+	std::vector<std::string> lines = Split(text, '\n');
+	CHECK(!lines.empty() && lines.back().empty());
+	if (!lines.empty() && lines.back().empty()) lines.pop_back();
+	CHECK(!lines.empty() && lines[0] == "#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash\t150\t200");
+	const size_t cov = log.find("coverage: ");
+	const long seen = NumberAfter(log, "coverage: "), made = NumberAfter(log, " seen, ", cov), excl = NumberAfter(log, " made, ", cov);
+	CHECK(seen == 19 && made > 0 && excl > 0 && made + excl == seen);
+	CHECK((long)lines.size() == seen + 1);
+	std::map<std::string, long> reasons;
+	long nMade = 0, nExcl = 0;
+	bool shape = true;
+	std::map<std::string, std::vector<std::string> > byName;
+	for (size_t i = 1; i < lines.size(); ++i)
+	{
+		const std::vector<std::string> f = Split(lines[i], '\t');
+		if (f.size() != 12)
+		{
+			shape = false;
+			continue;
+		}
+		byName[f[1]] = f;
+		if (f[7] == "made" && f[8].empty())
+			++nMade;
+		else if (f[7] == "excluded" && !f[8].empty())
+			++nExcl, ++reasons[f[8]];
+		else
+			shape = false;
+	}
+	CHECK(shape && nMade == made && nExcl == excl);
+	// each reason's count as the log's coverage block has it
+	bool same = true;
+	for (std::map<std::string, long>::const_iterator it = reasons.begin(); it != reasons.end(); ++it)
+		same = same && NumberAfter(log, "  excluded, " + it->first + ": ", cov) == it->second;
+	CHECK(same && !reasons.empty());
+	// rows: a made texture, a format exclusion, a name exclusion
+	const std::vector<std::string>& pa = byName["plain_a.dds"];
+	CHECK(pa.size() == 12 && pa[0] == "Resource/DX9/UITextures.fpk:plain_a.dds" && pa[2] == "A8R8G8B8" && pa[3] == "3" && pa[4] == "2" &&
+	      pa[5] == "1" && pa[6] == "0" && pa[7] == "made" && pa[9].size() == 16);
+	CHECK(pa.size() == 12 && (pa[10] == "upscale" || pa[10].compare(0, 10, "not made: ") == 0) && !pa[11].empty());
+	const std::vector<std::string>& dx = byName["dxt1.dds"];
+	// block-compressed art is made now (Task 15): format, size, verdict made, no reason, a 16-hex hash, per-size methods
+	CHECK(dx.size() == 12 && dx[2] == "DXT1" && dx[3] == "8" && dx[4] == "8" && dx[7] == "made" && dx[8].empty() && dx[9].size() == 16 &&
+	      dx[9].find_first_not_of("0123456789abcdef") == std::string::npos && !dx[10].empty() && !dx[11].empty());
+	// negative: a format exclusion keeps the "-" columns
+	const std::vector<std::string>& b7 = byName["rep_bc7.dds"];
+	CHECK(b7.size() == 12 && b7[7] == "excluded" && b7[8] == "format BC7" && b7[9] == "-" && b7[10] == "-" && b7[11] == "-");
+	const std::vector<std::string>& ls = byName["loading_x.dds"];
+	CHECK(ls.size() == 12 && ls[2] == "-" && ls[8] == "loading screen");
+	const std::vector<std::string>& t16 = byName["tagged16.dds"];
+	CHECK(t16.size() == 12 && t16[6] == "1");
+	// not in the output, not in files.txt
+	Bytes ft;
+	CHECK(ReadAll(a.out + L"\\files.txt", ft) && std::string(ft.begin(), ft.end()).find(".tsv") == std::string::npos);
+	// a log name without an extension
+	a.out = base + L"\\out noext";
+	a.logFile = base + L"\\logs \u00fc\\uiart log";
+	CHECK(RunGenerator(a, log) == kExitOk && Exists(base + L"\\logs \u00fc\\uiart log.tsv"));
+	// negative: without --log there is no report
+	CHECK(MakeDirs(base + L"\\logs none"));
+	a.out = base + L"\\logs none\\out";
+	a.logFile.clear();
+	CHECK(RunGenerator(a, log) == kExitOk);
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((base + L"\\logs none\\*.tsv").c_str(), &fd);
+	CHECK(h == INVALID_HANDLE_VALUE);
+	if (h != INVALID_HANDLE_VALUE) FindClose(h);
+	// negative: a failed run leaves no report (an earlier one of that name is removed)
+	a.out = base + L"\\out fail";
+	a.logFile = base + L"\\logs \u00fc\\uiart-log.txt";
+	a.dropCandidateForTest = 1;
+	CHECK(Exists(tsv) && RunGenerator(a, log) == kExitBadInput && !Exists(tsv) && !Exists(tsv + L".partial") && Exists(a.logFile));
 }
 
 // ---- the constrained upscale (synthetic images) ----
@@ -1555,6 +1974,7 @@ void TestStoresRoundTrip()
 	const Rgba va = Smooth(16, 16, 5), vb = Smooth(16, 16, 6);
 	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && WriteFileBytes(si.mods + L"\\Mod A\\Art\\a.dds", WriteUntaggedA8R8G8B8(va)));
 	CHECK(MakeDirs(si.mods + L"\\Mod B\\Art") && WriteFileBytes(si.mods + L"\\Mod B\\Art\\a.dds", WriteUntaggedA8R8G8B8(vb)));
+	CHECK(NameInLua(si, "a.dds"));
 	GenArgs a;
 	a.game = si.root;
 	a.mods = si.mods;
@@ -1614,6 +2034,7 @@ void TestDuplicateKeys()
 	const Rgba d = Smooth(16, 16, 7);
 	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && WriteFileBytes(si.mods + L"\\Mod A\\Art\\dup.dds", WriteUntaggedA8R8G8B8(d)));
 	CHECK(MakeDirs(si.mods + L"\\Mod B\\Art") && WriteFileBytes(si.mods + L"\\Mod B\\Art\\dup.dds", WriteUntaggedA8R8G8B8(d)));
+	CHECK(NameInLua(si, "dup.dds"));
 	a.out = base + L"\\out dup";
 	std::string log;
 	CHECK(RunGenerator(a, log) == kExitOk);
@@ -1628,6 +2049,7 @@ void TestDuplicateKeys()
 	CHECK(log.find("different cell metadata") == std::string::npos);
 	// the 64 px atlas's pixels under another name (no table row, so no cells): kept first by name order, the atlas dropped, said so
 	CHECK(MakeDirs(si.mods + L"\\Mod C\\Art") && WriteFileBytes(si.mods + L"\\Mod C\\Art\\copy64.dds", PlainDds(128, 64, 10)));
+	CHECK(NameInLua(si, "dup.dds copy64.dds"));
 	a.out = base + L"\\out meta";
 	CHECK(RunGenerator(a, log) == kExitOk);
 	CHECK(log.find("excluded, duplicate: 3\n") != std::string::npos);
@@ -1686,13 +2108,17 @@ void TestThreadsDeterministic()
 	CHECK(si.ok);
 	// more textures than threads, of different costs, with duplicate pixels across mods (the first in name order is kept)
 	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && MakeDirs(si.mods + L"\\Mod B\\Art"));
+	std::string names;
 	for (int i = 0; i < 9; ++i)
 	{
 		const Rgba img = Smooth(8 + 7 * i, 6 + 5 * (8 - i), 20 + i);
 		const std::wstring n = L"t" + std::to_wstring(i) + L".dds";
 		CHECK(WriteFileBytes(si.mods + L"\\Mod A\\Art\\" + n, WriteUntaggedA8R8G8B8(img)));
+		names += " t" + std::to_string(i) + ".dds";
 		if (i % 3 == 0) CHECK(WriteFileBytes(si.mods + L"\\Mod B\\Art\\d" + n, WriteUntaggedA8R8G8B8(img)));
+		if (i % 3 == 0) names += " dt" + std::to_string(i) + ".dds";
 	}
+	CHECK(NameInLua(si, names));
 	GenArgs a;
 	a.game = si.root;
 	a.mods = si.mods;
@@ -1731,6 +2157,7 @@ void TestTooLargeForD3D11()
 	for (int y = 0; y < 2; ++y)
 		for (int x = 0; x < 5462; ++x) SetPx(wide, x, y, (float)((x % 32) * 8), 128, (float)((x % 16) * 16), 255);
 	CHECK(MakeDirs(si.mods + L"\\Wide Mod\\Art") && WriteFileBytes(si.mods + L"\\Wide Mod\\Art\\wide.dds", WriteUntaggedA8R8G8B8(wide)));
+	CHECK(NameInLua(si, "wide.dds"));
 	const uint64_t hw = UploadHash(wide);
 	GenArgs a;
 	a.game = si.root;
@@ -2297,6 +2724,11 @@ void TestEnumerateBc()
 	      WriteFileBytes(art + L"bc5u.dds", MakeFourCC(4, 4, "BC5U")) && WriteFileBytes(art + L"dxt2.dds", MakeFourCC(4, 4, "DXT2")) &&
 	      WriteFileBytes(art + L"tagbc.dds", tagged) && WriteFileBytes(art + L"mipbc.dds", BcDds(8, 8, "DXT5", mipped, 4)) &&
 	      WriteFileBytes(art + L"onebc.dds", BcDds(1, 1, "DXT1", Bytes(8, 0))) && WriteFileBytes(art + L"okbc.dds", BcDds(8, 8, "DXT3", blk)));
+	// the files are interface art only if an interface file names them (Task 14: no folder scan), as real mod art is
+	std::string lua;
+	const char* const kBcNames[] = {"bc7", "bc1dx10", "bc3dx10", "bc6", "ati1", "bc5u", "dxt2", "tagbc", "mipbc", "onebc", "okbc"};
+	for (size_t i = 0; i < sizeof(kBcNames) / sizeof(kBcNames[0]); ++i) lua += std::string("Controls.X:SetTexture(\"") + kBcNames[i] + ".dds\")\n";
+	CHECK(MakeDirs(si.mods + L"\\BC Mod\\UI") && WriteFileBytes(si.mods + L"\\BC Mod\\UI\\BcNames.lua", Bytes(lua.begin(), lua.end())));
 	Disc d;
 	OpenDisc(d, si);
 	AtlasTables t;
@@ -2348,8 +2780,11 @@ void TestGeneratorBc()
 	    "<Row><Atlas>BC_ATLAS</Atlas><IconSize>32</IconSize><Filename>bcicons32.dds</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>"
 	    "<Row><Atlas>BC_ATLAS</Atlas><IconSize>64</IconSize><Filename>bcicons64.dds</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>"
 	    "</IconTextureAtlases></GameData>\n";
+	// shortbc.dds is named by an interface Lua so that it is interface art (Task 14: no folder scan)
+	const std::string luaS = "Controls.X:SetTexture(\"shortbc.dds\")\n";
 	Bytes shortBlk(63, 7);
-	CHECK(MakeDirs(dir + L"Art") && WriteFileBytes(dir + L"Atlases.xml", Bytes(xml.begin(), xml.end())) &&
+	CHECK(MakeDirs(dir + L"Art") && MakeDirs(dir + L"UI") &&
+	      WriteFileBytes(dir + L"UI\\BcNames.lua", Bytes(luaS.begin(), luaS.end())) && WriteFileBytes(dir + L"Atlases.xml", Bytes(xml.begin(), xml.end())) &&
 	      WriteFileBytes(dir + L"Art\\bcicons32.dds", BcDds(64, 32, "DXT5", l32)) &&
 	      WriteFileBytes(dir + L"Art\\bcicons64.dds", BcDds(128, 64, "DXT5", l64)) &&
 	      WriteFileBytes(dir + L"Art\\shortbc.dds", BcDds(8, 8, "DXT5", shortBlk)));
@@ -2421,9 +2856,15 @@ int wmain(int argc, wchar_t** argv)
 	TestGeneratorFailures();
 	TestEnumerateSyntheticInstall();
 	TestShadowedCandidatesBothGenerated();
-	TestInactiveModDdsFound();
+	TestModelTextureNotCandidate();
 	TestAtlasDbAndFallback();
 	TestCoverageFails();
+	TestInactiveModSqlAtlas();
+	TestSqlInterfaceImages();
+	TestSqlInsertSelect();
+	TestAtlasDedupKeepsFile();
+	TestMapArtExcluded();
+	TestReportTsv();
 	TestLinearRampExact();
 	TestConstrainShrinksBack();
 	TestNoHaloOnHardEdge();
