@@ -723,7 +723,7 @@ void TestInactiveModSqlAtlas()
 	ReadAtlasXml(d.fs, d.roots, t);
 	CHECK(t.atlases.size() == 2 && t.fontFiles.size() == 1);
 	ReadAtlasSqlText(d.roots, t);
-	CHECK(t.source == "xml" && t.atlases.size() == 7 && t.fontFiles.size() == 2);
+	CHECK(t.source == "xml" && t.atlases.size() == 8 && t.fontFiles.size() == 2);
 	const AtlasInfo* i4 = FindAtlas(t, "INACT_ATLAS", 4);
 	const AtlasInfo* i8 = FindAtlas(t, "INACT_ATLAS", 8);
 	CHECK(i4 && i4->file == "InactAtlas4.dds" && i4->perRow == 2 && i4->perCol == 2);
@@ -737,7 +737,11 @@ void TestInactiveModSqlAtlas()
 	const AtlasInfo* dup = FindAtlas(t, "SYNTH_ATLAS", 64);
 	CHECK(dup && dup->file == "synthatlas64.dds");  // (Atlas, IconSize) already known: the first row stays
 	CHECK(!FindAtlas(t, "COMMENTED_SQL", 4) && !FindAtlas(t, "BLOCK_COMMENTED", 4) && !FindAtlas(t, "SHORT_ROW", 4) &&
-	      !FindAtlas(t, "SEL", 4) && !FindAtlas(t, "TXT_ATLAS", 4));
+	      !FindAtlas(t, "TXT_ATLAS", 4));
+	const AtlasInfo* sel = FindAtlas(t, "SEL", 4);  // INSERT ... SELECT of literals is a row (review M3)
+	CHECK(sel && sel->file == "selected.dds" && sel->perRow == 1 && sel->perCol == 1);
+	// the duplicate's file is still a name (review M4)
+	CHECK(std::find(t.files.begin(), t.files.end(), "dupe_of_xml.dds") != t.files.end());
 	CHECK(t.fontFiles.size() == 2 && t.fontFiles[1] == "InactIcons");
 	// the candidates: the SQL-only atlas with its cells and its larger size
 	const Enumeration e = Enumerate(d.fs, d.roots, t);
@@ -770,8 +774,146 @@ void TestInactiveModSqlAtlas()
 	std::string log;
 	CHECK(RunGenerator(a, log) == kExitOk);
 	CHECK(log.find("atlas tables: from the database (3 atlas rows, 1 icon fonts)") != std::string::npos);
-	CHECK(log.find("atlas rows from mod SQL: 5 added, 1 icon fonts added") != std::string::npos);
+	CHECK(log.find("atlas rows from mod SQL: 6 added, 1 icon fonts added") != std::string::npos);
 	CHECK(log.find("candidates: 21 seen, 13 to make, 8 excluded") != std::string::npos);
+}
+
+// Review M1: an interface image named only in a mod's SQL row of an interface table (not an atlas) is a candidate; ArtDefine_*,
+// other tables, comments and files nothing names are not.
+void TestSqlInterfaceImages()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql images\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Images Mod";
+	CHECK(MakeDirs(mod + L"\\Art"));
+	const char* const files[] = {"WonderNalandaSplash.dds", "GW_Thing.dds", "MapFoo512.dds", "VictoryBg.dds",
+	                             "MonolithicChurchIcon_128.dds", "UnitOnly.dds", "CommentedSplash.dds", "YieldThing.dds"};
+	for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
+		CHECK(WriteFileBytes(mod + L"\\Art\\" + std::wstring(files[i], files[i] + strlen(files[i])), PlainDds(4, 4, 70 + (int)i)));
+	const std::string sql =
+	    "UPDATE Buildings SET WonderSplashImage = 'WonderNalandaSplash.dds' WHERE Type = 'BUILDING_PARTHENON';\n"
+	    "INSERT INTO GreatWorks (Type, Image) VALUES ('GREAT_WORK_X', 'Art/Interface\\GW_Thing.dds');\n"
+	    "INSERT INTO \"Civilizations\" (Type, MapImage, DawnOfManImage) VALUES ('CIVILIZATION_X', 'MapFoo512.dds', 'NotThere.dds');\n"
+	    "insert or replace into Victories (Type, VictoryBackground) select 'VICTORY_X', 'VictoryBg.dds';\n"
+	    "INSERT INTO ArtDefine_StrategicView (StrategicViewType, TileType, Asset) VALUES ('ART_DEF_X', 'Improvement', "
+	    "'MonolithicChurchIcon_128.dds');\n"
+	    "INSERT INTO Units (Type, Thing) VALUES ('UNIT_X', 'UnitOnly.dds');\n"
+	    "INSERT INTO Yields (Type, ImageTexture) VALUES ('YIELD_X', 'YieldThing.dds');\n"
+	    "-- UPDATE Buildings SET WonderSplashImage = 'CommentedSplash.dds';\n"
+	    "UPDATE Buildings SET Description = 'TXT_KEY_X';\n";
+	CHECK(MakeDirs(mod + L"\\Core") && WriteTextFile(mod + L"\\Core\\Images.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	CHECK(t.atlases.size() == 2 && t.files.size() == 5);  // the five names of interface tables (NotThere.dds has no file)
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* ws = FindTodo(e, "wondernalandasplash.dds");
+	CHECK(ws && ws->origin.find("Images Mod/Art/WonderNalandaSplash.dds") != std::string::npos && ws->cells.empty());
+	CHECK(FindTodo(e, "gw_thing.dds") && FindTodo(e, "mapfoo512.dds") && FindTodo(e, "victorybg.dds"));
+	// negatives: Strategic View art, other tables, map yields, a comment
+	CHECK(ReasonOf(e, "monolithicchurchicon_128.dds") == "(not excluded)" && !FindTodo(e, "monolithicchurchicon_128.dds"));
+	CHECK(!FindTodo(e, "unitonly.dds") && !FindTodo(e, "yieldthing.dds") && !FindTodo(e, "commentedsplash.dds"));
+	CHECK(e.seen == 18 + 4 && e.seen == e.todo.size() + e.excluded.size());
+	// without the SQL names they are not seen
+	AtlasTables x;
+	ReadAtlasXml(d.fs, d.roots, x);
+	CHECK(!FindTodo(Enumerate(d.fs, d.roots, x), "wondernalandasplash.dds"));
+}
+
+// Review M3: INSERT ... SELECT <literals> [UNION [ALL] SELECT <literals>]... gives rows; a value that is not a literal is dropped.
+void TestSqlInsertSelect()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql select\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Select Mod";
+	CHECK(MakeDirs(mod + L"\\Art"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\SelAtlas4.dds", PlainDds(8, 8, 80)) && WriteFileBytes(mod + L"\\Art\\SelAtlas8.dds", PlainDds(16, 16, 81)));
+	const std::string sql =
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn)\n"
+	    "SELECT 'SEL_ATLAS', 4, 'SelAtlas4.dds', 2, 2 UNION ALL SELECT 'SEL_ATLAS', 8, 'SelAtlas8.dds', 2, 2\n"
+	    "UNION SELECT 'SEL_ATLAS3' AS Atlas, 4 AS IconSize, 'SelAtlas3.dds' AS Filename, 1, 3;\n"
+	    "INSERT INTO IconTextureAtlases SELECT Type || '_ATLAS', 64, Type || '.dds', 1, 1 FROM Units;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) SELECT Type, 4, 'ColumnAtlas.dds', 1, 1 FROM Units;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) SELECT 'COND_ATLAS', 4, 'Cond.dds', 1, 1\n"
+	    "  WHERE EXISTS (SELECT 1 FROM Units UNION SELECT 2) UNION SELECT 'AFTER_WHERE', 4, 'AfterWhere.dds', 1, 1;\n"
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename) SELECT 'TOO_FEW', 4;\n"
+	    "INSERT INTO IconFontTextures (IconFontTexture, IconFontTextureFile) SELECT 'ICON_FONT_SEL', 'SelIcons';\n";
+	CHECK(MakeDirs(mod + L"\\Core") && WriteTextFile(mod + L"\\Core\\Select.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	const AtlasInfo* s4 = FindAtlas(t, "SEL_ATLAS", 4);
+	const AtlasInfo* s8 = FindAtlas(t, "SEL_ATLAS", 8);
+	const AtlasInfo* s3 = FindAtlas(t, "SEL_ATLAS3", 4);
+	CHECK(s4 && s4->file == "SelAtlas4.dds" && s4->perRow == 2 && s4->perCol == 2 && s8 && s8->file == "SelAtlas8.dds");
+	CHECK(s3 && s3->file == "SelAtlas3.dds" && s3->perRow == 1 && s3->perCol == 3);
+	const AtlasInfo* c = FindAtlas(t, "COND_ATLAS", 4);
+	const AtlasInfo* aw = FindAtlas(t, "AFTER_WHERE", 4);
+	CHECK(c && c->file == "Cond.dds" && aw && aw->file == "AfterWhere.dds");
+	// negatives: non-literal values give no row (a column as the Atlas: the file is named only), a short list no row
+	CHECK(t.atlases.size() == 2 + 5 && !FindAtlas(t, "TOO_FEW", 4) && !FindAtlas(t, "", 64) && !FindAtlas(t, "", 4));
+	CHECK(t.files.size() == 1 && t.files[0] == "ColumnAtlas.dds");
+	CHECK(t.fontFiles.size() == 2 && t.fontFiles[1] == "SelIcons");
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* a4 = FindTodo(e, "selatlas4.dds");
+	CHECK(a4 && a4->cells.size() == 4 && a4->larger == "selatlas8.dds" && a4->largerSize == 8);
+}
+
+// Review M4: a row whose (Atlas, IconSize) is already known keeps the known grid, but its own file is still generated (no cells);
+// a row without an Atlas name is never merged under "" but its file is named.
+void TestAtlasDedupKeepsFile()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\sql dedup\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Dedup Mod";
+	CHECK(MakeDirs(mod + L"\\Art") && MakeDirs(mod + L"\\Core"));
+	CHECK(WriteFileBytes(mod + L"\\Art\\OtherAtlas64.dds", PlainDds(128, 64, 90)) && WriteFileBytes(mod + L"\\Art\\NoAtlas.dds", PlainDds(4, 4, 91)) &&
+	      WriteFileBytes(mod + L"\\Art\\NoAtlas2.dds", PlainDds(4, 4, 92)) && WriteFileBytes(mod + L"\\Art\\Orphan2.dds", PlainDds(4, 4, 93)));
+	const std::string sql =
+	    "INSERT INTO IconTextureAtlases (Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn) VALUES\n"
+	    "  ('SYNTH_ATLAS', 64, 'OtherAtlas64.dds', 2, 1), ('', 4, 'NoAtlas.dds', 1, 1), ('NOATLAS_B', 4, 'NoAtlas2.dds', 1, 1),\n"
+	    "  ('NOATLAS_C', 4, 'NoAtlas3.dds', 1, 1);\n"
+	    "INSERT INTO IconTextureAtlases (IconSize, Filename, IconsPerRow, IconsPerColumn) VALUES (4, 'NoAtlas2.dds', 1, 1);\n";
+	CHECK(WriteTextFile(mod + L"\\Core\\Dedup.sql", sql));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	ReadAtlasSqlText(d.roots, t);
+	const AtlasInfo* s64 = FindAtlas(t, "SYNTH_ATLAS", 64);
+	CHECK(s64 && s64->file == "synthatlas64.dds" && !FindAtlas(t, "", 4));
+	CHECK(t.atlases.size() == 2 + 2 && FindAtlas(t, "NOATLAS_B", 4) && FindAtlas(t, "NOATLAS_C", 4));
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* oa = FindTodo(e, "otheratlas64.dds");
+	CHECK(oa && oa->origin.find("Dedup Mod/Art/OtherAtlas64.dds") != std::string::npos && oa->cells.empty() && oa->larger.empty());
+	const Candidate* a64 = FindTodo(e, "synthatlas64.dds");
+	CHECK(a64 && a64->cells.size() == 2 && a64->larger == "synthatlas128.dds");  // the known grid is unchanged
+	const Candidate* na = FindTodo(e, "noatlas.dds");
+	CHECK(na && na->cells.empty());
+	const Candidate* nb = FindTodo(e, "noatlas2.dds");
+	CHECK(nb && nb->cells.size() == 1);  // its own row (NOATLAS_B) gives the grid; the row without an Atlas adds nothing
+	// negative: a file no row names stays unseen
+	CHECK(!FindTodo(e, "orphan2.dds") && ReasonOf(e, "orphan2.dds") == "(not excluded)");
+	// MergeAtlasTables: the same for rows of the other table
+	AtlasTables into, more;
+	AtlasInfo r;
+	r.atlas = "A";
+	r.iconSize = 4;
+	r.file = "a4.dds";
+	into.atlases.push_back(r);
+	r.file = "a4b.dds";
+	more.atlases.push_back(r);
+	r.atlas.clear();
+	r.file = "blank.dds";
+	more.atlases.push_back(r);
+	more.files.push_back("named.dds");
+	MergeAtlasTables(into, more);
+	CHECK(into.atlases.size() == 1 && into.atlases[0].file == "a4.dds" && into.files.size() == 3 && into.files[0] == "a4b.dds" &&
+	      into.files[1] == "blank.dds" && into.files[2] == "named.dds");
 }
 
 // Map art by name: sv_* and yieldatlas*, case-insensitive, before any format rule.
@@ -2277,6 +2419,9 @@ int wmain(int argc, wchar_t** argv)
 	TestAtlasDbAndFallback();
 	TestCoverageFails();
 	TestInactiveModSqlAtlas();
+	TestSqlInterfaceImages();
+	TestSqlInsertSelect();
+	TestAtlasDedupKeepsFile();
 	TestMapArtExcluded();
 	TestReportTsv();
 	TestLinearRampExact();

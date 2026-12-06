@@ -285,9 +285,11 @@ class ScriptTests(unittest.TestCase):
         self.assertIn("ReportTmp := ExpandConstant('{tmp}\\') + UiArtReportName;", self.step)
         self.assertIn("Report := AddBackslash(MyGames) + 'Logs\\VP64\\' + UiArtReportName;", self.step)
         self.assertIn('FileCopy(ReportTmp, Report, False)', self.step)
-        # the stale report goes before the run, the temporary copy after it
+        # the stale report goes before the run, and before either skip (review M6), the temporary copy after it
         run = self.step.index('Exec(Exe, Args')
         self.assertLess(self.step.index('DeleteFile(Report);'), run)
+        self.assertLess(self.step.index('DeleteFile(Report);'), self.step.index("Log('" + NO_KEYS + "');"))
+        self.assertLess(self.step.index('DeleteFile(Report);'), self.step.index('Sizes := UiArtSizes(Ini);'))
         self.assertGreater(self.step.rindex('DeleteFile(ReportTmp);'), run)
         self.assertIn("P64DelTreeSafe(AddBackslash(MyGames) + 'Logs\\VP64');", self.inst, 'the removal takes it away')
 
@@ -1001,6 +1003,8 @@ class SetupTests(unittest.TestCase):
         rc, log = self.run_setup(c)
         self.assertEqual(rc, 0, log[-3000:])
         self.expect_placed(c, (150, 200))
+        report = c.mg / 'Logs' / 'VP64' / 'uiart-log.tsv'
+        self.assertTrue(report.is_file(), 'the first run kept its report')
         (c.mg / 'VP64Options.ini').write_bytes(interface_ini(0, (0, 1, 1, 0, 0)).encode('utf-8'))
         rc, log = self.run_setup(c)
         self.assertEqual(rc, 0, log[-3000:])
@@ -1008,6 +1012,21 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(c.pkg.exists())
         self.assertFalse((c.game / 'VP64').exists())
         self.assertEqual(self.art_entries(c), [])
+        self.assertFalse(report.exists(), 'a skipped run leaves no earlier report (review M6)')
+
+    def test_no_sizes_chosen_removes_an_earlier_report(self):
+        c = self.case(None)  # no options file: the "no interface sizes chosen" skip
+        report = c.mg / 'Logs' / 'VP64' / 'uiart-log.tsv'
+        report.parent.mkdir(parents=True)
+        report.write_bytes(b'an earlier run\n')
+        keep = report.parent / 'other.log'
+        keep.write_bytes(b'not ours to delete\n')
+        rc, log = self.run_setup(c)
+        self.assertEqual(rc, 0, log[-3000:])
+        self.assertIn(NO_KEYS, log)
+        self.assertEqual(self.calls(c), [])
+        self.assertFalse(report.exists())
+        self.assertTrue(keep.is_file())
 
 
 if __name__ == '__main__':

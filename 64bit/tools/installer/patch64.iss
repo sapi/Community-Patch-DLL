@@ -2591,6 +2591,9 @@ var
 begin
   UiArtNote := '';
   Ini := AddBackslash(MyGames) + 'VP64Options.ini';
+  { an earlier run's report is never left to be mistaken for this run's, also when this run skips the generator }
+  Report := AddBackslash(MyGames) + 'Logs\VP64\' + UiArtReportName;
+  DeleteFile(Report);
   if not UiArtChosen(Ini) then
   begin
     Log('ui art: no interface sizes chosen, step skipped');
@@ -2606,14 +2609,11 @@ begin
   OutDir := ExpandConstant('{tmp}\') + UiArtOutName;
   LogFile := ExpandConstant('{tmp}\') + UiArtLogName;
   ReportTmp := ExpandConstant('{tmp}\') + UiArtReportName;
-  Report := AddBackslash(MyGames) + 'Logs\VP64\' + UiArtReportName;
   { the generator refuses an output folder that exists (exit 5) }
   DelTree(OutDir, True, True, True);
   DelTree(OutDir + '.partial', True, True, True);
   DeleteFile(LogFile);
   DeleteFile(ReportTmp);
-  { an earlier run's report is never left to be mistaken for this run's }
-  DeleteFile(Report);
   Code := -1;
   Args := '--game ' + FontsQuote(GameDir) +
     ' --mods ' + FontsQuote(AddBackslash(MyGames) + 'MODS') +

@@ -407,6 +407,8 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 		if (!ReadGgxml(fs, all[n], f)) continue;
 		for (size_t i = 0; i < f.textures.size(); ++i) fontTex.insert(DdsName(f.textures[i].second));
 	}
+	// files with no grid (an atlas row not taken, an interface table's image named in a mod's SQL): in game
+	for (size_t i = 0; i < t.files.size(); ++i) names[DdsName(t.files[i])].inGame = true;
 	// (no folder scan: a mod's file that nothing above names, such as a 3D model's texture, is not an interface image; spec 5.8 fix 4)
 
 	// every candidate of every name

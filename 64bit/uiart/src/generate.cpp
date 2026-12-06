@@ -235,10 +235,11 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 	// spec 5.8 fix 4: the rows every mod's .sql inserts, enabled or not (the database describes only the last configuration played),
 	// and, beside a database, the rows of every XML file too (an inactive mod's XML)
 	{
-		const size_t rows = tables.atlases.size(), fonts = tables.fontFiles.size();
+		const size_t rows = tables.atlases.size(), fonts = tables.fontFiles.size(), named = tables.files.size();
 		ReadAtlasSqlText(modRoots, tables);
 		Line(log, "atlas rows from mod SQL: " + std::to_string(tables.atlases.size() - rows) + " added, " +
-		              std::to_string(tables.fontFiles.size() - fonts) + " icon fonts added");
+		              std::to_string(tables.fontFiles.size() - fonts) + " icon fonts added, " +
+		              std::to_string(tables.files.size() - named) + " files named without a grid");
 		if (tables.source == "db")
 		{
 			const size_t rows2 = tables.atlases.size(), fonts2 = tables.fontFiles.size();

@@ -104,23 +104,33 @@ struct AtlasTables
 {
 	std::vector<AtlasInfo> atlases;       // table order
 	std::vector<std::string> fontFiles;   // IconFontTextureFile, table order (a base name: <file>.dds, <file>.ggxml)
+	// Files to consider with no grid: an atlas row's Filename when its row was not taken (no Atlas name, or its (Atlas, IconSize)
+	// already known), and every .dds named by a mod .sql row of an interface image table (ReadAtlasSqlText). May repeat.
+	std::vector<std::string> files;
 	std::string source;                   // "db" or "xml"
 };
 // SELECT Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn FROM IconTextureAtlases and SELECT IconFontTextureFile FROM
 // IconFontTextures, read only. false with a message in err when the file cannot be opened or either query fails.
 bool ReadAtlasDb(const std::wstring& db, AtlasTables& out, std::string& err);
 // Every <IconTextureAtlases><Row> and <IconFontTextures><Row> of every .xml file of fs (every candidate, with keepShadowed), in
-// name order. Comments are skipped; a row without a Filename (or IconFontTextureFile) is skipped. source = "xml".
+// name order. Comments are skipped; a row without a Filename (or IconFontTextureFile) is skipped; an atlas row without an Atlas
+// name or a whole-number IconSize gives its Filename to files only. source = "xml".
 void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, AtlasTables& out);
 // Every row of every mod's .sql (spec 5.8 fix 4), read as text, merged into out (MergeAtlasTables): each .sql file under each mod
 // root (any depth, path order), each INSERT [OR ...] INTO / REPLACE INTO IconTextureAtlases or IconFontTextures, with a column list
 // or positional (the game's column order: Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn; IconFontTexture,
-// IconFontTextureFile), each row of its VALUES. Comments (--, /* */) are skipped; strings are '...' ('' a quote), names may be
-// quoted ("", [], ``); a number may be quoted. Skipped: INSERT ... SELECT, UPDATE, other tables, a row whose value count is not the
-// column count, an atlas row without a Filename or a whole-number IconSize (IconsPerRow / IconsPerColumn that are not: 0).
+// IconFontTextureFile), each row of its VALUES, or of its SELECT [UNION [ALL] SELECT]... lists (a FROM / WHERE clause is skipped;
+// the literal values still make the row). Comments (--, /* */) are skipped; strings are '...' ('' a quote), names may be quoted
+// ("", [], ``); a number may be quoted; a value that is not one literal is left out. Skipped: UPDATE of these tables, other
+// tables, a row whose value count is not the column count, an atlas row without a Filename; an atlas row without an Atlas name or
+// a whole-number IconSize gives its Filename to files only (IconsPerRow / IconsPerColumn that are not whole numbers: 0).
+// Also every .dds string literal of an INSERT or UPDATE of an interface image table goes to files: Buildings, GreatWorks,
+// GreatWorkSlots, Civilizations, Eras, Victories, MinorCivTraits, MinorCivTraits_Status, LeagueSpecialSessions, LeagueProjects,
+// Events, CityEvents (never ArtDefine_*, Yields or Terrains).
 void ReadAtlasSqlText(const std::vector<std::wstring>& modRoots, AtlasTables& out);
 // Appends the rows of more that into does not have: atlas rows by (Atlas, IconSize), icon font files by name (case and extension
-// ignored). into's source is kept.
+// ignored). A row of more not taken (its key known, or no Atlas name) gives its Filename to into.files; more.files are appended.
+// into's source is kept.
 void MergeAtlasTables(AtlasTables& into, const AtlasTables& more);
 
 // candidates.cpp. What gets generated (spec 5.2): coverage by enumeration.
@@ -165,8 +175,8 @@ struct Enumeration
 };
 // Names (spec 5.8 fix 4: interface images only): every .dds entry of UITextures.fpk, Expansion1UITextures.fpk and
 // Expansion2UITextures.fpk; every .dds token in the .xml and .lua files of fs (the install and every mod); every atlas Filename and
-// icon font file of t. A mod's file that none of these names is not seen. Lower case, -index.dds names dropped, in name order; every
-// candidate of every name is considered. Rules in order: "map art" (sv_* and yieldatlas*, the map is never drawn scaled), "loading
+// icon font file and every file of t (no grid; never "front end only"). A mod's file that none of these names is not seen. Lower
+// case, -index.dds names dropped, in name order; every candidate of every name is considered. Rules in order: "map art" (sv_* and yieldatlas*, the map is never drawn scaled), "loading
 // screen" (loading_*, dom_*), "front end only", "font", then the format rules.
 Enumeration Enumerate(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const AtlasTables& t);
 
