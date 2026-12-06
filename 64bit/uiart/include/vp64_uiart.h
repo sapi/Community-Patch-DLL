@@ -112,6 +112,16 @@ bool ReadAtlasDb(const std::wstring& db, AtlasTables& out, std::string& err);
 // Every <IconTextureAtlases><Row> and <IconFontTextures><Row> of every .xml file of fs (every candidate, with keepShadowed), in
 // name order. Comments are skipped; a row without a Filename (or IconFontTextureFile) is skipped. source = "xml".
 void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, AtlasTables& out);
+// Every row of every mod's .sql (spec 5.8 fix 4), read as text, merged into out (MergeAtlasTables): each .sql file under each mod
+// root (any depth, path order), each INSERT [OR ...] INTO / REPLACE INTO IconTextureAtlases or IconFontTextures, with a column list
+// or positional (the game's column order: Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn; IconFontTexture,
+// IconFontTextureFile), each row of its VALUES. Comments (--, /* */) are skipped; strings are '...' ('' a quote), names may be
+// quoted ("", [], ``); a number may be quoted. Skipped: INSERT ... SELECT, UPDATE, other tables, a row whose value count is not the
+// column count, an atlas row without a Filename or a whole-number IconSize (IconsPerRow / IconsPerColumn that are not: 0).
+void ReadAtlasSqlText(const std::vector<std::wstring>& modRoots, AtlasTables& out);
+// Appends the rows of more that into does not have: atlas rows by (Atlas, IconSize), icon font files by name (case and extension
+// ignored). into's source is kept.
+void MergeAtlasTables(AtlasTables& into, const AtlasTables& more);
 
 // candidates.cpp. What gets generated (spec 5.2): coverage by enumeration.
 // Every subfolder of mods (sorted; none when mods is empty).
@@ -124,6 +134,12 @@ void ForEachGameFile(const c5r::gamefs::GameFiles& fs, const std::vector<std::ws
 // packageDirs: package folders mounted as if they were in Assets/DLC (GameFiles::Options::extraPackageDirs).
 bool OpenDiscovery(c5r::gamefs::GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err,
                    const std::vector<std::wstring>& packageDirs = std::vector<std::wstring>());
+// What a texture file's DDS header says (for the report): format "" when the header was not read.
+struct TexInfo
+{
+	std::string format;  // "A8R8G8B8", a FourCC ("DXT1"), "DXGI <n>", another mask format's name ("R5G6B5", "A8", "L8")
+	int w = 0, h = 0, mips = 0;
+};
 struct Candidate
 {
 	std::string name;    // lower case, e.g. "foo.dds"
@@ -133,11 +149,13 @@ struct Candidate
 	std::vector<Cell> cells;  // atlas grid cells or icon font glyph rectangles, in table order; empty: the whole image is one cell
 	std::string larger;  // the same atlas at the largest IconSize above this one ("" when none)
 	int largerSize;      // that IconSize (0 when none)
+	TexInfo info;        // its file's header
 };
-// Reason strings: "front end only", "loading screen", "font", "block-compressed", "8-bit", "1x1", "format <name>".
+// Reason strings: "map art", "loading screen", "front end only", "font", "block-compressed", "8-bit", "1x1", "format <name>".
 struct Exclusion
 {
 	std::string name, origin, reason;
+	TexInfo info;  // its file's header when it was read (a format reason), else empty
 };
 struct Enumeration
 {
@@ -145,9 +163,11 @@ struct Enumeration
 	std::vector<Exclusion> excluded;
 	size_t seen;  // every (name, candIndex) considered
 };
-// Names: every .dds entry of UITextures.fpk, Expansion1UITextures.fpk and Expansion2UITextures.fpk; every .dds token in the .xml and
-// .lua files of fs; every atlas Filename and icon font file of t; every .dds file under the mod roots. Lower case, -index.dds names
-// dropped, in name order; every candidate of every name is considered.
+// Names (spec 5.8 fix 4: interface images only): every .dds entry of UITextures.fpk, Expansion1UITextures.fpk and
+// Expansion2UITextures.fpk; every .dds token in the .xml and .lua files of fs (the install and every mod); every atlas Filename and
+// icon font file of t. A mod's file that none of these names is not seen. Lower case, -index.dds names dropped, in name order; every
+// candidate of every name is considered. Rules in order: "map art" (sv_* and yieldatlas*, the map is never drawn scaled), "loading
+// screen" (loading_*, dom_*), "front end only", "font", then the format rules.
 Enumeration Enumerate(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const AtlasTables& t);
 
 // package.cpp. The package of untagged 1x copies (spec 5.4), VP64_HiDPI_Art/ in the output. Tagged atlases are uploaded by the game as tiles, so
@@ -283,5 +303,12 @@ void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candi
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
+// With a.logFile, the per-texture report (spec 5.8) is <logFile without its extension>.tsv (<logFile>.tsv when that is the log's own
+// name), written as <report>.partial and renamed, on a return of 0 only (any earlier report of that name is removed otherwise). It is
+// not in the output folder or files.txt. UTF-8, LF lines: a header line starting with '#', then one line per seen candidate, sorted by
+// (name, origin): origin, name, format, w, h, mips (the file's header; "-" when not read), tagged (1, 0, "-" when not read), verdict
+// ("made" or "excluded"), reason (empty when made), the upload hash (16 hex digits; "-" when not hashed), then per size the how of
+// its image ("upscale", "game larger"), "not made: <why>", or "-" when it was excluded before making. Tabs and line breaks inside a
+// field become spaces.
 int RunGenerator(const GenArgs& a, std::string& log);
 }  // namespace Vp64UiArt

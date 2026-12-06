@@ -42,6 +42,10 @@ STORES = 'ui-art'
 SIZES = (125, 150, 200, 250, 300)
 
 
+# the stand-in's per-texture report (synthetic)
+REPORT = b'#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash\nstand-in\ta.dds\t-\t-\t-\t-\t-\texcluded\tsynthetic\t-\n'
+
+
 def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
@@ -107,6 +111,8 @@ def standin_uiart(argv) -> int:
                                          .encode('utf-8'))
         part.rename(out)
         say('stand-in: %d files for sizes %s' % (len(files), opts['sizes']))
+        if 'log' in opts:
+            Path(os.path.splitext(opts['log'])[0] + '.tsv').write_bytes(REPORT)
         return 0
     finally:
         if log:
@@ -272,7 +278,18 @@ class ScriptTests(unittest.TestCase):
         for m in re.finditer(r'DelTree\(([^,]+),', self.step):
             self.assertIn(m.group(1).strip(), ('OutDir', "OutDir + '.partial'"))
         for m in re.finditer(r'DeleteFile\((\w+)', self.step):
-            self.assertEqual(m.group(1), 'LogFile')
+            self.assertIn(m.group(1), ('LogFile', 'ReportTmp', 'Report'))
+
+    def test_report_is_kept_in_the_logs_folder(self):
+        self.assertIn("UiArtReportName = 'uiart-log.tsv';", self.main)
+        self.assertIn("ReportTmp := ExpandConstant('{tmp}\\') + UiArtReportName;", self.step)
+        self.assertIn("Report := AddBackslash(MyGames) + 'Logs\\VP64\\' + UiArtReportName;", self.step)
+        self.assertIn('FileCopy(ReportTmp, Report, False)', self.step)
+        # the stale report goes before the run, the temporary copy after it
+        run = self.step.index('Exec(Exe, Args')
+        self.assertLess(self.step.index('DeleteFile(Report);'), run)
+        self.assertGreater(self.step.rindex('DeleteFile(ReportTmp);'), run)
+        self.assertIn("P64DelTreeSafe(AddBackslash(MyGames) + 'Logs\\VP64');", self.inst, 'the removal takes it away')
 
     def test_record_is_written_before_the_first_file_is_placed(self):
         body = self.inst[self.inst.index('function P64PlaceUiArt'):]
@@ -879,6 +896,10 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn(WARN, log)
         self.assertIn('P64: ui art: generator: stand-in: ', log)
         self.assertFalse(Path(a['--out']).exists(), 'the temporary output is deleted')
+        report = c.mg / 'Logs' / 'VP64' / 'uiart-log.tsv'
+        self.assertEqual(report.read_bytes(), REPORT, 'the per-texture report is kept in the logs folder')
+        self.assertIn('ui art: the per-texture report is ', log)
+        self.assertFalse(Path(a['--log'][:-4] + '.tsv').exists(), 'the temporary report is deleted')
         # and the removal takes it all away again
         rc, log = self.run_setup(c, 'remove')
         self.assertEqual(rc, 0, log[-3000:])
@@ -950,6 +971,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(warns), 1, log[-3000:])
         self.assertIn('exited with code 4', warns[0])
         self.assertIn('P64: ui art: generator: error: synthetic failure for the test (exit 4)', log)
+        self.assertFalse((c.mg / 'Logs' / 'VP64' / 'uiart-log.tsv').exists(), 'a failed run leaves no report')
         self.assertIn(FINISHED, fin)
         self.assertFalse(c.pkg.exists())
         self.assertFalse(c.stores.exists())

@@ -153,7 +153,47 @@ bool SameCells(const std::vector<Cell>& a, const std::vector<Cell>& b)
 	return true;
 }
 
-int Run(const GenArgs& a, std::string& log)
+// One line of the per-texture report (spec 5.8).
+struct ReportRow
+{
+	std::string origin, name;
+	TexInfo info;
+	int tagged = -1;  // -1: not known (the header was not read as a texture to make)
+	std::string verdict, reason;
+	bool hashed = false;
+	uint64_t hash = 0;
+	std::vector<std::string> perSize;  // empty: excluded before making
+};
+typedef std::map<std::pair<std::string, std::string>, ReportRow> Report;  // by (name, origin)
+
+std::string Field(std::string s)
+{
+	for (size_t i = 0; i < s.size(); ++i)
+		if (s[i] == '\t' || s[i] == '\r' || s[i] == '\n') s[i] = ' ';
+	return s;
+}
+std::string ReportText(const Report& rep, const std::vector<int>& sizes)
+{
+	std::string t = "#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash";
+	for (size_t i = 0; i < sizes.size(); ++i) t += "\t" + std::to_string(sizes[i]);
+	t += "\n";
+	for (Report::const_iterator it = rep.begin(); it != rep.end(); ++it)
+	{
+		const ReportRow& r = it->second;
+		const bool read = !r.info.format.empty();
+		char hash[32];
+		snprintf(hash, sizeof hash, "%016llx", (unsigned long long)r.hash);
+		t += Field(r.origin) + "\t" + Field(r.name) + "\t" + (read ? Field(r.info.format) : "-") + "\t" +
+		     (read ? std::to_string(r.info.w) : "-") + "\t" + (read ? std::to_string(r.info.h) : "-") + "\t" +
+		     (read ? std::to_string(r.info.mips) : "-") + "\t" + (r.tagged < 0 ? "-" : std::to_string(r.tagged)) + "\t" + r.verdict + "\t" +
+		     Field(r.reason) + "\t" + (r.hashed ? std::string(hash) : "-");
+		for (size_t i = 0; i < sizes.size(); ++i) t += "\t" + (i < r.perSize.size() ? Field(r.perSize[i]) : std::string("-"));
+		t += "\n";
+	}
+	return t;
+}
+
+int Run(const GenArgs& a, std::string& log, std::string& reportText)
 {
 	const double t0 = Now();
 	if (a.game.empty() || a.out.empty() || a.threads < 0 || a.sizes.empty()) return kExitUsage;
@@ -192,6 +232,23 @@ int Run(const GenArgs& a, std::string& log)
 		Line(log, "atlas tables: from XML (no database)");
 		Line(log, "  " + std::to_string(tables.atlases.size()) + " atlas rows, " + std::to_string(tables.fontFiles.size()) + " icon fonts");
 	}
+	// spec 5.8 fix 4: the rows every mod's .sql inserts, enabled or not (the database describes only the last configuration played),
+	// and, beside a database, the rows of every XML file too (an inactive mod's XML)
+	{
+		const size_t rows = tables.atlases.size(), fonts = tables.fontFiles.size();
+		ReadAtlasSqlText(modRoots, tables);
+		Line(log, "atlas rows from mod SQL: " + std::to_string(tables.atlases.size() - rows) + " added, " +
+		              std::to_string(tables.fontFiles.size() - fonts) + " icon fonts added");
+		if (tables.source == "db")
+		{
+			const size_t rows2 = tables.atlases.size(), fonts2 = tables.fontFiles.size();
+			AtlasTables xml;
+			ReadAtlasXml(files, modRoots, xml);
+			MergeAtlasTables(tables, xml);
+			Line(log, "atlas rows of the XML files beside the database: " + std::to_string(tables.atlases.size() - rows2) + " added, " +
+			              std::to_string(tables.fontFiles.size() - fonts2) + " icon fonts added");
+		}
+	}
 
 	const double t2 = Now();
 
@@ -214,6 +271,23 @@ int Run(const GenArgs& a, std::string& log)
 	if (accounted != en.seen)
 		throw Fail(kExitBadInput, "coverage: " + std::to_string(en.seen > accounted ? en.seen - accounted : accounted - en.seen) +
 		                              " candidates unaccounted");
+	// the report's rows, one per seen candidate; the verdicts are filled in at the end
+	Report report;
+	for (size_t i = 0; i < en.todo.size(); ++i)
+	{
+		ReportRow& r = report[std::make_pair(en.todo[i].name, en.todo[i].origin)];
+		r.name = en.todo[i].name;
+		r.origin = en.todo[i].origin;
+		r.info = en.todo[i].info;
+		r.tagged = en.todo[i].tagged ? 1 : 0;
+	}
+	for (size_t i = 0; i < en.excluded.size(); ++i)
+	{
+		ReportRow& r = report[std::make_pair(en.excluded[i].name, en.excluded[i].origin)];
+		r.name = en.excluded[i].name;
+		r.origin = en.excluded[i].origin;
+		r.info = en.excluded[i].info;
+	}
 
 	const double t3 = Now();
 
@@ -405,6 +479,35 @@ int Run(const GenArgs& a, std::string& log)
 			                                                                                           : made + excluded.size() - en.seen) +
 			                              " candidates unaccounted after making");
 
+		// the report: hashes, each size's how, the verdicts as counted above
+		for (size_t i = 0; i < en.todo.size(); ++i)
+			if (keys[i].ok)
+			{
+				ReportRow& r = report[std::make_pair(en.todo[i].name, en.todo[i].origin)];
+				r.hashed = true;
+				r.hash = keys[i].hash;
+			}
+		for (size_t i = 0; i < kept.size(); ++i)
+		{
+			const Candidate& c = en.todo[kept[i]];
+			ReportRow& r = report[std::make_pair(c.name, c.origin)];
+			r.verdict = "made";
+			for (size_t si = 0; si < a.sizes.size(); ++si)
+			{
+				const std::string how = si < outcomes[i].how.size() ? outcomes[i].how[si] : std::string("no size");
+				r.perSize.push_back(si < outcomes[i].made.size() && outcomes[i].made[si] ? how : "not made: " + how);
+			}
+		}
+		for (size_t i = 0; i < excluded.size(); ++i)
+		{
+			ReportRow& r = report[std::make_pair(excluded[i].name, excluded[i].origin)];
+			r.verdict = "excluded";
+			r.reason = excluded[i].reason;
+		}
+		reportText = ReportText(report, a.sizes);
+		if (report.size() != en.seen)  // two candidates with the same name and origin: not expected
+			Line(log, "report: " + std::to_string(report.size()) + " rows for " + std::to_string(en.seen) + " seen candidates");
+
 		w.Commit();
 		const double t7 = Now();
 		Line(log, "wrote " + std::to_string(w.ListedCount()) + " files and files.txt; total " + Fmt("%.1f", t7 - t0) + " s");
@@ -420,12 +523,12 @@ int Run(const GenArgs& a, std::string& log)
 	return kExitOk;
 }
 
-int RunCore(const GenArgs& a, std::string& log)
+int RunCore(const GenArgs& a, std::string& log, std::string& reportText)
 {
 	log.clear();
 	try
 	{
-		return Run(a, log);
+		return Run(a, log, reportText);
 	}
 	catch (const Fail& f)
 	{
@@ -443,13 +546,50 @@ int RunCore(const GenArgs& a, std::string& log)
 		return kExitBadInput;
 	}
 }
+
+// The report's path: <log without its extension>.tsv, or <log>.tsv when the log itself ends in .tsv.
+std::wstring ReportPath(const std::wstring& logFile)
+{
+	const size_t slash = logFile.find_last_of(L"\\/");
+	const size_t dot = logFile.find_last_of(L'.');
+	std::wstring stem = (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash + 1)) ? logFile.substr(0, dot) : logFile;
+	if (_wcsicmp((stem + L".tsv").c_str(), logFile.c_str()) == 0) stem = logFile;
+	return stem + L".tsv";
+}
+
+// Writes text to path through <path>.partial and a rename; false (nothing left behind) on any failure.
+bool WriteReplacing(const std::wstring& path, const std::string& text)
+{
+	const std::wstring part = path + L".partial";
+	FILE* f = _wfopen(part.c_str(), L"wb");
+	if (!f) return false;
+	bool ok = text.empty() || fwrite(text.data(), 1, text.size(), f) == text.size();
+	ok = fclose(f) == 0 && ok;
+	ok = ok && MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+	if (!ok) DeleteFileW(part.c_str());
+	return ok;
+}
 }  // namespace
 
 int RunGenerator(const GenArgs& a, std::string& log)
 {
-	const int rc = RunCore(a, log);
+	std::string reportText;
+	const int rc = RunCore(a, log, reportText);
 	if (!a.logFile.empty())
 	{
+		// the per-texture report (best effort, like the log): this run's, or none
+		const std::wstring rp = ReportPath(a.logFile);
+		DeleteFileW((rp + L".partial").c_str());
+		if (rc == kExitOk)
+		{
+			const size_t rows = (size_t)std::count(reportText.begin(), reportText.end(), '\n');
+			if (WriteReplacing(rp, reportText))
+				Line(log, "report: " + c5r::gamefs::toUtf8(rp) + " (" + std::to_string(rows > 0 ? rows - 1 : 0) + " candidates)");
+			else
+				Line(log, "report: cannot write " + c5r::gamefs::toUtf8(rp));
+		}
+		else
+			DeleteFileW(rp.c_str());
 		// best effort: the exit code and the output are already settled
 		FILE* f = _wfopen(a.logFile.c_str(), L"wb");
 		if (f)

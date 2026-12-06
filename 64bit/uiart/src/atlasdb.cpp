@@ -1,9 +1,15 @@
-// atlasdb.cpp - the icon atlas and icon font tables (spec 5.2): from the game's database, else from the install's and mods' XML.
+// atlasdb.cpp - the icon atlas and icon font tables (spec 5.2, 5.8): from the game's database, else from the install's and mods'
+// XML; plus the rows every mod's .sql inserts (read as text), so that an atlas only an inactive mod adds is known.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_uiart.h"
 #include "c5r/gamefs/gamefiles.h"
 #include "../../deps/sqlite/sqlite3.h"
+#include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <map>
+#include <set>
 
 namespace Vp64UiArt
 {
@@ -125,6 +131,278 @@ std::string StripComments(const std::string& s)
 		p = b + 3;
 	}
 }
+
+// ---- the textual SQL reader ----
+std::string LowerAscii(std::string s)
+{
+	for (size_t i = 0; i < s.size(); ++i)
+		if (s[i] >= 'A' && s[i] <= 'Z') s[i] = (char)(s[i] - 'A' + 'a');
+	return s;
+}
+// An icon font file's key for deduplication: lower case, folder and extension dropped ("SynthIcons" == "synthicons.dds").
+std::string FontKey(const std::string& f)
+{
+	std::string n = LowerAscii(f);
+	const size_t slash = n.find_last_of("/\\");
+	if (slash != std::string::npos) n = n.substr(slash + 1);
+	const size_t dot = n.find_last_of('.');
+	if (dot != std::string::npos && dot > 0) n.resize(dot);
+	return n;
+}
+
+// Every *.sql file under dir (any depth; links are not followed).
+void WalkSql(const std::wstring& dir, std::vector<std::wstring>& out)
+{
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do
+	{
+		const std::wstring n = fd.cFileName;
+		if (n == L"." || n == L"..") continue;
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+		{
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) WalkSql(dir + L"\\" + n, out);
+			continue;
+		}
+		if (n.size() > 4 && _wcsicmp(n.c_str() + n.size() - 4, L".sql") == 0) out.push_back(dir + L"\\" + n);
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+}
+
+bool ReadText(const std::wstring& path, std::string& text)
+{
+	FILE* f = _wfopen(path.c_str(), L"rb");
+	if (!f) return false;
+	text.clear();
+	char buf[65536];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+	fclose(f);
+	return true;
+}
+
+// A token of SQL text: a word (a keyword or a name, unquoted or in "", [] or ``), a string literal ('' is a quote), a number, or
+// one punctuation character. Comments (-- to the end of the line, /* */) and white space separate tokens.
+struct Tok
+{
+	enum Kind { kWord, kString, kNumber, kPunct } kind;
+	std::string text;  // a word or a string without its quotes; a punctuation character
+};
+bool WordChar(char c)
+{
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || (unsigned char)c >= 0x80;
+}
+std::vector<Tok> Tokens(const std::string& s)
+{
+	std::vector<Tok> v;
+	const size_t n = s.size();
+	size_t i = (n >= 3 && s.compare(0, 3, "\xEF\xBB\xBF") == 0) ? 3 : 0;  // a UTF-8 byte order mark
+	while (i < n)
+	{
+		const char c = s[i];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
+		{
+			++i;
+			continue;
+		}
+		if (c == '-' && i + 1 < n && s[i + 1] == '-')
+		{
+			const size_t e = s.find('\n', i);
+			i = e == std::string::npos ? n : e + 1;
+			continue;
+		}
+		if (c == '/' && i + 1 < n && s[i + 1] == '*')
+		{
+			const size_t e = s.find("*/", i + 2);
+			i = e == std::string::npos ? n : e + 2;
+			continue;
+		}
+		Tok t;
+		if (c == '\'' || c == '"' || c == '[' || c == '`')
+		{
+			const char close = c == '[' ? ']' : c;
+			t.kind = c == '\'' ? Tok::kString : Tok::kWord;
+			size_t j = i + 1;
+			for (;;)
+			{
+				if (j >= n) break;
+				if (s[j] == close)
+				{
+					if (close != ']' && j + 1 < n && s[j + 1] == close)  // a doubled quote is one quote
+					{
+						t.text.push_back(close);
+						j += 2;
+						continue;
+					}
+					++j;
+					break;
+				}
+				t.text.push_back(s[j++]);
+			}
+			i = j;
+		}
+		else if ((c >= '0' && c <= '9') || (c == '.' && i + 1 < n && s[i + 1] >= '0' && s[i + 1] <= '9'))
+		{
+			t.kind = Tok::kNumber;
+			size_t j = i;
+			while (j < n && (WordChar(s[j]) || s[j] == '.')) ++j;
+			t.text = s.substr(i, j - i);
+			i = j;
+		}
+		else if (WordChar(c))
+		{
+			t.kind = Tok::kWord;
+			size_t j = i;
+			while (j < n && WordChar(s[j])) ++j;
+			t.text = s.substr(i, j - i);
+			i = j;
+		}
+		else
+		{
+			t.kind = Tok::kPunct;
+			t.text = std::string(1, c);
+			++i;
+		}
+		v.push_back(t);
+	}
+	return v;
+}
+bool IsWord(const std::vector<Tok>& v, size_t i, const char* w)
+{
+	return i < v.size() && v[i].kind == Tok::kWord && LowerAscii(v[i].text) == w;
+}
+bool IsPunct(const std::vector<Tok>& v, size_t i, char c)
+{
+	return i < v.size() && v[i].kind == Tok::kPunct && v[i].text.size() == 1 && v[i].text[0] == c;
+}
+
+// The game's column order (the positional VALUES form).
+const char* const kAtlasCols[] = {"atlas", "iconsize", "filename", "iconsperrow", "iconspercolumn"};
+const char* const kFontCols[] = {"iconfonttexture", "iconfonttexturefile"};
+
+// One row's values by column (lower case). A value that is not a single literal (an expression) is left out.
+void TakeRow(const std::map<std::string, std::string>& row, bool atlas, AtlasTables& t)
+{
+	const std::map<std::string, std::string>::const_iterator end = row.end();
+	if (atlas)
+	{
+		AtlasInfo r;
+		std::map<std::string, std::string>::const_iterator it = row.find("filename");
+		if (it == end || (r.file = Trim(it->second)).empty()) return;
+		it = row.find("iconsize");
+		if (it == end || !Int(Trim(it->second), r.iconSize)) return;
+		it = row.find("atlas");
+		if (it != end) r.atlas = Trim(it->second);
+		it = row.find("iconsperrow");
+		if (it == end || !Int(Trim(it->second), r.perRow)) r.perRow = 0;
+		it = row.find("iconspercolumn");
+		if (it == end || !Int(Trim(it->second), r.perCol)) r.perCol = 0;
+		t.atlases.push_back(r);
+	}
+	else
+	{
+		const std::map<std::string, std::string>::const_iterator it = row.find("iconfonttexturefile");
+		if (it != end && !Trim(it->second).empty()) t.fontFiles.push_back(Trim(it->second));
+	}
+}
+
+// Every INSERT [OR ...] INTO / REPLACE INTO IconTextureAtlases or IconFontTextures [(columns)] VALUES (...), (...) of text, in order.
+// Other statements (UPDATE, INSERT ... SELECT, other tables) are skipped; a row whose value count is not the column count is skipped.
+void ParseSqlInserts(const std::string& text, AtlasTables& t)
+{
+	const std::vector<Tok> v = Tokens(text);
+	size_t i = 0;
+	while (i < v.size())
+	{
+		size_t j = i;
+		if (!(IsWord(v, j, "insert") || IsWord(v, j, "replace")))
+		{
+			++i;
+			continue;
+		}
+		++j;
+		if (IsWord(v, j, "or")) j += 2;
+		if (!IsWord(v, j, "into"))
+		{
+			++i;
+			continue;
+		}
+		++j;
+		if (j + 2 < v.size() && v[j].kind == Tok::kWord && IsPunct(v, j + 1, '.')) j += 2;  // schema.table
+		const bool atlas = IsWord(v, j, "icontextureatlases"), font = IsWord(v, j, "iconfonttextures");
+		if (!atlas && !font)
+		{
+			++i;
+			continue;
+		}
+		++j;
+		std::vector<std::string> cols;
+		if (IsPunct(v, j, '('))
+		{
+			++j;
+			while (j < v.size() && !IsPunct(v, j, ')'))
+			{
+				if (v[j].kind == Tok::kWord || v[j].kind == Tok::kString) cols.push_back(LowerAscii(v[j].text));
+				++j;
+			}
+			++j;
+		}
+		else if (atlas)
+			cols.assign(kAtlasCols, kAtlasCols + 5);
+		else
+			cols.assign(kFontCols, kFontCols + 2);
+		if (!IsWord(v, j, "values"))
+		{
+			i = j;
+			continue;
+		}
+		++j;
+		while (IsPunct(v, j, '('))
+		{
+			++j;
+			std::vector<std::string> vals;
+			std::vector<char> single;  // the value is one literal
+			int depth = 0;
+			size_t count = 0;
+			bool open = true;
+			vals.push_back(std::string());
+			single.push_back(1);
+			for (; j < v.size(); ++j)
+			{
+				if (depth == 0 && IsPunct(v, j, ')'))
+				{
+					++j;
+					open = false;
+					break;
+				}
+				if (depth == 0 && IsPunct(v, j, ','))
+				{
+					vals.push_back(std::string());
+					single.push_back(1);
+					count = 0;
+					continue;
+				}
+				if (IsPunct(v, j, '(')) ++depth;
+				if (IsPunct(v, j, ')')) --depth;
+				if (IsPunct(v, j, ';')) break;  // an unclosed row
+				if (++count > 1) single.back() = 0;
+				vals.back() = (v[j].kind == Tok::kWord && LowerAscii(v[j].text) == "null") ? std::string() : v[j].text;
+			}
+			if (open) break;
+			if (vals.size() == cols.size())
+			{
+				std::map<std::string, std::string> row;
+				for (size_t k = 0; k < cols.size(); ++k)
+					if (single[k]) row[cols[k]] = vals[k];
+				TakeRow(row, atlas, t);
+			}
+			if (!IsPunct(v, j, ',')) break;
+			++j;
+		}
+		i = j;
+	}
+}
 }  // namespace
 
 bool ReadAtlasDb(const std::wstring& db, AtlasTables& out, std::string& err)
@@ -186,5 +464,31 @@ void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstri
 			});
 	});
 	out = t;
+}
+
+void MergeAtlasTables(AtlasTables& into, const AtlasTables& more)
+{
+	std::set<std::pair<std::string, int> > have;
+	for (size_t i = 0; i < into.atlases.size(); ++i) have.insert(std::make_pair(into.atlases[i].atlas, into.atlases[i].iconSize));
+	for (size_t i = 0; i < more.atlases.size(); ++i)
+		if (have.insert(std::make_pair(more.atlases[i].atlas, more.atlases[i].iconSize)).second) into.atlases.push_back(more.atlases[i]);
+	std::set<std::string> fonts;
+	for (size_t i = 0; i < into.fontFiles.size(); ++i) fonts.insert(FontKey(into.fontFiles[i]));
+	for (size_t i = 0; i < more.fontFiles.size(); ++i)
+		if (fonts.insert(FontKey(more.fontFiles[i])).second) into.fontFiles.push_back(more.fontFiles[i]);
+}
+
+void ReadAtlasSqlText(const std::vector<std::wstring>& modRoots, AtlasTables& out)
+{
+	std::vector<std::wstring> files;
+	for (size_t i = 0; i < modRoots.size(); ++i) WalkSql(modRoots[i], files);
+	std::sort(files.begin(), files.end());
+	AtlasTables t;
+	for (size_t i = 0; i < files.size(); ++i)
+	{
+		std::string text;
+		if (ReadText(files[i], text)) ParseSqlInserts(text, t);
+	}
+	MergeAtlasTables(out, t);
 }
 }  // namespace Vp64UiArt

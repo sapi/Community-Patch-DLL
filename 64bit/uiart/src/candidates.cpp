@@ -114,27 +114,6 @@ void DdsTokens(const std::string& text, std::vector<std::string>& out)
 	}
 }
 
-// Every *.dds file under dir (any depth), lower-case bare names.
-void WalkDds(const std::wstring& dir, std::set<std::string>& out)
-{
-	WIN32_FIND_DATAW fd;
-	HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-	if (h == INVALID_HANDLE_VALUE) return;
-	do
-	{
-		const std::wstring n = fd.cFileName;
-		if (n == L"." || n == L"..") continue;
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-		{
-			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) WalkDds(dir + L"\\" + n, out);
-			continue;
-		}
-		const std::string u = Lower(c5r::gamefs::toUtf8(n));
-		if (EndsWith(u, ".dds")) out.insert(u);
-	} while (FindNextFileW(h, &fd));
-	FindClose(h);
-}
-
 // ParseGgxml from bytes (it reads a file): through a temporary file.
 bool ParseGgxmlBytes(const std::vector<uint8_t>& bytes, Vp64Fonts::Font& f, std::string& err)
 {
@@ -198,7 +177,41 @@ std::string MaskFormat(uint32_t bits, uint32_t flags, uint32_t r, uint32_t g, ui
 		if (bits == 16 && r == 0x00FF) return "L8 in 16 bits";
 	}
 	if (flags & 0x80000 && bits == 16) return "V8U8";  // DDPF_BUMPDUDV
+	if (bits == 8 && (flags & 0x2) && a == 0xFF) return "A8";        // DDPF_ALPHA
+	if (bits == 8 && (flags & 0x20000) && r == 0xFF) return "L8";    // DDPF_LUMINANCE
 	return std::to_string(bits) + "-bit (pixel format flags " + std::to_string(flags) + ")";
+}
+
+// What the DDS header of d says, for the report; format "" when d is no DDS file.
+TexInfo HeaderInfo(const std::vector<uint8_t>& d)
+{
+	TexInfo t;
+	if (d.size() < 128 || d[0] != 'D' || d[1] != 'D' || d[2] != 'S' || d[3] != ' ') return t;
+	t.h = (int)U32(d, 12);
+	t.w = (int)U32(d, 16);
+	t.mips = (U32(d, 8) & 0x20000) && U32(d, 28) > 1 ? (int)U32(d, 28) : 1;  // DDSD_MIPMAPCOUNT
+	const uint32_t flags = U32(d, 80);
+	if (flags & 0x4)  // DDPF_FOURCC
+	{
+		std::string cc;
+		for (size_t i = 0; i < 4; ++i) cc.push_back((char)d[84 + i]);
+		bool printable = true;
+		for (size_t i = 0; i < 4; ++i) printable = printable && cc[i] >= 32 && cc[i] < 127;
+		if (cc == "DX10")
+			t.format = d.size() >= 148 ? "DXGI " + std::to_string(U32(d, 128)) : "DX10";
+		else
+			t.format = printable ? cc : "D3DFMT " + std::to_string(U32(d, 84));
+		return t;
+	}
+	t.format = MaskFormat(U32(d, 88), flags, U32(d, 92), U32(d, 96), U32(d, 100), U32(d, 104));
+	if (t.format.empty()) t.format = "A8R8G8B8";
+	return t;
+}
+
+// Map art (spec 5.8 fix 4): the Strategic View's sv_* and the map yield icons yieldatlas*. name is lower case.
+bool MapArt(const std::string& name)
+{
+	return StartsWith(name, "sv_") || StartsWith(name, "yieldatlas");
 }
 
 // The exclusion reason of a texture's bytes by its format, "" when it is to be made. tagged: a BC00n tile atlas.
@@ -394,10 +407,7 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 		if (!ReadGgxml(fs, all[n], f)) continue;
 		for (size_t i = 0; i < f.textures.size(); ++i) fontTex.insert(DdsName(f.textures[i].second));
 	}
-	// 4. every .dds file of every mod folder
-	std::set<std::string> modDds;
-	for (size_t i = 0; i < modRoots.size(); ++i) WalkDds(modRoots[i], modDds);
-	for (std::set<std::string>::const_iterator it = modDds.begin(); it != modDds.end(); ++it) names[*it];
+	// (no folder scan: a mod's file that nothing above names, such as a 3D model's texture, is not an interface image; spec 5.8 fix 4)
 
 	// every candidate of every name
 	Enumeration e;
@@ -413,7 +423,10 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 			++e.seen;
 			std::string reason;
 			bool tagged = false;
-			if (StartsWith(name, "loading_") || StartsWith(name, "dom_"))
+			TexInfo info;
+			if (MapArt(name))  // first: no later format rule may make map art
+				reason = "map art";
+			else if (StartsWith(name, "loading_") || StartsWith(name, "dom_"))
 				reason = "loading screen";
 			else if (it->second.frontEnd && !it->second.inGame && tu == table.end())
 				reason = "front end only";
@@ -424,10 +437,15 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 				std::vector<uint8_t> b;
 				const c5r::Status st = fs.readCandidate(name, i, b);
 				reason = st.ok() ? FormatReason(b, tagged) : "format unreadable (" + st.str() + ")";
+				if (st.ok()) info = HeaderInfo(b);
 			}
 			if (!reason.empty())
 			{
-				const Exclusion x = {name, cs[i].origin, reason};
+				Exclusion x;
+				x.name = name;
+				x.origin = cs[i].origin;
+				x.reason = reason;
+				x.info = info;
 				e.excluded.push_back(x);
 				continue;
 			}
@@ -437,6 +455,7 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 			c.origin = cs[i].origin;
 			c.tagged = tagged;
 			c.largerSize = 0;
+			c.info = info;
 			if (tu != table.end())
 			{
 				c.cells = tu->second.cells;

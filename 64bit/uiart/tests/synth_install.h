@@ -43,7 +43,9 @@ struct SynthInstall
 //                                synthatlas64 (128x64), synthatlas128 (256x128)
 //   Assets/DLC/Expansion2/Expansion2.Civ5Pkg naming Resource/DX9/Expansion2UITextures.fpk (xp2tex.dds) and OtherTextures.fpk
 //                                (unlisted.dds: no UI pack, named by nothing)
-//   <mods>/Synth Mod/Art/modtex.dds, <mods>/Synth Mod/Fonts/SynthFont14.ggxml + SynthFont14.dds (a glyph font)
+//   <mods>/Synth Mod/Art/modtex.dds, <mods>/Synth Mod/Fonts/SynthFont14.ggxml + SynthFont14.dds (a glyph font),
+//                                <mods>/Synth Mod/UI/SynthMod.lua naming modtex.dds and SynthFont14.dds (a mod's file is a
+//                                candidate only when something names it)
 SynthInstall MakeSynthInstall(const std::wstring& root);
 // A plain 32-bit texture of w x h whose bytes are seeded by seed (different seeds give different bytes).
 Bytes PlainDds(int w, int h, int seed);
