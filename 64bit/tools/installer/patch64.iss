@@ -163,6 +163,9 @@ var
   OptTxtOwn: array of Boolean;
   OptNumRow: Integer;
   OptLoadedFor: String;
+  { plan-ui-scale-option.md 3 (the owner, 2026-12-06): UIScale (the interface size in use) follows the ticked sizes and
+    the monitor until the player chooses it on the page or their file already sets it (OptUiOwn) }
+  OptUiOwn: Boolean;
 
 { ---------------------------------------------------------------- helpers }
 
@@ -1226,6 +1229,21 @@ begin
   Result := StrToIntDef(RowField(OptOpts[I], 8), -1);
 end;
 
+type
+  TP64MonitorInfo = record
+    cbSize: DWORD;
+    MonLeft, MonTop, MonRight, MonBottom: Longint;
+    WorkLeft, WorkTop, WorkRight, WorkBottom: Longint;
+    dwFlags: DWORD;
+  end;
+
+function P64MonitorFromWindow(hwnd: HWND; dwFlags: DWORD): THandle;
+  external 'MonitorFromWindow@user32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import, function@dll)
+function P64GetMonitorInfo(hMonitor: THandle; var lpmi: TP64MonitorInfo): Integer;   { Win32 BOOL: non-zero = done }
+  external 'GetMonitorInfoW@user32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import)
+function P64GetSystemMetrics(nIndex: Integer): Integer;
+  external 'GetSystemMetrics@user32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import)
+
 { the option of a key (case-insensitive), or -1 }
 function OptFind(const Key: String): Integer;
 var
@@ -1261,6 +1279,83 @@ end;
 { The starting values: the table's default with the release's option set (OptOpts' start field), then every
   uncommented "Key = value" line of the player's VP64Options.ini that the patch would take (a known key, a whole
   number in its range; the last one counts, as the proxy reads it). The option `vp64helper on` owns keeps its start. }
+{ plan-ui-scale-option.md 3: the height in pixels of the monitor the installer's window is on (the primary monitor's if
+  that cannot be asked). Setup runs DPI-aware, so these are the monitor's own pixels. }
+function UiMonitorHeight: Integer;
+var
+  M: THandle;
+  MI: TP64MonitorInfo;
+begin
+  Result := 0;
+  M := P64MonitorFromWindow(WizardForm.Handle, 2);   { MONITOR_DEFAULTTONEAREST }
+  MI.cbSize := SizeOf(MI);
+  if (M <> 0) and (P64GetMonitorInfo(M, MI) <> 0) then
+    Result := MI.MonBottom - MI.MonTop;
+  if Result <= 0 then
+    Result := P64GetSystemMetrics(1);   { SM_CYSCREEN }
+end;
+
+{ the percent of a UIScale size index (1..5), 0 otherwise }
+function UiPct(Idx: Integer): Integer;
+begin
+  case Idx of
+    1: Result := 125;
+    2: Result := 150;
+    3: Result := 200;
+    4: Result := 250;
+    5: Result := 300;
+  else
+    Result := 0;
+  end;
+end;
+
+{ the name of a UIScale size index, as the page and docs/OPTIONS.md write it }
+function UiName(Idx: Integer): String;
+begin
+  case Idx of
+    1: Result := '1.25x';
+    2: Result := '1.5x';
+    3: Result := '2x';
+    4: Result := '2.5x';
+    5: Result := '3x';
+  else
+    Result := 'off';
+  end;
+end;
+
+{ whether size index Idx is ticked on the page (UIScaling on and its UIScale<percent> line 1) }
+function UiTicked(Idx: Integer): Boolean;
+var
+  P, K: Integer;
+begin
+  Result := False;
+  if UiPct(Idx) = 0 then
+    Exit;
+  P := OptFind('UIScaling');
+  K := OptFind('UIScale' + IntToStr(UiPct(Idx)));
+  Result := (K >= 0) and (OptValue[K] <> 0) and ((P < 0) or (OptValue[P] <> 0));
+end;
+
+{ UIScale preselected: the largest ticked size that fits the monitor (768 x size at most its height), 0 when none fits;
+  nothing while the player's own choice holds (OptUiOwn), nor for a payload without the [Interface] options }
+procedure OptUiPreselect;
+var
+  I, Idx, Best, H: Integer;
+begin
+  I := OptFind('UIScale');
+  if OptUiOwn or (I < 0) then
+    Exit;
+  H := UiMonitorHeight;
+  Best := 0;
+  for Idx := 1 to 5 do
+    if UiTicked(Idx) and (768 * UiPct(Idx) <= H * 100) then
+      Best := Idx;
+  if OptValue[I] <> Best then
+    Log('options page: UIScale = ' + IntToStr(Best) + ' (the largest ticked interface size that fits the monitor, ' +
+        IntToStr(H) + ' pixels high)');
+  OptValue[I] := Best;
+end;
+
 procedure OptLoad(const MG: String);
 var
   L: TArrayOfString;
@@ -1278,6 +1373,7 @@ begin
   for J := 0 to OptVals.Count - 1 do
     OptRowText[J] := '';
   OptLoadedFor := MG;
+  OptUiOwn := False;
   if LoadStringsFromFile(AddBackslash(MG) + 'VP64Options.ini', L) then
     for J := 0 to GetArrayLength(L) - 1 do
     begin
@@ -1315,8 +1411,11 @@ begin
       if (V = -2147483647) or (V < OptNum(I, 3)) or (V > OptNum(I, 4)) then
         Continue;
       OptValue[I] := V;
+      if CompareText(OptKey(I), 'UIScale') = 0 then
+        OptUiOwn := True;   { plan-ui-scale-option.md 3: an update keeps the size the player chose }
       Log('options page: ' + OptKey(I) + ' = ' + IntToStr(V) + ' from ' + AddBackslash(MG) + 'VP64Options.ini');
     end;
+  OptUiPreselect;
   { the number boxes start at the value when it lies in their range }
   for J := 0 to OptVals.Count - 1 do
   begin
@@ -1425,6 +1524,11 @@ begin
     else
       OptValue[I] := 0;
   end;
+  { plan-ui-scale-option.md 3: a size chosen by the player stays; until then a change of the ticks chooses again }
+  if CompareText(OptKey(I), 'UIScale') = 0 then
+    OptUiOwn := True
+  else
+    OptUiPreselect;
   OptRefresh;
   OptShow;
 end;
@@ -1470,6 +1574,11 @@ begin
     end;
     OptValue[I] := V;
   end;
+  { plan-ui-scale-option.md 3: the size in use must be a ticked one (while UIScaling is on; off, it is not used) }
+  I := OptFind('UIScale');
+  J := OptFind('UIScaling');
+  if (I >= 0) and (OptValue[I] > 0) and ((J < 0) or (OptValue[J] <> 0)) and not UiTicked(OptValue[I]) then
+    Result := OptTitle(I) + ': ' + UiName(OptValue[I]) + ' is not one of the ticked interface sizes. Tick it, or choose a ticked size or off.';
 end;
 
 { The page's choices into install.iss's arrays: every option but the one `vp64helper on` owns, with its value and the

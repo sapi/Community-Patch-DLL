@@ -27,6 +27,7 @@
 #include "proxy_leaderscene.h"
 #include "proxy_pacing.h"
 #include "proxy_u8.h"  // ticket 0920
+#include "proxy_uiscale.h"  // plan-ui-scale-option.md stage 3: the interface size for the composite
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -270,6 +271,11 @@ void TestSlotPoll()
 }
 }  // namespace
 
+namespace
+{
+void UiScaleLine(const char* line) { ProxyRtInt::Log("%s", line); }
+}  // namespace
+
 namespace ProxyRtInt
 {
 void BeforeUpdate()
@@ -285,6 +291,7 @@ void BeforeUpdate()
 	ProxyPacing::OnUpdate();  // ticket 4662 (D165 option 3): [Performance] AiUpdateTickMs; off = nothing (proxy_pacing.h)
 	ProxyLuaExec::Poll();
 	ProxyUiBridgeRt::OnUpdate();  // issue 0178: the Lua bridge's heartbeat (no Lua here; proxy_ui_bridge_rt.h)
+	ProxyUiScale::OnUpdate(ProxyOptions(), UiScaleLine);  // the interface size in the main section (proxy_uiscale.h)
 	ProxyLeaderScene::OnUpdate();  // ticket 0381: 3D leader scenes for majors above slot 21 (proxy_leaderscene.h)
 	TestSlotPoll();  // issue 2805: one flag test unless test_slot_poll= is set and honoured
 }

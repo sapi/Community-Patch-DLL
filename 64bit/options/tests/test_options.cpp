@@ -671,7 +671,7 @@ void TestServerFarmFields()
 void TestServerMinimap()
 {
 	Options o;
-	CHECK(kServerMinimap == 51 && kAirAnimationMaxSeconds == 50 && kCount == 55);
+	CHECK(kServerMinimap == 51 && kAirAnimationMaxSeconds == 50 && kCount == 62);
 	CHECK(o.ServerMinimap() == 0 && o.Get(kServerMinimap) == 0 && o.fromFile[kServerMinimap] == 0);
 	const Def& d = Definition(kServerMinimap);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1 && d.type == kTypeInt && strcmp(d.section, "Renderer") == 0 &&
@@ -876,7 +876,7 @@ void TestAiDrainUnordered()
 {
 	Options o;
 	CHECK(o.AiDrainUnordered() == 0 && o.fromFile[kAiDrainUnordered] == 0);
-	CHECK(kAiDrainUnordered == 10 && kCount == 55);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
+	CHECK(kAiDrainUnordered == 10 && kCount == 62);   // 11 GameEventsOneCrossing (0504), 14 reserved, 12 and 13 the models' (4875),
 	                                                  // 15 HiddenEmbarks (0573), 16-27 [Extras] (4931; 16 before it; 22 4938,
 	                                                  // 23-27 epic 0455), 28 ServerCombat (4783)
 	CHECK(Definition(kAiDrainUnordered).defaultValue == 0 && Definition(kAiDrainUnordered).minValue == 0 &&
@@ -989,7 +989,7 @@ void TestModelOption(Id id, const char* key, Id other)
 void TestModelOptions()
 {
 	CHECK(kServerCities == 12 && kServerLandmarks == 13 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 &&
-	      kCount == 55);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
+	      kCount == 62);   // 16 until 4931, 22 until 4938, 23 until 0455, 28 until 4783
 	TestModelOption(kServerCities, "ServerCities", kServerLandmarks);
 	TestModelOption(kServerLandmarks, "ServerLandmarks", kServerCities);
 	Options o;
@@ -1019,7 +1019,7 @@ void TestGameEventsOneCrossing()
 {
 	Options o;
 	CHECK(o.GameEventsOneCrossing() == 0 && o.fromFile[kGameEventsOneCrossing] == 0);
-	CHECK(kGameEventsOneCrossing == 11 && kCount == 55);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
+	CHECK(kGameEventsOneCrossing == 11 && kCount == 62);   // 16 when 0504 was cut; 29 with 4783's ServerCombat (28)
 	CHECK(Definition(kGameEventsOneCrossing).defaultValue == 0 && Definition(kGameEventsOneCrossing).minValue == 0 &&
 	      Definition(kGameEventsOneCrossing).maxValue == 1);
 	CHECK(strcmp(Definition(kGameEventsOneCrossing).section, "Performance") == 0);
@@ -1059,7 +1059,7 @@ void TestHiddenEmbarks()
 {
 	Options o;
 	CHECK(o.HiddenEmbarks() == 0 && o.fromFile[kHiddenEmbarks] == 0);
-	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 55);   // 16 until 4931,
+	CHECK(kHiddenEmbarks == 15 && kGameEventsOneCrossing == 11 && kFixUnknownWonderBase == 14 && kCount == 62);   // 16 until 4931,
 	                                                                                                    // 22 until 4938, 23 until 0455, 28 until 4783
 	CHECK(Definition(kHiddenEmbarks).defaultValue == 0 && Definition(kHiddenEmbarks).minValue == 0 &&
 	      Definition(kHiddenEmbarks).maxValue == 1);
@@ -1113,7 +1113,7 @@ void TestServerCombat()
 {
 	Options o;
 	CHECK(o.ServerCombat() == 1 && o.fromFile[kServerCombat] == 0);
-	CHECK(kServerCombat == 28 && kCount == 55);
+	CHECK(kServerCombat == 28 && kCount == 62);
 	CHECK(Definition(kServerCombat).defaultValue == 1 && Definition(kServerCombat).minValue == 0 &&
 	      Definition(kServerCombat).maxValue == 1);
 	CHECK(strcmp(Definition(kServerCombat).section, "Renderer") == 0 && Definition(kServerCombat).category == kCatNone &&
@@ -1169,7 +1169,7 @@ void TestModelStore()
 {
 	Options o;
 	CHECK(o.ModelStore() == 1 && o.fromFile[kModelStore] == 0);
-	CHECK(kModelStore == 40 && kReserved39 == 39 && kCount == 55);
+	CHECK(kModelStore == 40 && kReserved39 == 39 && kCount == 62);
 	CHECK(Definition(kModelStore).defaultValue == 1 && Definition(kModelStore).minValue == 0 &&
 	      Definition(kModelStore).maxValue == 1);
 	CHECK(strcmp(Definition(kModelStore).section, "Renderer") == 0 && Definition(kModelStore).category == kCatNone &&
@@ -1222,7 +1222,7 @@ void TestModelCaptureStaging()
 {
 	Options o;
 	CHECK(o.ModelCaptureStaging() == 1 && o.fromFile[kModelCaptureStaging] == 0);
-	CHECK(kModelCaptureStaging == 48 && kAirRebaseFlight == 47 && kCount == 55);
+	CHECK(kModelCaptureStaging == 48 && kAirRebaseFlight == 47 && kCount == 62);
 	const Def& d = Definition(kModelCaptureStaging);
 	CHECK(d.defaultValue == 1 && d.minValue == 0 && d.maxValue == 1);
 	CHECK(strcmp(d.section, "Performance") == 0 && strcmp(d.key, "ModelCaptureStaging") == 0 && d.category == kCatNone &&
@@ -1287,7 +1287,7 @@ void TestMaxFrameRate()
 {
 	Options o;
 	CHECK(o.MaxFrameRate() == 0 && o.fromFile[kMaxFrameRate] == 0);
-	CHECK(kMaxFrameRate == 49 && kModelCaptureStaging == 48 && kCount == 55);
+	CHECK(kMaxFrameRate == 49 && kModelCaptureStaging == 48 && kCount == 62);
 	const Def& d = Definition(kMaxFrameRate);
 	CHECK(d.defaultValue == 0 && d.minValue == 0 && d.maxValue == 1000);
 	CHECK(strcmp(d.section, "Performance") == 0 && strcmp(d.key, "MaxFrameRate") == 0 && d.category == kCatNone &&
@@ -1357,7 +1357,7 @@ void TestGuardsWhenOff()
 {
 	Options o;
 	CHECK(o.GuardsWhenOff() == 1 && o.fromFile[kGuardsWhenOff] == 0);
-	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 55);
+	CHECK(kServerCombat == 28 && kGuardsWhenOff == 29 && kCount == 62);
 	const Def& d = Definition(kGuardsWhenOff);
 	CHECK(strcmp(d.key, "GuardsWhenOff") == 0 && strcmp(d.section, "Proxy") == 0 && d.defaultValue == 1 &&
 	      d.minValue == 0 && d.maxValue == 1 && d.category == kCatNone && d.needsKey == NULL);
@@ -1410,7 +1410,7 @@ void TestGuardsWhenOff()
 void TestD255Options()
 {
 	Options o;
-	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 55);
+	CHECK(kKeyboardHookThread == 34 && kLeaderScenes == 35 && kRenderFrameJobs == 36 && kCount == 62);
 	CHECK(o.KeyboardHookThread() == 1 && o.LeaderScenes() == 0 && o.RenderFrameJobs() == -1);
 	CHECK(o.fromFile[kKeyboardHookThread] == 0 && o.fromFile[kLeaderScenes] == 0 && o.fromFile[kRenderFrameJobs] == 0);
 	struct Row
@@ -1496,7 +1496,7 @@ void TestD255Options()
 void TestKeepRuns()
 {
 	Options o;
-	CHECK(kKeepRuns == 38 && kCount == 55 && o.KeepRuns() == 10 && o.fromFile[kKeepRuns] == 0);
+	CHECK(kKeepRuns == 38 && kCount == 62 && o.KeepRuns() == 10 && o.fromFile[kKeepRuns] == 0);
 	const Def& d = Definition(kKeepRuns);
 	CHECK(strcmp(d.section, "Logs") == 0 && strcmp(d.key, "KeepRuns") == 0 && d.defaultValue == 10 && d.minValue == 1 &&
 	      d.maxValue == 100 && d.category == kCatNone && d.needsKey == NULL && d.title && strlen(d.title) <= 45 &&
@@ -1557,7 +1557,7 @@ void TestKeepRuns()
 // and a player's line for the old key, 0 or 1 or anything else, is an unknown option (one warning, ignored, no value moves).
 void TestHideTreadEffect()
 {
-	CHECK(kReserved39 == 39 && kKeepRuns == 38 && kModelStore == 40 && kCount == 55);   // kCount unchanged: ids never renumber
+	CHECK(kReserved39 == 39 && kKeepRuns == 38 && kModelStore == 40 && kCount == 62);   // kCount unchanged: ids never renumber
 	const Def& d = Definition(kReserved39);
 	CHECK(d.key[0] == 0 && d.title == NULL && d.category == kCatNone && d.needsKey == NULL &&
 	      strcmp(d.section, "Renderer") == 0 && d.testOnly == 0 && d.valueCategory == NULL);
@@ -1751,7 +1751,7 @@ void TestExtrasTable()
 	      kServerCombat == 28 && kGuardsWhenOff == 29 && kRoadJunction == 30 && kRoadJitter == 31 &&
 	      kPerimeterGarrisons == 32 && kFixMinimapUnexplored == 33 && kFixSmoothWheel == 37 && kDeferAIDiplomacy == 41 &&
 	      kQuickCombatAnimations == 42 && kEnableGameplayChanges == 43 && kFixPillageAtOnce == 46 && kAirRebaseFlight == 47 &&
-	      kAirAnimationMaxSeconds == 50 && kCount == 55);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
+	      kAirAnimationMaxSeconds == 50 && kCount == 62);   // 23-26: MC #7491, #7901; 27: MC #8114; 28: MC #8627 (4783); 29: MC #9004 (0635);
 	                       // 46: ticket 0891 (MC #22209); 47: ticket 4987 (the ticket's next free id);
 	                       // 50: ticket 4988 (the ticket's next free id);
 	                       // 30-31: MC #10673 (4940); 18 renamed FixRoadLayout -> RoadLayout (4940, MC #8258);
@@ -2498,7 +2498,7 @@ void TestDescribeExtra()
 	DescribeExtra(def, kRoadLayout, buf, sizeof(buf));
 	CHECK(strcmp(buf, "RoadLayout: off: EnableVisualAdditions = 0 (default) switches off every visual addition") == 0);
 	DescribeExtra(def, kCount, buf, sizeof(buf));
-	CHECK(strcmp(buf, "option 55: not an extra") == 0);   // 54 until 5175's FixFieldsOverRoads   // 53 until 5159's FixHitlessCityStrike   // 52 until 5146's RoadConnectionAnyOwner   // 51 until 5203s ServerMinimap   // 50 until 4988's AirAnimationMaxSeconds   // 49 until 0959's MaxFrameRate   // 48 until 0925's ModelCaptureStaging   // 47 until 4987's AirRebaseFlight   // 46 until 0891's FixPillageAtOnce   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
+	CHECK(strcmp(buf, "option 62: not an extra") == 0);   // 55 until plan-ui-scale-option.md's UIScale rows   // 54 until 5175's FixFieldsOverRoads   // 53 until 5159's FixHitlessCityStrike   // 52 until 5146's RoadConnectionAnyOwner   // 51 until 5203s ServerMinimap   // 50 until 4988's AirAnimationMaxSeconds   // 49 until 0959's MaxFrameRate   // 48 until 0925's ModelCaptureStaging   // 47 until 4987's AirRebaseFlight   // 46 until 0891's FixPillageAtOnce   // 44 until 0807's two rows   // 23 until epic 0455's rows, 28 until 4783's ServerCombat, 29 until 0635,
 	                                                      // 30 until 4940's RoadJunction and RoadJitter, 32 until 4983's
 	                                                      // PerimeterGarrisons, 33 until 0727's FixMinimapUnexplored, 34
 	                                                      // until 0745's rows, 37 until 0755's FixSmoothWheel, 38 until
@@ -2853,7 +2853,7 @@ void TestFixPillageAtOnce()
 void TestFixHitlessCityStrike()
 {
 	Options o;
-	CHECK(kFixHitlessCityStrike == 53 && kRoadConnectionAnyOwner == 52 && kCount == 55);
+	CHECK(kFixHitlessCityStrike == 53 && kRoadConnectionAnyOwner == 52 && kCount == 62);
 	CHECK(o.Get(kFixHitlessCityStrike) == 1 && o.fromFile[kFixHitlessCityStrike] == 0);
 	CHECK(FindKey("fixhitlesscitystrike", 20) == kFixHitlessCityStrike && FindKey("FixHitlessCityStrik", 19) == kCount &&
 	      FindKey("FixHitlessCityStrikes", 21) == kCount);
@@ -2892,7 +2892,7 @@ void TestFixHitlessCityStrike()
 void TestFixFieldsOverRoads()
 {
 	Options o;
-	CHECK(kFixFieldsOverRoads == 54 && kFixHitlessCityStrike == 53 && kCount == 55);
+	CHECK(kFixFieldsOverRoads == 54 && kFixHitlessCityStrike == 53 && kCount == 62);
 	CHECK(o.Get(kFixFieldsOverRoads) == 1 && o.fromFile[kFixFieldsOverRoads] == 0);
 	CHECK(FindKey("fixfieldsoverroads", 18) == kFixFieldsOverRoads && FindKey("FixFieldsOverRoad", 17) == kCount &&
 	      FindKey("FixFieldsOverRoadss", 19) == kCount);
@@ -3019,7 +3019,7 @@ void TestFixSmoothWheel()
 void TestQuickCombatAnimations()
 {
 	Options o;
-	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 55);
+	CHECK(kQuickCombatAnimations == 42 && kDeferAIDiplomacy == 41 && kModelStore == 40 && kCount == 62);
 	CHECK(o.QuickCombatAnimations() == 0 && o.Get(kQuickCombatAnimations) == 0 && o.fromFile[kQuickCombatAnimations] == 0);
 	const Def& d = Definition(kQuickCombatAnimations);
 	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "QuickCombatAnimations") == 0 && d.type == kTypeInt &&
@@ -3170,7 +3170,7 @@ void TestQuickCombatAnimations()
 void TestAirAnimationMaxSeconds()
 {
 	Options o;
-	CHECK(kAirAnimationMaxSeconds == 50 && kMaxFrameRate == 49 && kCount == 55);
+	CHECK(kAirAnimationMaxSeconds == 50 && kMaxFrameRate == 49 && kCount == 62);
 	CHECK(o.AirAnimationMaxSeconds() == 0 && o.Get(kAirAnimationMaxSeconds) == 0 && o.fromFile[kAirAnimationMaxSeconds] == 0);
 	const Def& d = Definition(kAirAnimationMaxSeconds);
 	CHECK(strcmp(d.section, "Extras") == 0 && strcmp(d.key, "AirAnimationMaxSeconds") == 0 && d.type == kTypeInt &&
@@ -3310,7 +3310,7 @@ void TestAirAnimationMaxSeconds()
 void TestDeferAIDiplomacy()
 {
 	Options o;
-	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 55);
+	CHECK(kDeferAIDiplomacy == 41 && kEnableGameplayChanges == 43 && kQuickCombatAnimations == 42 && kCount == 62);
 	CHECK(o.DeferAIDiplomacy() == 0 && o.EnableGameplayChanges() == 0 && o.fromFile[kDeferAIDiplomacy] == 0 &&
 	      o.fromFile[kEnableGameplayChanges] == 0);
 	const Def& d = Definition(kDeferAIDiplomacy);
@@ -3528,6 +3528,208 @@ void TestTitles()
 		CHECK(d.title && len >= 1 && len <= 45 && d.title[len - 1] != '.' && !strchr(d.title, '\t') && !strchr(d.title, '\n'));
 	}
 }
+// research/05-graphics-composition/plan-ui-scale-option.md (the owner, 2026-12-06): [Interface] UIScaling, the five offered
+// sizes (1.5x and 2x by default) and UIScale (0..5, 0 by default); not extras; the size in force (UIScaleInForce) only when
+// UIScaling = 1 and that size is offered; the default file's block, nested for the installer by "needs UIScaling = 1".
+void TestUIScale()
+{
+	CHECK(kUIScaling == 55 && kUIScale125 == 56 && kUIScale150 == 57 && kUIScale200 == 58 && kUIScale250 == 59 &&
+	      kUIScale300 == 60 && kUIScale == 61 && kCount == 62);
+	const struct { Id id; const char* key; int def, hi; } rows[] = {
+		{kUIScaling, "UIScaling", 1, 1}, {kUIScale125, "UIScale125", 0, 1}, {kUIScale150, "UIScale150", 1, 1},
+		{kUIScale200, "UIScale200", 1, 1}, {kUIScale250, "UIScale250", 0, 1}, {kUIScale300, "UIScale300", 0, 1},
+		{kUIScale, "UIScale", 0, 5}};
+	Options o;
+	for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
+	{
+		const Def& d = Definition(rows[i].id);
+		CHECK(strcmp(d.section, "Interface") == 0 && strcmp(d.key, rows[i].key) == 0 && d.type == kTypeInt &&
+		      d.defaultValue == rows[i].def && d.minValue == 0 && d.maxValue == rows[i].hi && d.category == kCatNone &&
+		      d.needsKey == NULL && d.title && d.title[0] && d.testOnly == 0);
+		CHECK(o.Get(rows[i].id) == rows[i].def && o.fromFile[rows[i].id] == 0);
+		CHECK(FindKey(rows[i].key, strlen(rows[i].key)) == rows[i].id);
+		// the sizes and UIScale sit under UIScaling on the installer's page
+		CHECK(i == 0 ? strstr(d.help, "needs UIScaling = 1") == NULL : strstr(d.help, "needs UIScaling = 1") != NULL);
+		char buf[200];
+		DescribeExtra(o, rows[i].id, buf, sizeof(buf));
+		CHECK(strstr(buf, "not an extra") != NULL);
+	}
+	CHECK(strcmp(Definition(kUIScaling).title, "Scale the interface") == 0 && strcmp(Definition(kUIScale200).title, "Interface size 2x") == 0);
+	// percent and key of each index
+	const int pct[] = {0, 125, 150, 200, 250, 300};
+	for (int i = 0; i <= kUIScaleSizes; ++i) CHECK(UIScalePercent(i) == pct[i]);
+	CHECK(UIScalePercent(-1) == 0 && UIScalePercent(6) == 0 && UIScaleKey(0) == kCount && UIScaleKey(6) == kCount &&
+	      UIScaleKey(1) == kUIScale125 && UIScaleKey(5) == kUIScale300);
+	// the defaults: off (UIScale 0); 1.5x and 2x offered
+	char line[300];
+	CHECK(UIScaleInForce(o, line, sizeof(line)) == 0 && strcmp(line, "UIScale: off: UIScale = 0 (default)") == 0);
+	CHECK(!UIScaleOffered(o, 1) && UIScaleOffered(o, 2) && UIScaleOffered(o, 3) && !UIScaleOffered(o, 4) &&
+	      !UIScaleOffered(o, 5) && !UIScaleOffered(o, 0) && !UIScaleOffered(o, 6));
+	Sink s;
+	CHECK(P("[Interface]\nUIScale = 3\n", o, s) == 0 && UIScaleInForce(o, line, sizeof(line)) == 3);
+	CHECK(strcmp(line, "UIScale: 2x in force (UIScale = 3 from the file; offered: 1.5x 2x)") == 0);
+	Sink s1;
+	CHECK(P("[Interface]\nUIScale = 4\n", o, s1) == 0 && UIScaleInForce(o, line, sizeof(line)) == 0);
+	CHECK(strcmp(line, "UIScale: off: UIScale = 4 (2.5x) is not an offered size (UIScale250 = 0); offered: 1.5x 2x") == 0);
+	Sink s2;
+	CHECK(P("[Interface]\nUIScaling = 0\nUIScale = 2\n", o, s2) == 0 && UIScaleInForce(o, line, sizeof(line)) == 0 &&
+	      !UIScaleOffered(o, 2));
+	CHECK(strcmp(line, "UIScale: off: UIScaling = 0 (from the file) switches off interface scaling") == 0);
+	Sink s3;
+	CHECK(P("[Interface]\nUIScale125 = 1\nUIScale150 = 0\nUIScale200 = 0\nUIScale300 = 1\nUIScale = 5\n", o, s3) == 0 &&
+	      UIScaleInForce(o, line, sizeof(line)) == 5);
+	CHECK(strcmp(line, "UIScale: 3x in force (UIScale = 5 from the file; offered: 1.25x 3x)") == 0);
+	Sink s4;
+	CHECK(P("[Interface]\nUIScale150 = 0\nUIScale200 = 0\nUIScale = 2\n", o, s4) == 0 && UIScaleInForce(o, line, sizeof(line)) == 0);
+	CHECK(strcmp(line, "UIScale: off: UIScale = 2 (1.5x) is not an offered size (UIScale150 = 0); offered: none") == 0);
+	CHECK(UIScaleInForce(o, NULL, 0) == 0);
+	// bad values: the default with one warning
+	const char* bad[] = {"6", "-1", "2x", "", "1.5"};
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+	{
+		char text[128];
+		_snprintf_s(text, sizeof(text), _TRUNCATE, "[Interface]\nUIScale = %s\n", bad[i]);
+		Sink sb;
+		CHECK(P(text, o, sb) == 1 && o.UIScale() == 0 && o.fromFile[kUIScale] == 0);
+	}
+	Sink s5;
+	CHECK(P("[Interface]\nUIScale200 = 2\n", o, s5) == 1 && o.Get(kUIScale200) == 1 &&
+	      s5.Has("UIScale200 = 2: not a whole number from 0 to 1; the default 1 is used"));
+	// the default file: an [Interface] block with every line commented at its default, read back as the defaults
+	static char buf[32768];
+	const size_t n = DefaultFileText(buf, sizeof(buf));
+	const char* sec = strstr(buf, "\r\n[Interface]\r\n");
+	CHECK(n < sizeof(buf) && sec != NULL);
+	CHECK(sec && strstr(sec, "\r\n; UIScaling = 1\r\n") && strstr(sec, "\r\n; UIScale125 = 0\r\n") &&
+	      strstr(sec, "\r\n; UIScale150 = 1\r\n") && strstr(sec, "\r\n; UIScale200 = 1\r\n") &&
+	      strstr(sec, "\r\n; UIScale250 = 0\r\n") && strstr(sec, "\r\n; UIScale300 = 0\r\n") && strstr(sec, "\r\n; UIScale = 0\r\n"));
+	Sink s6;
+	CHECK(Parse(buf, n, o, Collect, &s6) == 0 && o.UIScale() == 0 && o.Get(kUIScale150) == 1 && o.fromFile[kUIScale] == 0);
+}
+
+// SetValueText / SetValueInFile (plan-ui-scale-option.md 5: the in-game control saves UIScale): every line that sets the
+// key, else the commented line in its home section, else the end of the home section's first block, else a new block;
+// every other byte kept; the file's own line end, BOM and UTF-16LE kept; a bad value or option refused; a missing file
+// created from the default text; a failure leaves the old file.
+void TestSetValue()
+{
+	char out[4096];
+	struct Case { const char* in; Id id; int v; const char* want; } cases[] = {
+		// a set line, in its home section, spaces and an inline comment replaced with the line
+		{"[Interface]\r\nUIScale = 2  ; mine\r\n", kUIScale, 3, "[Interface]\r\nUIScale = 3\r\n"},
+		// case-insensitive key, other lines kept byte for byte
+		{"; top\r\n[Interface]\r\nuiscale=1\r\nUIScale200 = 0\r\n", kUIScale, 0, "; top\r\n[Interface]\r\nUIScale = 0\r\nUIScale200 = 0\r\n"},
+		// every set line (the last one decides when the file is read), also outside the home section
+		{"[Interface]\nUIScale = 1\n[Renderer]\nUIScale = 4\n", kUIScale, 2, "[Interface]\nUIScale = 2\n[Renderer]\nUIScale = 2\n"},
+		// only the commented default line: it becomes the line; a commented line elsewhere is left
+		{"[Renderer]\r\n; UIScale = 0\r\n[Interface]\r\n; UIScale125 = 0\r\n; UIScale = 0\r\n\r\n[Logs]\r\n", kUIScale, 5,
+		 "[Renderer]\r\n; UIScale = 0\r\n[Interface]\r\n; UIScale125 = 0\r\nUIScale = 5\r\n\r\n[Logs]\r\n"},
+		// a longer key that starts with this one is not this one
+		{"[Interface]\r\nUIScale200 = 1\r\n; UIScale200 = 1\r\n", kUIScale, 3, "[Interface]\r\nUIScale200 = 1\r\n; UIScale200 = 1\r\nUIScale = 3\r\n"},
+		// no line: at the end of the home section's first block (before the next section and its blank line)
+		{"[Interface]\nUIScaling = 1\n\n[Logs]\nKeepRuns = 5\n", kUIScale, 1, "[Interface]\nUIScaling = 1\nUIScale = 1\n\n[Logs]\nKeepRuns = 5\n"},
+		// a header with spaces and case; the home section at the end without a last line end
+		{"[ interface ]\r\nUIScaling = 1", kUIScale, 2, "[ interface ]\r\nUIScaling = 1\r\nUIScale = 2\r\n"},
+		// no home section: a new block at the end
+		{"[Logs]\nKeepRuns = 5", kUIScale200, 0, "[Logs]\nKeepRuns = 5\n\n[Interface]\nUIScale200 = 0\n"},
+		{"", kUIScale, 3, "[Interface]\r\nUIScale = 3\r\n"},
+		// a UTF-8 BOM before the section header is kept
+		{"\xEF\xBB\xBF[Interface]\r\nUIScale = 1\r\n", kUIScale, 4, "\xEF\xBB\xBF[Interface]\r\nUIScale = 4\r\n"},
+		// another option of the table, in another section
+		{"[Logs]\r\n; KeepRuns = 10\r\n", kKeepRuns, 20, "[Logs]\r\nKeepRuns = 20\r\n"},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+	{
+		const size_t n = SetValueText(cases[i].in, strlen(cases[i].in), cases[i].id, cases[i].v, out, sizeof(out));
+		const bool ok = n == strlen(cases[i].want) && strcmp(out, cases[i].want) == 0;
+		if (!ok) printf("  set case %d: got [%s]\n", (int)i, out);
+		CHECK(ok);
+		CHECK(SetValueText(cases[i].in, strlen(cases[i].in), cases[i].id, cases[i].v, NULL, 0) == n);
+	}
+	// truncation: snprintf semantics
+	char small[8];
+	CHECK(SetValueText("[Interface]\r\nUIScale = 1\r\n", 26, kUIScale, 2, small, sizeof(small)) == 26 && strcmp(small, "[Interf") == 0);
+	// the default file: the commented line becomes the line, and the result reads back with that value and no warning
+	static char def[32768], set[32768];
+	const size_t dn = DefaultFileText(def, sizeof(def));
+	const size_t sn = SetValueText(def, dn, kUIScale, 3, set, sizeof(set));
+	CHECK(sn == dn - 2 && strstr(set, "\r\nUIScale = 3\r\n") != NULL && strstr(set, "; UIScale = 0") == NULL);
+	Options o;
+	Sink s;
+	CHECK(Parse(set, sn, o, Collect, &s) == 0 && o.UIScale() == 3 && o.fromFile[kUIScale] == 1 && UIScaleInForce(o, NULL, 0) == 3);
+
+	// ---- files
+	wchar_t path[MAX_PATH], tmp[MAX_PATH];
+	PathIn(path, L"set-value.ini");
+	PathIn(tmp, L"set-value.ini.tmp");
+	DeleteFileW(path);
+	unsigned long err = 1;
+	// missing: created from the default text, with the line set
+	CHECK(SetValueInFile(path, kUIScale, 2, &err) == kSet && err == 0);
+	Options f;
+	Sink sf;
+	CHECK(LoadFile(path, f, Collect, &sf, NULL) == kLoaded && sf.n == 0 && f.UIScale() == 2 && f.fromFile[kUIScale] == 1 &&
+	      GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+	// again: the set line changes, nothing else
+	CHECK(SetValueInFile(path, kUIScale, 0, &err) == kSet);
+	Sink sf2;
+	CHECK(LoadFile(path, f, Collect, &sf2, NULL) == kLoaded && sf2.n == 0 && f.UIScale() == 0 && f.fromFile[kUIScale] == 1);
+	// refused: out of range, a reserved row, no such id; the file unchanged
+	CHECK(SetValueInFile(path, kUIScale, 6, &err) == kSetBadValue && SetValueInFile(path, kUIScale, -1, &err) == kSetBadValue &&
+	      SetValueInFile(path, kReserved19, 0, &err) == kSetBadValue && SetValueInFile(path, kCount, 0, &err) == kSetBadValue);
+	Sink sf3;
+	CHECK(LoadFile(path, f, Collect, &sf3, NULL) == kLoaded && f.UIScale() == 0);
+	// UTF-16LE with its BOM: edited and written back as UTF-16LE
+	{
+		const wchar_t wtext[] = L"\xFEFF[Interface]\r\nUIScale = 1\r\n; \x00e9t\x00e9\r\n";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, wtext, (DWORD)(wcslen(wtext) * 2), &put, NULL));
+		CloseHandle(h);
+		CHECK(SetValueInFile(path, kUIScale, 5, &err) == kSet);
+		char got[256] = {0};
+		h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+		DWORD rd = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && ReadFile(h, got, sizeof(got) - 2, &rd, NULL));
+		CloseHandle(h);
+		const wchar_t want[] = L"\xFEFF[Interface]\r\nUIScale = 5\r\n; \x00e9t\x00e9\r\n";
+		CHECK(rd == wcslen(want) * 2 && memcmp(got, want, rd) == 0);
+	}
+	// UTF-16 big-endian: refused, the file unchanged
+	{
+		const char be[] = "\xFE\xFF\0[\0I";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, be, 6, &put, NULL));
+		CloseHandle(h);
+		CHECK(SetValueInFile(path, kUIScale, 1, &err) == kSetUnreadable && err != 0);
+		WIN32_FILE_ATTRIBUTE_DATA a;
+		CHECK(GetFileAttributesExW(path, GetFileExInfoStandard, &a) && a.nFileSizeLow == 6);
+	}
+	// held open without sharing: the move fails, the old file stays, no .tmp is left
+	{
+		const char text[] = "[Interface]\r\nUIScale = 1\r\n";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, text, (DWORD)strlen(text), &put, NULL));
+		CloseHandle(h);
+		HANDLE lock = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);   // no FILE_SHARE_DELETE
+		CHECK(lock != INVALID_HANDLE_VALUE);
+		err = 0;
+		CHECK(SetValueInFile(path, kUIScale, 2, &err) == kSetWriteFailed && err != 0);
+		CloseHandle(lock);
+		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+		Options g;
+		Sink sg;
+		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);
+	}
+	// a folder that does not exist: refused, nothing created
+	wchar_t deep[MAX_PATH];
+	PathIn(deep, L"no-such-folder\\set.ini");
+	CHECK(SetValueInFile(deep, kUIScale, 1, &err) == kSetWriteFailed && err != 0);
+	DeleteFileW(path);
+	DeleteFileW(tmp);
+}
 }  // namespace
 
 int main(int argc, char** argv)
@@ -3588,6 +3790,8 @@ int main(int argc, char** argv)
 	TestDefaultTextExtras();
 	TestTitles();
 	TestTextOptions();
+	TestUIScale();       // plan-ui-scale-option.md
+	TestSetValue();      // plan-ui-scale-option.md 5
 	TestDocs(argv[1]);
 	printf("%d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;

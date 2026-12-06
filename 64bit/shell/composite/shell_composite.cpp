@@ -4343,8 +4343,59 @@ static void Do_OMSet(PFN_OMSetRT tr, ID3D11DeviceContext* c, UINT n, ID3D11Rende
 static HRESULT Do_Finish(PFN_Finish tr, ID3D11DeviceContext* c, BOOL restore, ID3D11CommandList** out);
 static void Do_Exec(PFN_ExecCL tr, ID3D11DeviceContext* c, ID3D11CommandList* cl, BOOL restore);
 // UI scaling (ui_clip_scale): the UI clip shaders' rectangles scaled to the layout factor (UiClip*)
-static inline bool UiClipWanted() { return g_cfg.uiClipScale || g_cfg.uiScalePct > 100; }
-static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || g_cfg.uiScalePct > 100; }
+// g_uiScaleActive: a layout of ours is still written (the scale was turned off during a game and the full size is not back
+// yet): the tick, the clip scale and the mouse mapping keep running until it is (plan-ui-scale-option.md 4.1).
+static volatile LONG g_uiScaleActive;
+// The size wanted (plan-ui-scale-option.md 4.2): the proxy's VPShellUiScale block (VP64Options.ini [Interface], changed by
+// the game's control), unless this ini's ui_scale is not 0 (a developer override, logged); 0 for the rest of the process
+// after an exception writing the layout (g_uiScaleFault).
+static volatile LONG g_uiBlockPct;      // the block's pct at the last read (render thread writes; any thread reads)
+static volatile LONG g_uiScaleFault;
+static inline int UiScalePct() { return g_uiScaleFault ? 0 : g_cfg.uiScalePct ? g_cfg.uiScalePct : (int)g_uiBlockPct; }
+static inline bool UiClipWanted() { return g_cfg.uiClipScale || UiScalePct() > 100 || g_uiScaleActive; }
+static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || UiScalePct() > 100 || g_uiScaleActive; }
+
+// Every Present of the target, first: the proxy's part of VPShellUiScale read under its seqlock (a torn or unwritten block
+// keeps the last value), and the compositor's part written (the client size every 15th Present, the applied scale).
+static void UiScaleBlockTick()
+{
+	static uint32_t loggedSeq, presents;
+	static int loggedWanted = -1;
+	if (!g_hdr) return;
+	VPShellUiScale* b = VPSHELL_UISCALE(g_hdr);
+	for (int i = 0; i < 4; ++i)
+	{
+		const uint32_t s0 = b->seqP;
+		if (s0 == 0 || (s0 & 1)) continue;
+		MemoryBarrier();
+		const uint32_t version = b->version, pct = b->pct, index = b->index, mask = b->offeredMask, changes = b->changes;
+		MemoryBarrier();
+		if (b->seqP != s0) continue;
+		if (version != VPSHELL_UISCALE_VERSION) break;
+		InterlockedExchange(&g_uiBlockPct, (LONG)(pct > 400 ? 0 : pct));
+		if (s0 != loggedSeq)
+		{
+			loggedSeq = s0;
+			Log("ui scale: the proxy's size %u %% (UIScale %u, offered mask 0x%X, %u changes from the game)%s", pct, index, mask,
+			    changes, g_cfg.uiScalePct ? " - ui_scale in shell_composite.ini wins (a developer override)" : "");
+		}
+		break;
+	}
+	const int wanted = UiScalePct();
+	if (wanted != loggedWanted)
+	{
+		if (loggedWanted >= 0) Log("ui scale: the size wanted is now %d %% (%s)", wanted, g_uiScaleFault ? "off after the exception" : g_cfg.uiScalePct ? "ui_scale in shell_composite.ini" : "the proxy's block");
+		loggedWanted = wanted;
+	}
+	if ((presents++ % 15) == 0 && g_targetHwnd)
+	{
+		RECT rc = {};
+		if (GetClientRect(g_targetHwnd, &rc)) { b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
+	}
+	b->appliedPct = (uint32_t)UiScale_AppliedPct();
+	b->compositePid = GetCurrentProcessId();
+	b->ticks = b->ticks + 1;
+}
 static volatile LONG g_uiClipOn;   // 1 while ui_clip_scale is set, the layout is smaller than the back buffer and a clip shader is known
 static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s);
 static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
@@ -6002,6 +6053,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags);
 	t_inPresent = 1;
 	SafeOnPresent(sc);
+	if (sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
@@ -6016,6 +6068,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	if (t_inPresent || (flags & DXGI_PRESENT_TEST)) return tr(sc, sync, flags, pp);
 	t_inPresent = 1;
 	SafeOnPresent((IDXGISwapChain*)sc);
+	if ((IDXGISwapChain*)sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
@@ -6387,7 +6440,10 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	if (!g_targetHwnd || !GetClientRect(g_targetHwnd, &rc) || rc.right <= 0 || rc.bottom <= UISCALE_MIN_LAYOUT_H) return;
 	const int32_t cw = rc.right, ch = rc.bottom;
 	int32_t nw = 0, nh = 0;
-	const double s = UiScaleLayout(cw, ch, g_cfg.uiScalePct, &nw, &nh);
+	const int pct = UiScalePct();
+	const bool on = pct > 100;   // may change during a game (the ini re-read, the game's control; plan-ui-scale-option.md 4)
+	double s = 1.0;
+	if (on) s = UiScaleLayout(cw, ch, pct, &nw, &nh); else { nw = cw; nh = ch; }
 	void* ui = nullptr;
 	const int build = VPCamBuild();
 	const uintptr_t slot = build == kVpExeBuildUnknown ? 0 : VpExeAddr(build, VPX_uid_uimanager, g_exeBase);
@@ -6396,25 +6452,33 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	char buf[128];
 	__try
 	{
-		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh };
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on };
 		const char* why = nullptr;
 		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
 		switch (UiScaleDecide(&g_uiScale, in, &why))
 		{
 		case UISA_WRITE: UiScaleWrite(ui, vp, nw, nh); what = "written"; break;
 		case UISA_WRITE_AGAIN: UiScaleWrite(ui, vp, nw, nh); what = "written again (the EXE wrote the client size)"; break;
+		case UISA_RESCALE: UiScaleWrite(ui, vp, nw, nh); what = "written again (the scale or the client changed)"; break;
 		case UISA_FULL_BACK: UiScaleWrite(ui, vp, cw, ch); _snprintf_s(buf, _TRUNCATE, "full size back (%s)", why); what = buf; break;
 		case UISA_LEFT: _snprintf_s(buf, _TRUNCATE, "left as the EXE wrote it (%s)", why); what = buf; break;
 		default: break;
 		}
 	}
-	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); Log("ui scale: EXCEPTION 0x%08X writing the layout - scale off", GetExceptionCode()); g_cfg.uiScalePct = 0; return; }
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		AsanAfterSeh(); Log("ui scale: EXCEPTION 0x%08X writing the layout - scale off", GetExceptionCode());
+		InterlockedExchange(&g_uiScaleFault, 1);   // for the rest of the process
+		g_uiScale.active = false; g_uiScale.ui = nullptr; UiScale_ResetApplied(); InterlockedExchange(&g_uiScaleActive, 0);   // no write back into what faulted
+		return;
+	}
+	InterlockedExchange(&g_uiScaleActive, g_uiScale.active ? 1 : 0);
 	if (what)
 	{
 		__try { *w = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W); *h = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W + 4); }
 		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); *w = *h = 0; }
 		Log("ui scale: layout %dx%d %s (client %dx%d, scale %.3f%s, camera %s)", *w, *h, what, cw, ch, s,
-		    s * 100.0 + 0.5 < g_cfg.uiScalePct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
+		    on && s * 100.0 + 0.5 < pct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
 	}
 }
 
@@ -6450,7 +6514,7 @@ static void UiClipTick()
 		{ w = (int32_t)(intptr_t)a; h = (int32_t)(intptr_t)b; }
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
-	if (g_cfg.uiScalePct > 100) UiScaleApply(&w, &h);
+	if (UiScalePct() > 100 || g_uiScale.active) UiScaleApply(&w, &h);   // active: to write the full size back after a turn-off
 	UiClipFactor(bw, bh, w, h, &sx, &sy);
 	UiClip_SetLayout(w, h, bw, bh);
 	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);

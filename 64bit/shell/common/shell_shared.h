@@ -977,3 +977,47 @@ static_assert(offsetof(VPShellExeBox, title) == 64, "layout");
 static_assert(sizeof(VPShellExeBox) == 128, "layout");
 #endif
 #define VPSHELL_EXEBOX(hdrPtr) ((VPShellExeBox*)((char*)(hdrPtr) + VPSHELL_EXEBOX_OFFSET))
+
+// ---- The UI scale (research/05-graphics-composition/plan-ui-scale-option.md 4.2, 5, 7) ------------------------------------
+// Two parts, one writer each. Producer of the first: the proxy (proxy_uiscale.cpp), under the seqlock `seqP` (odd while
+// writing, even when stable, 0 = never written; one writer: its own critical section), at its first Update once the main
+// section opens and at every change the game's control makes (VP64UIScale.Set): the size in force (VP64Options.ini
+// [Interface], Vp64Opt::UIScaleInForce at start). The second part, the compositor's (single 32-bit stores, at its UI tick):
+// the game window's client size and the scale it has applied (UiScale_AppliedPct). Readers: the compositor takes pct as the
+// size wanted (its own ini's ui_scale, when not 0, wins: a developer override); the proxy's Lua control reads clientH (the
+// sizes that fit) and appliedPct. Added in unused, zero-filled bytes between VPShellMinimapLive (704 + 256) and the camera
+// block (1024): VPSHELL_VERSION stays 3 (a zero block reads as "never written": no scale).
+#define VPSHELL_UISCALE_OFFSET 960u
+#define VPSHELL_UISCALE_VERSION 1u
+
+#pragma pack(push, 8)
+struct VPShellUiScale   // in the main section at VPSHELL_UISCALE_OFFSET
+{
+	// ---- proxy, seqlock seqP ----
+	volatile uint32_t seqP;
+	uint32_t version;            // VPSHELL_UISCALE_VERSION
+	uint32_t proxyPid;
+	uint32_t pct;                // the size in force in percent: 0 = off, 125, 150, 200, 250 or 300
+	uint32_t index;              // VP64Options.ini UIScale's index of it (0 = off, 1 .. 5)
+	uint32_t offeredMask;        // bit i - 1 set: size index i offered (UIScaling = 1 and its line 1)
+	uint32_t changes;            // the sizes set by the game's control since the proxy started
+	uint32_t reserved0;
+	// ---- compositor, single 32-bit stores ----
+	volatile uint32_t clientW, clientH;   // the game window's client size at the compositor's last UI tick (0: not known)
+	volatile uint32_t appliedPct;         // UiScale_AppliedPct(): the scale written into the layout, 0 while none
+	volatile uint32_t compositePid;
+	volatile uint32_t ticks;              // + 1 at each of the compositor's writes (its liveness)
+	uint32_t reserved1[3];
+};
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(VPSHELL_MMLIVE_OFFSET + sizeof(VPShellMinimapLive) <= VPSHELL_UISCALE_OFFSET, "minimap live block overlaps the UI scale block");
+static_assert(VPSHELL_UISCALE_OFFSET + sizeof(VPShellUiScale) <= VPSHELL_CAMERA_OFFSET, "UI scale block overlaps the camera block");
+static_assert(VPSHELL_UISCALE_OFFSET % 8 == 0, "UI scale block alignment");
+static_assert(offsetof(VPShellUiScale, pct) == 12, "layout");
+static_assert(offsetof(VPShellUiScale, clientW) == 32, "layout");
+static_assert(offsetof(VPShellUiScale, appliedPct) == 40, "layout");
+static_assert(sizeof(VPShellUiScale) == 64, "layout");
+#endif
+#define VPSHELL_UISCALE(hdrPtr) ((VPShellUiScale*)((char*)(hdrPtr) + VPSHELL_UISCALE_OFFSET))

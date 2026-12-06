@@ -53,22 +53,36 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads)
 	return view;
 }
 
-UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why)
+static volatile LONG g_uiScaleApplied;
+LONG UiScale_AppliedPct() { return g_uiScaleApplied; }
+void UiScale_ResetApplied() { InterlockedExchange(&g_uiScaleApplied, 0); }
+static UiScaleAct Applied(UiScaleAct a, const UiScaleIn& in)
+{
+	LONG pct = 0;
+	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.nh > 0) pct = (LONG)(100.0 * in.ch / in.nh + 1e-6);
+	if (a != UISA_NONE) InterlockedExchange(&g_uiScaleApplied, pct);
+	return a;
+}
+static UiScaleAct Decide(UiScaleState* s, const UiScaleIn& in, const char** why);
+UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why) { return Applied(Decide(s, in, why), in); }
+
+static UiScaleAct Decide(UiScaleState* s, const UiScaleIn& in, const char** why)
 {
 	*why = nullptr;
 	const bool full = in.w == in.cw && in.h == in.ch;   // the EXE wrote the client size
+	const bool ours = s->active && in.ui == s->ui && in.w == s->ww && in.h == s->wh;   // our layout is still there
 	// Start on the map camera (OK: the map is drawn, so the in-game UI and its add-in exist); keep through the Strategic
-	// View; back to full size once the view is gone.
-	if (!s->active && in.view && in.camOk && full) { s->active = true; s->ui = in.ui; return UISA_WRITE; }
-	if (s->active && in.view && full) { s->ui = in.ui; return UISA_WRITE_AGAIN; }
-	if (s->active && !in.view)
+	// View; back to full size once the view is gone or the scale is turned off.
+	if (!s->active && in.on && in.view && in.camOk && full) { s->active = true; s->ui = in.ui; s->ww = in.nw; s->wh = in.nh; return UISA_WRITE; }
+	if (s->active && (!in.view || !in.on))
 	{
-		// Only into the object scaled, and only while it still holds this size (the EXE may have written its own)
-		const bool ours = in.ui == s->ui && in.w == in.nw && in.h == in.nh;
-		*why = s->waitNewGame ? "the game DLL was unloaded" : !in.grid ? "the map grid is gone: the game ended" : "no game view";
-		s->active = false; s->ui = nullptr;
+		// Only into the object scaled, and only while it still holds our size (the EXE may have written its own)
+		*why = !in.on ? "the scale was turned off" : s->waitNewGame ? "the game DLL was unloaded" : !in.grid ? "the map grid is gone: the game ended" : "no game view";
+		s->active = false; s->ui = nullptr; s->ww = s->wh = 0;
 		return ours ? UISA_FULL_BACK : UISA_LEFT;
 	}
+	if (s->active && full) { s->ui = in.ui; s->ww = in.nw; s->wh = in.nh; return UISA_WRITE_AGAIN; }
+	if (ours && (in.nw != s->ww || in.nh != s->wh)) { s->ww = in.nw; s->wh = in.nh; return UISA_RESCALE; }
 	return UISA_NONE;
 }
 

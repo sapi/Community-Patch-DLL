@@ -19,13 +19,16 @@ research/05-graphics-composition/idea-ui-scaling.md): shell/composite/ui_scale.c
 Skipped counts as failed (conftest.py).
 """
 import ctypes
+import os
 import re
 import shutil
+import struct
 import time
 from ctypes import wintypes
 
 import pytest
 
+import camblock
 import desktops
 import shellrun
 
@@ -173,6 +176,101 @@ def test_scale_written_rewritten_after_resize_and_ended_with_the_grid(run, tmp_p
     assert lines_matching(run, r"ui clip scale: off: no clip program's create site found \(0 blobs\)")
     assert lines_matching(run, r"ui mouse scale: off: the EXE's PeekMessageW import was not found")
     assert lines_matching(run, r"ui clip scale: layout 1365x768, back buffer 1920x1080: factor 1\.4066 x 1\.406[23]")
+    run.host.kill()
+
+
+def test_scale_changed_during_a_game(run):
+    """plan-ui-scale-option.md 4.1: the ini's ui_scale changed while a game is on screen (the ini is re-read live). Another
+    size -> our layout written again at once (before: nothing until the EXE wrote the client size); off -> the full size
+    back at once and the clip factor off (before: the tick stopped and the layout stayed small); on again -> written."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    i, s = wait_layout(run, 1365, 768, timeout_s=30)
+    run.set_ini(ui_scale="125")
+    i, s = wait_layout(run, 1536, 864, after=i + 1)
+    check_ortho(s)
+    run.wait_log(r"ui scale: layout 1536x864 written again \(the scale or the client changed\) \(client 1920x1080, scale 1\.250, camera OK\)")
+    run.wait_log(r"ui clip scale: layout 1536x864, back buffer 1920x1080: factor 1\.2500 x 1\.2500")
+    run.set_ini(ui_scale="0")
+    i, s = wait_layout(run, 1920, 1080, after=i + 1)
+    check_ortho(s)
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+    run.wait_log(r"ui clip scale: layout 1920x1080, back buffer 1920x1080: factor 1\.0000 x 1\.0000 \(off\)")
+    time.sleep(1.5)
+    assert [x[:2] for x in layouts(run)[i:]] == [(1920, 1080)] * len(layouts(run)[i:]), layouts(run)[i:]   # stays full size
+    run.set_ini(ui_scale="125")
+    _, s = wait_layout(run, 1536, 864, after=i + 1)
+    check_ortho(s)
+    assert len(lines_matching(run, r"ui scale: layout 1536x864 written \(client")) == 1
+    assert not lines_matching(run, r"ui scale: EXCEPTION")
+    run.host.kill()
+
+
+UISCALE_OFFSET = 960   # shell_shared.h VPSHELL_UISCALE_OFFSET (VPShellUiScale, plan-ui-scale-option.md 4.2)
+
+
+def write_uiscale(sec, seq, pct, index, mask=0x6, changes=0):
+    """The proxy's part of VPShellUiScale as proxy_uiscale.cpp writes it: seqP odd, the fields, seqP even."""
+    sec.write(UISCALE_OFFSET, struct.pack("<I", seq | 1))
+    sec.write(UISCALE_OFFSET + 4, struct.pack("<6I", 1, os.getpid(), pct, index, mask, changes))
+    sec.write(UISCALE_OFFSET, struct.pack("<I", seq))
+
+
+def read_uiscale_composite(sec):
+    """The compositor's part: clientW, clientH, appliedPct, compositePid, ticks."""
+    return struct.unpack("<5I", sec.read(UISCALE_OFFSET + 32, 20))
+
+
+def test_the_proxys_block_sets_the_size_and_the_ini_overrides_it(run):
+    """plan-ui-scale-option.md 4.2: the size wanted comes from the proxy's VPShellUiScale block (here written by the test, as
+    the proxy does); shell_composite.ini's ui_scale, when not 0, wins; a torn block is not taken; the compositor writes the
+    client size and the applied scale back."""
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+    try:
+        assert not lines_matching(run, r"ui scale: layout")   # nothing before the block
+        write_uiscale(sec, 2, 200, 3)
+        i, s = wait_layout(run, 1365, 768, timeout_s=30)
+        check_ortho(s)
+        run.wait_log(r"ui scale: the proxy's size 200 % \(UIScale 3, offered mask 0x6, 0 changes from the game\)$")
+        run.wait_log(r"ui scale: layout 1365x768 written \(client 1920x1080, scale 1\.406, capped")
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[2] != 140:
+            time.sleep(0.1)
+        cw, ch, applied, cpid, ticks = read_uiscale_composite(sec)
+        assert (cw, ch, applied) == (1920, 1080, 140) and cpid == run.host.pid, read_uiscale_composite(sec)
+        time.sleep(0.5)
+        assert read_uiscale_composite(sec)[4] > ticks   # written at every Present
+        # the game's control: another size
+        write_uiscale(sec, 4, 125, 1, changes=1)
+        i, s = wait_layout(run, 1536, 864, after=i + 1)
+        run.wait_log(r"ui scale: layout 1536x864 written again \(the scale or the client changed\)")
+        # the developer override wins, and gives the block back when it is 0 again
+        run.set_ini(ui_scale="150")
+        i, s = wait_layout(run, 1365, 768, after=i + 1)
+        run.wait_log(r"ui scale: the size wanted is now 150 % \(ui_scale in shell_composite\.ini\)")
+        run.set_ini(ui_scale="0")
+        i, s = wait_layout(run, 1536, 864, after=i + 1)
+        run.wait_log(r"ui scale: the size wanted is now 125 % \(the proxy's block\)")
+        # off from the game: the full size back
+        write_uiscale(sec, 6, 0, 0, changes=2)
+        i, s = wait_layout(run, 1920, 1080, after=i + 1)
+        run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[2] != 0:
+            time.sleep(0.1)
+        assert read_uiscale_composite(sec)[2] == 0
+        # a block being written (seqP odd) is not taken
+        sec.write(UISCALE_OFFSET, struct.pack("<I", 7))
+        sec.write(UISCALE_OFFSET + 12, struct.pack("<I", 200))
+        time.sleep(1.5)
+        assert [x[:2] for x in layouts(run)[i:]] == [(1920, 1080)] * len(layouts(run)[i:]), layouts(run)[i:]
+        assert not lines_matching(run, r"ui scale: EXCEPTION")
+    finally:
+        sec.close()
     run.host.kill()
 
 

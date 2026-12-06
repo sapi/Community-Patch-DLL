@@ -163,6 +163,15 @@ leaves about 2100, still enough for 2.5x.
     stall on change is acceptable; a hitch every frame is not). The art side measures it.
   - **The ticked sizes are the only ones built,** so a live swap never needs art that is not on disk.
   - **Off:** the original art back, live, too.
+- **Agreed with the art sessions (2026-12-06):**
+  - **The images** ("Scaling other game assets"): the compositor keeps the game's textures and substitutes the size's
+    view in a PSSetShaderResources hook (a texture's size is fixed at creation). It follows the scale actually applied,
+    `UiScale_AppliedPct()` in `ui_scale.h` (stage 1), and uses the largest built size below a capped one. The block needs
+    only the percent and a sequence number.
+  - **The fonts** ("Civ 5 UI asset upscaling approach"): outside the live swap. Each font DDS carries a mip chain (2x+1x,
+    or 4x+2x+1x when 2.5x or 3x is ticked), built at install for the ticked sizes; the GPU's mip selection follows the
+    layout in the same frame. They come from a DLC package, not the compositor, and need nothing from the block. The
+    fonts' installer step reads the `[Interface]` keys; they get no page of their own.
 
 ## 8. Tests
 
@@ -206,6 +215,24 @@ Each stage gets its own commit, with tests.
 Stages 1 and 2 do not depend on each other. Stage 3 needs both; 4 needs 3; 5 needs 4. The art's live swap (section 7) is
 the art sessions' work. It needs only stage 3's block, so it can start once that block's layout is agreed. Stage 6
 checks the layout and the art together.
+
+**Built so far (2026-12-06, not committed yet; the live run is stage 6):**
+
+| Stage | Where | Tests |
+|---|---|---|
+| 1 | `shell/composite/ui_scale.cpp` (UISA_RESCALE, turned off and on again, `UiScale_AppliedPct`), `shell_composite.cpp` | `ui_scale_test` 796 checks; `test_ui_scale.py::test_scale_changed_during_a_game` |
+| 2 | `options/` (ids 55-61, `UIScaleInForce`, `SetValueInFile`), `docs/OPTIONS.md`, `tools/installer/patch64.iss` (the preselect and the check) | `test_options` 1659 checks (x64, x86, ASan); `test_options_schema.py` 34. `patch64.iss` compiled with Inno Setup 6.2.2 (stub payload, the real option schema) and run with `/P64PAGETEST`: 2x preselected on a 2160-high monitor, a file's own `UIScale` kept, an unticked size refused, unticking 2x moves the preselect to 1.5x |
+| 3 | `shell/common/shell_shared.h` `VPShellUiScale` (offset 960), `proxy/src/proxy_uiscale.cpp` (published from `BeforeUpdate`), the compositor's `UiScaleBlockTick` | `test_ui_scale.py::test_the_proxys_block_sets_the_size_and_the_ini_overrides_it`; `proxy/tests/uiscale` 41 checks (clang-cl -m32 and ASan) |
+| 4 | `proxy/src/proxy_uiscale_lua.cpp`, set in `proxy_lua.cpp`'s RegisterScriptLibraries hook after the Exe table | `proxy/tests/uiscale/uiscale_lua_test.cpp` 19 checks against stock Lua 5.1.4 (clang-cl -m32 and ASan) |
+| 5 | C: `(1) Community Patch/Core Files/New UI/UIScalePanel.lua`/`.xml` (InGameUIAddin), texts in `CoreNewUIText.xml`; A: `UI_bc1/Options/OptionsMenu.lua`/`.xml` (`VP64UIScalePull` in `IFacePanel`) | `shell/tests/test_ui_scale_control.py` 16 (lupa) |
+
+- Section 5's "to check first" is answered by proxy-design.md 24.2: the engine copies the DLL's globals from the
+  registration state into each UI context when the context is made, so the table set in RegisterScriptLibraries (as the
+  Exe table) reaches the control's context.
+- A is hidden in the front end (not greyed): the scale is only in force in a game, and the Community Patch's texts are
+  not loaded there.
+- `Set` saves with `Vp64Opt::SetValueInFile` (the plan's `SetValue`): the key's line replaced in place, comments and
+  order kept, the file's encoding and line ends kept, written through a temporary file.
 
 ## 10. The owner's decisions (2026-12-06)
 

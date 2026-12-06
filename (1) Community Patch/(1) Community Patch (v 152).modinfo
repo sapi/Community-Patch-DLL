@@ -435,6 +435,8 @@
     <File md5="EC9F55158D08EF43FA8D3190C7E36AEA" import="0">Core Files/New UI/CameraView.xml</File>
     <File md5="97236346F4E5B7F3B305A77B4BDAFB53" import="0">Core Files/New UI/WorkerPlanner.lua</File>
     <File md5="2E2D64E8C7BDF6F7A2DAA4011C6BC1B0" import="0">Core Files/New UI/WorkerPlanner.xml</File>
+    <File md5="83C0E6E685181F3C4C173BDB48945962" import="0">Core Files/New UI/UIScalePanel.lua</File>
+    <File md5="44766749D337BE51E4CAA41535859443" import="0">Core Files/New UI/UIScalePanel.xml</File>
     <File md5="8DB02794585A5628766B14DFBAACC708" import="0">Core Files/New UI/CityEventPopup.lua</File>
     <File md5="DB148EB48CB0FC537C7B3ED852F8ED14" import="0">Core Files/New UI/CityEventPopup.xml</File>
     <File md5="464FF5291A70846BA602CF2367E84695" import="1">Core Files/New UI/CityEventsInfo.lua</File>
@@ -647,7 +649,7 @@
     <File md5="CBDA3E182DB9F43339500E8357BE1E41" import="0">Database Changes/Text/en_US/Policies/CorePolicyTextChanges.sql</File>
     <File md5="07FA4F3EE791BC55D0F0818B8645A785" import="0">Database Changes/Text/en_US/Religions/CoreReligionTextChanges.sql</File>
     <File md5="C59382A66201DBBA16DAA331DED9BF29" import="0">Database Changes/Text/en_US/UI/CoreNewMissionText.xml</File>
-    <File md5="F40655560B51404827E1C4EF45616C39" import="0">Database Changes/Text/en_US/UI/CoreNewUIText.xml</File>
+    <File md5="0A8F3034FB1B73A47801377069B74E04" import="0">Database Changes/Text/en_US/UI/CoreNewUIText.xml</File>
     <File md5="D084EE9E97DFA593E13CC77EA39746FD" import="0">Database Changes/Text/en_US/UI/CoreUITextChanges.sql</File>
     <File md5="49B45936BE5C915CC1F42453CB03AF7B" import="0">Database Changes/Text/en_US/UI/NewInterfaceModeText.xml</File>
     <File md5="F9C0A53E9A6986F04ADADDBA2E138A10" import="0">Database Changes/Text/en_US/UnitPromotions/CoreNewPromotionText.xml</File>
@@ -1045,6 +1047,10 @@
     <EntryPoint type="InGameUIAddin" file="Core Files/New UI/WorkerPlanner.xml">
       <Name>Worker Planner</Name>
       <Description>Worker Planner</Description>
+    </EntryPoint>
+    <EntryPoint type="InGameUIAddin" file="Core Files/New UI/UIScalePanel.xml">
+      <Name>UIScalePanel</Name>
+      <Description>UIScalePanel</Description>
     </EntryPoint>
   </EntryPoints>
 </Mod>

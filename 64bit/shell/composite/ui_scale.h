@@ -45,13 +45,14 @@ struct UiScaleState
 {
 	bool active;        // our size is written (the game view was there)
 	void* ui;           // the UIManager it was written to
+	int32_t ww, wh;     // the size written there (to tell our layout from the EXE's own after the scale changes)
 	LONG seenUnloads;   // the game DLL unload count last seen
 	bool waitNewGame;   // the game DLL was unloaded: the next scale needs the grid to go first
 };
 // Every tick, first: whether a game view is there. camView: the camera status is one of a game view (OK, NOT_MAP,
 // INCONSISTENT, TORN); grid: the map grid is valid; unloads: UiMouse_GameUnloads().
 bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
-enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_FULL_BACK, UISA_LEFT };
+enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_RESCALE, UISA_FULL_BACK, UISA_LEFT };
 struct UiScaleIn
 {
 	bool view;              // UiScaleView's answer
@@ -60,11 +61,19 @@ struct UiScaleIn
 	void* ui;               // the UIManager now
 	int32_t w, h;           // the layout it holds
 	int32_t cw, ch;         // the client size
-	int32_t nw, nh;         // the layout for the scale (UiScaleLayout)
+	int32_t nw, nh;         // the layout for the scale (UiScaleLayout; cw x ch while off)
+	bool on;                // the scale is wanted (above 100 %); it may change during a game (plan-ui-scale-option.md 4.1)
 };
-// What to write this tick (the caller writes: WRITE and WRITE_AGAIN nw x nh, FULL_BACK cw x ch, LEFT nothing). *why names
-// the end for FULL_BACK and LEFT. Updates s->active and s->ui.
+// What to write this tick (the caller writes: WRITE, WRITE_AGAIN and RESCALE nw x nh, FULL_BACK cw x ch, LEFT nothing).
+// RESCALE: our layout is there and the scale (or the client) changed, so nw x nh differs from it. Turning the scale off
+// while active ends it as the game's end does (FULL_BACK when our layout is still there, else LEFT). *why names the end
+// for FULL_BACK and LEFT. Updates s->active, s->ui, s->ww and s->wh.
 UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
+// The scale UiScaleDecide last put in force, in percent (client height / layout height, rounded down; 141 for a cap at
+// 1.41), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
+// RESCALE, cleared by FULL_BACK and LEFT; any thread may read it (the UI art swap follows it, plan-ui-scale-option.md 7).
+LONG UiScale_AppliedPct();
+void UiScale_ResetApplied();   // tests
 
 // ---- the clip shaders (ui_clip_scale) -------------------------------------------------------------------------------------
 struct UiClipShader { uint32_t fnv, size; UINT reg; };

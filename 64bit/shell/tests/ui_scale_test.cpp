@@ -8,7 +8,8 @@
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
 //              UIManager changed, a game DLL unload ends it and the next game waits for the grid to go and come back,
-//              the camera OK in the front end without a grid never scales;
+//              the camera OK in the front end without a grid never scales; the scale changed during a game (rescaled
+//              when our layout is there, the full size back on off, on again with the map camera), the applied percent;
 //   clip-math  UiClipFactor, UiClipViewXf (viewport origin and size, no viewport = back buffer, identity, no layout),
 //              UiClipScaleRect;
 //   scan       UiClipScan on a synthetic PE32 image with test blobs: the handle after the create call (a store between
@@ -113,10 +114,12 @@ static void TestLayout()
 
 // =========================================================================================================================
 struct Tick { bool camView, camOk, grid; LONG unloads; void* ui; int32_t w, h; };
-static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int32_t cw = 3840, int32_t ch = 2160)
+static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160)
 {
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, 1920, 1080 };
+	int32_t nw = cw, nh = ch;
+	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100 };
 	return UiScaleDecide(s, in, why);
 }
 
@@ -180,6 +183,39 @@ static void TestState()
 		// a second unload while not scaled only arms the wait
 		UiScaleState t = {};
 		CHECK(Step(&t, { true, true, true, 2, ui, 3840, 2160 }, &why) == UISA_NONE && t.waitNewGame);
+	}
+	// the scale changed during a game (plan-ui-scale-option.md 4.1): our layout there -> written again at the new size; off
+	// -> the full size back at once; on again -> written on the next tick with the map camera; the applied percent follows
+	{
+		UiScale_ResetApplied();
+		UiScaleState s = {};
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE && s.ww == 1920 && s.wh == 1080);
+		CHECK(UiScale_AppliedPct() == 200);
+		CHECK(Step(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 200) == UISA_NONE && UiScale_AppliedPct() == 200);
+		CHECK(Step(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 150) == UISA_RESCALE && s.ww == 2560 && s.wh == 1440 && s.active);
+		CHECK(UiScale_AppliedPct() == 150);
+		CHECK(Step(&s, { true, true, true, 0, ui, 2560, 1440 }, &why, 150) == UISA_NONE);
+		CHECK(Step(&s, { true, false, true, 0, ui, 2560, 1440 }, &why, 250) == UISA_RESCALE && s.ww == 1536 && s.wh == 864);   // in the Strategic View too
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 250) == UISA_WRITE_AGAIN && s.ww == 1536);   // the EXE's own write after it
+		CHECK(Step(&s, { true, true, true, 0, ui, 1536, 864 }, &why, 0) == UISA_FULL_BACK && !s.active && !s.ui && s.ww == 0);
+		CHECK(why && strstr(why, "turned off") && UiScale_AppliedPct() == 0);
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE && !s.active);
+		CHECK(Step(&s, { true, false, true, 0, ui, 3840, 2160 }, &why, 150) == UISA_NONE);   // on again in the Strategic View: waits for the map
+		CHECK(Step(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 150) == UISA_WRITE && s.ww == 2560 && UiScale_AppliedPct() == 150);
+		CHECK(Step(&s, { true, true, true, 0, ui, 2000, 1000 }, &why, 200) == UISA_NONE && s.ww == 2560);   // a size of its own: not ours, left
+		CHECK(Step(&s, { true, true, true, 0, ui, 2000, 1000 }, &why, 0) == UISA_LEFT && !s.active && UiScale_AppliedPct() == 0);
+		// off before any game: nothing; off at the game's end: the end's own reason
+		UiScaleState t = {};
+		CHECK(Step(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE && !t.active);
+		CHECK(Step(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(Step(&t, { true, true, false, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK && why && strstr(why, "turned off"));
+		// capped: a 1080-high client at 200 % -> 768 high, applied 140 (1080 / 768 = 1.406, rounded down); a change of the
+		// client while ours (the window resized before the EXE wrote) -> rescaled to it
+		UiScaleState c = {};
+		CHECK(Step(&c, { true, true, true, 0, ui, 1920, 1080 }, &why, 200, 1920, 1080) == UISA_WRITE && c.wh == 768 && UiScale_AppliedPct() == 140);
+		CHECK(Step(&c, { true, true, true, 0, ui, 1365, 768 }, &why, 200, 3840, 2160) == UISA_RESCALE && c.ww == 1920 && c.wh == 1080 && UiScale_AppliedPct() == 200);
+		UiScale_ResetApplied();
 	}
 	// UiScaleView on its own: the grid and the camera both needed
 	{
