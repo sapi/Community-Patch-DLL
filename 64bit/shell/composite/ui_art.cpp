@@ -10,6 +10,7 @@
 // outside both locks; their results are installed afterwards, checked against each record's id and the switch epoch.
 #include "ui_art.h"
 #include "ui_art_format.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
@@ -268,29 +269,32 @@ namespace
 	// ---- files ----------------------------------------------------------------------------------------------------------------
 	enum ReadResult { RD_OK, RD_MISSING, RD_BAD, RD_NOMEM };
 	// reads the whole file; with exact != 0 its length must be exactly that (checked before anything is allocated)
-	ReadResult ReadAll(const std::wstring& path, uint64_t maxBytes, uint64_t exact, std::vector<uint8_t>* out, const char** why)
+	struct Why { char s[48]; };
+	void SetWhy(Why* w, const char* s) { snprintf(w->s, sizeof w->s, "%s", s); }
+	ReadResult ReadAll(const std::wstring& path, uint64_t maxBytes, uint64_t exact, std::vector<uint8_t>* out, Why* why)
 	{
 		HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (f == INVALID_HANDLE_VALUE)
 		{
 			const DWORD e = GetLastError();
-			*why = "missing";
-			return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? RD_MISSING : RD_BAD;
+			if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) { SetWhy(why, "missing"); return RD_MISSING; }
+			snprintf(why->s, sizeof why->s, "unreadable (%lu)", (unsigned long)e);
+			return RD_BAD;
 		}
 		ReadResult r = RD_OK;
 		LARGE_INTEGER sz;
-		if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0) { *why = "unreadable"; r = RD_BAD; }
-		else if ((uint64_t)sz.QuadPart > maxBytes || (exact && (uint64_t)sz.QuadPart != exact)) { *why = "wrong length"; r = RD_BAD; }
+		if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0) { snprintf(why->s, sizeof why->s, "unreadable (%lu)", (unsigned long)GetLastError()); r = RD_BAD; }
+		else if ((uint64_t)sz.QuadPart > maxBytes || (exact && (uint64_t)sz.QuadPart != exact)) { SetWhy(why, "wrong length"); r = RD_BAD; }
 		else
 		{
 			try { out->resize((size_t)sz.QuadPart); }
-			catch (const std::bad_alloc&) { *why = "out of memory"; r = RD_NOMEM; }
+			catch (const std::bad_alloc&) { SetWhy(why, "out of memory"); r = RD_NOMEM; }
 			size_t done = 0;
 			while (r == RD_OK && done < out->size())
 			{
 				const DWORD want = (DWORD)std::min<size_t>(out->size() - done, 1u << 24);
 				DWORD got = 0;
-				if (!ReadFile(f, out->data() + done, want, &got, nullptr) || got == 0) { *why = "read error"; r = RD_BAD; }
+				if (!ReadFile(f, out->data() + done, want, &got, nullptr) || got == 0) { SetWhy(why, "read error"); r = RD_BAD; }
 				done += got;
 			}
 		}
@@ -373,10 +377,10 @@ namespace
 		}
 		const uint64_t want = sizeof(UiArtFmt::FileHeader) + (uint64_t)rec.outW * rec.outH * 4;   // 64-bit: <= 1 GiB + 32 here
 		std::vector<uint8_t> data;
-		const char* why = "";
+		Why why = {};
 		const ReadResult rr = ReadAll(StorePath(pct, name), want, want, &data, &why);
 		if (rr == RD_NOMEM) return LA_STOP;
-		if (rr != RD_OK) { ALOG("ui art: %d%%\\%s: %s", pct, name, why); return LA_FAIL; }
+		if (rr != RD_OK) { ALOG("ui art: %d%%\\%s: %s", pct, name, why.s); return LA_FAIL; }
 		const char* err = "";
 		if (!UiArtFmt::ParseFileHeader(data.data(), data.size(), rec, nullptr, &err)) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
 
@@ -453,6 +457,103 @@ namespace
 		if (r == LA_FAIL) InterlockedIncrement(&g_counts.failed);
 		if (r == LA_STOP) InterlockedIncrement(&g_counts.oom);
 	}
+
+	// The immediate context's pixel-shader slots: for each slot whose view was substituted at bind, our own reference on the game's
+	// original view, so that a switch can put the original back without ever taking a reference from a registry pointer (a raw
+	// pointer may name a view whose destruction is under way on another thread). PRECONDITION: D3D11's immediate context is
+	// single-threaded, so this array is touched only on the thread that owns it: from UiArt_AfterImmediateBind (the PS bind hook on
+	// the immediate context), UiArt_Tick (which is handed the immediate context), UiArt_ReleaseDevice and UiArt_ResetForTest. No lock
+	// guards it, and no entry is released under a lock (a final Release runs a lifetime object, which takes g_cs).
+	ID3D11ShaderResourceView* g_shadow[kSlots];
+
+	void ReleaseShadows()
+	{
+		for (UINT i = 0; i < kSlots; ++i)
+		{
+			ID3D11ShaderResourceView* v = g_shadow[i];
+			g_shadow[i] = nullptr;
+			if (v) v->Release();
+		}
+	}
+
+	// Views without art on textures that have art at the size in use (onlyTex: that texture only; null: all): made outside the
+	// locks, then installed and published. Stops at out of video memory, like the rest of a switch.
+	void FillMissingViews(ID3D11Device* dev, void* onlyTex)
+	{
+		struct Missing { void* key; uint64_t id; void* texKey; ID3D11Texture2D* art; D3D11_SHADER_RESOURCE_VIEW_DESC desc; ID3D11ShaderResourceView* made; };
+		std::vector<Missing> missing;
+		int pct = 0;
+		{
+			Lock l;
+			pct = g_cur;
+			if (!pct) return;
+			try
+			{
+				auto add = [&](void* tk, TexRec& t)
+				{
+					if (!t.art || t.artAt != pct) return;
+					for (void* vk : t.views)
+					{
+						auto vit = g_views.find(vk);
+						if (vit == g_views.end() || vit->second.art) continue;
+						Missing m = { vk, vit->second.id, tk, t.art, vit->second.desc, nullptr };
+						missing.push_back(m);
+						t.art->AddRef();   // after the push: the entry owns this reference
+					}
+				};
+				if (onlyTex)
+				{
+					auto it = g_tex.find(onlyTex);
+					if (it != g_tex.end()) add(it->first, it->second);
+				}
+				else
+					for (auto& kv : g_tex) add(kv.first, kv.second);
+			}
+			catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
+		}
+		if (missing.empty()) return;
+		for (Missing& m : missing)
+		{
+			HRESULT hr;
+			{
+				OwnScope own;
+				hr = dev->CreateShaderResourceView(m.art, &m.desc, &m.made);
+			}
+			if (SUCCEEDED(hr) && m.made) continue;
+			m.made = nullptr;
+			if (Stops(hr))
+			{
+				CountLoad(LA_STOP);
+				ALOG("ui art: out of video memory making views at %d%%: the rest stay original", pct);
+				break;
+			}
+			CountLoad(LA_FAIL);
+		}
+		RelList rel;
+		Table* old = nullptr;
+		{
+			Lock l;
+			rel.reserve(missing.size() * 2 + 16);
+			bool any = false;
+			for (Missing& m : missing)
+			{
+				Rel(rel, m.art);
+				if (!m.made) continue;
+				auto vit = g_views.find(m.key);
+				auto it = g_tex.find(m.texKey);
+				if (g_cur == pct && vit != g_views.end() && vit->second.id == m.id && !vit->second.art && it != g_tex.end() && it->second.art == m.art)
+				{
+					vit->second.art = m.made;
+					any = true;
+				}
+				else
+					Rel(rel, m.made);
+			}
+			if (any) old = Publish();
+		}
+		FreeTable(old);
+		ReleaseAll(rel);
+	}
 }
 
 // =========================================================================================================================
@@ -472,10 +573,10 @@ int UiArt_LoadStores()
 		const int pct = UiArtFmt::kSizes[i];
 		Store& s = g_stores[i];
 		s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0;
-		const char* why = "";
+		Why why = {};
 		const ReadResult rr = ReadAll(StorePath(pct, "index.bin"), kMaxIndexBytes, 0, &s.bytes, &why);
 		if (rr == RD_MISSING) continue;   // that size was not built
-		if (rr != RD_OK) { ALOG("ui art: store %d%% refused: index: %s", pct, why); s.bytes.clear(); continue; }
+		if (rr != RD_OK) { ALOG("ui art: store %d%% refused: index: %s", pct, why.s); s.bytes.clear(); continue; }
 		UiArtFmt::IndexHeader hdr;
 		const UiArtFmt::IndexRecord* recs = nullptr;
 		const char* err = "";
@@ -663,6 +764,8 @@ void UiArt_OnCreateSRV(ID3D11Device* d, ID3D11Resource* r, const D3D11_SHADER_RE
 	}
 	FreeTable(old);
 	ReleaseAll(rel);
+	// another view of this texture recorded while its art loaded (it found the load under way) gets its view now
+	FillMissingViews(dev, texKey);
 }
 
 bool UiArt_BeginBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, UiArtBind* b)
@@ -719,6 +822,19 @@ void UiArt_OnWrite(ID3D11Resource* r)
 	ReleaseAll(rel);
 }
 
+void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b)
+{
+	if (!in || n > kSlots || start > kSlots - n || Own()) return;
+	for (UINT i = 0; i < n; ++i)
+	{
+		ID3D11ShaderResourceView* keep = nullptr;
+		if (substituted && b && in[i] && b->views[i] != in[i]) { keep = in[i]; keep->AddRef(); }
+		ID3D11ShaderResourceView* prev = g_shadow[start + i];
+		g_shadow[start + i] = keep;
+		if (prev) prev->Release();
+	}
+}
+
 void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 {
 	if (!d) return;
@@ -727,7 +843,8 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	ID3D11Device* dev = nullptr;
 	{
 		Lock l;
-		if (g_dev && d != g_dev) return;
+		if (!g_dev) g_dev = d;   // the adopted swap chain's device, when no texture has been seen yet
+		if (d != g_dev) return;
 		if (targetPct == g_target) return;
 		g_target = targetPct;
 		const int si = SizeIndex(targetPct);
@@ -737,7 +854,7 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 		++g_epoch;
 		g_inUse = p != 0;
 		++g_counts.switched;
-		dev = g_dev ? g_dev : d;
+		dev = g_dev;
 		if (p)
 		{
 			try
@@ -775,111 +892,64 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 		if (r == LA_OK) loaded.push_back(std::move(L));
 	}
 
+	// A view can stay bound without the game setting it again, so every PS slot holding an original or an old substitute gets the
+	// current one. The slots are read before the lock (this thread owns the immediate context: nothing binds in between).
+	ID3D11ShaderResourceView* slots[kSlots] = {};
+	ID3D11ShaderResourceView* to[kSlots] = {};
+	bool set[kSlots] = {};
+	if (immediate) immediate->PSGetShaderResources(0, kSlots, slots);
+
 	RelList rel;
-	struct Missing { void* key; uint64_t id; void* texKey; ID3D11Texture2D* art; D3D11_SHADER_RESOURCE_VIEW_DESC desc; ID3D11ShaderResourceView* made; };
-	std::vector<Missing> missing;
+	Table* old = nullptr;
 	{
 		Lock l;
-		rel.reserve(g_tex.size() * 2 + g_views.size() + 64);
+		rel.reserve(g_tex.size() * 2 + g_views.size() + kSlots + 64);
 		std::unordered_map<void*, Loaded*> byKey;
 		for (Loaded& L : loaded) byKey[L.key] = &L;
 		for (auto& kv : g_tex)
 		{
 			TexRec& t = kv.second;
 			auto lit = byKey.find(kv.first);
-			if (lit != byKey.end() && lit->second->id == t.id)
-			{
-				for (void* vk : t.views)   // the previous size's views go; Install puts the new ones on
-				{
-					auto vit = g_views.find(vk);
-					if (vit != g_views.end() && vit->second.art) { Rel(rel, vit->second.art); vit->second.art = nullptr; }
-				}
-				Install(*lit->second, p, rel);
-			}
-			else if (!p || t.artAt != p)   // no art at p (a texture recorded during the load keeps the art it got at p)
+			const bool fresh = lit != byKey.end() && lit->second->id == t.id;
+			if (fresh || !p || t.artAt != p)   // new art, or none at p (a texture recorded during the load keeps the art it got at p)
 			{
 				for (void* vk : t.views)
 				{
 					auto vit = g_views.find(vk);
 					if (vit != g_views.end() && vit->second.art) { Rel(rel, vit->second.art); vit->second.art = nullptr; }
 				}
-				Rel(rel, t.art);
-				t.art = nullptr;
-				t.artAt = 0;
+				if (fresh) Install(*lit->second, p, rel);
+				else { Rel(rel, t.art); t.art = nullptr; t.artAt = 0; }
 			}
 		}
 		for (Loaded& L : loaded)
 			if (L.tex) { for (LoadedView& v : L.views) Rel(rel, v.v); L.views.clear(); Rel(rel, L.tex); L.tex = nullptr; }   // record gone
-		// views recorded during the load on a texture that now has art at p
-		if (p)
-		{
-			try
-			{
-				for (auto& kv : g_views)
-				{
-					if (kv.second.art) continue;
-					auto it = g_tex.find(kv.second.tex);
-					if (it == g_tex.end() || !it->second.art || it->second.artAt != p) continue;
-					Missing m = { kv.first, kv.second.id, kv.second.tex, it->second.art, kv.second.desc, nullptr };
-					m.art->AddRef();
-					missing.push_back(m);
-				}
-			}
-			catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
-		}
-	}
-	ReleaseAll(rel);
-
-	for (Missing& m : missing)
-	{
-		HRESULT hr;
-		{
-			OwnScope own;
-			hr = dev->CreateShaderResourceView(m.art, &m.desc, &m.made);
-		}
-		if (FAILED(hr) || !m.made) { m.made = nullptr; CountLoad(Stops(hr) ? LA_STOP : LA_FAIL); }
-	}
-
-	Table* old = nullptr;
-	ID3D11ShaderResourceView* slots[kSlots] = {};
-	ID3D11ShaderResourceView* to[kSlots] = {};
-	// a view can stay bound without the game setting it again: every PS slot holding an original or an old substitute gets the
-	// current one (read before the lock: this thread owns the immediate context, so nothing binds in between)
-	if (immediate) immediate->PSGetShaderResources(0, kSlots, slots);
-	{
-		Lock l;
-		rel.reserve(missing.size() * 2 + 64);
-		for (Missing& m : missing)
-		{
-			Rel(rel, m.art);
-			if (!m.made) continue;
-			auto vit = g_views.find(m.key);
-			auto it = g_tex.find(m.texKey);
-			if (vit != g_views.end() && vit->second.id == m.id && !vit->second.art && it != g_tex.end() && it->second.art == m.art)
-				vit->second.art = m.made;
-			else
-				Rel(rel, m.made);
-		}
+		// one publish: the rebind below is computed from exactly the table it replaced
 		old = Publish();
 		if (immediate)
 		{
 			for (UINT i = 0; i < kSlots; ++i)
 			{
-				ID3D11ShaderResourceView* v = slots[i];
-				if (!v) continue;
-				ID3D11ShaderResourceView* x = nullptr;
-				if (Entry* e = Lookup(g_table, Key(v))) x = e->sub;
-				else if (old)
+				ID3D11ShaderResourceView* v = slots[i];   // our reference (PSGetShaderResources)
+				ID3D11ShaderResourceView* sh = g_shadow[i];
+				if (!v) { if (sh) { Rel(rel, sh); g_shadow[i] = nullptr; } continue; }
+				if (Entry* e = Lookup(g_table, Key(v)))
 				{
-					for (uint32_t j = 0; j <= old->mask; ++j)
-						if (old->e[j].key && old->e[j].sub == v)
-						{
-							Entry* ne = Lookup(g_table, old->e[j].key);
-							x = ne ? ne->sub : old->e[j].obj;
-							break;
-						}
+					// a game original bound as it is: its substitute, with the original kept as the slot's shadow
+					to[i] = e->sub; to[i]->AddRef(); set[i] = true;
+					if (sh != v) { if (sh) Rel(rel, sh); v->AddRef(); g_shadow[i] = v; }
+					continue;
 				}
-				if (x && x != v) { x->AddRef(); to[i] = x; }
+				const Entry* oe = nullptr;
+				if (old)
+					for (uint32_t j = 0; j <= old->mask; ++j)
+						if (old->e[j].key && old->e[j].sub == v) { oe = &old->e[j]; break; }
+				if (!oe) { if (sh) { Rel(rel, sh); g_shadow[i] = nullptr; } continue; }   // not ours: a shadow is stale
+				if (sh && Key(sh) != oe->key) { Rel(rel, sh); g_shadow[i] = sh = nullptr; }   // the shadow of another view
+				set[i] = true;
+				if (Entry* ne = Lookup(g_table, oe->key)) { to[i] = ne->sub; to[i]->AddRef(); }
+				else if (sh) { to[i] = sh; g_shadow[i] = nullptr; }   // the original, from our own reference (moved into to[])
+				else to[i] = nullptr;   // no reference to its original: unbound (the game binds the slot again before it draws with it)
 			}
 		}
 	}
@@ -887,7 +957,7 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	{
 		OwnScope own;
 		for (UINT i = 0; i < kSlots; ++i)
-			if (to[i]) immediate->PSSetShaderResources(i, 1, &to[i]);
+			if (set[i]) immediate->PSSetShaderResources(i, 1, &to[i]);
 	}
 	for (UINT i = 0; i < kSlots; ++i)
 	{
@@ -896,6 +966,8 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	}
 	FreeTable(old);
 	ReleaseAll(rel);
+	// views recorded during the load on textures that now have art at p
+	if (p) FillMissingViews(dev, nullptr);
 }
 
 int UiArt_CurrentPct()
@@ -910,12 +982,13 @@ UiArtCounts UiArt_Counts()
 	return g_counts;
 }
 
-void UiArt_ResetForTest()
+void UiArt_ReleaseDevice()
 {
 	RelList rel;
 	Table* old = nullptr;
 	{
 		Lock l;
+		rel.reserve(g_tex.size() + g_views.size() + 16);
 		for (auto& kv : g_views) Rel(rel, kv.second.art);
 		for (auto& kv : g_tex) Rel(rel, kv.second.art);
 		g_views.clear();
@@ -929,13 +1002,21 @@ void UiArt_ResetForTest()
 		++g_epoch;
 		g_inUse = 0;
 		g_recCount = 0;
-		g_keyMap = nullptr;
-		memset(&g_counts, 0, sizeof g_counts);
-		for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
-		g_sizes.clear();
+		g_counts.recorded = 0;
 	}
 	FreeTable(old);
 	ReleaseAll(rel);
+	ReleaseShadows();
+}
+
+void UiArt_ResetForTest()
+{
+	UiArt_ReleaseDevice();
+	Lock l;
+	g_keyMap = nullptr;
+	memset(&g_counts, 0, sizeof g_counts);
+	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
+	g_sizes.clear();
 }
 
 void UiArt_SetKeyMapForTest(void* (*map)(void* obj))

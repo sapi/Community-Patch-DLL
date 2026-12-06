@@ -7,7 +7,7 @@ art switch (shell/composite/ui_art.cpp).
   (shell/composite/ui_art.cpp) on WARP devices and synthetic stores under a non-ASCII folder: the size picked, recording and
   substitution at 150 and 200 with the bytes read back, every texture that must not be recorded, a reused address, a view
   freed alone, a bind held across a switch on another thread, the bind's arguments, a write dropping a texture, the rebind at
-  a switch, another device, damaged and missing stores, a second thread and a creation while a size is in use.
+  a switch (the original put back only from the slot's own reference), another device, damaged and missing stores, a second thread and a creation while a size is in use.
   Synthetic data only.
 Skipped counts as failed (conftest.py).
 """
@@ -19,7 +19,7 @@ import shellrun
 
 MIN_UNIT_CHECKS = 200   # 2026-12-06: a lower bound
 SECTIONS = ("format", "pick", "record", "notrecorded", "reused", "viewonly", "held", "bindargs", "written", "rebind",
-            "otherdevice", "damaged", "thread", "late")
+            "shadow", "otherdevice", "damaged", "thread", "late")
 
 
 def run_unit(built, tmp_path, hidden_desktop, *args):

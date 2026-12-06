@@ -12,7 +12,8 @@
 // - Switching (render thread, once per Present): UiArt_Tick loads the target size's art for every recorded texture, publishes
 //   the view -> substitute table in one step, then rebinds the immediate context's pixel-shader slots holding an original or an
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
-// - Binding (any thread): UiArt_BeginBind / UiArt_EndBind around the PSSetShaderResources trampoline.
+// - Binding (any thread): UiArt_BeginBind / UiArt_EndBind around the PSSetShaderResources trampoline, and on the immediate context
+//   UiArt_AfterImmediateBind, which keeps a reference on each substituted original for the rebind at a switch.
 #pragma once
 #include <windows.h>
 #include <d3d11.h>
@@ -56,6 +57,11 @@ struct UiArtBind
 };
 bool UiArt_BeginBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, UiArtBind* b);
 void UiArt_EndBind(UiArtBind* b);
+// On the IMMEDIATE context only, after the trampoline and before EndBind (substituted: BeginBind's answer): each slot in
+// [start, start + n) drops the reference it held on a game view, and a slot whose view was substituted takes one on the game's
+// original, so a switch can bind the original again from a reference of its own. Call it on the thread that owns the immediate
+// context; nothing with *ownFlag() set.
+void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b);
 
 // A write into r after its creation (UpdateSubresource, CopyResource, CopySubresourceRegion or Map as a destination): a recorded
 // texture is dropped, since its hash no longer stands for its pixels.
@@ -63,7 +69,9 @@ void UiArt_OnWrite(ID3D11Resource* r);
 
 // Once per Present on the adopted swap chain's device, after the layout tick: when targetPct (UiArtPickPct's answer) differs from
 // the last one asked for, switches to it (a size whose store is not loaded, or 0, means no art), then rebinds the immediate
-// context's pixel-shader slots. Calls from another device do nothing.
+// context's pixel-shader slots: the current substitute, or the game's original from the slot's own reference
+// (UiArt_AfterImmediateBind), or null when the slot holds an old substitute and no reference to its original. The first Tick
+// latches the device when no texture has been seen yet; calls from another device do nothing.
 void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct);
 int UiArt_CurrentPct();   // the size whose art is in use (0: none)
 
@@ -79,8 +87,12 @@ struct UiArtCounts
 };
 UiArtCounts UiArt_Counts();
 
+// The device is going (or the swap chain changed devices): every art object, table, record and slot reference is released and the
+// device forgotten; the stores stay loaded. Call it on the thread that owns the immediate context.
+void UiArt_ReleaseDevice();
+
 // ---- for the tests --------------------------------------------------------------------------------------------------------
-// Forgets everything: art, tables, records, stores, counters, the device, the size in use and the key map. Lifetime objects still
+// Forgets everything (UiArt_ReleaseDevice, then the stores, counters and key map). Lifetime objects still
 // attached to live objects are ignored when they go.
 void UiArt_ResetForTest();
 // Every texture and view pointer is turned into its registry and table key through map (null: the pointer itself), so a test can

@@ -3,7 +3,7 @@
 // only; started by shell/tests/test_ui_art.py on the tests' hidden desktop.
 // Sections: format (sizes, hash and its parity vector, index and file header parsing, lookup, file names); then the art switch,
 // each on a synthetic store under <scratch>\<section>\<a non-ASCII folder, kStoreLeaf>: pick, record, notrecorded, reused, viewonly, held, bindargs, written,
-// rebind, otherdevice, damaged, thread, late.
+// rebind, shadow, otherdevice, damaged, thread, late.
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -700,6 +700,126 @@ static void TestRebindAtSwitch()
 	printf("ui_art_test: rebind: done\n");
 }
 
+// what the composite's PSSetShaderResources hook does on the immediate context
+static void HookBind(UINT slot, ID3D11ShaderResourceView* v)
+{
+	UiArtBind b;
+	ID3D11ShaderResourceView* in[1] = { v };
+	const bool c = UiArt_BeginBind(slot, 1, in, &b);
+	g_ctx->PSSetShaderResources(slot, 1, c ? b.views : in);
+	UiArt_AfterImmediateBind(slot, 1, in, c, &b);
+	UiArt_EndBind(&b);
+}
+
+static ID3D11ShaderResourceView* Slot(UINT i)   // the view in PS slot i (our reference released at once: compared by address only)
+{
+	ID3D11ShaderResourceView* s = nullptr;
+	g_ctx->PSGetShaderResources(i, 1, &s);
+	if (s) s->Release();
+	return s;
+}
+
+static void TestShadowRebind()
+{
+	CHECK(Begin(StdRoot(L"shadow")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	HookBind(3, v);
+	ID3D11ShaderResourceView* s = Slot(3);
+	CHECK(s && s != v && TexWidth(s) == 8);
+	// the game lets go of the original while its substitute is bound: the slot's own reference keeps it
+	ID3D11ShaderResourceView* const orig = v;
+	Rel(v); Rel(t);
+	v = nullptr; t = nullptr;
+	CHECK(UiArt_ViewCountForTest() == 1 && UiArt_Counts().recorded == 1);
+	UiArt_Tick(g_dev, g_ctx, 0);   // the original comes back from that reference
+	ID3D11ShaderResourceView* back = nullptr;
+	g_ctx->PSGetShaderResources(3, 1, &back);
+	CHECK(back == orig);
+	if (back)
+	{
+		const ULONG up = back->AddRef();
+		const ULONG down = back->Release();
+		CHECK(up >= 2 && down >= 1);   // a live object
+		back->Release();
+	}
+	ID3D11ShaderResourceView* null1 = nullptr;
+	g_ctx->PSSetShaderResources(3, 1, &null1);
+	g_ctx->Flush();   // D3D11 destroys an object that was bound at the context's next flush
+	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_Counts().recorded == 0);   // unbound: the last reference went (no leak)
+
+	// an old substitute bound without the hook (no reference to its original): the next size's substitute, then null when off
+	ID3D11Texture2D* t2 = Create(1);
+	ID3D11ShaderResourceView* v2 = View(t2);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	{
+		UiArtBind b;
+		CHECK(UiArt_BeginBind(5, 1, &v2, &b));
+		g_ctx->PSSetShaderResources(5, 1, b.views);
+		UiArt_EndBind(&b);
+	}
+	UiArt_Tick(g_dev, g_ctx, 150);
+	CHECK(Slot(5) && Slot(5) != v2 && TexWidth(Slot(5)) == 6);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	CHECK(Slot(5) == nullptr);
+
+	// a slot bound again drops its reference: unsubstituted, then null
+	UiArt_Tick(g_dev, g_ctx, 200);
+	HookBind(4, v2);
+	CHECK(Slot(4) != v2 && TexWidth(Slot(4)) == 8);
+	HookBind(4, nullptr);
+	CHECK(Slot(4) == nullptr);
+	ID3D11Texture2D* t3 = Create(1);
+	ID3D11ShaderResourceView* v3 = View(t3);
+	HookBind(6, v3);
+	HookBind(7, v2);
+	HookBind(8, v2);
+	{
+		// slot 7: our own bind (the rebind's PSSetShaderResources goes through the hook with the own flag) leaves its reference alone
+		t_own = 1;
+		ID3D11ShaderResourceView* s7 = Slot(7);
+		UiArt_AfterImmediateBind(7, 1, &s7, false, nullptr);
+		t_own = 0;
+		// slot 8: bound behind the hook's back to v3's substitute; its reference (to v2) is not that view's original
+		UiArtBind b;
+		CHECK(UiArt_BeginBind(8, 1, &v3, &b));
+		g_ctx->PSSetShaderResources(8, 1, b.views);
+		UiArt_EndBind(&b);
+	}
+	UiArt_Tick(g_dev, g_ctx, 0);
+	CHECK(Slot(6) == v3 && Slot(7) == v2);
+	CHECK(Slot(8) == nullptr);   // never the wrong original
+	HookBind(6, nullptr);
+	HookBind(7, nullptr);
+	t_own = 1;
+	HookBind(7, v2);   // our own calls keep no reference (and are not substituted)
+	t_own = 0;
+	CHECK(Slot(7) == v2);
+	g_ctx->PSSetShaderResources(7, 1, &null1);
+	const int views = UiArt_ViewCountForTest();
+	Rel(v2); Rel(t2);
+	g_ctx->Flush();
+	CHECK(UiArt_ViewCountForTest() == views - 1);   // no reference left in slot 4's or 7's shadow
+	Rel(v3); Rel(t3);
+	g_ctx->Flush();
+	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_Counts().recorded == 0);
+
+	// UiArt_ReleaseDevice lets go of a slot's reference too
+	CHECK(Begin(StdRoot(L"shadow2")) == 2);
+	t = Create(1);
+	v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	HookBind(2, v);
+	g_ctx->PSSetShaderResources(2, 1, &null1);   // unbound behind the hook's back: slot 2 still holds its reference to v
+	CHECK(v->AddRef() == 3 && v->Release() == 2);
+	UiArt_ReleaseDevice();
+	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_CurrentPct() == 0);
+	CHECK(v->AddRef() == 2 && v->Release() == 1);   // only ours is left
+	Rel(v); Rel(t);
+	printf("ui_art_test: shadow: done\n");
+}
+
 static void TestOtherDevicePassesThrough()
 {
 	CHECK(Begin(StdRoot(L"otherdevice")) == 2);
@@ -718,7 +838,18 @@ static void TestOtherDevicePassesThrough()
 	CHECK(UiArt_CurrentPct() == 200 && SubWidth(v2) == 0);
 	UiArt_OnWrite(t2);
 	CHECK(UiArt_Counts().droppedWritten == 0);
-	Rel(v2); Rel(t2); Rel(t); Rel(c2); Rel(d2);
+	Rel(v2); Rel(t2); Rel(t);
+
+	// a Tick before any texture latches its device: another device's Tick and creations are then ignored
+	CHECK(Begin(StdRoot(L"otherdevice2")) == 2);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	UiArt_Tick(d2, c2, 200);
+	CHECK(UiArt_CurrentPct() == 0 && UiArt_Counts().switched == 0);
+	t2 = Create(d2, Desc4(), 1);
+	CHECK(UiArt_Counts().recorded == 0);
+	t = Create(1);
+	CHECK(UiArt_Counts().recorded == 1);
+	Rel(t2); Rel(t); Rel(c2); Rel(d2);
 	printf("ui_art_test: otherdevice: done\n");
 }
 
@@ -786,6 +917,17 @@ static void TestDamagedStore()
 	CHECK(UiArt_CurrentPct() == 150 && SubWidth(v1) == 6);
 	Rel(v1); Rel(t1);
 
+	// an index that cannot be opened (a folder in its place) is refused as unreadable, with the error, not as missing
+	{
+		const std::wstring r2 = MakeRoot(L"unreadable");
+		CreateDirectoryW((r2 + L"\\125").c_str(), nullptr);
+		CreateDirectoryW((r2 + L"\\125\\index.bin").c_str(), nullptr);
+		Begin(r2);
+		g_logText.clear();
+		CHECK(UiArt_LoadStores() == 0);
+		CHECK(LogHas("store 125% refused: index: unreadable (5)") && !LogHas("missing"));
+	}
+
 	// no store at all
 	CHECK(Begin(MakeRoot(L"empty")) == 0);
 	t1 = Create(1);
@@ -848,6 +990,7 @@ static void TestArtSwitch(const char* scratch)
 	TestBindArgs();
 	TestWrittenDropped();
 	TestRebindAtSwitch();
+	TestShadowRebind();
 	TestOtherDevicePassesThrough();
 	TestDamagedStore();
 	TestSecondThread();
