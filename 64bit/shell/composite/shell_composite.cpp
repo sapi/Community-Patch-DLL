@@ -69,6 +69,7 @@
 #include "landmark_box.h"    // ticket 0792: the EXE's landmark cull box under the patch (the views listener's node word)
 #include "ui_scale.h"         // UI scaling (ui_scale, ui_clip_scale, ui_mouse_scale; idea-ui-scaling.md): the logic, tested offline
 #include "ui_art.h"           // the UI art switch (ui_art, ui_art_misses): the interface textures at the size in use, tested offline
+#include "ui_art_format.h"    // the UI art store's sizes (UiArtFmt::kSizes)
 #include "minimap_copy.h"    // ticket 5200 (epic 0377, R2): the minimap texture probe (minimap_probe, TEST ONLY)
 #include "vp_frame.h"        // issue 3304: the publish block, lockstep
 #include "frame_source.h"    // issue 3304: the hand-over behind vpframe::FrameSource (v3 here, ring in shell/frame)
@@ -4453,7 +4454,8 @@ static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s);
 // loaded (UiArtWanted). Every call into ui_art.cpp is guarded: an exception logs one line and turns the art off for the
 // session (g_uiArtFault; its hooks stay installed and pass straight through).
 static int g_uiArtStores;              // stores loaded at start
-static int g_uiArtBuilt[5], g_uiArtNBuilt;   // their sizes, ascending (UiArtPickPct's list)
+static int g_uiArtBuilt[_countof(UiArtFmt::kSizes)], g_uiArtNBuilt;   // their sizes, ascending (UiArtPickPct's list)
+static bool g_uiArtTicked, g_uiArtWasOff;   // the Present tick (render thread): art switched since the switch was last on; off since
 static volatile LONG g_uiArtFault;
 static inline bool UiArtWanted(const Config& c) { return c.mode != MODE_OFF && c.uiArt && g_uiArtStores > 0; }
 static inline bool UiArtLive() { return g_swOn[SW_UIART] && !g_uiArtFault && !t_inComposite; }
@@ -6718,7 +6720,7 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 	e.listMisses = c.uiArtMisses != 0;
 	UiArt_SetEnv(e);
 	g_uiArtStores = UiArt_LoadStores();
-	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, 5);
+	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, _countof(g_uiArtBuilt));
 	if (!c.uiArt) Log("ui art: off (ui_art=0)");
 	else if (!g_uiArtStores) Log("ui art: no store, off (%ls)", root.c_str());
 	else
@@ -6731,12 +6733,35 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 
 // Every Present of the target, after UiClipTick (the layout): the size whose art to use follows the scale applied; one line
 // with the switch's counts when a game ends (the camera block's map grid goes).
+// The switch going off (ui_art=0 written at run time, or a fault) is handled here once: UiArt_SwitchOff binds the game's
+// originals again and lets go of the art and of every record, since the creation and write hooks may go off with the switch
+// (hook_models=0) and a texture written meanwhile must not get its art from before the write (the design's 5.5). Turned on
+// again, the art follows textures created from then on.
 static void UiArtPresentTick()
 {
 	static bool grid;
-	if (!g_swOn[SW_UIART] || g_uiArtFault || !g_dev || !g_ctx) return;
-	const int pct = UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
+	if (!g_uiArtStores || !g_dev || !g_ctx) return;
 	const int saved = t_inComposite;
+	if (!g_swOn[SW_UIART] || g_uiArtFault)
+	{
+		if (!g_uiArtTicked) return;
+		g_uiArtTicked = false;
+		g_uiArtWasOff = true;
+		t_inComposite = 1;
+		bool done = false;
+		__try { UiArt_SwitchOff(g_dev, g_ctx); done = true; }   // tried once even after a fault: the art would hold the device
+		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the switch going off", GetExceptionCode()); }
+		t_inComposite = saved;
+		if (done) Log("ui art: off at run time (%s): the originals bound again, the art and every record released", g_uiArtFault ? "a fault" : "ui_art=0");
+		return;
+	}
+	if (g_uiArtWasOff)
+	{
+		g_uiArtWasOff = false;
+		Log("ui art: on again: art for the interface textures created from now (the game's next load)");
+	}
+	g_uiArtTicked = true;
+	const int pct = UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
 	t_inComposite = 1;   // the rebind's PSSetShaderResources and the art's creations pass every hook untouched
 	__try { UiArt_Tick(g_dev, g_ctx, pct); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the Present tick", GetExceptionCode()); }
@@ -6753,10 +6778,12 @@ static void UiArtPresentTick()
 }
 
 // The device goes (DropTarget: a retarget, a new swap chain): every art object and slot reference on it is released on this
-// (the render) thread, or the shadows would keep the old device alive.
+// (the render) thread, or the shadows would keep the old device alive. Tried even after a fault (guarded as ever; a second
+// exception only keeps the art off), so the art never holds an old device; the next device starts with the tick's state clear.
 static void UiArtReleaseDevice()
 {
-	if (!g_uiArtStores || g_uiArtFault) return;
+	g_uiArtTicked = false;
+	if (!g_uiArtStores) return;
 	const int saved = t_inComposite;
 	t_inComposite = 1;
 	__try { UiArt_ReleaseDevice(); }

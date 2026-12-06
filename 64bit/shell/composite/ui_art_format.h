@@ -10,7 +10,8 @@
 
 namespace UiArtFmt
 {
-	const int kSizes[5] = { 125, 150, 200, 250, 300 };   // percent
+	const int kSizeCount = 5;
+	const int kSizes[kSizeCount] = { 125, 150, 200, 250, 300 };   // percent
 
 	struct IndexHeader { char magic[8]; uint32_t version, pct, count, reserved[3]; };                 // magic "VP64UIA\0", version 1
 	struct IndexRecord { uint64_t hash; uint32_t w, h, format, outW, outH, reserved; };
@@ -26,7 +27,7 @@ namespace UiArtFmt
 
 	inline bool IsSize(int pct)
 	{
-		for (int i = 0; i < 5; ++i)
+		for (int i = 0; i < kSizeCount; ++i)
 			if (kSizes[i] == pct) return true;
 		return false;
 	}

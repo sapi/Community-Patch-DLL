@@ -7,18 +7,20 @@ art switch (shell/composite/ui_art.cpp).
   (shell/composite/ui_art.cpp) on WARP devices and synthetic stores under a non-ASCII folder: the size picked, recording and
   substitution at 150 and 200 with the bytes read back, every texture that must not be recorded, a reused address, a view
   freed alone, a bind held across a switch on another thread, the bind's arguments, a write dropping a texture, the rebind at
-  a switch (the original put back only from the slot's own reference), another device, damaged and missing stores, a second thread and a creation while a size is in use.
+  a switch (the original put back only from the slot's own reference), the switch turned off and on again with a write in
+  between, another device, damaged and missing stores, a second thread and a creation while a size is in use.
 - the wiring in shell_composite.dll (test_host.exe on the hidden desktop, copied beside the run's DLL when a store is wanted,
   since the store root is <folder of the EXE>\\VP64\\ui-art): no store leaves the switch and its hooks off; a store (an
   index without records) turns its hooks on, PSSetShaderResources on every context variant; ui_art=0 keeps them off with a
   store; with hook_models=0 the art takes the shared hooks while the model tap's own stay off (test_model_filter.py checks
-  that the tap then behaves as with the art off).
+  that the tap then behaves as with the art off); ui_art turned off and on again while the host presents.
   Synthetic data only.
 Skipped counts as failed (conftest.py).
 """
 import re
 import shutil
 import struct
+import time
 
 import pytest
 
@@ -26,7 +28,7 @@ import shellrun
 
 MIN_UNIT_CHECKS = 200   # 2026-12-06: a lower bound
 SECTIONS = ("format", "pick", "record", "notrecorded", "reused", "viewonly", "held", "bindargs", "written", "rebind",
-            "shadow", "otherdevice", "damaged", "thread", "late")
+            "shadow", "switchoff", "otherdevice", "damaged", "thread", "late")
 
 
 def run_unit(built, tmp_path, hidden_desktop, *args):
@@ -101,6 +103,12 @@ def hook_line(lines, name):
     return hits[0]
 
 
+def all_switches(lines):
+    """Every "hooks:" line's switches, in order."""
+    return [dict(re.findall(r"(\w+)=(\d)\b", ln.split("hooks: ", 1)[1].split(" (", 1)[0]))
+            for ln in lines if re.search(r"\bhooks: present=", ln)]
+
+
 def switches(lines):
     """The last "hooks:" line's switches."""
     hits = [ln for ln in lines if re.search(r"\bhooks: present=", ln)]
@@ -164,3 +172,29 @@ def test_composite_art_alone_takes_the_shared_hooks(run, built):
     for name in ("ID3D11Device::CreateBuffer", "ID3D11DeviceContext::Unmap"):
         ln = hook_line(lines, name)
         assert "switch hook_models created, disabled" in ln, ln
+
+
+def test_composite_ui_art_off_and_on_at_run_time(run, built):
+    """ui_art=0 written while the host presents: the next Present lets go of the art once (one line); ui_art=1 again turns
+    it back on (one line), with no exception."""
+    exe = host_beside(run)
+    write_store(run.dir, 200)
+    e = {"VPSHELL_LOG": str(run.composite_log), "VPSHELL_SECTION": run.section, "VPSHELL_SHOT_DIR": str(run.dir)}
+    args = [str(exe), "--dll", str(run.dll), "--seconds", "12", "--log", str(run.host_log), "--pos", "0,0", *HOST]
+    run.host = shellrun.launch(args, run.desktop, env=e)
+    run.wait_log(r"\bui art: 1 store\(s\) loaded", timeout_s=15)
+    run.wait_log(r"\badopted swap chain", timeout_s=15)
+    time.sleep(1.0)
+    run.set_ini(ui_art="0")
+    off = run.wait_log(r"\bui art: off at run time", timeout_s=10)
+    n = len(run.log_lines())
+    run.set_ini(ui_art="1")
+    run.wait_log(r"\bui art: on again", timeout_s=10, start=n)
+    code = run.host.wait(40)
+    assert code == 0, (code, shellrun.tail(run.host_log, 10), shellrun.tail(run.composite_log, 20))
+    lines = run.log_lines()
+    assert sum("ui art: off at run time" in ln for ln in lines) == 1, [ln for ln in lines if "ui art" in ln]
+    assert sum("ui art: on again" in ln for ln in lines) == 1, [ln for ln in lines if "ui art" in ln]
+    assert "every record released" in off, off
+    assert [s["uiart"] for s in all_switches(lines)][-3:] == ["1", "0", "1"], all_switches(lines)
+    assert not any("ui art: EXCEPTION" in ln for ln in lines)

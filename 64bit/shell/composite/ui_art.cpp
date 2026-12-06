@@ -67,7 +67,7 @@ namespace
 	volatile LONG g_recCount;       // textures recorded (OnWrite's quick refusal)
 
 	UiArtEnv g_env;
-	Store g_stores[5];
+	Store g_stores[UiArtFmt::kSizeCount];
 	std::vector<uint64_t> g_sizes;  // (w << 32 | h) of every store record, sorted
 	ID3D11Device* g_dev;            // the first device seen (raw)
 	std::unordered_map<void*, TexRec> g_tex;
@@ -96,7 +96,7 @@ namespace
 
 	int SizeIndex(int pct)
 	{
-		for (int i = 0; i < 5; ++i)
+		for (int i = 0; i < UiArtFmt::kSizeCount; ++i)
 			if (UiArtFmt::kSizes[i] == pct) return i;
 		return -1;
 	}
@@ -568,7 +568,7 @@ int UiArt_LoadStores()
 	Lock l;
 	int n = 0;
 	g_sizes.clear();
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < UiArtFmt::kSizeCount; ++i)
 	{
 		const int pct = UiArtFmt::kSizes[i];
 		Store& s = g_stores[i];
@@ -605,7 +605,7 @@ int UiArt_LoadedSizes(int* out, int max)
 {
 	Lock l;
 	int n = 0;
-	for (int i = 0; i < 5 && n < max && out; ++i)
+	for (int i = 0; i < UiArtFmt::kSizeCount && n < max && out; ++i)
 		if (g_stores[i].loaded) out[n++] = UiArtFmt::kSizes[i];
 	return n;
 }
@@ -639,7 +639,7 @@ void UiArt_OnCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const 
 
 	const uint64_t hash = UiArtFmt::HashRows((const uint8_t*)sd->pSysMem, sd->SysMemPitch, td->Width, td->Height);
 	bool known = false;
-	for (int i = 0; i < 5 && !known; ++i)
+	for (int i = 0; i < UiArtFmt::kSizeCount && !known; ++i)
 		known = g_stores[i].loaded && UiArtFmt::Find(g_stores[i].recs, g_stores[i].count, hash, td->Width, td->Height, (uint32_t)td->Format);
 	if (!known)
 	{
@@ -1016,6 +1016,12 @@ void UiArt_ReleaseDevice()
 	FreeTable(old);
 	ReleaseAll(rel);
 	ReleaseShadows();
+}
+
+void UiArt_SwitchOff(ID3D11Device* d, ID3D11DeviceContext* immediate)
+{
+	UiArt_Tick(d, immediate, 0);   // the originals bound again (from the slots' own references), the art let go
+	UiArt_ReleaseDevice();         // every record: a texture written while the switch is off must not get its old art back
 }
 
 void UiArt_ResetForTest()

@@ -69,7 +69,8 @@ static void TestFormat()
 	CHECK(OutSize(45, 150) == 68 && OutSize(45, 125) == 56 && OutSize(64, 200) == 128 && OutSize(22, 250) == 55);
 	CHECK(OutSize(0xffffffffu, 300) == (uint32_t)(((uint64_t)0xffffffffu * 300 + 50) / 100));   // no 32-bit wrap
 	CHECK(IsSize(150) && !IsSize(175) && !IsSize(100));
-	for (int i = 0; i < 5; ++i) CHECK(IsSize(kSizes[i]));
+	CHECK(kSizeCount == 5 && sizeof kSizes / sizeof kSizes[0] == (size_t)kSizeCount);
+	for (int i = 0; i < kSizeCount; ++i) CHECK(IsSize(kSizes[i]));
 	CHECK(!IsSize(0) && !IsSize(-150) && !IsSize(301));
 
 	// hash
@@ -103,7 +104,7 @@ static void TestFormat()
 	CHECK(ParseIndex(gi.data(), gi.size(), &hdr, &recs, &err) && hdr.count == 5 && hdr.pct == 150 && recs && recs->hash == 5);
 	CHECK(ParseIndex(gi.data(), gi.size(), nullptr, nullptr, nullptr));   // outputs optional
 	CHECK(MakeIndex(150, {}).size() == 32 && Parse(MakeIndex(150, {}), &err));   // an empty store is fine
-	for (int p = 0; p < 5; ++p) CHECK(Parse(MakeIndex((uint32_t)kSizes[p], { Rec(1, 45, 45, (uint32_t)kSizes[p]) }), &err));
+	for (int p = 0; p < kSizeCount; ++p) CHECK(Parse(MakeIndex((uint32_t)kSizes[p], { Rec(1, 45, 45, (uint32_t)kSizes[p]) }), &err));
 
 	err = nullptr;
 	Bytes bad = gi; bad[0] = 'X';
@@ -820,6 +821,47 @@ static void TestShadowRebind()
 	printf("ui_art_test: shadow: done\n");
 }
 
+// The switch turned off at run time (ui_art=0 in the ini): the composite's tick calls UiArt_SwitchOff once, which binds the
+// originals again and lets go of every art object and record, since the write hooks may go off with the switch. A texture
+// written while the switch is off is then never substituted with art from before the write once the switch is on again.
+static void TestSwitchOff()
+{
+	CHECK(Begin(StdRoot(L"switchoff")) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	HookBind(3, v);
+	CHECK(Slot(3) != v && TexWidth(Slot(3)) == 8);
+	CHECK(v->AddRef() == 3 && v->Release() == 2);   // ours and the slot's own reference (its substitute is bound)
+	UiArt_SwitchOff(g_dev, g_ctx);
+	CHECK(Slot(3) == v);   // the original is bound again
+	CHECK(UiArt_CurrentPct() == 0 && UiArt_Counts().recorded == 0 && UiArt_ViewCountForTest() == 0);
+	ID3D11ShaderResourceView* null1 = nullptr;
+	g_ctx->PSSetShaderResources(3, 1, &null1);
+	CHECK(v->AddRef() == 2 && v->Release() == 1);   // unbound: only ours is left (the slot's own reference went)
+	// a write while the switch is off: the hooks may be off, so nothing is told
+	uint8_t px[64];
+	memset(px, 0x33, sizeof px);
+	g_ctx->UpdateSubresource(t, 0, nullptr, px, 16, 0);
+	UiArt_Tick(g_dev, g_ctx, 200);   // the switch on again
+	CHECK(UiArt_CurrentPct() == 200);
+	CHECK(SubWidth(v) == 0);   // never the art from before the write
+	UiArtBind b;
+	CHECK(!UiArt_BeginBind(3, 1, &v, &b));
+	UiArt_EndBind(&b);
+	// a texture created after the switch is on again gets its art
+	ID3D11Texture2D* t2 = Create(1);
+	ID3D11ShaderResourceView* v2 = View(t2);
+	CHECK(SubWidth(v2) == 8);
+	// off twice, and off with nothing recorded: no harm
+	UiArt_SwitchOff(g_dev, g_ctx);
+	UiArt_SwitchOff(g_dev, g_ctx);
+	UiArt_SwitchOff(nullptr, nullptr);
+	CHECK(UiArt_CurrentPct() == 0 && UiArt_ViewCountForTest() == 0 && SubWidth(v2) == 0);
+	Rel(v2); Rel(t2); Rel(v); Rel(t);
+	printf("ui_art_test: switchoff: done\n");
+}
+
 static void TestOtherDevicePassesThrough()
 {
 	CHECK(Begin(StdRoot(L"otherdevice")) == 2);
@@ -1000,6 +1042,7 @@ static void TestArtSwitch(const char* scratch)
 	TestWrittenDropped();
 	TestRebindAtSwitch();
 	TestShadowRebind();
+	TestSwitchOff();
 	TestOtherDevicePassesThrough();
 	TestDamagedStore();
 	TestSecondThread();

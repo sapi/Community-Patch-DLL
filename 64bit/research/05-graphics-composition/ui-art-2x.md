@@ -155,3 +155,7 @@ save as in section 2 (CP, VP, EUI, 5114x2120, `ui_scale=200`), driven by civ5-de
 So the UI binds its art only through PSSetShaderResources, almost all of it on deferred contexts recorded and executed
 within the frame, and no list is replayed: substitution at bind, with the immediate context's rebind at a switch, covers
 every view the game uses (the gate of the plan's Task 3 holds).
+
+Turning `ui_art` to 0 while the game runs puts the game's own textures back at the next Present and frees the art and
+every record (`ui art: off at run time`); its hooks may go off with it, so a texture written meanwhile would be unseen.
+Back at 1, the art follows textures created from then on, i.e. after the next load (`ui art: on again`).

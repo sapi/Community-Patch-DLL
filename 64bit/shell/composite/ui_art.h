@@ -93,6 +93,13 @@ UiArtCounts UiArt_Counts();
 // device forgotten; the stores stay loaded. Call it on the thread that owns the immediate context.
 void UiArt_ReleaseDevice();
 
+// The switch went off at run time (ui_art=0, or a fault): UiArt_Tick(d, immediate, 0), so the immediate context's slots get the
+// game's originals back, then UiArt_ReleaseDevice. Every record goes too: with the switch off the creation and write hooks may
+// be off, so a texture written meanwhile would otherwise get its art from before the write when the switch is on again. Only
+// textures created after that are recorded (in the game: the next load). Safe to call again or with nothing recorded; call it
+// on the thread that owns the immediate context.
+void UiArt_SwitchOff(ID3D11Device* d, ID3D11DeviceContext* immediate);
+
 // ---- for the tests --------------------------------------------------------------------------------------------------------
 // Forgets everything (UiArt_ReleaseDevice, then the stores, counters and key map). Lifetime objects still
 // attached to live objects are ignored when they go.
