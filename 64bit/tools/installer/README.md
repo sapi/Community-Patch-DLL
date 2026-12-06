@@ -115,7 +115,7 @@ The same work folders give the same payload and the same `.exe`, byte for byte (
 
 ```
 VP64-Patch-....exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<My Games> /GAMEDIR=<game folder>
-                   /ACTION=install|remove [/REMOVELOGS=1] [/VPFIXES=0] /LOG=<file>
+                   /ACTION=install|remove [/REMOVELOGS=1] [/VPFIXES=0] [/P64FONTS=1|0] /LOG=<file>
 ```
 
 `/P64OPT=Section.Key=V;Section.Key=V` (one-off 9081, silent runs, for tests and test instances): the options page's
@@ -134,6 +134,8 @@ of Vox Populi is changed. (Since 5113 the box's words come from the build's rows
 map generation" for 5.4.8, the own change "and Vox Populi's own fix for slow map generation" for 5.5; since 5116 "... fixes
 for three crashes, misplaced tropical resources and slow map generation" and "... own fixes for misplaced tropical
 resources and slow map generation".)
+
+`/P64FONTS=1` ticks the box "Sharper interface text for UI scaling" and `/P64FONTS=0` unticks it (install only). Without it the box is ticked when the install record in the My Games folder chosen names `<game folder>\Assets\DLC\VP64_HiDPI_Fonts` as a `dir` (`P64FontsRecorded`, install.iss), so that an update keeps the fonts, and not ticked otherwise; `FontsDefault` (patch64.iss) works it out on the page, again only when the My Games or game folder changed (a player's own choice stays), and in a silent run at the install step before `P64Install`, which replaces the record. After the patch is installed, the installer runs the payload's `vp64fonts.exe --game <game folder> --out <temp folder>` (every argument quoted; `64bit/fonts/`: it rebuilds the game's six interface fonts at 2x from the player's own install, on every run, nothing cached) and `P64PlaceFonts` (install.iss) places what it wrote under `<game folder>\Assets\DLC\VP64_HiDPI_Fonts\` with `P64PlaceFile`, each file as an `added` line with its SHA-256 and each new folder as a `dir` line in the install record, so the removal (and the removal an update does first) takes them away like every other file (and the step builds them again when the box is ticked). A failing generator never fails the install: one `WARNING: sharper interface text not installed: ...` line in the log, one sentence on the finished page, nothing recorded. A `VP64_HiDPI_Fonts` folder that the install record does not name is left alone (the log and the finished page say so). The build stages `vp64fonts.exe` from the x64 build's `bin/` beside `vp64helper.exe` and refuses a build without it. Tests: `tests/test_fonts_step.py` (its Pascal cases run `tests/fonts_step_test.iss`, a test-only Setup program around install.iss's own routines). Test mode only: `/P64STUBFAIL=fonts` (with the stub).
 
 Test mode, `/P64TEST=1`, refuses to start (exit 1) without `/DIR`, `/GAMEDIR` and `/P64PROCROOT=<folder>` (only
 processes started from under that folder count as a running game, because the workstation runs other teams' games),

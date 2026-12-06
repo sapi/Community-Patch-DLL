@@ -107,6 +107,10 @@ const
   ExitInstallFailed = 20;
   ExitRemoveFailed = 21;
   ExitPayloadBad = 22;
+  { the optional fonts step: the generator in the extracted payload (beside the helper), its output folder in Setup's temp folder }
+  FontsExeName = 'vp64fonts.exe';
+  FontsOutName = 'fonts-out';
+  FontsLogName = 'fonts-log.txt';
 
 var
   X86Std, X86M43, VerRows, FileRows, VpFixDlls: TStringList;
@@ -117,6 +121,13 @@ var
   VpFixBox: TNewCheckBox;
   VpFixText: TNewStaticText;
   VpFixApplies: Boolean;
+  { the optional fonts step "Sharper interface text for UI scaling" (ticked when the install record names its folder in
+    the game folder chosen, so that an update keeps it; else not; /P64FONTS=1 or =0 decides it instead): its page, what
+    the step said for the finished page ('' = not run, or placed without a remark), and the My Games and game folders
+    the box's default was worked out for ('' = not yet; FontsDefault) }
+  FontsPage: TInputOptionWizardPage;
+  FontsNote: String;
+  FontsDefaultFor: String;
   GameDirPage: TInputDirWizardPage;
   ChecksPage: TOutputMsgMemoWizardPage;
   TestMode: Boolean;
@@ -1952,6 +1963,13 @@ begin
   if TestMode and (ExpandConstant('{param:P64PAGETEST|}') <> '') then
     OptPageSelfTest(ExpandConstant('{param:P64PAGETEST|}'));
 
+  { the optional fonts step, right after the options page (install only; ShouldSkipPage): one box (FontsDefault) }
+  FontsPage := CreateInputOptionPage(OptPage.ID, 'Sharper interface text', 'For a larger interface (UI scaling).',
+    'The installer can rebuild the game''s interface fonts at twice the size, from your own copy of the game, so that text stays sharp when you scale the interface up. It takes a minute or two, puts one folder (VP64_HiDPI_Fonts) into the game''s Assets\DLC folder, and removing the patch removes it again. The game''s own files are not changed. If it fails, the patch is installed without it. When an earlier install put it in, the box is ticked, so that an update keeps it.',
+    False, False);
+  FontsPage.Add('Sharper interface text for UI scaling');
+  FontsDefaultFor := '';
+
   { ticket 0955 (fork #16): which Vox Populi, when it is in MODS and in one modpack (made last, after the game folder
     page, so that it comes right after it); its captions name the folders found (VpFormFill) }
   VpFormPage := CreateInputOptionPage(GameDirPage.ID, 'Which Vox Populi', 'Vox Populi is installed twice: in your mods and in a modpack.',
@@ -2005,6 +2023,8 @@ begin
       'When something goes wrong, the patch writes a report under ' + AddBackslash(MyGames) + 'VP64\reports. Please report problems at ' + ReportLink + ' and attach that report.' + #13#10#13#10 +
       DiagReportText + #13#10#13#10 +
       VpFixFinished;
+    if FontsNote <> '' then
+      Details := Details + FontsNote + #13#10#13#10;
     if GreyWorldText <> '' then
       Details := Details + GreyWorldText + #13#10#13#10;   { ticket 0872 (K15) }
     if VpuiWarn <> '' then
@@ -2123,6 +2143,34 @@ begin
   SaveStringToFile(OutFile, Out_, False);
 end;
 
+{ The fonts box's default, worked out before installing (an update removes the earlier install, fonts included, first):
+  /P64FONTS=1 or =0 decides it; else it is ticked when the install record names VP64_HiDPI_Fonts in the game folder
+  chosen (P64FontsRecorded), so that an update keeps the sharper text. On the page it is worked out again only when the
+  My Games or game folder changed, so a player's own choice stays; OnlyIfUnset (the install step of a silent run, which
+  shows no page) works it out only when no page did. }
+procedure FontsDefault(OnlyIfUnset: Boolean);
+var
+  Key, Param: String;
+begin
+  Key := MyGames + '|' + GameDir;
+  if (FontsDefaultFor = Key) or (OnlyIfUnset and (FontsDefaultFor <> '')) then
+    Exit;
+  FontsDefaultFor := Key;
+  Param := ExpandConstant('{param:P64FONTS|}');
+  if Param <> '' then
+    FontsPage.Values[0] := Param = '1'
+  else
+    FontsPage.Values[0] := P64FontsRecorded(MyGames, GameDir);
+  if Param <> '' then
+    Param := 'by /P64FONTS'
+  else
+    Param := 'by the install record';
+  if FontsPage.Values[0] then
+    Log('fonts: box ticked ' + Param)
+  else
+    Log('fonts: box not ticked ' + Param);
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 var
   Report: TStringList;
@@ -2154,6 +2202,8 @@ begin
     VpFormFill   { ticket 0955 }
   else if CurPageID = VpuiPage.ID then
     VpuiFill     { ticket 5096 }
+  else if CurPageID = FontsPage.ID then
+    FontsDefault(False)
   else if CurPageID = OptPage.ID then
   begin
     { one-off 9081: the values for the My Games folder chosen (again when it changed) }
@@ -2189,7 +2239,7 @@ begin
   { the game folder is asked on Remove too: a patch installed by hand into a modpack is found through it; the options
     page (one-off 9081) only on install; "Which Vox Populi" (ticket 0955) only on install with Vox Populi in MODS and in
     one modpack }
-  Result := (PageID = OptPage.ID) and IsRemove;
+  Result := ((PageID = OptPage.ID) or (PageID = FontsPage.ID)) and IsRemove;
   if PageID = VpFormPage.ID then
     Result := IsRemove or not TwoForms(ModsCp, PackCp);
   { ticket 5096: Vox Populi's interface files, only on install and only when the checks (run on leaving the checks
@@ -2352,6 +2402,84 @@ begin
     Msg := 'the payload of ' + V + ' is empty';
 end;
 
+{ One command-line argument as Windows parses it: in double quotes, and a run of backslashes at the end doubled so that
+  the closing quote is not escaped (a game folder can be a drive root, "D:\"). Spaces and non-ASCII characters pass. }
+function FontsQuote(const S: String): String;
+var
+  N: Integer;
+begin
+  Result := S;
+  N := Length(Result);
+  while (N > 0) and (Result[N] = '\') do
+  begin
+    Result := Result + '\';
+    N := N - 1;
+  end;
+  Result := '"' + Result + '"';
+end;
+
+{ The optional fonts step, after P64Install succeeded: vp64fonts.exe rebuilds the interface fonts into a folder in
+  Setup's temp folder, P64PlaceFonts puts them into the game's Assets\DLC and records them. It never fails the
+  install: whatever goes wrong is one WARNING line in the log and one sentence on the finished page, and nothing
+  of the fonts is recorded. }
+procedure FontsStep;
+var
+  Exe, OutDir, LogFile, Err, Args, OldStatus: String;
+  Code: Integer;
+  Started: Boolean;
+begin
+  FontsNote := '';
+  if not FontsPage.Values[0] then
+  begin
+    Log('fonts: not ticked, step skipped');
+    Exit;
+  end;
+  Exe := ExpandConstant('{tmp}\payload\') + Variant + '\' + FontsExeName;
+  OutDir := ExpandConstant('{tmp}\') + FontsOutName;
+  LogFile := ExpandConstant('{tmp}\') + FontsLogName;
+  DelTree(OutDir, True, True, True);   { the generator refuses an output folder that exists (exit 5) }
+  DeleteFile(LogFile);
+  Code := -1;
+  Args := '--game ' + FontsQuote(GameDir) + ' --out ' + FontsQuote(OutDir) + ' --log ' + FontsQuote(LogFile);
+  Log('fonts: run ' + Exe + ' ' + Args);
+  { the generator takes 25 to 90 seconds with no window: say so, or the installer looks hung }
+  OldStatus := WizardForm.StatusLabel.Caption;
+  WizardForm.StatusLabel.Caption := 'Building sharper interface text (this takes a minute or two)...';
+  WizardForm.Refresh;
+  try
+    Started := Exec(Exe, Args, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  finally
+    WizardForm.StatusLabel.Caption := OldStatus;
+  end;
+  { the generator's own words (its reason on a failure) go into this log; Exec cannot hand over its output }
+  if Started then
+    P64FontsCopyLog(LogFile);
+  DeleteFile(LogFile);
+  if not Started then
+    Err := 'the generator could not be started: ' + SysErrorMessage(Code)
+  else if Code <> 0 then
+    Err := 'the generator exited with code ' + IntToStr(Code) + ' (2 usage, 3 an input missing, 4 an input not as ' +
+           'expected, 5 the output cannot be written); its own reason is in the log lines above'
+  else if not P64PlaceFonts(OutDir, GameDir, Err) then
+    Err := 'placing its files failed: ' + Err
+  else
+  begin
+    Err := '';
+    if P64FontsSummary <> '' then
+    begin
+      Log('fonts: ' + P64FontsSummary);
+      if Pos('left out', P64FontsSummary) = 1 then
+        FontsNote := 'Sharper interface text ' + P64FontsSummary + '.';
+    end;
+  end;
+  if Err <> '' then
+  begin
+    Log('WARNING: sharper interface text not installed: ' + Err);
+    FontsNote := 'The sharper interface text could not be installed (the patch itself is installed): details are in the install log.';
+  end;
+  DelTree(OutDir, True, True, True);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Err, Payload: String;
@@ -2377,6 +2505,8 @@ begin
   else
   begin
     Payload := ExpandConstant('{tmp}\payload\') + Variant;
+    { the fonts box's default when no page worked it out (a silent run), from the record before the install replaces it }
+    FontsDefault(True);
     { ticket 0638 (D225): Vox Populi's own Lua fixes, when they apply and the box is ticked }
     P64VpFixDir := '';
     P64VpFixOffNote := '';
@@ -2406,6 +2536,7 @@ begin
       Log('installed: {#P64Release}, ' + Variant + ', {#P64Config}, into ' + CpDir);
       if P64VpFixSummary <> '' then
         Log('vpfix: ' + P64VpFixSummary);
+      FontsStep;
     end;
   end;
   if P64Exit <> 0 then

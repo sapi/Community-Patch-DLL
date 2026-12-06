@@ -28,6 +28,8 @@ It stages <out>/payload/<variant>/ (std, and m43 with --work43): exactly the fil
 Populi's DLL, `(1) Community Patch`:
     CvGameCore_Expansion2.dll   the 32-bit proxy (the build's proxy/bin)
     vp64helper.exe              the build's proxy/bin
+    vp64fonts.exe               the x64 build's bin (the optional step "Sharper interface text for UI scaling"; a build
+                                without it is refused; the installer runs it only when the player ticks the box)
     vpproxy.ini                 mode=on, fallback_dll=CvGameCore_Expansion2_x86.dll, x64_dir=VP64, pack=1 (CRLF; 0324)
     VP64-LICENSE.txt            GPL-3.0 (this repository's LICENSE, CRLF)
     VP64-NOTICE.txt             tools/installer/notices.py
@@ -100,6 +102,7 @@ VPPROXY_INI = ('# vpproxy.ini of the Vox Populi 64-bit patch, written by its ins
                'pack=1\r\n')
 PROXY = 'CvGameCore_Expansion2.dll'
 HELPER = 'vp64helper.exe'
+FONTS = 'vp64fonts.exe'                   # the optional fonts step's generator (64bit/fonts/), x64, in the layout's bin/
 COMPOSITE = 'shell_composite.dll'
 COMPOSITE_SHA = 'shell_composite.sha256'
 COMPOSITE_INI = 'shell_composite.ini'   # ticket 0490: shipped beside the compositor (its built-in defaults are the same values)
@@ -244,6 +247,7 @@ class Work:
             raise Refused(f'{self.path}: the build has no {HELPER} beside its proxy ({self.helper}): a build older than '
                           'issue 3520 cannot be installed')
         self.layout = Path(self.build.get('x64_layout') or self.proxy.parent.parent.parent)
+        self.fonts = require_fonts(self.layout, self.path)
         self.composite = None
         self.composite_ini = None
         if self.config in COMPOSITE_CONFIGS:
@@ -370,10 +374,21 @@ def min_vc(works):
 
 # ------------------------------------------------------------------------------------------------- staging
 
+def require_fonts(layout, where) -> Path:
+    """The fonts generator of the x64 build (<layout>/bin/vp64fonts.exe); a build without it is refused, because the
+    installer's optional step "Sharper interface text for UI scaling" runs it from the payload."""
+    exe = Path(layout) / 'bin' / FONTS
+    if not exe.is_file():
+        raise Refused(f'{where}: the x64 build has no {FONTS} ({exe}): a build older than the fonts step cannot be '
+                      'installed')
+    return exe
+
+
 def stage_variant(work: Work, dst: Path, notice_bytes: bytes):
     dst.mkdir(parents=True)
     shutil.copyfile(work.proxy, dst / PROXY)
     shutil.copyfile(work.helper, dst / HELPER)
+    shutil.copyfile(work.fonts, dst / FONTS)
     (dst / 'vpproxy.ini').write_bytes(VPPROXY_INI.encode('ascii'))
     (dst / 'VP64-LICENSE.txt').write_bytes(notices.licence_bytes())
     (dst / 'VP64-NOTICE.txt').write_bytes(notice_bytes)
@@ -914,6 +929,7 @@ def build(a):
                       'x86_dlls': w.x86_hashes(), 'tools_commit': w.build.get('tools_commit'),
                       'x64_commit': w.build.get('x64_commit'), 'proxy_sha256': sha256_file(w.proxy),
                       'helper_sha256': sha256_file(w.helper),
+                      'fonts_sha256': sha256_file(w.fonts),
                       'composite_sha256': sha256_file(w.composite) if w.composite else None}
                   for v, w in works.items()},
         'd162': art or 'not checked (--test-build)',

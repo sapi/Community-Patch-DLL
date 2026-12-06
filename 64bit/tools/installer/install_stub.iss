@@ -18,6 +18,9 @@ var
   P64VpFixGameDir: String;   // ticket 5158: the game folder for the one UI_bc1 fix row (set by the main script)
   // one-off 9081: the options page's choices (install.iss); the stub records them on one line, "choices S.K=V(D);..."
   P64OptSecs, P64OptKeys, P64OptVals, P64OptDefs: TArrayOfString;
+  // the optional fonts step (install.iss): what P64PlaceFonts did, for the log and the finished page
+  P64FontsSummary: String;
+  P64StubMyGames: String;
 
 function P64StubFail(const What: String): Boolean;
 begin
@@ -58,6 +61,7 @@ begin
     Err := 'the stub install was told to fail (/P64STUBFAIL=install)';
     Exit;
   end;
+  P64StubMyGames := MyGames;
   Rec := AddBackslash(MyGames) + P64StubRecord;
   if not ForceDirectories(ExtractFileDir(Rec)) then
   begin
@@ -97,6 +101,35 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+// The optional fonts step: places nothing; it writes one line "fonts <Src> <GameDir>" into the stub record.
+// /P64STUBFAIL=fonts (test mode) makes it fail with an error text.
+procedure P64FontsCopyLog(const FileName: String);
+begin
+  Log('stub: generator log ' + FileName);
+end;
+
+// The fonts box default: the stub keeps no record of the fonts, so it is never ticked by one.
+function P64FontsRecorded(const MyGames, GameDir: String): Boolean;
+begin
+  Result := False;
+end;
+
+function P64PlaceFonts(const Src, GameDir: String; var Err: String): Boolean;
+begin
+  Result := False;
+  P64FontsSummary := '';
+  if P64StubFail('fonts') then
+  begin
+    Err := 'the stub fonts placement was told to fail (/P64STUBFAIL=fonts)';
+    Exit;
+  end;
+  Result := SaveStringToFile(AddBackslash(P64StubMyGames) + P64StubRecord, 'fonts ' + Src + ' ' + GameDir + #13#10, True);
+  if not Result then
+    Err := 'cannot write the stub record'
+  else
+    P64FontsSummary := 'stub: nothing placed';
 end;
 
 function P64Remove(const MyGames: String; RemoveLogs: Boolean; var Err: String): Boolean;

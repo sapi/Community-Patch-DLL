@@ -74,6 +74,7 @@ type
 
 var
   P64FaultAt: Integer;     // tests only (tools/installer/tests/p64test.iss): N > 0 makes the N-th install step fail
+  P64FaultKill: Boolean;   // tests only (fonts_step_test.iss): the fonts step's failure leaves everything as it is, like a killed process
   P64StepCount: Integer;
   P64Head: TP64Head;
   P64Steps: TP64Entries;   // the journal of the install in progress
@@ -2444,4 +2445,224 @@ begin
     P64CarryBytes := '';
   end;
   if Result then P64Log('P64Install: done') else P64Log('P64Install: failed: ' + Err);
+end;
+
+// ---------------------------------------------------------------------------------------------------------------
+// The optional fonts step ("Sharper interface text for UI scaling"). The main script runs vp64fonts.exe into a
+// temporary folder after P64Install succeeded; P64PlaceFonts then puts what it wrote into <game>\Assets\DLC with the
+// same P64PlaceFile route as every other file, and adds the folders (dir) and the files (added, with their SHA-256) to
+// the install record, so that P64Remove takes them away with the patch and an update removes them first, like any file
+// of the install. The step never fails the install: the caller logs the failure and nothing of it stays recorded.
+
+const
+  P64FontsDirName = 'VP64_HiDPI_Fonts';
+  P64FontsListName = 'files.txt';
+
+var
+  // what P64PlaceFonts did, for the log and the finished page ('' = the step was not run)
+  P64FontsSummary: String;
+
+// True when the install record in MyGames names <GameDir>\Assets\DLC\VP64_HiDPI_Fonts as a folder of the install: the
+// fonts step ran there before. The installer reads it before installing (an update removes the earlier install, fonts
+// included, first) to tick the box again, so that an update keeps the sharper text. No record, or one it cannot read:
+// False.
+function P64FontsRecorded(const MyGames, GameDir: String): Boolean;
+var
+  H: TP64Head;
+  E: TP64Entries;
+  Target, Err: String;
+  i: Integer;
+begin
+  Result := False;
+  if (MyGames = '') or (GameDir = '') then Exit;
+  if not P64ReadRecord(MyGames, H, E, Err) then Exit;
+  Target := AddBackslash(AddBackslash(P64Norm(GameDir)) + 'Assets\DLC') + P64FontsDirName;
+  for i := 0 to GetArrayLength(E) - 1 do
+    if (E[i].Kind = 'dir') and P64SameText(E[i].Path, Target) then begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+procedure P64AddEntry(var E: TP64Entries; const Kind, Path, H1: String);
+var
+  k: Integer;
+begin
+  k := GetArrayLength(E);
+  SetArrayLength(E, k + 1);
+  E[k].Kind := Kind;
+  E[k].Path := Path;
+  E[k].H1 := H1;
+  E[k].H2 := '';
+end;
+
+// The folders that Dir needs and that do not exist yet (the caller made sure that a folder above exists), outermost
+// first, each once, appended to Plan as dir entries. Nothing is created.
+procedure P64FontsPlanDirs(const Dir: String; var Plan: TP64Entries);
+var
+  i: Integer;
+begin
+  if DirExists(Dir) then Exit;
+  P64FontsPlanDirs(ExtractFileDir(Dir), Plan);
+  for i := 0 to GetArrayLength(Plan) - 1 do
+    if P64SameText(Plan[i].Path, Dir) then Exit;
+  P64AddEntry(Plan, 'dir', Dir, '');
+end;
+
+// Creates Dir and the folders above it that are missing; they were planned (and recorded) before.
+procedure P64FontsMakeDirs(const Dir: String);
+begin
+  if DirExists(Dir) then Exit;
+  P64FontsMakeDirs(ExtractFileDir(Dir));
+  if not CreateDir(Dir) then RaiseException('cannot create the folder ' + Dir);
+  P64Log('fonts: created the folder ' + Dir);
+end;
+
+// Takes back what a failed P64PlaceFonts put in (some of the planned files and folders may not exist yet): its files,
+// then its folders (only while empty).
+procedure P64FontsUndo(const Added: TP64Entries);
+var
+  i: Integer;
+begin
+  for i := GetArrayLength(Added) - 1 downto 0 do
+    if Added[i].Kind = 'added' then begin
+      if FileExists(Added[i].Path) then P64DeleteOwn(Added[i].Path);
+    end else if DirExists(Added[i].Path) then RemoveDir(Added[i].Path);
+end;
+
+// The generator's own log (vp64fonts.exe --log <file>): its lines go into the Setup log, because Exec cannot hand over the
+// program's output (Inno Setup 6.2.2 has no ExecAndLogOutput). At most 80 lines of 500 characters; the text can name
+// files and sizes of the player's install and stays in the log, it is never shipped.
+procedure P64FontsCopyLog(const FileName: String);
+var
+  L: TArrayOfString;
+  i, n: Integer;
+  S: String;
+begin
+  if not LoadStringsFromFile(FileName, L) then begin
+    P64Log('fonts: the generator left no log (' + FileName + ')');
+    Exit;
+  end;
+  n := 0;
+  for i := 0 to GetArrayLength(L) - 1 do begin
+    S := Trim(L[i]);
+    if S = '' then continue;
+    n := n + 1;
+    if n > 80 then begin
+      P64Log('fonts: generator: ... (' + IntToStr(GetArrayLength(L) - i) + ' more lines)');
+      Exit;
+    end;
+    if Length(S) > 500 then S := Copy(S, 1, 500) + '...';
+    P64Log('fonts: generator: ' + S);
+  end;
+end;
+
+// Src = the generator's --out folder: files.txt, lines "<path relative to Src><TAB><SHA-256>", every path under
+// VP64_HiDPI_Fonts\. GameDir = the game folder. After P64Install succeeded (its record is complete). True = the step is
+// done or was left out on purpose; P64FontsSummary says which (an existing VP64_HiDPI_Fonts folder that the install
+// record does not name is not ours: it is left alone). False = a file could not be placed: Err says why, and nothing
+// of the step is left in the game folder or the record.
+// The record comes first (ticket: a killed install must leave the folder removable): the folders and files the step
+// is about to put in are written to record.txt before the first one is placed, and the original record is written
+// back if the step fails. P64Revert takes entries that do not exist (yet) as already gone and removes folders only
+// while they are empty, so a process killed anywhere in between leaves nothing that the removal does not take away.
+function P64PlaceFonts(const Src, GameDir: String; var Err: String): Boolean;
+var
+  H: TP64Head;
+  E, Full, Added: TP64Entries;
+  L, Rels, Shas: TArrayOfString;
+  Dlc, Target, Rel, Sha, Line, Dest, E2: String;
+  i, k: Integer;
+  Recorded: Boolean;
+begin
+  Result := False;
+  Err := '';
+  P64FontsSummary := '';
+  SetArrayLength(Added, 0);
+  SetArrayLength(Full, 0);
+  Recorded := False;
+  try
+    if (GameDir = '') or (P64Head.MyGames = '') then RaiseException('the game folder or My Games folder is not known');
+    if not P64ReadRecord(P64Head.MyGames, H, E, E2) then RaiseException('the install record: ' + E2);
+    Dlc := AddBackslash(P64Norm(GameDir)) + 'Assets\DLC';
+    if not DirExists(Dlc) then RaiseException('the game has no ' + Dlc);
+    Target := AddBackslash(Dlc) + P64FontsDirName;
+    if DirExists(Target) then begin
+      for i := 0 to GetArrayLength(E) - 1 do
+        if (E[i].Kind = 'dir') and P64SameText(E[i].Path, Target) then begin
+          P64FontsSummary := 'already in place (named by the install record)';
+          P64Log('fonts: ' + Target + ' is named by the install record: nothing to do');
+          Result := True;
+          Exit;
+        end;
+      P64FontsSummary := 'left out: ' + Target + ' exists and is not from this installer (it is not in the install ' +
+        'record), so it was left as it is';
+      P64Log('fonts: ' + P64FontsSummary);
+      Result := True;
+      Exit;
+    end;
+    // the whole list is checked before the first file is placed
+    if not LoadStringsFromFile(AddBackslash(Src) + P64FontsListName, L) then
+      RaiseException('cannot read ' + AddBackslash(Src) + P64FontsListName);
+    SetArrayLength(Rels, 0);
+    SetArrayLength(Shas, 0);
+    for i := 0 to GetArrayLength(L) - 1 do begin
+      Line := L[i];
+      if Line = '' then continue;
+      Rel := P64Field(Line, 0);
+      StringChangeEx(Rel, '/', '\', True);
+      Sha := Lowercase(P64Field(Line, 1));
+      if (Rel = '') or (Pos('..', Rel) > 0) or (Pos(':', Rel) > 0) or P64StartsText(Rel, '\') or
+         not P64StartsText(Rel, P64FontsDirName + '\') or not P64IsHex64(Sha) then
+        RaiseException(P64FontsListName + ': a line not understood: ' + Line);
+      if P64Sha(AddBackslash(Src) + Rel) <> Sha then
+        RaiseException('the generated file ' + Rel + ' is not the one ' + P64FontsListName + ' names');
+      k := GetArrayLength(Rels);
+      SetArrayLength(Rels, k + 1);
+      SetArrayLength(Shas, k + 1);
+      Rels[k] := Rel;
+      Shas[k] := Sha;
+    end;
+    if GetArrayLength(Rels) = 0 then RaiseException(P64FontsListName + ' lists no file');
+    // the plan: every folder to create (outermost first), then every file
+    SetArrayLength(Added, 0);
+    for i := 0 to GetArrayLength(Rels) - 1 do
+      P64FontsPlanDirs(ExtractFileDir(AddBackslash(Dlc) + Rels[i]), Added);
+    for i := 0 to GetArrayLength(Rels) - 1 do
+      P64AddEntry(Added, 'added', AddBackslash(Dlc) + Rels[i], Shas[i]);
+    // the record first: the install's entries and the plan, before anything is placed (E itself stays as it was)
+    for i := 0 to GetArrayLength(E) - 1 do
+      P64AddEntry(Full, E[i].Kind, E[i].Path, E[i].H1);
+    for i := 0 to GetArrayLength(Added) - 1 do
+      P64AddEntry(Full, Added[i].Kind, Added[i].Path, Added[i].H1);
+    H.Complete := True;
+    Recorded := True;
+    if not P64WriteRecord(P64RecordFile(H.MyGames), H, Full, True, E2) then RaiseException(E2);
+    P64Log('fonts: the install record now names the ' + IntToStr(GetArrayLength(Added)) + ' folders and files to place');
+    for i := 0 to GetArrayLength(Rels) - 1 do begin
+      Dest := AddBackslash(Dlc) + Rels[i];
+      P64FontsMakeDirs(ExtractFileDir(Dest));
+      if not P64PlaceFile(AddBackslash(Src) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
+      P64Checkpoint('fonts ' + Dest);   // tests only: P64FaultAt makes the N-th step fail
+    end;
+    P64FontsSummary := IntToStr(GetArrayLength(Rels)) + ' files placed in ' + Target;
+    P64Log('fonts: ' + P64FontsSummary + ', recorded');
+    Result := True;
+  except
+    Err := GetExceptionMessage;
+    P64FontsSummary := '';
+    Result := False;
+    if P64FaultKill then begin
+      P64Log('fonts: FAILED: ' + Err + '; (test: left as a killed process would leave it)');
+      Exit;
+    end;
+    P64Log('fonts: FAILED: ' + Err + '; taking back ' + IntToStr(GetArrayLength(Added)) + ' steps');
+    P64FontsUndo(Added);
+    if Recorded then begin
+      // the record as it was before the step (E was not changed)
+      H.Complete := True;
+      if not P64WriteRecord(P64RecordFile(H.MyGames), H, E, True, E2) then
+        P64Log('fonts: the install record could not be put back: ' + E2);
+    end;
+  end;
 end;
