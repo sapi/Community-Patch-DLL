@@ -4,7 +4,8 @@
 // Sections: format (sizes, hash and its parity vector, index and file header parsing, lookup, file names); then the art switch,
 // each on a synthetic store under <scratch>\<section>\<a non-ASCII folder, kStoreLeaf>: pick, record, notrecorded, reused, viewonly, held, bindargs, written,
 // rebind, shadow, otherdevice, damaged, thread, late, early (recognition at first bind: textures made before the switch loaded),
-// earlycap (the bind queue's cap).
+// earlycap (the bind queue's cap), bc (block-compressed originals), mipchain (mipped originals), audit (the map-draw audit),
+// queuedwrite (a write to a texture waiting for its check).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -524,9 +525,9 @@ static void TestNotRecorded()
 	td = Desc4(); td.BindFlags |= D3D11_BIND_RENDER_TARGET;
 	keep.push_back(Create(g_dev, td, 1));
 	CHECK(UiArt_Counts().recorded == 0);
-	td = Desc4(); td.MipLevels = 2;
+	td = Desc4(); td.MipLevels = 2;   // qualifies (both levels have data), but the store's record has 1 mip: a miss
 	keep.push_back(Create(g_dev, td, 1));
-	CHECK(UiArt_Counts().recorded == 0);
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 2);
 	td = Desc4(); td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	keep.push_back(Create(g_dev, td, 1));
 	CHECK(UiArt_Counts().recorded == 0);
@@ -557,9 +558,9 @@ static void TestNotRecorded()
 		const D3D11_SUBRESOURCE_DATA shortPitch = { px, 12, 0 };   // a pitch below the row (hook only)
 		UiArt_OnCreateTex2D(g_dev, &td, &shortPitch, keep[0]);
 	}
-	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 1 && g_logText.empty());
+	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 2 && g_logText.empty());
 	keep.push_back(Create(1));   // the control: the same pixels, qualifying
-	CHECK(UiArt_Counts().recorded == 1 && UiArt_Counts().notInStore == 1);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_Counts().notInStore == 2);
 	for (ID3D11Texture2D* t : keep) Rel(t);
 	keep.clear();
 
@@ -569,7 +570,7 @@ static void TestNotRecorded()
 	snprintf(want, sizeof want, "ui art: miss %016llx %ux%u\n", (unsigned long long)PixHash(2), 4u, 4u);
 	CHECK(g_logText == want && UiArt_Counts().notInStore == 1);
 	g_logText.clear();
-	td = Desc4(); td.MipLevels = 2;
+	td = Desc4(); td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	keep.push_back(Create(g_dev, td, 2));   // not qualifying: no miss line
 	CHECK(g_logText.empty() && UiArt_Counts().notInStore == 1);
 	for (ID3D11Texture2D* t : keep) Rel(t);
@@ -957,29 +958,6 @@ static void TestOtherDevicePassesThrough()
 	printf("ui_art_test: otherdevice: done\n");
 }
 
-static void TestMippedRecordNotLoaded()
-{
-	// this task loads 1-level art only: a record that says its original is mipped is refused on load (not a crash, not a half texture)
-	const std::wstring root = MakeRoot(L"mipped");
-	const std::wstring dir = root + L"\\150";
-	CreateDirectoryW(dir.c_str(), nullptr);
-	const UiArtFmt::IndexRecord r = Rec(PixHash(7), 4, 4, 150, 27, 3);   // 4 x 4 -> 6 x 6, a 3 level chain
-	CHECK(WriteAll(dir + L"\\index.bin", MakeIndex(150, { r })));
-	size_t chain = 0;
-	for (uint32_t l = 0; l < UiArtFmt::ChainLevels(r.outW, r.outH); ++l) chain += (size_t)UiArtFmt::LevelBytes(r.outW, r.outH, l);
-	Bytes f = MakeFile(r, 0, (uint32_t)chain, chain);
-	char name[48];
-	UiArtFmt::FileName(name, r.hash, r.w, r.h);
-	CHECK(WriteAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f));
-	CHECK(Begin(root) == 1);
-	ID3D11Texture2D* t = Create(7);
-	ID3D11ShaderResourceView* v = View(t);
-	UiArt_Tick(g_dev, g_ctx, 150);
-	CHECK(UiArt_Counts().failed == 1 && LogHas("mipped original") && SubWidth(v) == 0);
-	Rel(v); Rel(t);
-	printf("ui_art_test: mipped: done\n");
-}
-
 static void TestDamagedStore()
 {
 	const std::wstring root = MakeRoot(L"damaged");
@@ -1244,7 +1222,8 @@ static void TestEarly()
 	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind && UiArt_Counts().refusedAtBind == c.refusedAtBind + 1 && UiArt_Counts().recorded == c.recorded);
 	Note(v6);
 	CHECK(UiArt_QueueCountForTest() == 0);
-	// negative: a 2-mip texture (seed 1's level 0) is refused by its description (1 mip, for now)
+	// a 2-mip texture (seed 1's level 0) qualifies by its description and is read back (level 0), but the store's record has
+	// 1 mip: a miss
 	dd = Desc4(); dd.MipLevels = 2;
 	ID3D11Texture2D* t6m = nullptr;
 	{
@@ -1259,12 +1238,27 @@ static void TestEarly()
 	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(t6m, &vdm, &v6m)) && v6m);
 	Note(v6m);
 	Check();
-	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind && UiArt_Counts().refusedAtBind == c.refusedAtBind + 2 && UiArt_QueueCountForTest() == 0);
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1 && UiArt_Counts().refusedAtBind == c.refusedAtBind + 1 && UiArt_QueueCountForTest() == 0);
+	CHECK(UiArt_Counts().notInStore == c.notInStore + 1 && UiArt_Counts().recorded == c.recorded);
+	// negative: a BC4 texture is refused by its description (not an art format)
+	ID3D11Texture2D* t6b = nullptr;
+	ID3D11ShaderResourceView* v6b = nullptr;
+	{
+		D3D11_TEXTURE2D_DESC bd = Desc4(); bd.Format = DXGI_FORMAT_BC4_TYPELESS;
+		uint8_t blk[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+		const D3D11_SUBRESOURCE_DATA sd = { blk, 8, 0 };
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&bd, &sd, &t6b)) && t6b);
+		D3D11_SHADER_RESOURCE_VIEW_DESC bv = ViewDesc(); bv.Format = DXGI_FORMAT_BC4_UNORM;
+		CHECK(t6b && SUCCEEDED(g_dev->CreateShaderResourceView(t6b, &bv, &v6b)) && v6b);
+	}
+	Note(v6b);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1 && UiArt_Counts().refusedAtBind == c.refusedAtBind + 2 && UiArt_QueueCountForTest() == 0);
 
 	// textures the hooks saw created are marked (or recorded): their binds queue nothing
 	ID3D11Texture2D* h1 = Create(2);   // in no store
 	D3D11_TEXTURE2D_DESC hd = Desc4(); hd.MipLevels = 2;
-	ID3D11Texture2D* h2 = Create(g_dev, hd, 1);   // not qualifying
+	ID3D11Texture2D* h2 = Create(g_dev, hd, 1);   // mips not as the store's record: a miss
 	t_own = 1;
 	ID3D11Texture2D* h3 = Create(1);   // the compositor's own
 	t_own = 0;
@@ -1372,7 +1366,7 @@ static void TestEarly()
 	Rel(v8); Rel(t8); Rel(e7); Rel(t7);
 	for (ID3D11ShaderResourceView* x : hv) Rel(x);
 	Rel(h1); Rel(h2); Rel(h3); Rel(h4);
-	Rel(v6m); Rel(t6m); Rel(v6); Rel(t6); Rel(v5b); Rel(v5); Rel(t5); Rel(v4); Rel(t4);
+	Rel(v6b); Rel(t6b); Rel(v6m); Rel(t6m); Rel(v6); Rel(t6); Rel(v5b); Rel(v5); Rel(t5); Rel(v4); Rel(t4);
 	g_ctx->Flush();
 	printf("ui_art_test: early: done\n");
 }
@@ -1404,6 +1398,422 @@ static void TestEarlyCap()
 	printf("ui_art_test: earlycap: done\n");
 }
 
+// ---- block-compressed and mipped originals (the design's 5.8 fixes 2 and 3), the switch's log line, the map-draw audit ----
+// level l of seed's art at pct for an output of outW x outH (level 0 is ArtBytes)
+static Bytes ArtLevel(int seed, uint32_t pct, uint32_t outW, uint32_t outH, uint32_t l)
+{
+	Bytes b((size_t)UiArtFmt::LevelBytes(outW, outH, l));
+	for (size_t i = 0; i < b.size(); ++i) b[i] = (uint8_t)(i * 13 + seed * 7 + pct + l * 41);
+	return b;
+}
+// one record of a version 2 store: the original's key, format and mips; the file holds every level of seed's art
+struct ArtRec { uint64_t hash; uint32_t w, h, format, mips; int seed; };
+static void WriteStore2(const std::wstring& root, uint32_t pct, const std::vector<ArtRec>& arts)
+{
+	const std::wstring dir = root + L"\\" + std::to_wstring(pct);
+	CreateDirectoryW(dir.c_str(), nullptr);
+	std::vector<UiArtFmt::IndexRecord> recs;
+	for (const ArtRec& a : arts) recs.push_back(Rec(a.hash, a.w, a.h, pct, a.format, a.mips));
+	std::sort(recs.begin(), recs.end(), UiArtFmt::Less);
+	CHECK(WriteAll(dir + L"\\index.bin", MakeIndex(pct, recs)));
+	for (const ArtRec& a : arts)
+	{
+		const UiArtFmt::IndexRecord r = Rec(a.hash, a.w, a.h, pct, a.format, a.mips);
+		const uint32_t levels = a.mips > 1 ? UiArtFmt::ChainLevels(r.outW, r.outH) : 1;
+		Bytes px;
+		for (uint32_t l = 0; l < levels; ++l) { const Bytes b = ArtLevel(a.seed, pct, r.outW, r.outH, l); px.insert(px.end(), b.begin(), b.end()); }
+		Bytes f = MakeFile(r, 0, (uint32_t)px.size(), px.size());
+		memcpy(&f[32], px.data(), px.size());
+		char name[48];
+		UiArtFmt::FileName(name, r.hash, a.w, a.h);
+		CHECK(WriteAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f));
+	}
+}
+
+// BC level 0 bytes of seed (any bytes are valid BC blocks): ceil(w / 4) x ceil(h / 4) blocks of bb bytes, tight
+static Bytes BlocksOf(int seed, uint32_t w, uint32_t h, uint32_t bb)
+{
+	Bytes b((size_t)((w + 3) / 4) * ((h + 3) / 4) * bb);
+	for (size_t i = 0; i < b.size(); ++i) b[i] = (uint8_t)(i * 29 + seed * 53 + 7);
+	return b;
+}
+static uint64_t BlockHash(int seed, uint32_t w, uint32_t h, uint32_t bb) { return UiArtFmt::HashBlocks(BlocksOf(seed, w, h, bb).data(), (w + 3) / 4 * bb, w, h, bb); }
+
+// A texture of format f (27 or BC), w x h, mips levels: level 0 is seed's (pixels or blocks), the others filler. hook: the
+// creation hook sees it (noData: the hook is told level noData has no data; the texture itself is made with all of it).
+static ID3D11Texture2D* CreateArt(DXGI_FORMAT f, int seed, uint32_t w, uint32_t h, UINT mips, bool hook = true, int noData = -1, UINT pitch0 = 0)
+{
+	const uint32_t bb = f == DXGI_FORMAT_BC1_TYPELESS ? 8 : (f == DXGI_FORMAT_BC2_TYPELESS || f == DXGI_FORMAT_BC3_TYPELESS) ? 16 : 0;
+	std::vector<Bytes> lv;
+	std::vector<D3D11_SUBRESOURCE_DATA> sd;
+	for (UINT l = 0; l < mips; ++l)
+	{
+		const uint32_t lw = (std::max)(1u, w >> l), lh = (std::max)(1u, h >> l);
+		const UINT pitch = bb ? (lw + 3) / 4 * bb : lw * 4;
+		if (l == 0) lv.push_back(bb ? BlocksOf(seed, lw, lh, bb) : PixelsOf(seed, lw, lh));
+		else lv.push_back(Bytes((size_t)pitch * (bb ? (lh + 3) / 4 : lh), (uint8_t)(0x40 + l)));
+		sd.push_back({ lv.back().data(), pitch, 0 });
+	}
+	for (UINT l = 0; l < mips; ++l) sd[l].pSysMem = lv[l].data();
+	D3D11_TEXTURE2D_DESC td = Desc4();
+	td.Width = w; td.Height = h; td.MipLevels = mips; td.Format = f;
+	ID3D11Texture2D* t = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, sd.data(), &t)) && t);
+	if (t && hook)
+	{
+		std::vector<D3D11_SUBRESOURCE_DATA> told = sd;
+		if (noData >= 0) told[noData].pSysMem = nullptr;
+		if (pitch0) told[0].SysMemPitch = pitch0;
+		UiArt_OnCreateTex2D(g_dev, &td, told.data(), t);
+	}
+	return t;
+}
+// a view of format f over mips [most, most + n) (n = -1: to the end); hook: the creation hook sees it
+static ID3D11ShaderResourceView* ViewOf(ID3D11Texture2D* t, DXGI_FORMAT f, UINT most = 0, UINT n = (UINT)-1, bool hook = true, bool array = false)
+{
+	D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
+	vd.Format = f;
+	if (array)
+	{
+		vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		vd.Texture2DArray.MostDetailedMip = most; vd.Texture2DArray.MipLevels = n; vd.Texture2DArray.FirstArraySlice = 0; vd.Texture2DArray.ArraySize = 1;
+	}
+	else
+	{
+		vd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		vd.Texture2D.MostDetailedMip = most; vd.Texture2D.MipLevels = n;
+	}
+	ID3D11ShaderResourceView* v = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(t, &vd, &v)) && v);
+	if (v && hook) UiArt_OnCreateSRV(g_dev, t, &vd, v);
+	return v;
+}
+// v's substitute at bind (our reference), or null when passed through
+static ID3D11ShaderResourceView* SubOf(ID3D11ShaderResourceView* v)
+{
+	UiArtBind b;
+	ID3D11ShaderResourceView* s = nullptr;
+	if (UiArt_BeginBind(0, 1, &v, &b) && b.views[0] != v) { s = b.views[0]; s->AddRef(); }
+	UiArt_EndBind(&b);
+	return s;
+}
+// the substitute's texture: R8G8B8A8_TYPELESS, outW x outH, levels levels, each holding exactly seed's art of that level at pct
+static bool SubLevelsMatch(ID3D11ShaderResourceView* sub, int seed, uint32_t pct, uint32_t outW, uint32_t outH, UINT levels)
+{
+	if (!sub) return false;
+	ID3D11Resource* r = nullptr;
+	sub->GetResource(&r);
+	ID3D11Texture2D* t = nullptr;
+	bool ok = false;
+	if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)))
+	{
+		D3D11_TEXTURE2D_DESC td;
+		t->GetDesc(&td);
+		D3D11_TEXTURE2D_DESC sd = td;
+		sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0;
+		ID3D11Texture2D* st = nullptr;
+		if (td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS && td.Width == outW && td.Height == outH && td.MipLevels == levels &&
+		    SUCCEEDED(g_dev->CreateTexture2D(&sd, nullptr, &st)))
+		{
+			g_ctx->CopyResource(st, t);
+			ok = true;
+			for (UINT l = 0; l < levels; ++l)
+			{
+				const uint32_t lw = (std::max)(1u, outW >> l), lh = (std::max)(1u, outH >> l);
+				const Bytes want = ArtLevel(seed, pct, outW, outH, l);
+				D3D11_MAPPED_SUBRESOURCE m;
+				if (FAILED(g_ctx->Map(st, l, D3D11_MAP_READ, 0, &m))) { ok = false; break; }
+				for (uint32_t y = 0; y < lh; ++y)
+					if (memcmp((const uint8_t*)m.pData + (size_t)y * m.RowPitch, &want[(size_t)y * lw * 4], lw * 4)) ok = false;
+				g_ctx->Unmap(st, l);
+			}
+			st->Release();
+		}
+		t->Release();
+	}
+	if (r) r->Release();
+	return ok;
+}
+static D3D11_SHADER_RESOURCE_VIEW_DESC DescOf(ID3D11ShaderResourceView* v) { D3D11_SHADER_RESOURCE_VIEW_DESC d = {}; if (v) v->GetDesc(&d); return d; }
+static bool WholeChain(const D3D11_SHADER_RESOURCE_VIEW_DESC& d, UINT levels)
+{
+	return d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? d.Texture2D.MostDetailedMip == 0 && (d.Texture2D.MipLevels == (UINT)-1 || d.Texture2D.MipLevels == levels)
+	     : d.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && d.Texture2DArray.MostDetailedMip == 0 && (d.Texture2DArray.MipLevels == (UINT)-1 || d.Texture2DArray.MipLevels == levels);
+}
+static size_t Count(const std::string& hay, const char* needle)
+{
+	size_t n = 0;
+	for (size_t p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + 1)) ++n;
+	return n;
+}
+
+static void TestBlockCompressed()
+{
+	// seed 11: BC3 8x8; seed 12: BC1 8x4; seed 13: BC2 8x8; seed 14: BC1 8x8 with 2 mips (both fixes)
+	const std::wstring root = MakeRoot(L"bc");
+	const uint64_t h3 = BlockHash(11, 8, 8, 16), h1 = BlockHash(12, 8, 4, 8), h2 = BlockHash(13, 8, 8, 16), h1m = BlockHash(14, 8, 8, 8);
+	WriteStore2(root, 200, { { h3, 8, 8, 76, 1, 11 }, { h1, 8, 4, 70, 1, 12 }, { h2, 8, 8, 73, 1, 13 }, { h1m, 8, 8, 70, 2, 14 } });
+	CHECK(Begin(root) == 1);
+	ID3D11Texture2D* t3 = CreateArt(DXGI_FORMAT_BC3_TYPELESS, 11, 8, 8, 1);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_Counts().notInStore == 0);
+	ID3D11ShaderResourceView* v3 = ViewOf(t3, DXGI_FORMAT_BC3_UNORM);
+	ID3D11ShaderResourceView* v3s = ViewOf(t3, DXGI_FORMAT_BC3_UNORM_SRGB, 0, 1);   // SRGB, MipLevels 1 = the whole (1-level) chain
+	ID3D11ShaderResourceView* v3a = ViewOf(t3, DXGI_FORMAT_BC3_UNORM, 0, 1, true, true);   // a 2D array view of the one slice
+	ID3D11Texture2D* t1 = CreateArt(DXGI_FORMAT_BC1_TYPELESS, 12, 8, 4, 1);
+	ID3D11ShaderResourceView* v1 = ViewOf(t1, DXGI_FORMAT_BC1_UNORM_SRGB);
+	ID3D11Texture2D* t2 = CreateArt(DXGI_FORMAT_BC2_TYPELESS, 13, 8, 8, 1);
+	ID3D11ShaderResourceView* v2 = ViewOf(t2, DXGI_FORMAT_BC2_UNORM);
+	ID3D11Texture2D* t1m = CreateArt(DXGI_FORMAT_BC1_TYPELESS, 14, 8, 8, 2);
+	ID3D11ShaderResourceView* v1m = ViewOf(t1m, DXGI_FORMAT_BC1_UNORM);
+	ID3D11ShaderResourceView* v1m0 = ViewOf(t1m, DXGI_FORMAT_BC1_UNORM, 0, 1);   // level 0 only: a part of the chain
+	CHECK(UiArt_Counts().recorded == 4 && UiArt_ViewCountForTest() == 7 && UiArt_Counts().viewsRefused == 1);
+	CHECK(Count(g_logText, "gets no substitute") == 1);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_Counts().failed == 0 && UiArt_Counts().oom == 0);
+	CHECK(LogHas("ui art: size 200%: 4 textures switched in ") && LogHas(" ms, 0 not in the store, 0 failed"));
+	ID3D11ShaderResourceView* s = SubOf(v3);
+	CHECK(SubLevelsMatch(s, 11, 200, 16, 16, 1));   // the art, as R8G8B8A8
+	CHECK(DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM && WholeChain(DescOf(s), 1));
+	Rel(s);
+	s = SubOf(v3s);
+	CHECK(SubLevelsMatch(s, 11, 200, 16, 16, 1) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);   // SRGB maps to SRGB
+	Rel(s);
+	s = SubOf(v3a);
+	CHECK(SubLevelsMatch(s, 11, 200, 16, 16, 1) && DescOf(s).ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM);
+	Rel(s);
+	s = SubOf(v1);
+	CHECK(SubLevelsMatch(s, 12, 200, 16, 8, 1) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+	Rel(s);
+	s = SubOf(v2);
+	CHECK(SubLevelsMatch(s, 13, 200, 16, 16, 1) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM);
+	Rel(s);
+	s = SubOf(v1m);
+	CHECK(SubLevelsMatch(s, 14, 200, 16, 16, 5) && WholeChain(DescOf(s), 5));   // block-compressed and mipped: the full chain
+	Rel(s);
+	s = SubOf(v1m0);
+	CHECK(!s);   // a view of part of the chain: no substitute
+	Rel(s);
+	g_ctx->PSSetShaderResources(0, 1, &v3);
+	UiArt_Tick(g_dev, g_ctx, 0);   // off: the line, and the original stays bound
+	CHECK(LogHas("ui art: off: art released for 4 textures in "));
+	CHECK(Slot(0) == v3);
+	ID3D11ShaderResourceView* null1 = nullptr;
+	g_ctx->PSSetShaderResources(0, 1, &null1);
+
+	// negatives at creation: a BC4 texture, a BC3 with a short pitch, the wrong format in the store (BC3 bytes made as BC2), a
+	// typed BC3 format (BC3_UNORM is not the game's typeless format): none recorded
+	const LONG miss = UiArt_Counts().notInStore;
+	ID3D11Texture2D* n4 = nullptr;
+	{
+		D3D11_TEXTURE2D_DESC bd = Desc4(); bd.Width = 8; bd.Height = 8; bd.Format = DXGI_FORMAT_BC4_TYPELESS;
+		const Bytes blk = BlocksOf(11, 8, 8, 8);
+		const D3D11_SUBRESOURCE_DATA sd = { blk.data(), 16, 0 };
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&bd, &sd, &n4)) && n4);
+		if (n4) UiArt_OnCreateTex2D(g_dev, &bd, &sd, n4);
+	}
+	ID3D11Texture2D* nPitch = CreateArt(DXGI_FORMAT_BC3_TYPELESS, 11, 8, 8, 1, true, -1, 16);   // the hook is told pitch 16 < 32
+	ID3D11Texture2D* nFmt = CreateArt(DXGI_FORMAT_BC2_TYPELESS, 11, 8, 8, 1);   // same bytes, another format: a miss
+	ID3D11Texture2D* nTyped = CreateArt(DXGI_FORMAT_BC3_UNORM, 11, 8, 8, 1);
+	CHECK(UiArt_Counts().recorded == 4 && UiArt_Counts().notInStore == miss + 1);
+
+	// at first bind: a BC3 texture made before the switch loaded is read back (its block rows) and recorded
+	ID3D11Texture2D* e3 = CreateArt(DXGI_FORMAT_BC3_TYPELESS, 11, 8, 8, 1, false);
+	ID3D11ShaderResourceView* ev3 = ViewOf(e3, DXGI_FORMAT_BC3_UNORM_SRGB, 0, (UINT)-1, false);
+	ID3D11Texture2D* e1m = CreateArt(DXGI_FORMAT_BC1_TYPELESS, 14, 8, 8, 2, false);
+	ID3D11ShaderResourceView* ev1m = ViewOf(e1m, DXGI_FORMAT_BC1_UNORM, 0, (UINT)-1, false);
+	const UiArtCounts c = UiArt_Counts();
+	Note(ev3); Note(ev1m);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 2 && UiArt_Counts().recordedAtBind == c.recordedAtBind + 2);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	s = SubOf(ev3);
+	CHECK(SubLevelsMatch(s, 11, 200, 16, 16, 1) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+	Rel(s);
+	s = SubOf(ev1m);
+	CHECK(SubLevelsMatch(s, 14, 200, 16, 16, 5));
+	Rel(s);
+	Rel(ev1m); Rel(e1m); Rel(ev3); Rel(e3);
+	Rel(nTyped); Rel(nFmt); Rel(nPitch); Rel(n4);
+	Rel(v1m0); Rel(v1m); Rel(t1m); Rel(v2); Rel(t2); Rel(v1); Rel(t1); Rel(v3a); Rel(v3s); Rel(v3); Rel(t3);
+	g_ctx->Flush();
+	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_Counts().recorded == 0 && UiArt_Counts().recordedTotal == 6);
+	// the game-end line's count: every recording since the start (6, all freed by now: not alive, still counted), then from the
+	// previous call on
+	CHECK(UiArt_TakeGameRecorded() == 6 && UiArt_TakeGameRecorded() == 0);
+	ID3D11Texture2D* g1 = CreateArt(DXGI_FORMAT_BC3_TYPELESS, 11, 8, 8, 1);
+	ID3D11Texture2D* g2 = CreateArt(DXGI_FORMAT_BC2_TYPELESS, 13, 8, 8, 1);
+	Rel(g1);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_TakeGameRecorded() == 2 && UiArt_Counts().recordedTotal == 8);
+	CHECK(UiArt_TakeGameRecorded() == 0);
+	Rel(g2);
+	UiArt_ResetForTest();
+	CHECK(UiArt_TakeGameRecorded() == 0);   // a reset starts from 0 again
+	printf("ui_art_test: bc: done\n");
+}
+
+static void TestMipChain()
+{
+	// seed 21: 8x8 R8G8B8A8, full chain (4 levels); seed 22: 8x8 with 2 of its 4 levels; seed 23: in the store with 1 mip only
+	const std::wstring root = MakeRoot(L"mipchain");
+	const uint64_t h21 = PixHash(21, 8, 8), h22 = PixHash(22, 8, 8), h23 = PixHash(23, 8, 8);
+	WriteStore2(root, 150, { { h21, 8, 8, 27, 4, 21 }, { h22, 8, 8, 27, 2, 22 }, { h23, 8, 8, 27, 1, 23 } });
+	WriteStore2(root, 200, { { h21, 8, 8, 27, 4, 21 }, { h22, 8, 8, 27, 2, 22 } });
+	CHECK(Begin(root, true) == 2);
+	const DXGI_FORMAT R = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+	ID3D11Texture2D* t = CreateArt(R, 21, 8, 8, 4);
+	ID3D11Texture2D* tp = CreateArt(R, 22, 8, 8, 2);
+	CHECK(UiArt_Counts().recorded == 2 && UiArt_Counts().notInStore == 0);
+	ID3D11ShaderResourceView* vAll = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM);            // MipLevels -1
+	ID3D11ShaderResourceView* vFour = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, 0, 4); // the full count, SRGB
+	ID3D11ShaderResourceView* vOne = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 1);       // level 0 only
+	ID3D11ShaderResourceView* vLow = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM, 1);          // levels 1.. only
+	ID3D11ShaderResourceView* vp = ViewOf(tp, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 2);        // the partial original's whole chain
+	CHECK(UiArt_ViewCountForTest() == 5 && UiArt_Counts().viewsRefused == 2);
+	CHECK(Count(g_logText, "gets no substitute") == 1);   // logged once per texture
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_Counts().failed == 0);
+	ID3D11ShaderResourceView* s = SubOf(vAll);
+	CHECK(SubLevelsMatch(s, 21, 200, 16, 16, 5) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM && WholeChain(DescOf(s), 5));   // every level
+	Rel(s);
+	s = SubOf(vFour);
+	CHECK(SubLevelsMatch(s, 21, 200, 16, 16, 5) && DescOf(s).Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && WholeChain(DescOf(s), 5));
+	Rel(s);
+	s = SubOf(vp);
+	CHECK(SubLevelsMatch(s, 22, 200, 16, 16, 5) && WholeChain(DescOf(s), 5));   // 2 levels in the original, the full chain in the art
+	Rel(s);
+	CHECK(!SubOf(vOne) && !SubOf(vLow));   // a part of the chain: no substitute
+	UiArt_Tick(g_dev, g_ctx, 150);
+	s = SubOf(vAll);
+	CHECK(SubLevelsMatch(s, 21, 150, 12, 12, 4));   // 12 x 12: 4 levels
+	Rel(s);
+	// a view made while a size is in use: substituted at once with the whole chain; a part-of-chain one counted, not logged again
+	ID3D11ShaderResourceView* vLate = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM);
+	ID3D11ShaderResourceView* vLate1 = ViewOf(t, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 2);
+	s = SubOf(vLate);
+	CHECK(SubLevelsMatch(s, 21, 150, 12, 12, 4));
+	Rel(s);
+	CHECK(!SubOf(vLate1) && UiArt_Counts().viewsRefused == 3 && Count(g_logText, "gets no substitute") == 1);
+
+	// negatives: mips not as the store's (seed 23's record has 1 mip, the texture 4; seed 21 made with 3 levels); initial data for
+	// level 0 only; another texture's view refused never stops this one
+	g_logText.clear();
+	const LONG miss = UiArt_Counts().notInStore;
+	ID3D11Texture2D* n23 = CreateArt(R, 23, 8, 8, 4);
+	ID3D11Texture2D* n21 = CreateArt(R, 21, 8, 8, 3);
+	CHECK(UiArt_Counts().notInStore == miss + 2 && LogHas("ui art: miss "));
+	ID3D11Texture2D* nLevel0 = CreateArt(R, 21, 8, 8, 4, true, 1);   // the hook is told level 1 has no data
+	ID3D11Texture2D* nLast = CreateArt(R, 21, 8, 8, 4, true, 3);
+	CHECK(UiArt_Counts().recorded == 2 && UiArt_Counts().notInStore == miss + 2);   // not qualifying: no miss either
+	// a 1-mip texture of seed 23 is recorded (the control)
+	ID3D11Texture2D* c23 = CreateArt(R, 23, 8, 8, 1);
+	CHECK(UiArt_Counts().recorded == 3);
+	// MipLevels 0 in the description means the full chain (4 here): the data must cover it
+	{
+		std::vector<Bytes> lv;
+		std::vector<D3D11_SUBRESOURCE_DATA> sd;
+		for (UINT l = 0; l < 4; ++l)
+		{
+			const uint32_t lw = 8 >> l;
+			lv.push_back(l ? Bytes((size_t)lw * lw * 4, 9) : PixelsOf(21, 8, 8));
+			sd.push_back({ lv.back().data(), lw * 4, 0 });
+		}
+		D3D11_TEXTURE2D_DESC td = Desc4(); td.Width = 8; td.Height = 8; td.MipLevels = 0;
+		ID3D11Texture2D* z = nullptr;
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, sd.data(), &z)) && z);
+		if (z) UiArt_OnCreateTex2D(g_dev, &td, sd.data(), z);
+		CHECK(UiArt_Counts().recorded == 4);
+		Rel(z);
+	}
+
+	// at first bind: a mipped texture made before the switch loaded is read back (level 0 only) and recorded with its mips
+	ID3D11Texture2D* e = CreateArt(R, 21, 8, 8, 4, false);
+	ID3D11ShaderResourceView* ev = ViewOf(e, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)-1, false);
+	const UiArtCounts c = UiArt_Counts();
+	Note(ev);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1 && UiArt_Counts().recordedAtBind == c.recordedAtBind + 1);
+	s = SubOf(ev);
+	CHECK(SubLevelsMatch(s, 21, 150, 12, 12, 4));
+	Rel(s);
+	// ... and one whose mips are not the store's: read back, a miss
+	ID3D11Texture2D* e3 = CreateArt(R, 21, 8, 8, 3, false);
+	ID3D11ShaderResourceView* ev3 = ViewOf(e3, DXGI_FORMAT_R8G8B8A8_UNORM, 0, (UINT)-1, false);
+	Note(ev3);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 2 && UiArt_Counts().recordedAtBind == c.recordedAtBind + 1 && UiArt_Counts().notInStore == c.notInStore + 1);
+	Rel(ev3); Rel(e3); Rel(ev); Rel(e);
+	Rel(c23); Rel(nLast); Rel(nLevel0); Rel(n21); Rel(n23);
+	Rel(vLate1); Rel(vLate); Rel(vp); Rel(vLow); Rel(vOne); Rel(vFour); Rel(vAll); Rel(tp); Rel(t);
+	g_ctx->Flush();
+	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_Counts().recorded == 0);
+	printf("ui_art_test: mipchain: done\n");
+}
+
+// the map-draw audit: a substitute bound at a draw that is not a UI draw is logged once per texture hash, with ui_art_misses=1
+static void TestAudit()
+{
+	const std::wstring root = StdRoot(L"audit");
+	CHECK(Begin(root, true) == 2);
+	ID3D11Texture2D* t = Create(1);
+	ID3D11ShaderResourceView* v = View(t);
+	ID3D11ShaderResourceView* v2 = View(t);
+	ID3D11Texture2D* o = Create(2);   // in no store
+	ID3D11ShaderResourceView* ov = View(o);
+	ID3D11ShaderResourceView* slots[3] = { ov, v, nullptr };
+	UiArt_NoteNonUiDraw(3, slots);   // no size in use: no substitute bound
+	CHECK(!LogHas("non-ui draw"));
+	UiArt_Tick(g_dev, g_ctx, 200);
+	ID3D11ShaderResourceView* s = SubOf(v);
+	ID3D11ShaderResourceView* s2 = SubOf(v2);
+	UiArt_NoteNonUiDraw(3, slots);   // the game's original bound (not substituted): nothing
+	CHECK(!LogHas("non-ui draw"));
+	ID3D11ShaderResourceView* bound[3] = { ov, s, nullptr };
+	UiArt_NoteNonUiDraw(3, bound);
+	char want[96];
+	snprintf(want, sizeof want, "ui art: non-ui draw %016llx 4x4", (unsigned long long)PixHash(1));
+	CHECK(Count(g_logText, want) == 1 && UiArt_Counts().nonUiDraw == 1);
+	ID3D11ShaderResourceView* bound2[2] = { s2, s };
+	UiArt_NoteNonUiDraw(2, bound2);   // the same hash again (another view): once per hash
+	UiArt_Tick(g_dev, g_ctx, 150);
+	ID3D11ShaderResourceView* s150 = SubOf(v);
+	UiArt_NoteNonUiDraw(1, &s150);    // another size, the same hash: still once
+	CHECK(Count(g_logText, want) == 1 && UiArt_Counts().nonUiDraw == 1);
+	UiArt_NoteNonUiDraw(0, nullptr);
+	UiArt_NoteNonUiDraw(200, bound);  // more than the slot count: nothing
+	// negative: without ui_art_misses nothing is logged
+	CHECK(Begin(root, false) == 2);
+	ID3D11Texture2D* t3 = Create(1);
+	ID3D11ShaderResourceView* v3 = View(t3);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	ID3D11ShaderResourceView* s3 = SubOf(v3);
+	UiArt_NoteNonUiDraw(1, &s3);
+	CHECK(s3 && !LogHas("non-ui draw") && UiArt_Counts().nonUiDraw == 0);
+	Rel(s3); Rel(v3); Rel(t3);
+	Rel(s150); Rel(s2); Rel(s); Rel(ov); Rel(o); Rel(v2); Rel(v); Rel(t);
+	printf("ui_art_test: audit: done\n");
+}
+
+// the Task 18 review's minors: a write to a queued texture (M3); the bind cache after a failed view record (M1)
+static void TestQueuedWrite()
+{
+	CHECK(Begin(StdRoot(L"queuedwrite")) == 2);
+	ID3D11Texture2D* t = CreateEarly(1);
+	ID3D11ShaderResourceView* v = ViewEarly(t);
+	bool gone = false;
+	Watch(t, &gone);
+	Note(v);
+	CHECK(UiArt_QueueCountForTest() == 1);
+	UiArt_OnWrite(t);   // a write while it waits (a deferred context, say): dropped from the queue, its references released, marked
+	CHECK(UiArt_QueueCountForTest() == 0);
+	Check();
+	Note(v);
+	CHECK(UiArt_QueueCountForTest() == 0 && UiArt_Counts().checkedAtBind == 0 && UiArt_Counts().recorded == 0);
+	Rel(v); Rel(t);
+	g_ctx->Flush();
+	CHECK(gone);   // the queue's references went
+	printf("ui_art_test: queuedwrite: done\n");
+}
+
 static void TestArtSwitch(const char* scratch)
 {
 	wchar_t w[MAX_PATH];
@@ -1426,11 +1836,14 @@ static void TestArtSwitch(const char* scratch)
 	TestSwitchOff();
 	TestOtherDevicePassesThrough();
 	TestDamagedStore();
-	TestMippedRecordNotLoaded();
 	TestSecondThread();
 	TestLateCreation();
 	TestEarly();
 	TestEarlyCap();
+	TestBlockCompressed();
+	TestMipChain();
+	TestAudit();
+	TestQueuedWrite();
 	UiArt_ResetForTest();
 	UiArtEnv quiet;
 	quiet.log = nullptr; quiet.ownFlag = nullptr; quiet.listMisses = false;

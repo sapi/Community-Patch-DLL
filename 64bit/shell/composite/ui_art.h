@@ -3,12 +3,21 @@
 // Written 2026-12-06 for this repository; design: the UI art at 2x design, section 5.5 (the art switch). Compiled into
 // shell_composite.dll and shell/tests/ui_art_test.exe (tested there on a WARP device with synthetic stores only).
 //
-// - Recording (any thread): UiArt_OnCreateTex2D after a successful CreateTexture2D records a qualifying texture (initial data,
-//   DEFAULT or IMMUTABLE usage, no CPU access, R8G8B8A8_TYPELESS, no render-target or depth bind, 1 mip, array size 1, a size in
-//   some store) whose level 0 hash (UiArtFmt::HashRows) is in a loaded store; UiArt_OnCreateSRV records each view of it. Each
+// - Recording (any thread): UiArt_OnCreateTex2D after a successful CreateTexture2D records a qualifying texture (initial data for
+//   every level, DEFAULT or IMMUTABLE usage, no CPU access, R8G8B8A8_TYPELESS or BC1/BC2/BC3_TYPELESS, no render-target, depth or
+//   UAV bind, any mip count, array size 1, a size in some store) whose level 0 hash (UiArtFmt::HashRows, or HashBlocks for BC) is
+//   in a loaded store under its (hash, w, h, format) with the texture's mip count; UiArt_OnCreateSRV records each view of it. Each
 //   recorded texture and view carries one lifetime object (SetPrivateDataInterface, GUID {8d3f6c1a-5b2e-4f7d-9a41-c6e2b07d3f58})
 //   whose final Release drops its record, so a reused address is never mistaken for an old object. The registry holds no
 //   reference to a game object. State is scoped to the device of the first UiArt_OnCreateTex2D call; other devices pass through.
+// - Block-compressed and mipped originals (the design's 5.8 fixes 2 and 3; written 2026-12-07): the substitute is always an
+//   R8G8B8A8_TYPELESS texture with every level of its file (one, or the output size's whole chain when the original is mipped).
+//   Each view's description is mapped once, when it is recorded: BCn_UNORM to R8G8B8A8_UNORM, BCn_UNORM_SRGB to
+//   R8G8B8A8_UNORM_SRGB, the R8G8B8A8 view formats unchanged, and a view of the whole chain (MostDetailedMip 0, MipLevels -1 or the
+//   original's count) to the substitute's whole chain. Any other view (part of the chain, another format) is recorded without a
+//   substitute: counted (viewsRefused) and logged once per texture.
+// - Log: one line at every switch ("ui art: size <pct>%: N textures switched in M ms, K not in the store, F failed", or "ui art:
+//   off: ..."); with listMisses, each miss and the map-draw audit (UiArt_NoteNonUiDraw).
 // - Switching (render thread, once per Present): UiArt_Tick loads the target size's art for every recorded texture, publishes
 //   the view -> substitute table in one step, then rebinds the immediate context's pixel-shader slots holding an original or an
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
@@ -32,9 +41,10 @@
 //     texture the game frees while queued is thus checked as usual; if it is recorded, our release is its last and its lifetime
 //     object drops the record. A full queue counts the refusal and caches nothing, so the texture is queued at a later bind.
 //   - UiArt_CheckQueued (render thread, immediate context, own flag set, before UiArt_Tick): an entry whose description cannot match
-//     (ArtDescCould in ui_art.cpp, one predicate shared with the creation check: R8G8B8A8_TYPELESS, 1 mip, DEFAULT or IMMUTABLE,
-//     no CPU access, no render-target, depth or UAV bind, array size 1, a store size) is marked at no cost: DYNAMIC and STAGING
-//     textures are never read back. At most maxPerFrame others are copied (level 0) to staging textures, mapped and hashed. A hit
+//     (ArtDescCould in ui_art.cpp, one predicate shared with the creation check: an original's format, any mip count, DEFAULT or
+//     IMMUTABLE, no CPU access, no render-target, depth or UAV bind, array size 1, a store size) is marked at no cost: DYNAMIC and
+//     STAGING textures are never read back. At most maxPerFrame others are copied (level 0 only, to a 1-level staging texture of
+//     the same format: a BC one's block rows are hashed at the mapped pitch) to staging textures, mapped and hashed. A hit
 //     records the texture and the queued view (with art at once when a size is in use, and the immediate context's slots holding
 //     the view are rebound to it); a miss marks it. The written-later rule holds from the recording on.
 #pragma once
@@ -89,7 +99,8 @@ void UiArt_EndBind(UiArtBind* b);
 void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b);
 
 // A write into r after its creation (UpdateSubresource, CopyResource, CopySubresourceRegion or Map as a destination): a recorded
-// texture is dropped, since its hash no longer stands for its pixels, and marked, so no bind queues it again.
+// texture is dropped, since its hash no longer stands for its pixels, and marked, so no bind queues it again. A texture waiting
+// in the bind queue is taken out of it (its references released) and marked the same way.
 void UiArt_OnWrite(ID3D11Resource* r);
 
 // ---- recognition at first bind (the design's 5.8 fix 1; see the note at the top) -------------------------------------------
@@ -106,6 +117,13 @@ void UiArt_NoteBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in);
 // queued textures read back and recorded or marked; those whose description cannot match marked without a readback. One log line
 // per batch that took anything from the queue. Calls from another device do nothing (the first call latches it, as UiArt_Tick).
 void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxPerFrame);
+
+// The map-draw audit (the design's 5.8 fix 4; only with listMisses, i.e. ui_art_misses=1): views[0..n) are the pixel-shader
+// slots bound at a draw that ui_scale does not count as a UI draw (UiBias_IsUiDraw). Each substitute among them is logged once
+// per texture hash for the session: "ui art: non-ui draw <hash> <w>x<h>" (a map or 3D texture that got art: add it to the
+// generator's name rule). Nothing with n past the slot count, views null, no size in use or listMisses off. Any thread.
+void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views);
+bool UiArt_InUse();   // a size is in use (a lock-free read: the audit's quick refusal in the draw hooks)
 
 // Once per Present on the adopted swap chain's device, after the layout tick: when targetPct (UiArtPickPct's answer) differs from
 // the last one asked for, switches to it (a size whose store is not loaded, or 0, means no art), then rebinds the immediate
@@ -128,8 +146,14 @@ struct UiArtCounts
 	LONG recordedAtBind;     // of those, recorded
 	LONG refusedAtBind;      // textures queued at a bind and marked by their description, without a readback
 	LONG queueFull;          // textures not queued because the queue was full (queued at a later bind)
+	LONG recordedTotal;      // textures recorded since the start (recorded: those alive now); never lowered by a release
+	LONG viewsRefused;       // views of recorded textures that get no substitute (a part of the chain, or a view format not mapped)
+	LONG nonUiDraw;          // texture hashes logged by the map-draw audit (UiArt_NoteNonUiDraw)
 };
 UiArtCounts UiArt_Counts();
+// The game-end line's "recorded during the game": textures recorded (recordedTotal's growth) since the previous call, or since the
+// start for the first call, so each game's count covers its front end, load and play. Each call starts the next count from now.
+LONG UiArt_TakeGameRecorded();
 
 // The device is going (or the swap chain changed devices): every art object, table, record, slot reference and queued texture is
 // released, the bind cache emptied and the device forgotten; the stores stay loaded. Call it on the thread that owns the immediate

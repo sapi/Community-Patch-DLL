@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <new>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -44,6 +45,8 @@ namespace
 		DXGI_FORMAT format;
 		D3D11_USAGE usage;
 		UINT bind;
+		UINT mips;                  // the original's mip count (the store's record must have the same)
+		bool viewRefusedLogged;     // a view of it got no substitute, and that was logged (once per texture)
 		std::vector<void*> views;   // view keys
 		ID3D11Texture2D* art;       // owned: the art of size artAt, or null
 		int artAt;                  // the size art holds (0: none)
@@ -54,13 +57,16 @@ namespace
 		uint64_t id;
 		void* tex;                           // the texture's key
 		ID3D11ShaderResourceView* obj;       // the game's view (raw, non-owning)
-		D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+		D3D11_SHADER_RESOURCE_VIEW_DESC desc; // the substitute's description (MapViewDesc), when noArt is false
+		bool noArt;                          // a part of the chain, or a view format not mapped: never substituted
 		ID3D11ShaderResourceView* art;       // owned: the substitute, or null
 	};
 
 	// the bind-side table: open addressing, key -> substitute (one reference of sub owned by the table)
 	struct Entry { void* key; ID3D11ShaderResourceView* obj; ID3D11ShaderResourceView* sub; };
-	struct Table { uint32_t mask; Entry* e; };
+	// the same substitutes keyed by the substitute itself, with their texture's key (the map-draw audit: a bound view -> its hash)
+	struct SubEntry { ID3D11ShaderResourceView* sub; uint64_t hash; UINT w, h; };
+	struct Table { uint32_t mask; Entry* e; SubEntry* s; };
 
 	CRITICAL_SECTION g_cs;
 	struct CsInit { CsInit() { InitializeCriticalSection(&g_cs); } } g_csInit;
@@ -80,6 +86,8 @@ namespace
 	uint64_t g_epoch;
 	void* (*g_keyMap)(void*);
 	UiArtCounts g_counts;
+	LONG g_gameBase;   // recordedTotal at the last UiArt_TakeGameRecorded (under g_cs; 0: the start)
+	std::unordered_set<uint64_t> g_audited;   // hashes the map-draw audit logged (under g_cs; once per hash for the session)
 
 	typedef std::vector<IUnknown*> RelList;
 
@@ -107,20 +115,79 @@ namespace
 	}
 	volatile LONG g_anyStore;   // a store is loaded (NoteBind's quick refusal); g_sizes is written only by UiArt_LoadStores
 
+	// BC block bytes of an original's format (8 BC1, 16 BC2 and BC3), 0 for R8G8B8A8_TYPELESS
+	uint32_t BlockBytes(DXGI_FORMAT f)
+	{
+		return f == DXGI_FORMAT_BC1_TYPELESS ? 8u : (f == DXGI_FORMAT_BC2_TYPELESS || f == DXGI_FORMAT_BC3_TYPELESS) ? 16u : 0u;
+	}
+	// the mip count a description makes (0 in a creation's description is the full chain)
+	UINT DescMips(const D3D11_TEXTURE2D_DESC& td) { return td.MipLevels ? td.MipLevels : UiArtFmt::ChainLevels(td.Width, td.Height); }
+
 	// Could a texture of this description have art? The one place that says which originals the switch accepts, at creation and at
-	// the check of a texture queued at a bind (the design's 5.5 and 5.8 fix 1): DEFAULT or IMMUTABLE usage, no CPU access (so never
-	// DYNAMIC or STAGING), no render-target, depth or UAV bind (draws would write it unseen), one sample, an array size of 1, a size
-	// in some store, and for now format 27 with 1 mip. Task 17 widens the format (UiArtFmt::IsArtFormat already names BC1-3) and the
-	// mip count here, and nowhere else.
+	// the check of a texture queued at a bind (the design's 5.5 and 5.8 fixes 1-3): DEFAULT or IMMUTABLE usage, no CPU access (so
+	// never DYNAMIC or STAGING), no render-target, depth or UAV bind (draws would write it unseen), one sample, an array size of 1,
+	// a size in some store, an original's format (R8G8B8A8_TYPELESS or BC1/BC2/BC3_TYPELESS) and any mip count up to the chain.
 	bool ArtDescCould(const D3D11_TEXTURE2D_DESC& td)
 	{
 		if (td.Usage != D3D11_USAGE_DEFAULT && td.Usage != D3D11_USAGE_IMMUTABLE) return false;
 		if (td.CPUAccessFlags) return false;
-		if (!UiArtFmt::IsArtFormat((uint32_t)td.Format) || td.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS) return false;   // 27 only, for now
+		if (!UiArtFmt::IsArtFormat((uint32_t)td.Format)) return false;
 		if (td.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_UNORDERED_ACCESS)) return false;
-		if (td.MipLevels != 1 || td.ArraySize != 1 || td.SampleDesc.Count != 1) return false;   // 1 mip, for now
+		if (td.ArraySize != 1 || td.SampleDesc.Count != 1) return false;
 		if (!td.Width || !td.Height) return false;
+		if (DescMips(td) > UiArtFmt::ChainLevels(td.Width, td.Height)) return false;
 		return std::binary_search(g_sizes.begin(), g_sizes.end(), (uint64_t)td.Width << 32 | td.Height);
+	}
+
+	// Level 0's hash as uploaded, from its bytes at pitch (initial data at creation, a mapped staging copy at the check): the tight
+	// rows of an R8G8B8A8 original (HashRows), the block rows of a BC one (HashBlocks). False when the pitch is below a row.
+	bool Level0Hash(const D3D11_TEXTURE2D_DESC& td, const void* p, uint64_t pitch, uint64_t* hash)
+	{
+		if (!p) return false;
+		const uint32_t bb = BlockBytes(td.Format);
+		const uint64_t row = bb ? (td.Width + 3ull) / 4 * bb : (uint64_t)td.Width * 4;
+		if (pitch < row || pitch > 0xffffffffull) return false;
+		*hash = bb ? UiArtFmt::HashBlocks((const uint8_t*)p, (uint32_t)pitch, td.Width, td.Height, bb)
+		           : UiArtFmt::HashRows((const uint8_t*)p, (uint32_t)pitch, td.Width, td.Height);
+		return true;
+	}
+
+	// A game view's description turned into its substitute's (the design's 5.8 fixes 2 and 3), or false: no substitute.
+	// - The view must cover the whole chain: MostDetailedMip 0 and MipLevels -1 or the original's count; it then covers the
+	//   substitute's whole chain (MipLevels -1). A 2D view, or a 2D array view of the one slice.
+	// - Formats: BCn_UNORM to R8G8B8A8_UNORM, BCn_UNORM_SRGB to R8G8B8A8_UNORM_SRGB (n of the original's family); the R8G8B8A8
+	//   view formats of an R8G8B8A8 original unchanged. Anything else is refused.
+	bool MapViewDesc(D3D11_SHADER_RESOURCE_VIEW_DESC* d, DXGI_FORMAT texFormat, UINT texMips)
+	{
+		UINT* most;
+		UINT* n;
+		if (d->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D) { most = &d->Texture2D.MostDetailedMip; n = &d->Texture2D.MipLevels; }
+		else if (d->ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && d->Texture2DArray.FirstArraySlice == 0 && d->Texture2DArray.ArraySize == 1)
+		{
+			most = &d->Texture2DArray.MostDetailedMip; n = &d->Texture2DArray.MipLevels;
+		}
+		else return false;
+		if (*most != 0 || (*n != (UINT)-1 && *n != texMips)) return false;
+		DXGI_FORMAT f = d->Format;
+		switch (texFormat)
+		{
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+			if (f < DXGI_FORMAT_R8G8B8A8_UNORM || f > DXGI_FORMAT_R8G8B8A8_SINT) return false;
+			break;
+		case DXGI_FORMAT_BC1_TYPELESS:
+		case DXGI_FORMAT_BC2_TYPELESS:
+		case DXGI_FORMAT_BC3_TYPELESS:
+			// in each family the UNORM format follows TYPELESS, and UNORM_SRGB follows UNORM (DXGI 70-72, 73-75, 76-78)
+			if (f == (DXGI_FORMAT)(texFormat + 1)) f = DXGI_FORMAT_R8G8B8A8_UNORM;
+			else if (f == (DXGI_FORMAT)(texFormat + 2)) f = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+			else return false;
+			break;
+		default:
+			return false;
+		}
+		d->Format = f;
+		*n = (UINT)-1;
+		return true;
 	}
 
 	// The bind cache: views whose answer is settled (recorded, or their texture marked). Direct-mapped by the view's address; each
@@ -132,12 +199,17 @@ namespace
 	bool CacheHas(void* p) { return g_cache[CacheSlot(p)] == p; }
 	void CacheSet(void* p) { g_cache[CacheSlot(p)] = p; }
 	void CacheEvict(void* p) { InterlockedCompareExchangePointer((PVOID volatile*)&g_cache[CacheSlot(p)], nullptr, p); }
-	void CacheClear() { for (uint32_t i = 0; i < kCacheSize; ++i) g_cache[i] = nullptr; }
+	// UiArt_ReleaseDevice bumps the generation before it empties the cache; NoteView takes a snapshot before its lookup and caches
+	// nothing when it changed, so a view looked at on another thread during a release is never cached as settled afterwards.
+	volatile LONG g_cacheGen;
+	void CacheClear() { InterlockedIncrement(&g_cacheGen); for (uint32_t i = 0; i < kCacheSize; ++i) g_cache[i] = nullptr; }
+	void CacheSetIf(void* p, LONG gen) { if (g_cacheGen == gen) CacheSet(p); }
 
 	// The bind queue (under g_cs): one entry per texture, each holding one reference on the texture and one on the view it was seen
 	// with (ui_art.h explains why references and not lifetime objects). Released outside the locks.
 	struct Queued { void* key; ID3D11Texture2D* tex; ID3D11ShaderResourceView* view; D3D11_TEXTURE2D_DESC desc; };
 	std::vector<Queued> g_queue;
+	volatile LONG g_queueCount;   // g_queue.size() (OnWrite's quick refusal), written under g_cs
 
 	int SizeIndex(int pct)
 	{
@@ -168,6 +240,7 @@ namespace
 		for (uint32_t i = 0; i <= t->mask; ++i)
 			if (t->e[i].key) t->e[i].sub->Release();
 		free(t->e);
+		free(t->s);
 		free(t);
 	}
 
@@ -182,14 +255,16 @@ namespace
 		while (cap < n * 2) cap <<= 1;
 		Table* t = (Table*)malloc(sizeof(Table));
 		Entry* e = t ? (Entry*)calloc(cap, sizeof(Entry)) : nullptr;
-		if (!e)
+		SubEntry* se = e ? (SubEntry*)calloc(cap, sizeof(SubEntry)) : nullptr;
+		if (!se)
 		{
+			free(e);
 			free(t);
 			InterlockedIncrement(&g_counts.oom);
 			ALOG("ui art: out of memory for the bind table: art off until the next change");
 			return nullptr;
 		}
-		t->mask = cap - 1; t->e = e;
+		t->mask = cap - 1; t->e = e; t->s = se;
 		for (auto& kv : g_views)
 		{
 			if (!kv.second.art) continue;
@@ -197,6 +272,11 @@ namespace
 			while (e[i].key) i = (i + 1) & t->mask;
 			e[i].key = kv.first; e[i].obj = kv.second.obj; e[i].sub = kv.second.art;
 			e[i].sub->AddRef();
+			auto it = g_tex.find(kv.second.tex);
+			uint32_t j = HashPtr(kv.second.art) & t->mask;
+			while (se[j].sub) j = (j + 1) & t->mask;
+			se[j].sub = kv.second.art;   // the reference is e[i]'s
+			if (it != g_tex.end()) { se[j].hash = it->second.hash; se[j].w = it->second.w; se[j].h = it->second.h; }
 		}
 		return t;
 	}
@@ -361,7 +441,7 @@ namespace
 	struct SnapView { void* key; uint64_t id; D3D11_SHADER_RESOURCE_VIEW_DESC desc; };
 	struct Snap
 	{
-		void* key; uint64_t id; uint64_t hash; UINT w, h; DXGI_FORMAT format; D3D11_USAGE usage; UINT bind;
+		void* key; uint64_t id; uint64_t hash; UINT w, h; DXGI_FORMAT format; D3D11_USAGE usage; UINT bind; UINT mips;
 		std::vector<SnapView> views;
 	};
 	struct LoadedView { void* key; uint64_t id; ID3D11ShaderResourceView* v; };
@@ -413,6 +493,7 @@ namespace
 		if (!f) return LA_ABSENT;
 		UiArtFmt::IndexRecord rec;
 		memcpy(&rec, f, sizeof rec);
+		if (rec.mips != s.mips) return LA_ABSENT;   // the record is for an original with another mip count
 		char name[48];
 		UiArtFmt::FileName(name, rec.hash, rec.w, rec.h);
 		if (!rec.outW || !rec.outH || rec.outW > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || rec.outH > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
@@ -420,8 +501,10 @@ namespace
 			ALOG("ui art: %d%%\\%s: size %ux%u refused", pct, name, rec.outW, rec.outH);
 			return LA_FAIL;
 		}
-		if (rec.mips != 1) { ALOG("ui art: %d%%\\%s: a mipped original is not supported yet", pct, name); return LA_FAIL; }
-		const uint64_t want = sizeof(UiArtFmt::FileHeader) + UiArtFmt::LevelBytes(rec.outW, rec.outH, 0);   // 64-bit: <= 1 GiB + 32 here
+		// the file: one level, or the output size's whole chain when the original is mipped (ui_art_format.h)
+		const UINT levels = rec.mips > 1 ? UiArtFmt::ChainLevels(rec.outW, rec.outH) : 1;
+		uint64_t want = sizeof(UiArtFmt::FileHeader);   // 64-bit: <= 4/3 GiB + 32 here
+		for (UINT l = 0; l < levels; ++l) want += UiArtFmt::LevelBytes(rec.outW, rec.outH, l);
 		std::vector<uint8_t> data;
 		Why why = {};
 		const ReadResult rr = ReadAll(StorePath(pct, name), want, want, &data, &why);
@@ -430,15 +513,23 @@ namespace
 		const char* err = "";
 		if (!UiArtFmt::ParseFileHeader(data.data(), data.size(), rec, nullptr, &err)) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
 
+		// the substitute: always R8G8B8A8_TYPELESS (a BC original's views are mapped by MapViewDesc), with every level of the file
 		D3D11_TEXTURE2D_DESC td = {};
-		td.Width = rec.outW; td.Height = rec.outH; td.MipLevels = 1; td.ArraySize = 1; td.Format = s.format;
+		td.Width = rec.outW; td.Height = rec.outH; td.MipLevels = levels; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
 		td.SampleDesc.Count = 1; td.Usage = s.usage; td.BindFlags = s.bind;
-		D3D11_SUBRESOURCE_DATA sd = { data.data() + sizeof(UiArtFmt::FileHeader), rec.outW * 4, 0 };
+		D3D11_SUBRESOURCE_DATA sd[32] = {};   // ChainLevels of a 32-bit size is at most 32
+		const uint8_t* p = data.data() + sizeof(UiArtFmt::FileHeader);
+		for (UINT l = 0; l < levels && l < 32; ++l)
+		{
+			sd[l].pSysMem = p;
+			sd[l].SysMemPitch = (std::max)(1u, rec.outW >> l) * 4;
+			p += (size_t)UiArtFmt::LevelBytes(rec.outW, rec.outH, l);
+		}
 		ID3D11Texture2D* tex = nullptr;
 		HRESULT hr;
 		{
 			OwnScope own;
-			hr = dev->CreateTexture2D(&td, &sd, &tex);
+			hr = dev->CreateTexture2D(&td, sd, &tex);
 		}
 		if (FAILED(hr) || !tex)
 		{
@@ -461,11 +552,12 @@ namespace
 	void SnapOf(void* key, const TexRec& t, Snap* s)
 	{
 		s->key = key; s->id = t.id; s->hash = t.hash; s->w = t.w; s->h = t.h; s->format = t.format; s->usage = t.usage; s->bind = t.bind;
+		s->mips = t.mips;
 		s->views.clear();
 		for (void* vk : t.views)
 		{
 			auto vit = g_views.find(vk);
-			if (vit == g_views.end()) continue;
+			if (vit == g_views.end() || vit->second.noArt) continue;
 			SnapView sv = { vk, vit->second.id, vit->second.desc };
 			s->views.push_back(sv);
 		}
@@ -542,7 +634,7 @@ namespace
 					for (void* vk : t.views)
 					{
 						auto vit = g_views.find(vk);
-						if (vit == g_views.end() || vit->second.art) continue;
+						if (vit == g_views.end() || vit->second.art || vit->second.noArt) continue;
 						Missing m = { vk, vit->second.id, tk, t.art, vit->second.desc, nullptr };
 						missing.push_back(m);
 						t.art->AddRef();   // after the push: the entry owns this reference
@@ -670,10 +762,18 @@ int UiArtPickPct(LONG appliedPct, const int* built, int n)
 namespace
 {
 	// any loaded store holds this key
-	bool InStore(uint64_t hash, UINT w, UINT h, DXGI_FORMAT f)
+	// any loaded store holds this key (hash, w, h, format) with this mip count
+	bool InStore(uint64_t hash, UINT w, UINT h, DXGI_FORMAT f, UINT mips)
 	{
 		for (int i = 0; i < UiArtFmt::kSizeCount; ++i)
-			if (g_stores[i].loaded && UiArtFmt::Find(g_stores[i].recs, g_stores[i].count, hash, w, h, (uint32_t)f)) return true;
+		{
+			if (!g_stores[i].loaded) continue;
+			const UiArtFmt::IndexRecord* r = UiArtFmt::Find(g_stores[i].recs, g_stores[i].count, hash, w, h, (uint32_t)f);
+			if (!r) continue;
+			UiArtFmt::IndexRecord rec;
+			memcpy(&rec, r, sizeof rec);
+			if (rec.mips == mips) return true;
+		}
 		return false;
 	}
 
@@ -704,8 +804,9 @@ namespace
 			if (it != g_tex.end() && DropTex(it, rel)) old = Publish();   // a stale record under this key (never expected)
 			TexRec r;
 			r.id = id; r.hash = hash; r.w = td.Width; r.h = td.Height; r.format = td.Format; r.usage = td.Usage; r.bind = td.BindFlags;
+			r.mips = DescMips(td); r.viewRefusedLogged = false;
 			r.art = nullptr; r.artAt = 0; r.tried = 0;
-			try { g_tex.emplace(key, r); ok = true; }
+			try { g_tex.emplace(key, r); ok = true; ++g_counts.recordedTotal; }
 			catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
 			g_counts.recorded = (LONG)g_tex.size();
 			g_recCount = (LONG)g_tex.size();
@@ -716,19 +817,21 @@ namespace
 	}
 
 	// Records a view of a recorded texture (any thread, outside the locks): at its creation, at a bind (a view of a texture recorded
-	// late), or with the texture at the check. Loads its art when a size is in use, on this thread.
-	void RecordView(ID3D11Device* d, void* texKey, ID3D11ShaderResourceView* created)
+	// late), or with the texture at the check. Loads its art when a size is in use, on this thread. True when the view is recorded
+	// (with a substitute or, refused by MapViewDesc, without one: settled either way).
+	bool RecordView(ID3D11Device* d, void* texKey, ID3D11ShaderResourceView* created)
 	{
 		void* viewKey = Key(created);
 		uint64_t id;
 		{
 			Lock l;
-			if (d != g_dev || g_tex.find(texKey) == g_tex.end()) return;
+			if (d != g_dev || g_tex.find(texKey) == g_tex.end()) return false;
 			id = g_nextId++;
 		}
 		D3D11_SHADER_RESOURCE_VIEW_DESC desc;
 		created->GetDesc(&desc);
-		if (!Attach(created, true, viewKey, id)) return;
+		if (!Attach(created, true, viewKey, id)) return false;
+		bool recorded = false;
 
 		enum { PLAN_NONE, PLAN_VIEW, PLAN_FULL } plan = PLAN_NONE;
 		Snap snap;
@@ -741,19 +844,35 @@ namespace
 			Lock l;
 			rel.reserve(64);
 			auto it = g_tex.find(texKey);
-			if (it == g_tex.end()) return;   // dropped meanwhile (its lifetime object is ignored when it goes)
+			if (it == g_tex.end()) return false;   // dropped meanwhile (its lifetime object is ignored when it goes)
 			try
 			{
 				auto vit = g_views.find(viewKey);
 				if (vit != g_views.end() && DropView(vit, rel)) old = Publish();   // a stale record under this key (never expected)
+				TexRec& t = it->second;
+				const D3D11_SHADER_RESOURCE_VIEW_DESC gameDesc = desc;
 				ViewRec v;
 				v.id = id; v.tex = texKey; v.obj = created; v.desc = desc; v.art = nullptr;
+				v.noArt = !MapViewDesc(&v.desc, t.format, t.mips);
 				g_views.emplace(viewKey, v);
-				try { it->second.views.push_back(viewKey); }
+				try { t.views.push_back(viewKey); }
 				catch (const std::bad_alloc&) { g_views.erase(viewKey); throw; }
-				TexRec& t = it->second;
+				recorded = true;
+				if (v.noArt)
+				{
+					++g_counts.viewsRefused;
+					if (!t.viewRefusedLogged)
+					{
+						t.viewRefusedLogged = true;
+						const UINT most = gameDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? gameDesc.Texture2D.MostDetailedMip : gameDesc.Texture2DArray.MostDetailedMip;
+						const UINT n = gameDesc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D ? gameDesc.Texture2D.MipLevels : gameDesc.Texture2DArray.MipLevels;
+						ALOG("ui art: %016llx %ux%u (format %u, %u mips): a view (format %u, dimension %u, mips %u+%d) gets no substitute: only "
+						     "a view of the whole chain in a mapped format does", (unsigned long long)t.hash, t.w, t.h, (unsigned)t.format, t.mips,
+						     (unsigned)gameDesc.Format, (unsigned)gameDesc.ViewDimension, most, (int)n);
+					}
+				}
 				pct = g_cur; epoch = g_epoch;
-				if (pct)
+				if (pct && !v.noArt)
 				{
 					if (t.art && t.artAt == pct)
 					{
@@ -761,7 +880,7 @@ namespace
 						artTex = t.art;
 						artTex->AddRef();
 						snap.key = texKey; snap.id = t.id;
-						SnapView sv = { viewKey, id, desc };
+						SnapView sv = { viewKey, id, v.desc };
 						snap.views.push_back(sv);
 					}
 					else if (t.tried != pct)
@@ -782,7 +901,7 @@ namespace
 		FreeTable(old);
 		old = nullptr;
 		ReleaseAll(rel);
-		if (plan == PLAN_NONE) return;
+		if (plan == PLAN_NONE) return recorded;
 
 		// a texture recorded while a size is in use: its art, on this thread
 		ID3D11Device* dev = d;
@@ -799,7 +918,7 @@ namespace
 			lr = LoadTexArt(dev, snap, pct, &L);
 		CountLoad(lr);
 		if (lr == LA_STOP) ALOG("ui art: out of video memory loading a new texture at %d%%", pct);
-		if (lr != LA_OK) return;
+		if (lr != LA_OK) return true;
 		{
 			Lock l;
 			rel.reserve(64);
@@ -815,15 +934,17 @@ namespace
 		ReleaseAll(rel);
 		// another view of this texture recorded while its art loaded (it found the load under way) gets its view now
 		FillMissingViews(dev, texKey);
+		return true;
 	}
 
 	// One bound view the cache does not know (NoteBind; any thread, outside the locks).
 	void NoteView(ID3D11ShaderResourceView* v)
 	{
 		ID3D11Device* dev = nullptr;
+		const LONG gen = g_cacheGen;   // a release meanwhile (another thread) empties the cache: nothing is cached after it
 		{
 			Lock l;
-			if (g_views.find(Key(v)) != g_views.end()) { CacheSet(v); return; }
+			if (g_views.find(Key(v)) != g_views.end()) { CacheSetIf(v, gen); return; }
 		}
 		ID3D11Resource* r = nullptr;
 		v->GetResource(&r);
@@ -836,7 +957,7 @@ namespace
 			// a buffer or another dimension, or a texture decided about: settled
 			if (t) t->Release();
 			r->Release();
-			CacheSet(v);
+			CacheSetIf(v, gen);
 			return;
 		}
 		r->Release();   // t holds its own reference
@@ -850,8 +971,8 @@ namespace
 		if (recorded)
 		{
 			// a view of a texture recorded late (or of one whose view creation went unseen): recorded now, substituted at this bind
-			if (dev) RecordView(dev, tk, v);
-			CacheSet(v);
+			// cached only once recorded: a failed record (another device, no lifetime object, out of memory) is looked at again
+			if (dev && RecordView(dev, tk, v)) CacheSetIf(v, gen);
 			t->Release();
 			return;
 		}
@@ -867,7 +988,7 @@ namespace
 			if (!dup && g_queue.size() < (size_t)kUiArtQueueCap)
 			{
 				const Queued q = { tk, t, v, td };
-				try { g_queue.push_back(q); queued = true; }
+				try { g_queue.push_back(q); queued = true; g_queueCount = (LONG)g_queue.size(); }
 				catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); }
 			}
 			else if (!dup)
@@ -931,10 +1052,15 @@ void UiArt_OnCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const 
 	}
 	// every creation decided about here that is not recorded is marked, so a bind never queues it
 	if (other) { Mark(created); return; }
-	// spec 5.5's qualification: initial data and a description that could have art
-	if (!sd || !sd->pSysMem || !ArtDescCould(*td) || sd->SysMemPitch < (uint64_t)td->Width * 4) { Mark(created); return; }
-	const uint64_t hash = UiArtFmt::HashRows((const uint8_t*)sd->pSysMem, sd->SysMemPitch, td->Width, td->Height);
-	if (!InStore(hash, td->Width, td->Height, td->Format))
+	// spec 5.5's qualification (5.8 fixes 2 and 3): a description that could have art and initial data for every level (level 0's
+	// at a pitch of at least a row; only level 0 is hashed)
+	uint64_t hash = 0;
+	bool ok = sd && ArtDescCould(*td);
+	const UINT mips = ok ? DescMips(*td) : 0;
+	for (UINT l = 0; ok && l < mips; ++l)
+		if (!sd[l].pSysMem) ok = false;
+	if (!ok || !Level0Hash(*td, sd->pSysMem, sd->SysMemPitch, &hash)) { Mark(created); return; }
+	if (!InStore(hash, td->Width, td->Height, td->Format, mips))
 	{
 		CountMiss(hash, td->Width, td->Height);
 		Mark(created);
@@ -988,6 +1114,7 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 			else g_queue[keep++] = q;                                     // a later frame (order kept)
 		}
 		g_queue.resize(keep);
+		g_queueCount = (LONG)keep;
 	}
 
 	const unsigned refused = (unsigned)refuse.size();
@@ -1004,7 +1131,8 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 		const bool same = td == d;
 		if (td) td->Release();
 		if (!same) { Mark(q.tex); continue; }
-		D3D11_TEXTURE2D_DESC sd = q.desc;
+		D3D11_TEXTURE2D_DESC sd = q.desc;   // level 0 only (a BC original's staging copy is BC too: its block rows are hashed)
+		sd.MipLevels = 1; sd.ArraySize = 1;
 		sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; sd.MiscFlags = 0;
 		HRESULT hr;
 		{
@@ -1031,8 +1159,7 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 			hr = immediate->Map(st[i], 0, D3D11_MAP_READ, 0, &m);
 		}
 		uint64_t hash = 0;
-		const bool mapped = SUCCEEDED(hr) && m.pData && m.RowPitch >= (uint64_t)q.desc.Width * 4;
-		if (mapped) hash = UiArtFmt::HashRows((const uint8_t*)m.pData, m.RowPitch, q.desc.Width, q.desc.Height);
+		const bool mapped = SUCCEEDED(hr) && Level0Hash(q.desc, m.pData, m.RowPitch, &hash);
 		if (SUCCEEDED(hr))
 		{
 			OwnScope own;
@@ -1043,7 +1170,7 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 		if (!mapped) { Mark(q.tex); ALOG("ui art: bind check: readback refused (%08lx)", (unsigned long)hr); continue; }
 		++checked;
 		InterlockedIncrement(&g_counts.checkedAtBind);
-		if (!InStore(hash, q.desc.Width, q.desc.Height, q.desc.Format)) { CountMiss(hash, q.desc.Width, q.desc.Height); Mark(q.tex); continue; }
+		if (!InStore(hash, q.desc.Width, q.desc.Height, q.desc.Format, DescMips(q.desc))) { CountMiss(hash, q.desc.Width, q.desc.Height); Mark(q.tex); continue; }
 		if (!RecordTex(q.tex, q.desc, hash)) { Mark(q.tex); continue; }
 		++recorded;
 		InterlockedIncrement(&g_counts.recordedAtBind);
@@ -1097,21 +1224,40 @@ void UiArt_EndBind(UiArtBind* b)
 
 void UiArt_OnWrite(ID3D11Resource* r)
 {
-	if (!r || !g_recCount) return;
+	if (!r || (!g_recCount && !g_queueCount)) return;
 	void* key = Key(r);
 	RelList rel;
 	Table* old = nullptr;
+	std::vector<Queued> dropped;
+	bool any = false;
 	{
 		Lock l;
+		// a texture waiting for its check (a deferred-context write, say): out of the queue, so its written content is never
+		// hashed and taken for the content it was created with
+		for (size_t i = 0; i < g_queue.size(); ++i)
+			if (g_queue[i].key == key)
+			{
+				try { dropped.push_back(g_queue[i]); }
+				catch (const std::bad_alloc&) { InterlockedIncrement(&g_counts.oom); break; }   // stays queued: checked as before
+				g_queue.erase(g_queue.begin() + (ptrdiff_t)i);
+				g_queueCount = (LONG)g_queue.size();
+				any = true;
+				break;
+			}
 		auto it = g_tex.find(key);
-		if (it == g_tex.end()) return;
-		rel.reserve(64);
-		if (DropTex(it, rel)) old = Publish();
-		InterlockedIncrement(&g_counts.droppedWritten);
+		if (it != g_tex.end())
+		{
+			rel.reserve(64);
+			if (DropTex(it, rel)) old = Publish();
+			InterlockedIncrement(&g_counts.droppedWritten);
+			any = true;
+		}
 	}
 	FreeTable(old);
 	ReleaseAll(rel);
+	if (!any) return;
 	Mark(r);   // the written-later rule: never queued at a bind again (its hash would be of the written content)
+	ReleaseQueued(dropped);
 }
 
 void UiArt_AfterImmediateBind(UINT start, UINT n, ID3D11ShaderResourceView* const* in, bool substituted, const UiArtBind* b)
@@ -1133,6 +1279,9 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	int p = 0;
 	std::vector<Snap> snaps;
 	ID3D11Device* dev = nullptr;
+	LARGE_INTEGER t0 = {}, qf = {};
+	QueryPerformanceCounter(&t0);
+	size_t released = 0;   // textures recorded when the art goes off
 	{
 		Lock l;
 		if (!g_dev) g_dev = d;   // the adopted swap chain's device, when no texture has been seen yet
@@ -1147,6 +1296,7 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 		g_inUse = p != 0;
 		++g_counts.switched;
 		dev = g_dev;
+		released = g_tex.size();
 		if (p)
 		{
 			try
@@ -1171,13 +1321,18 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	// the files and creations, outside the locks
 	std::vector<Loaded> loaded;
 	loaded.reserve(snaps.size());
+	unsigned absent = 0, failed = 0;
+	bool stopped = false;
 	for (const Snap& s : snaps)
 	{
 		Loaded L;
 		const LoadResult r = LoadTexArt(dev, s, p, &L);
 		CountLoad(r);
+		if (r == LA_ABSENT) ++absent;
+		if (r == LA_FAIL) ++failed;
 		if (r == LA_STOP)
 		{
+			stopped = true;
 			ALOG("ui art: out of video memory switching to %d%%: %u of %u textures loaded, the rest stay original", p, (unsigned)loaded.size(), (unsigned)snaps.size());
 			break;
 		}
@@ -1260,6 +1415,47 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	ReleaseAll(rel);
 	// views recorded during the load on textures that now have art at p
 	if (p) FillMissingViews(dev, nullptr);
+	// one line at every switch (the design's 5.5 and its log fixes), with the time it took
+	LARGE_INTEGER t1 = {};
+	QueryPerformanceCounter(&t1);
+	QueryPerformanceFrequency(&qf);
+	const unsigned long ms = qf.QuadPart ? (unsigned long)((t1.QuadPart - t0.QuadPart) * 1000 / qf.QuadPart) : 0;
+	if (p)
+		ALOG("ui art: size %d%%: %u textures switched in %lu ms, %u not in the store, %u failed%s", p, (unsigned)loaded.size(), ms, absent,
+		     failed, stopped ? ", stopped by out of video memory" : "");
+	else
+		ALOG("ui art: off: art released for %u textures in %lu ms", (unsigned)released, ms);
+}
+
+bool UiArt_InUse() { return g_inUse != 0; }
+
+void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views)
+{
+	if (!views || n > kSlots || !g_inUse || !g_env.listMisses) return;
+	struct Hit { uint64_t hash; UINT w, h; };
+	Hit hits[kSlots];
+	UINT nh = 0;
+	AcquireSRWLockShared(&g_srw);
+	if (Table* t = g_table)
+		for (UINT i = 0; i < n; ++i)
+		{
+			ID3D11ShaderResourceView* v = views[i];
+			if (!v) continue;
+			for (uint32_t j = HashPtr(v) & t->mask; t->s[j].sub; j = (j + 1) & t->mask)
+				if (t->s[j].sub == v) { hits[nh].hash = t->s[j].hash; hits[nh].w = t->s[j].w; hits[nh].h = t->s[j].h; ++nh; break; }
+		}
+	ReleaseSRWLockShared(&g_srw);
+	if (!nh) return;
+	Lock l;
+	for (UINT i = 0; i < nh; ++i)
+	{
+		bool fresh = false;
+		try { fresh = g_audited.insert(hits[i].hash).second; }
+		catch (const std::bad_alloc&) { return; }
+		if (!fresh) continue;
+		++g_counts.nonUiDraw;
+		ALOG("ui art: non-ui draw %016llx %ux%u", (unsigned long long)hits[i].hash, hits[i].w, hits[i].h);
+	}
 }
 
 int UiArt_CurrentPct()
@@ -1274,6 +1470,14 @@ UiArtCounts UiArt_Counts()
 	return g_counts;
 }
 
+LONG UiArt_TakeGameRecorded()
+{
+	Lock l;
+	const LONG n = g_counts.recordedTotal - g_gameBase;
+	g_gameBase = g_counts.recordedTotal;
+	return n;
+}
+
 void UiArt_ReleaseDevice()
 {
 	RelList rel;
@@ -1282,6 +1486,7 @@ void UiArt_ReleaseDevice()
 	{
 		Lock l;
 		queued.swap(g_queue);
+		g_queueCount = 0;
 		rel.reserve(g_tex.size() + g_views.size() + 16);
 		for (auto& kv : g_views) Rel(rel, kv.second.art);
 		for (auto& kv : g_tex) Rel(rel, kv.second.art);
@@ -1317,6 +1522,8 @@ void UiArt_ResetForTest()
 	Lock l;
 	g_keyMap = nullptr;
 	memset(&g_counts, 0, sizeof g_counts);
+	g_gameBase = 0;
+	g_audited.clear();
 	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
 	g_sizes.clear();
 	g_anyStore = 0;

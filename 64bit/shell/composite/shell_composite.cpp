@@ -4457,6 +4457,12 @@ static int g_uiArtStores;              // stores loaded at start
 static int g_uiArtBuilt[_countof(UiArtFmt::kSizes)], g_uiArtNBuilt;   // their sizes, ascending (UiArtPickPct's list)
 static bool g_uiArtTicked, g_uiArtWasOff;   // the Present tick (render thread): art switched since the switch was last on; off since
 static volatile LONG g_uiArtFault;
+// The map-draw audit (the design's 5.8 fix 4): with ui_art_misses=1 (read at start), each draw hook calls UiArtAuditDraw, which
+// logs a substitute bound at a draw ui_scale does not count as a UI draw (UiBias_IsUiDraw), once per texture hash. With
+// ui_art_misses=0 a draw costs one test of this flag.
+static bool g_uiArtAudit;
+static void UiArtAuditDraw(ID3D11DeviceContext* c);
+static inline void UiArtAudit(ID3D11DeviceContext* c) { if (g_uiArtAudit) UiArtAuditDraw(c); }
 static inline bool UiArtWanted(const Config& c) { return c.mode != MODE_OFF && c.uiArt && g_uiArtStores > 0; }
 static inline bool UiArtOn() { return g_swOn[SW_UIART] && !g_uiArtFault; }
 static inline bool UiArtLive() { return UiArtOn() && !t_inComposite; }
@@ -4519,10 +4525,10 @@ template <int V> static HRESULT STDMETHODCALLTYPE D_CreateVS(ID3D11Device* d, co
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreatePS(ID3D11Device* d, const void* b, SIZE_T n, ID3D11ClassLinkage* l, ID3D11PixelShader** o) { return UnitFilter_CreatePS((PFN_UfCreatePS)g_tr[H_CREATE_PS][V], d, b, n, l, o); }
 template <int V> static void STDMETHODCALLTYPE D_VSSet(ID3D11DeviceContext* c, ID3D11VertexShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_VSSet((PFN_UfVSSet)g_tr[H_VSSET][V], c, s, i, n); }
 template <int V> static void STDMETHODCALLTYPE D_PSSet(ID3D11DeviceContext* c, ID3D11PixelShader* s, ID3D11ClassInstance* const* i, UINT n) { UnitFilter_PSSet((PFN_UfPSSet)g_tr[H_PSSET][V], c, s, i, n); }
-template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
-template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawII(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, INT v, UINT si) { UiArtAudit(c); UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawII((PFN_UfDrawII)g_tr[H_DRAW_II][V], c, a, b, s, v, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawI(ID3D11DeviceContext* c, UINT a, UINT s, INT v) { UiArtAudit(c); UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawI((PFN_UfDrawI)g_tr[H_DRAW_I][V], c, a, s, v); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT a, UINT s) { UiArtAudit(c); UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_Draw((PFN_UfDraw)g_tr[H_DRAW][V], c, a, s); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
+template <int V> static void STDMETHODCALLTYPE D_DrawInst(ID3D11DeviceContext* c, UINT a, UINT b, UINT s, UINT si) { UiArtAudit(c); UiClipSave cs; const bool uc = g_uiClipOn && UiClipPre(c, &cs); UiBiasSave bs; const bool ub = g_uiBiasOn && UiBiasPre(c, &bs); UnitFilter_DrawInst((PFN_UfDrawInst)g_tr[H_DRAW_INST][V], c, a, b, s, si); if (ub) UiBiasPost(c, &bs); if (uc) UiClipPost(c, &cs); }
 template <int V> static void STDMETHODCALLTYPE D_DrawIIInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawIIIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_IIIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawInstInd(ID3D11DeviceContext* c, ID3D11Buffer* b, UINT o) { UnitFilter_DrawInstIndirect((PFN_UfDrawIndirect)g_tr[H_DRAW_INSTIND][V], c, b, o); }
 template <int V> static void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) { UnitFilter_DrawAuto((PFN_UfDrawAuto)g_tr[H_DRAW_AUTO][V], c); }
@@ -6724,6 +6730,8 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 	UiArt_SetEnv(e);
 	g_uiArtStores = UiArt_LoadStores();
 	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, _countof(g_uiArtBuilt));
+	g_uiArtAudit = c.uiArt && c.uiArtMisses && g_uiArtStores > 0;
+	if (g_uiArtAudit) Log("ui art: misses listed, and the map-draw audit on (ui_art_misses=1): \"ui art: non-ui draw <hash> <w>x<h>\" once per texture");
 	if (!c.uiArt) Log("ui art: off (ui_art=0)");
 	else if (!g_uiArtStores) Log("ui art: no store, off (%ls)", root.c_str());
 	else
@@ -6773,11 +6781,14 @@ static void UiArtPresentTick()
 	const bool g = g_camBlk.gridValid == 1;
 	if (grid && !g && !g_uiArtFault)
 	{
+		// recorded during the game: since the previous game end (the first game: since the start), so front end, load and play
+		const LONG game = UiArt_TakeGameRecorded();
 		const UiArtCounts k = UiArt_Counts();
-		Log("ui art: game end: %ld textures recorded, %ld switches, %ld not in a store, %ld failed, %ld binds substituted, %ld dropped by a write, "
-		    "%ld loads stopped (out of memory or device removed); at first bind %ld checked, %ld recorded, %ld refused by description, "
-		    "%ld queue full; size in use %d %%", k.recorded, k.switched, k.notInStore, k.failed,
-		    k.substitutedBinds, k.droppedWritten, k.oom, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct());
+		Log("ui art: game end: %ld textures recorded during the game (%ld this session), %ld alive; %ld switches, %ld not in a store, %ld failed, %ld binds substituted, "
+		    "%ld dropped by a write, %ld loads stopped (out of memory or device removed), %ld views without a substitute (part of the chain or "
+		    "format), %ld non-ui draw textures; at first bind %ld checked, %ld recorded, %ld refused by description, %ld queue full; size in use %d %%",
+		    game, k.recordedTotal, k.recorded, k.switched, k.notInStore, k.failed, k.substitutedBinds, k.droppedWritten, k.oom,
+		    k.viewsRefused, k.nonUiDraw, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct());
 	}
 	grid = g;
 }
@@ -6821,6 +6832,26 @@ static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s)
 {
 	__try { UiBias_Post(c, s); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
+}
+
+// The map-draw audit at a draw on any context (g_uiArtAudit; the design's 5.8 fix 4): while a size is in use and the draw is not
+// a UI draw by ui_scale's test (the mip bias's: the vertex shader learned from a clip program's draw), the substitutes among the
+// first kUiArtAuditSlots pixel-shader slots are logged once per hash by ui_art. Nothing until a UI vertex shader is known (no
+// clip program found: every draw would read as a map draw). The UI binds its art in the low slots; 16 keeps the cost of this
+// diagnostic down.
+static const UINT kUiArtAuditSlots = 16;
+static void UiArtAuditDraw(ID3D11DeviceContext* c)
+{
+	if (!UiArtLive() || !UiArt_InUse()) return;
+	__try
+	{
+		if (UiBias_IsUiDraw(c) || !UiBias_VsCount()) return;
+		ID3D11ShaderResourceView* v[kUiArtAuditSlots] = {};
+		c->PSGetShaderResources(0, kUiArtAuditSlots, v);
+		UiArt_NoteNonUiDraw(kUiArtAuditSlots, v);
+		for (UINT i = 0; i < kUiArtAuditSlots; ++i) if (v[i]) v[i]->Release();
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the map-draw audit", GetExceptionCode()); }
 }
 
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m)
