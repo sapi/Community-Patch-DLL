@@ -3,9 +3,11 @@
 #pragma once
 #include <stdint.h>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "../../shell/composite/ui_art_format.h"
 
 namespace c5r
 {
@@ -37,6 +39,9 @@ struct GenArgs
 	int failAfterWrites = -1;
 	// Test seam, never set by the CLI: 1 = one enumerated candidate is dropped from the accounting, so the coverage check fails.
 	int dropCandidateForTest = 0;
+	// Test seam, never set by the CLI: the memory budget in bytes of the textures worked at once; 0 = half the available physical
+	// memory (GlobalMemoryStatusEx). A texture whose estimate alone exceeds the budget still runs, alone.
+	size_t memBudgetForTest = 0;
 };
 // Exit codes of RunGenerator and of vp64uiart.exe.
 enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOutput = 5 };
@@ -173,6 +178,68 @@ Rgba UpscaleCells(const Rgba& straight, const std::vector<Cell>& cells, int K);
 // 16 bytes) or its input; for sizing the number of threads. Cells run one after another, so a call's peak is the output plus the
 // largest cell's figure.
 size_t UpscalePeakBytes(int cellW, int cellH, int K);
+
+// resize.cpp. Per-cell resampling (spec 5.3 steps 1 and 3): a target texel takes only the cell that holds its centre (cells in table
+// order, the later one wins; none: the whole image), so nothing is blended across cells.
+// A cell edge at x (of an image n wide) at pct: ceil(x * pct / 100 - 0.5), the first texel whose centre is at or past x, so adjacent
+// cells stay adjacent and a texel belongs to the cell that holds its centre; 0 stays 0 and n maps to UiArtFmt::OutSize(n, pct).
+int OutEdge(int x, int n, int pct);
+// cells (clipped to w x h) at pct, edge by edge with OutEdge; a cell clipped away becomes 0 x 0. Same length and order as cells.
+std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h);
+// pm is K x an image of (pm.w / K, pm.h / K) whose cells are srcCells (1x coordinates). Target texel j covers source
+// [j * Kw / outW, (j + 1) * Kw / outW) in K x coordinates (Kw = pm.w), clamped to the K-scaled bounds of the cell that holds the
+// texel's centre, weighted by exact overlap (both axes). Throws std::invalid_argument when pm is not a whole K x.
+Rgba AreaDownCells(const Rgba& pm, const std::vector<Cell>& srcCells, int K, int outW, int outH);
+// The game's larger art (premultiplied) shrunk per cell: out cell k from large cell k (same count, else std::invalid_argument).
+// Keys a = -0.5, support widened by the ratio, taps clamped to the cell's edges, weights normalised; each channel clamped to
+// 0..255 and the colour to <= alpha. Pixels outside every out cell come from the whole image.
+Rgba BicubicDownCells(const Rgba& pmLarge, const std::vector<Cell>& largeCells, const std::vector<Cell>& outCells, int outW, int outH);
+
+// produce.cpp. One texture at one size (spec 5.3).
+struct Made
+{
+	std::vector<uint8_t> bytes;  // R,G,B,A, outW x outH (UploadBytes of the made image)
+	int outW = 0, outH = 0;
+	std::string how;  // "game larger", "upscale", "check failed" or "no gain"
+};
+// src: the straight 1x image; cells: its cells (empty: one cell); larger, largerCells: the game's larger copy of the atlas (straight)
+// and its cells, or null. The target is UiArtFmt::OutSize of each side.
+// - The larger copy when larger->w * 100 >= pct * src.w (and the same for h): used as it is when exactly that size, else
+//   BicubicDownCells to the target. It is authored art, so it is not checked against src.
+// - Otherwise UpscaleCells at K = ceil(pct / 100) (kxCache: that result, shared between sizes with the same K; null: made here; any
+//   other size: std::invalid_argument), then AreaDownCells to the target when pct is not whole. The check, of the synthesis: the
+//   K x image's bytes (unpremultiplied per K x cell, as a whole k ships them), premultiplied and shrunk back by AreaDownCells at K,
+//   against src premultiplied must be within checkTol in every channel, else false with how "check failed". A fractional output is
+//   the area filter of that checked image and is not checked again (shrinking it back cannot return an edge inside a texel).
+// - The made image is unpremultiplied with the output cells (OutCells) before UploadBytes.
+// - No gain: false with how "no gain" when the bytes are within 2 of NearestBytes in every premultiplied channel and alpha.
+// The caller excludes a false at that size with the reason "<how> at <pct>".
+bool MakeSize(const Rgba& src, const std::vector<Cell>& cells, const Rgba* larger, const std::vector<Cell>* largerCells, int pct,
+              const Rgba* kxCache, Made& out, double checkTol = 1.0);
+// Nearest replication of w x h R,G,B,A bytes to outW x outH: target j takes source floor((j + 0.5) * w / outW).
+std::vector<uint8_t> NearestBytes(const std::vector<uint8_t>& bytes, int w, int h, int outW, int outH);
+
+// store.cpp. The stores (ui-art/<pct>/index.bin and one .uia per image), streamed: each image is written when added.
+class StoreWriter
+{
+public:
+	// sizes: the stores to write (each UiArtFmt::IsSize).
+	StoreWriter(OutputWriter& w, const std::vector<int>& sizes);
+	// Writes ui-art/<pct>/<FileName(hash, w, h)> (FileHeader, codec 0, then bytes) at once and keeps only the record. Thread safe.
+	// std::invalid_argument for a size not given, bytes not outW * outH * 4, or outW / outH not OutSize of w / h.
+	void Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector<uint8_t>& bytes);
+	// Writes each size's index.bin, records sorted by (hash, w, h, format); std::logic_error on a repeated key.
+	void Finish();
+	size_t Count(int pct) const;
+
+private:
+	OutputWriter& w_;
+	std::vector<int> sizes_;
+	std::vector<std::vector<UiArtFmt::IndexRecord> > recs_;  // parallel to sizes_
+	mutable std::mutex m_;
+};
+// The stored image format: DXGI_FORMAT_R8G8B8A8_TYPELESS.
+const uint32_t kStoreFormat = 27;
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.

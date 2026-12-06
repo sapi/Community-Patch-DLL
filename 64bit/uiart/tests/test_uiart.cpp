@@ -1,5 +1,5 @@
 // test_uiart.cpp - unit tests of vp64uiart (arguments, texture loading, the output contract, the hash shared with the compositor,
-// the constrained upscale).
+// the constrained upscale, each size and its checks, the stores).
 // Synthetic data only: nothing here is derived from the game. Built by uiart/CMakeLists.txt (x64 tree); run by ctest and under
 // AddressSanitizer by uiart/test_asan.py.
 //
@@ -310,7 +310,8 @@ void TestGeneratorWritesStores()
 		prev = rel;
 		listed[rel] = line.substr(tab + 1);
 	}
-	CHECK(sorted && listed.size() == 2 && listed.count("ui-art/150/index.bin") == 1 && listed.count("ui-art/200/index.bin") == 1);
+	CHECK(sorted && listed.size() > 2 && listed.count("ui-art/150/index.bin") == 1 && listed.count("ui-art/200/index.bin") == 1);
+	size_t records = 0;
 	const int pcts[2] = {150, 200};
 	for (int k = 0; k < 2; ++k)
 	{
@@ -319,10 +320,12 @@ void TestGeneratorWritesStores()
 		UiArtFmt::IndexHeader h;
 		const UiArtFmt::IndexRecord* recs = NULL;
 		const char* why = NULL;
-		CHECK(UiArtFmt::ParseIndex(idx.data(), idx.size(), &h, &recs, &why) && h.count == 0 && (int)h.pct == pcts[k]);
+		CHECK(UiArtFmt::ParseIndex(idx.data(), idx.size(), &h, &recs, &why) && h.count > 0 && (int)h.pct == pcts[k]);
+		records += h.count;
 		const std::string key = "ui-art/" + std::to_string(pcts[k]) + "/index.bin";
 		CHECK(listed[key] == Vp64Fonts::Sha256Hex(idx.data(), idx.size()));
 	}
+	CHECK(listed.size() == 2 + records);
 	CHECK(g.log.find("error") == std::string::npos);
 	// --threads does not change the output
 	const std::wstring out2 = base + L"\\out two";
@@ -1135,6 +1138,407 @@ void TestPinnedOutputs()
 		CHECK(got == cases[i].want);
 	}
 }
+
+// ---- each size, the checks and the stores ----
+// Smooth synthetic art in whole levels (as a loaded texture is): straight colour, alpha 200..255.
+Rgba Smooth(int w, int h, int seed)
+{
+	Rgba r = MakeImg(w, h);
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			SetPx(r, x, y, (float)floor(128.5 + 100 * sin(x * 0.15 + seed)), (float)floor(128.5 + 100 * cos(y * 0.13 + seed)),
+			      (float)floor(128.5 + 60 * sin((x + y) * 0.1)), (float)floor(227.5 + 27 * sin(x * 0.07 + y * 0.05 + seed)));
+	return r;
+}
+uint64_t UploadHash(const Rgba& img)
+{
+	const std::vector<uint8_t> b = UploadBytes(img);
+	return UiArtFmt::HashRows(b.data(), (uint32_t)img.w * 4, (uint32_t)img.w, (uint32_t)img.h);
+}
+
+void TestAreaDownExact()
+{
+	// a 4 x 4 checker (the K = 2 image of a 2 x 2 texture) to 3 x 3: texel j covers [4j/3, 4(j+1)/3)
+	Rgba ck = MakeImg(4, 4);
+	for (int y = 0; y < 4; ++y)
+		for (int x = 0; x < 4; ++x)
+		{
+			const float v = ((x + y) & 1) ? 255.0f : 0.0f;
+			SetPx(ck, x, y, v, v, v, 255.0f);
+		}
+	const Rgba d = AreaDownCells(ck, std::vector<Cell>(), 2, 3, 3);
+	CHECK(d.w == 3 && d.h == 3 && d.px.size() == 36);
+	if (d.px.size() != 36) return;
+	// exact overlap means, by hand: (0,0) sees white with weights 1/3 + 1/3 of a total 16/9, i.e. 6/16; (2,0) sees 1 + 1/9, i.e.
+	// 10/16; every texel with a middle third on either axis sees 8/16
+	const int sixteenths[3][3] = {{6, 8, 10}, {8, 8, 8}, {10, 8, 6}};  // [y][x]
+	double worst = 0;
+	for (int y = 0; y < 3; ++y)
+		for (int x = 0; x < 3; ++x)
+		{
+			const double want = 255.0 * sixteenths[y][x] / 16.0;
+			for (int c = 0; c < 3; ++c) worst = std::max(worst, fabs(Px(d, x, y)[c] - want));
+			worst = std::max(worst, fabs(Px(d, x, y)[3] - 255.0));
+		}
+	CHECK(worst < 1e-3);
+	// with two 1 px cells, texel (1,0) has its centre at 1x x = 1.0 (the right cell): its footprint is cut to [2, 2.667), so it sees
+	// only column 2, white in row 1 with weight 1/3 of 1: 255 / 4; without the cells it is 127.5
+	std::vector<Cell> two;
+	two.push_back(Cell{0, 0, 1, 2});
+	two.push_back(Cell{1, 0, 1, 2});
+	const Rgba e = AreaDownCells(ck, two, 2, 3, 3);
+	CHECK(fabs(Px(e, 1, 0)[0] - 63.75) < 1e-3 && fabs(Px(e, 0, 0)[0] - 95.625) < 1e-3);
+	bool threw = false;
+	try
+	{
+		AreaDownCells(MakeImg(5, 4), std::vector<Cell>(), 2, 3, 3);  // not a whole 2 x
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+	// the output cell edges: the texel whose centre falls on an edge belongs to the right-hand cell
+	CHECK(OutEdge(45, 90, 150) == 67 && OutEdge(90, 90, 150) == 135 && OutEdge(0, 90, 150) == 0 && OutEdge(8, 24, 125) == 10);
+	CHECK(OutEdge(3, 3, 150) == 5 && OutEdge(3, 10, 125) == 4);
+}
+
+void TestFractionalCellsNoBlend()
+{
+	// two 45 px cells, red and blue, at 1.5x: 135 wide; the cell edge falls at 67.5
+	Rgba s = MakeImg(90, 4);
+	for (int y = 0; y < 4; ++y)
+		for (int x = 0; x < 90; ++x)
+			if (x < 45)
+				SetPx(s, x, y, 255, 0, 0, 255);
+			else
+				SetPx(s, x, y, 0, 0, 255, 255);
+	std::vector<Cell> cells;
+	cells.push_back(Cell{0, 0, 45, 4});
+	cells.push_back(Cell{45, 0, 45, 4});
+	const Rgba kx = UpscaleCells(s, cells, 2);
+	const Rgba o = AreaDownCells(kx, cells, 2, 135, 6);
+	CHECK(o.w == 135 && o.h == 6);
+	if (o.w != 135 || o.h != 6) return;
+	auto red = [&](int x, int y) {
+		const float* p = Px(o, x, y);
+		return fabs(p[0] - 255) < 1e-3 && fabs(p[1]) < 1e-3 && fabs(p[2]) < 1e-3 && fabs(p[3] - 255) < 1e-3;
+	};
+	auto blue = [&](int x, int y) {
+		const float* p = Px(o, x, y);
+		return fabs(p[0]) < 1e-3 && fabs(p[1]) < 1e-3 && fabs(p[2] - 255) < 1e-3 && fabs(p[3] - 255) < 1e-3;
+	};
+	bool pure = true;
+	for (int y = 0; y < 6; ++y)
+		for (int x = 0; x < 135; ++x) pure = pure && (red(x, y) || blue(x, y));
+	CHECK(pure);
+	CHECK(red(66, 0) && blue(67, 0) && blue(67, 5) && blue(68, 0));
+	// negative: without cells the edge texel blends
+	const Rgba blended = AreaDownCells(kx, std::vector<Cell>(), 2, 135, 6);
+	CHECK(Px(blended, 67, 0)[0] > 1 && Px(blended, 67, 0)[2] > 1);
+}
+
+void TestGameLargerExactAndDown()
+{
+	// a 64 px atlas (2 x 1) and a synthetic 128 px "larger" atlas of the same layout
+	const Rgba a64 = Smooth(128, 64, 1), a128 = Smooth(256, 128, 2);
+	std::vector<Cell> c64, c128, out96;
+	c64.push_back(Cell{0, 0, 64, 64});
+	c64.push_back(Cell{64, 0, 64, 64});
+	c128.push_back(Cell{0, 0, 128, 128});
+	c128.push_back(Cell{128, 0, 128, 128});
+	out96.push_back(Cell{0, 0, 96, 96});
+	out96.push_back(Cell{96, 0, 96, 96});
+	Made m;
+	CHECK(MakeSize(a64, c64, &a128, &c128, 200, NULL, m) && m.how == "game larger" && m.outW == 256 && m.outH == 128 &&
+	      m.bytes == UploadBytes(a128));
+	Made m2;
+	CHECK(MakeSize(a64, c64, &a128, &c128, 150, NULL, m2) && m2.how == "game larger" && m2.outW == 192 && m2.outH == 96);
+	CHECK(OutCells(c64, 150, 128, 64).size() == 2 && OutCells(c64, 150, 128, 64)[1].x == 96 && OutCells(c64, 150, 128, 64)[1].w == 96);
+	Rgba pmL = a128;
+	Premultiply(pmL);
+	Rgba b = BicubicDownCells(pmL, c128, out96, 192, 96);
+	CHECK(b.w == 192 && b.h == 96);
+	Unpremultiply(b, out96);
+	CHECK(m2.bytes == UploadBytes(b));
+	// the larger copy is smaller than 2.5x: the upscale
+	Made m3;
+	CHECK(MakeSize(a64, c64, &a128, &c128, 250, NULL, m3) && m3.how == "upscale" && m3.outW == 320 && m3.outH == 160);
+	// the bicubic's ringing is clamped: 0..255 and colour <= alpha, on hard stripes under a hard alpha step
+	Rgba hard = MakeImg(64, 64);
+	for (int y = 0; y < 64; ++y)
+		for (int x = 0; x < 64; ++x) SetPx(hard, x, y, (x / 3) & 1 ? 255.0f : 0.0f, 255, 0, x < 30 ? 255.0f : (y < 20 ? 0.0f : 40.0f));
+	Premultiply(hard);
+	const Rgba hb = BicubicDownCells(hard, std::vector<Cell>(), std::vector<Cell>(), 40, 40);
+	bool inRange = true;
+	for (size_t i = 0; i < hb.px.size(); i += 4)
+		for (int c = 0; c < 4; ++c)
+			inRange = inRange && hb.px[i + (size_t)c] >= 0.0f && hb.px[i + (size_t)c] <= 255.0f && (c == 3 || hb.px[i + (size_t)c] <= hb.px[i + 3]);
+	CHECK(inRange);
+	bool threw = false;
+	try
+	{
+		BicubicDownCells(pmL, c128, std::vector<Cell>(1, Cell{0, 0, 96, 96}), 192, 96);  // cell lists of different lengths
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+}
+
+void TestCheckFallback()
+{
+	const Rgba g = Smooth(16, 16, 3);
+	Made m;
+	CHECK(!MakeSize(g, std::vector<Cell>(), NULL, NULL, 150, NULL, m, 0.0) && m.how == "check failed");
+	Made ok;
+	CHECK(MakeSize(g, std::vector<Cell>(), NULL, NULL, 150, NULL, ok) && ok.how == "upscale" && ok.outW == 24 && ok.outH == 24 &&
+	      ok.bytes.size() == 24 * 24 * 4);
+	// the shared K x image gives the same bytes; one of another K is refused
+	const Rgba kx = UpscaleCells(g, std::vector<Cell>(), 2);
+	Made c;
+	CHECK(MakeSize(g, std::vector<Cell>(), NULL, NULL, 150, &kx, c) && c.bytes == ok.bytes);
+	bool threw = false;
+	try
+	{
+		MakeSize(g, std::vector<Cell>(), NULL, NULL, 300, &kx, c);
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+	// a hard edge inside one cell at 1.5x is made: the check is of the K x synthesis (shrinking the 1.5x image back to 1x could not
+	// return an edge that falls inside a texel)
+	Rgba edge = MakeImg(9, 6);
+	for (int y = 0; y < 6; ++y)
+		for (int x = 0; x < 9; ++x) SetPx(edge, x, y, x < 3 ? 255.0f : 0.0f, 0, x < 3 ? 0.0f : 255.0f, 255);
+	Made e;
+	CHECK(MakeSize(edge, std::vector<Cell>(), NULL, NULL, 150, NULL, e) && e.how == "upscale" && e.outW == 14 && e.outH == 9);
+	// whole sizes too
+	Made m2, m3;
+	CHECK(MakeSize(g, std::vector<Cell>(), NULL, NULL, 200, NULL, m2) && m2.how == "upscale" && m2.outW == 32);
+	CHECK(MakeSize(g, std::vector<Cell>(), NULL, NULL, 300, NULL, m3) && m3.how == "upscale" && m3.outW == 48);
+}
+
+void TestGameLargerNotChecked()
+{
+	// the larger art differs from the 1x art by 4 levels (nearest 2x, +4): authored art is used as it is, even with checkTol = 0
+	const Rgba s = Smooth(32, 32, 4);
+	Rgba L = MakeImg(64, 64);
+	for (int y = 0; y < 64; ++y)
+		for (int x = 0; x < 64; ++x)
+		{
+			const float* p = Px(s, x / 2, y / 2);
+			SetPx(L, x, y, p[0] + 4, p[1] + 4, p[2] + 4, p[3]);
+		}
+	const std::vector<Cell> cs(1, Cell{0, 0, 32, 32}), cl(1, Cell{0, 0, 64, 64});
+	Made m;
+	CHECK(MakeSize(s, cs, &L, &cl, 200, NULL, m, 0.0) && m.how == "game larger" && m.bytes == UploadBytes(L));
+	// negative: the same 1x art upscaled is checked and fails at checkTol = 0
+	CHECK(!MakeSize(s, cs, NULL, NULL, 200, NULL, m, 0.0) && m.how == "check failed");
+}
+
+void TestNoGainFlat()
+{
+	Rgba f = MakeImg(8, 8);
+	for (int y = 0; y < 8; ++y)
+		for (int x = 0; x < 8; ++x) SetPx(f, x, y, 40, 90, 200, 255);
+	Made m;
+	CHECK(!MakeSize(f, std::vector<Cell>(), NULL, NULL, 200, NULL, m) && m.how == "no gain");
+	CHECK(!MakeSize(f, std::vector<Cell>(), NULL, NULL, 125, NULL, m) && m.how == "no gain");
+	// negative: smooth art gains
+	CHECK(MakeSize(Smooth(8, 8, 5), std::vector<Cell>(), NULL, NULL, 200, NULL, m) && m.how == "upscale");
+	// NearestBytes: 2 x 1 to 3 x 1 takes source 0, 0 (centre 0.5 * 2 / 3 < 1)... j = 1: 1.5 * 2 / 3 = 1.0 -> 1
+	const std::vector<uint8_t> two = {1, 2, 3, 4, 5, 6, 7, 8};
+	const std::vector<uint8_t> three = NearestBytes(two, 2, 1, 3, 1);
+	CHECK(three == std::vector<uint8_t>({1, 2, 3, 4, 5, 6, 7, 8, 5, 6, 7, 8}));
+}
+
+// Reads a store: the index and every record's file; false when any of it is malformed.
+struct Store
+{
+	UiArtFmt::IndexHeader h;
+	std::vector<UiArtFmt::IndexRecord> recs;
+	std::vector<Bytes> payload;  // parallel to recs, the bytes after the header
+};
+bool ReadStore(const std::wstring& out, int pct, Store& s)
+{
+	const std::wstring dir = out + L"\\ui-art\\" + std::to_wstring(pct);
+	Bytes idx;
+	if (!ReadAll(dir + L"\\index.bin", idx)) return false;
+	const UiArtFmt::IndexRecord* r = NULL;
+	const char* why = NULL;
+	if (!UiArtFmt::ParseIndex(idx.data(), idx.size(), &s.h, &r, &why) || (int)s.h.pct != pct) return false;
+	s.recs.assign(r, r + s.h.count);
+	s.payload.clear();
+	for (size_t i = 0; i < s.recs.size(); ++i)
+	{
+		char name[48];
+		UiArtFmt::FileName(name, s.recs[i].hash, s.recs[i].w, s.recs[i].h);
+		Bytes f;
+		if (!ReadAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f)) return false;
+		UiArtFmt::FileHeader fh;
+		if (!UiArtFmt::ParseFileHeader(f.data(), f.size(), s.recs[i], &fh, &why)) return false;
+		if (s.recs[i].format != 27 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
+			return false;
+		s.payload.push_back(Bytes(f.begin() + sizeof fh, f.end()));
+	}
+	return true;
+}
+const Bytes* PayloadOf(const Store& s, uint64_t hash, uint32_t w, uint32_t h)
+{
+	for (size_t i = 0; i < s.recs.size(); ++i)
+		if (s.recs[i].hash == hash && s.recs[i].w == w && s.recs[i].h == h) return &s.payload[i];
+	return NULL;
+}
+size_t ListedFiles(const std::wstring& out)
+{
+	Bytes ft;
+	if (!ReadAll(out + L"\\files.txt", ft)) return 0;
+	return (size_t)std::count(ft.begin(), ft.end(), '\n');
+}
+
+void TestStoresRoundTrip()
+{
+	const std::wstring base = g_scratch + L"\\stores \u00fc";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a.dds twice: two mods, different art
+	const Rgba va = Smooth(16, 16, 5), vb = Smooth(16, 16, 6);
+	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && WriteFileBytes(si.mods + L"\\Mod A\\Art\\a.dds", WriteUntaggedA8R8G8B8(va)));
+	CHECK(MakeDirs(si.mods + L"\\Mod B\\Art") && WriteFileBytes(si.mods + L"\\Mod B\\Art\\a.dds", WriteUntaggedA8R8G8B8(vb)));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {125, 150, 300};
+	a.threads = 2;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("error") == std::string::npos);
+	const uint64_t ha = UploadHash(va), hb = UploadHash(vb);
+	size_t total = 0;
+	for (size_t k = 0; k < a.sizes.size(); ++k)
+	{
+		Store s;
+		const bool read = ReadStore(a.out, a.sizes[k], s);
+		CHECK(read && !s.recs.empty());
+		total += s.recs.size();
+		const Bytes* pa = PayloadOf(s, ha, 16, 16);
+		const Bytes* pb = PayloadOf(s, hb, 16, 16);
+		CHECK(pa && pb && *pa != *pb);
+	}
+	CHECK(ListedFiles(a.out) == total + 3);
+	// the 64 px atlas has its 128 px copy: made from it at 125 and 150 (2x and over), by the upscale at 300
+	CHECK(log.find("at 125: made, game larger: 1\n") != std::string::npos && log.find("at 150: made, game larger: 1\n") != std::string::npos);
+	CHECK(log.find("at 300: made, game larger") == std::string::npos);
+	// negative: a store with a bad file fails ReadStore
+	Store s125;
+	CHECK(ReadStore(a.out, 125, s125) && !s125.recs.empty());
+	if (!s125.recs.empty())
+	{
+		char name[48];
+		UiArtFmt::FileName(name, s125.recs[0].hash, s125.recs[0].w, s125.recs[0].h);
+		const std::wstring p = a.out + L"\\ui-art\\125\\" + std::wstring(name, name + strlen(name));
+		Bytes f;
+		CHECK(ReadAll(p, f) && WriteFileBytes(p, Bytes(f.begin(), f.end() - 4)));
+		Store bad;
+		CHECK(!ReadStore(a.out, 125, bad));
+	}
+}
+
+void TestDuplicateKeys()
+{
+	const std::wstring base = g_scratch + L"\\dup";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 1;
+	a.out = base + L"\\out plain";
+	std::string log0;
+	CHECK(RunGenerator(a, log0) == kExitOk);
+	// tagged16.dds and tagged8.dds rebuild to the same image: one is a duplicate already
+	CHECK(log0.find("excluded, duplicate: 1\n") != std::string::npos);
+	// the same pixels from two more origins
+	const Rgba d = Smooth(16, 16, 7);
+	CHECK(MakeDirs(si.mods + L"\\Mod A\\Art") && WriteFileBytes(si.mods + L"\\Mod A\\Art\\dup.dds", WriteUntaggedA8R8G8B8(d)));
+	CHECK(MakeDirs(si.mods + L"\\Mod B\\Art") && WriteFileBytes(si.mods + L"\\Mod B\\Art\\dup.dds", WriteUntaggedA8R8G8B8(d)));
+	a.out = base + L"\\out dup";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("excluded, duplicate: 2\n") != std::string::npos && log.find("unaccounted") == std::string::npos);
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	size_t n = 0;
+	for (size_t i = 0; i < s.recs.size(); ++i) n += s.recs[i].hash == UploadHash(d) && s.recs[i].w == 16 ? 1 : 0;
+	CHECK(n == 1);
+	Store s0;
+	CHECK(ReadStore(base + L"\\out plain", 200, s0) && s.recs.size() == s0.recs.size() + 1);
+	CHECK(log.find("different cell metadata") == std::string::npos);
+	// the 64 px atlas's pixels under another name (no table row, so no cells): kept first by name order, the atlas dropped, said so
+	CHECK(MakeDirs(si.mods + L"\\Mod C\\Art") && WriteFileBytes(si.mods + L"\\Mod C\\Art\\copy64.dds", PlainDds(128, 64, 10)));
+	a.out = base + L"\\out meta";
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("excluded, duplicate: 3\n") != std::string::npos);
+	const size_t at = log.find("duplicate with different cell metadata");
+	CHECK(at != std::string::npos && log.find("copy64.dds", at) != std::string::npos && log.find("synthatlas64.dds", at) != std::string::npos);
+}
+
+void TestMemoryBudget()
+{
+	const std::wstring base = g_scratch + L"\\budget";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {150, 300};
+	a.threads = 4;
+	a.out = base + L"\\out wide";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("memory budget: ") != std::string::npos);
+	a.out = base + L"\\out serial";
+	a.memBudgetForTest = 1;
+	std::string log1;
+	CHECK(RunGenerator(a, log1) == kExitOk);
+	CHECK(log1.find("memory budget: 1 bytes") != std::string::npos && log1.find("at most 1 textures at once") != std::string::npos);
+	Bytes f1, f2;
+	CHECK(ReadAll(base + L"\\out wide\\files.txt", f1) && ReadAll(base + L"\\out serial\\files.txt", f2) && f1 == f2 && !f1.empty());
+}
+
+void TestTooLargeForD3D11()
+{
+	const std::wstring base = g_scratch + L"\\toolarge";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// 5462 px wide: 10924 at 200, 16386 at 300 (over 16384)
+	Rgba wide = MakeImg(5462, 2);
+	for (int y = 0; y < 2; ++y)
+		for (int x = 0; x < 5462; ++x) SetPx(wide, x, y, (float)((x % 32) * 8), 128, (float)((x % 16) * 16), 255);
+	CHECK(MakeDirs(si.mods + L"\\Wide Mod\\Art") && WriteFileBytes(si.mods + L"\\Wide Mod\\Art\\wide.dds", WriteUntaggedA8R8G8B8(wide)));
+	const uint64_t hw = UploadHash(wide);
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200, 300};
+	a.threads = 2;
+	a.out = base + L"\\out both";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	Store s200, s300;
+	CHECK(ReadStore(a.out, 200, s200) && PayloadOf(s200, hw, 5462, 2) != NULL);
+	CHECK(ReadStore(a.out, 300, s300) && PayloadOf(s300, hw, 5462, 2) == NULL);
+	CHECK(log.find("at 300: not made, too large for D3D11: 1") != std::string::npos);
+	a.sizes = {300};
+	a.out = base + L"\\out 300";
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("excluded, too large for D3D11: 1") != std::string::npos);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1168,6 +1572,16 @@ int wmain(int argc, wchar_t** argv)
 	TestUnpremultiplyFill();
 	TestPinnedOutputs();
 	TestUpscalePeakBytes();
+	TestAreaDownExact();
+	TestFractionalCellsNoBlend();
+	TestGameLargerExactAndDown();
+	TestCheckFallback();
+	TestGameLargerNotChecked();
+	TestNoGainFlat();
+	TestStoresRoundTrip();
+	TestDuplicateKeys();
+	TestMemoryBudget();
+	TestTooLargeForD3D11();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }
