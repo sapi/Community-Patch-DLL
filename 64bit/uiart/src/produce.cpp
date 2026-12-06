@@ -272,6 +272,7 @@ void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candi
 		r.w = (uint32_t)w;
 		r.h = (uint32_t)h;
 		r.format = kStoreFormat;
+		r.mips = 1;
 		r.outW = (uint32_t)m.outW;
 		r.outH = (uint32_t)m.outH;
 		store.Add(pct, r, m.bytes);

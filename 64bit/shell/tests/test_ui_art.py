@@ -76,7 +76,7 @@ def write_store(exe_dir, pct):
     """An empty store for pct under <exe_dir>/VP64/ui-art: an index header without records (ui_art_format.h)."""
     d = exe_dir / "VP64" / "ui-art" / str(pct)
     d.mkdir(parents=True, exist_ok=True)
-    (d / "index.bin").write_bytes(struct.pack("<8s6I", b"VP64UIA\x00", 1, pct, 0, 0, 0, 0))
+    (d / "index.bin").write_bytes(struct.pack("<8s6I", b"VP64UIA\x00", 2, pct, 0, 0, 0, 0))
 
 
 def host_beside(run, name="test_host.exe"):

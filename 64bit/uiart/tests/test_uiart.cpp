@@ -268,6 +268,147 @@ void TestHashParity()
 	CHECK(UiArtFmt::HashRows(vec, 16, 3, 2) != kParityHash);
 }
 
+// ---- store format version 2 (ui_art_format.h): the original's format and mip count, every level in a file ----
+static Bytes V2File(const UiArtFmt::IndexRecord& r, uint32_t levels, uint32_t format, uint32_t storedBytes, size_t payload)
+{
+	UiArtFmt::FileHeader f;
+	memset(&f, 0, sizeof f);
+	memcpy(f.magic, UiArtFmt::kFileMagic, 8);
+	f.version = 2; f.outW = r.outW; f.outH = r.outH; f.format = format; f.levels = (uint16_t)levels; f.storedBytes = storedBytes;
+	Bytes b(sizeof f + payload);
+	memcpy(&b[0], &f, sizeof f);
+	return b;
+}
+static Bytes V2Index(uint32_t pct, const std::vector<UiArtFmt::IndexRecord>& recs)
+{
+	UiArtFmt::IndexHeader h;
+	memset(&h, 0, sizeof h);
+	memcpy(h.magic, UiArtFmt::kIndexMagic, 8);
+	h.version = 2; h.pct = pct; h.count = (uint32_t)recs.size();
+	Bytes b(sizeof h + recs.size() * sizeof(UiArtFmt::IndexRecord));
+	memcpy(&b[0], &h, sizeof h);
+	if (!recs.empty()) memcpy(&b[sizeof h], &recs[0], recs.size() * sizeof(UiArtFmt::IndexRecord));
+	return b;
+}
+static UiArtFmt::IndexRecord V2Rec(uint64_t hash, uint32_t w, uint32_t h, uint32_t format, uint32_t mips, int pct)
+{
+	UiArtFmt::IndexRecord r;
+	memset(&r, 0, sizeof r);
+	r.hash = hash; r.w = w; r.h = h; r.format = format; r.mips = (uint16_t)mips;
+	r.outW = UiArtFmt::OutSize(w, pct); r.outH = UiArtFmt::OutSize(h, pct);
+	return r;
+}
+static bool V2Parses(const Bytes& b)
+{
+	UiArtFmt::IndexHeader h;
+	const UiArtFmt::IndexRecord* r = NULL;
+	const char* why = NULL;
+	return UiArtFmt::ParseIndex(b.data(), b.size(), &h, &r, &why);
+}
+static bool V2Throws(StoreWriter& sw, int pct, const UiArtFmt::IndexRecord& r, size_t bytes)
+{
+	try { sw.Add(pct, r, Bytes(bytes, 9)); }
+	catch (const std::invalid_argument&) { return true; }
+	return false;
+}
+
+void TestStoreFormat2()
+{
+	using namespace UiArtFmt;
+	CHECK(sizeof(IndexRecord) == 32 && sizeof(FileHeader) == 32 && kVersion == 2);
+	// HashBlocks, pinned from a Python standard library FNV over the same bytes (bytes i * 37 + 11 mod 256)
+	uint8_t v[64];
+	for (int i = 0; i < 64; ++i) v[i] = (uint8_t)(i * 37 + 11);
+	CHECK(HashBlocks(v, 16, 8, 4, 8) == 0xabe96772d4e34c95ull);     // BC1, one block row of 2 blocks
+	CHECK(HashBlocks(v, 32, 8, 4, 16) == 0x98005e0e1048b9c5ull);    // BC3
+	CHECK(HashBlocks(v, 32, 5, 4, 16) == 0x98005e0e1048b9c5ull);    // 5 wide is still 2 blocks
+	CHECK(HashBlocks(v, 24, 8, 5, 8) == 0x036aa717866c1f85ull);     // 2 block rows, 8 bytes of padding per row ignored
+	CHECK(HashBlocks(v, 16, 8, 4, 8) != HashBlocks(v, 16, 8, 4, 16));
+	CHECK(HashBlocks(v, 16, 0, 0, 8) == 0xcbf29ce484222325ull);     // empty = the offset basis
+	CHECK(IsArtFormat(27) && IsArtFormat(70) && IsArtFormat(73) && IsArtFormat(76));
+	CHECK(!IsArtFormat(0) && !IsArtFormat(28) && !IsArtFormat(71) && !IsArtFormat(74) && !IsArtFormat(77));
+	CHECK(ChainLevels(1, 1) == 1 && ChainLevels(2, 1) == 2 && ChainLevels(45, 45) == 6 && ChainLevels(64, 3) == 7 && ChainLevels(0, 0) == 0);
+	CHECK(LevelBytes(5, 3, 0) == 60 && LevelBytes(5, 3, 1) == 2 * 1 * 4 && LevelBytes(5, 3, 2) == 4 && LevelBytes(5, 3, 3) == 4 && LevelBytes(5, 3, 40) == 4);
+	CHECK(LevelBytes(0x10000, 0x10000, 0) == 0x10000ull * 0x10000ull * 4);   // no 32-bit wrap
+
+	const int pct = 200;
+	// ParseIndex: a 1-mip RGBA record, a BC3 record and a mipped one (the sort order is (hash, w, h, format))
+	const IndexRecord rgba = V2Rec(1, 16, 16, 27, 1, pct), bc3 = V2Rec(2, 16, 16, 76, 1, pct), mipped = V2Rec(3, 16, 16, 70, 5, pct);
+	CHECK(V2Parses(V2Index(pct, { rgba, bc3, mipped })));
+	CHECK(V2Parses(V2Index(pct, { V2Rec(4, 16, 16, 73, 5, pct) })));
+	// negatives: format, mips
+	CHECK(!V2Parses(V2Index(pct, { V2Rec(1, 16, 16, 28, 1, pct) })));
+	CHECK(!V2Parses(V2Index(pct, { V2Rec(1, 16, 16, 0, 1, pct) })));
+	CHECK(!V2Parses(V2Index(pct, { V2Rec(1, 16, 16, 27, 0, pct) })));
+	CHECK(!V2Parses(V2Index(pct, { V2Rec(1, 16, 16, 27, 6, pct) })));   // the chain of 16 x 16 has 5 levels
+	CHECK(V2Parses(V2Index(pct, { V2Rec(1, 16, 16, 27, 5, pct) })));
+	CHECK(!V2Parses(V2Index(pct, { V2Rec(1, 64, 3, 27, 8, pct) })));    // the chain follows the larger side: 7
+	CHECK(V2Parses(V2Index(pct, { V2Rec(1, 64, 3, 27, 7, pct) })));
+	{
+		Bytes old = V2Index(pct, { rgba });
+		old[8] = 1;   // a version 1 index is refused
+		CHECK(!V2Parses(old));
+	}
+
+	// ParseFileHeader: one level, and the whole chain when the original is mipped
+	const char* why = NULL;
+	FileHeader fh;
+	const size_t one = (size_t)LevelBytes(rgba.outW, rgba.outH, 0);
+	size_t chain = 0;
+	for (uint32_t l = 0; l < ChainLevels(mipped.outW, mipped.outH); ++l) chain += (size_t)LevelBytes(mipped.outW, mipped.outH, l);
+	CHECK(chain == (32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4);
+	Bytes f1 = V2File(rgba, 1, 27, (uint32_t)one, one);
+	CHECK(ParseFileHeader(f1.data(), f1.size(), rgba, &fh, &why) && fh.levels == 1 && fh.storedBytes == one);
+	Bytes f3 = V2File(bc3, 1, 27, (uint32_t)one, one);   // a BC3 original is stored as 32-bit art
+	CHECK(ParseFileHeader(f3.data(), f3.size(), bc3, &fh, &why));
+	Bytes fm = V2File(mipped, 6, 27, (uint32_t)chain, chain);
+	CHECK(ParseFileHeader(fm.data(), fm.size(), mipped, &fh, &why) && fh.levels == 6);
+	// negatives: the level count against the record, the stored bytes against the levels, a short payload, a bad format
+	Bytes bad = V2File(mipped, 1, 27, (uint32_t)one, one);   // level 0 only, for a mipped record
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), mipped, &fh, &why));
+	bad = V2File(rgba, 6, 27, (uint32_t)chain, chain);               // a chain, for a 1-mip record
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), rgba, &fh, &why));
+	bad = V2File(mipped, 5, 27, (uint32_t)chain, chain);             // the wrong number of levels
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), mipped, &fh, &why));
+	bad = V2File(mipped, 6, 27, (uint32_t)chain, chain - 4);         // a short payload
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), mipped, &fh, &why));
+	bad = V2File(mipped, 6, 27, (uint32_t)chain - 4, chain);         // stored bytes short of the sum
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), mipped, &fh, &why));
+	bad = V2File(rgba, 1, 76, (uint32_t)one, one);                   // the substitute is never block compressed
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), rgba, &fh, &why));
+	bad = V2File(rgba, 1, 27, (uint32_t)one, one); bad[8] = 1;       // version 1
+	CHECK(!ParseFileHeader(bad.data(), bad.size(), rgba, &fh, &why));
+
+	// StoreWriter: version 2 files and index; a mipped 32-bit record carries the chain
+	const std::wstring base = g_scratch + L"\\format2";
+	CHECK(MakeDirs(base));
+	{
+		OutputWriter w(base + L"\\out", -1);
+		StoreWriter sw(w, { pct });
+		const IndexRecord plain = V2Rec(1, 16, 16, 27, 1, pct), mp = V2Rec(2, 16, 16, 27, 5, pct);
+		sw.Add(pct, plain, Bytes(one, 1));
+		sw.Add(pct, mp, Bytes(chain, 2));
+		// negatives: a record the writer cannot store, or bytes that disagree with it
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 76, 1, pct), one));    // not 32-bit art yet
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 0, pct), one));
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 6, pct), chain));
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 5, pct), one));    // level 0 only for a mipped record
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 1, pct), chain));  // a chain for a 1-mip record
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 1, pct), one - 4));
+		sw.Finish();
+		w.Commit();
+	}
+	Bytes idx, fa, fb;
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\index.bin", idx) && idx.size() == 32 + 2 * 32 && idx[8] == 2);
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000001_16x16.uia", fa) && fa.size() == 32 + one && fa[8] == 2);
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000002_16x16.uia", fb) && fb.size() == 32 + chain);
+	const IndexRecord* recs = NULL;
+	IndexHeader ih;
+	CHECK(ParseIndex(idx.data(), idx.size(), &ih, &recs, &why) && ih.count == 2 && recs[0].mips == 1 && recs[1].mips == 5 && recs[0].format == 27);
+	CHECK(ParseFileHeader(fa.data(), fa.size(), recs[0], &fh, &why) && fh.levels == 1);
+	CHECK(ParseFileHeader(fb.data(), fb.size(), recs[1], &fh, &why) && fh.levels == 6);
+}
+
 // ---- RunGenerator ----
 struct Gen
 {
@@ -1383,7 +1524,7 @@ bool ReadStore(const std::wstring& out, int pct, Store& s)
 		if (!ReadAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f)) return false;
 		UiArtFmt::FileHeader fh;
 		if (!UiArtFmt::ParseFileHeader(f.data(), f.size(), s.recs[i], &fh, &why)) return false;
-		if (s.recs[i].format != 27 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
+		if (s.recs[i].format != 27 || s.recs[i].mips != 1 || fh.levels != 1 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
 			return false;
 		s.payload.push_back(Bytes(f.begin() + sizeof fh, f.end()));
 	}
@@ -1995,6 +2136,7 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadTiled();
 	TestHashParity();
 	TestOutputWriter();
+	TestStoreFormat2();
 	TestGeneratorWritesStores();
 	TestGeneratorFailures();
 	TestEnumerateSyntheticInstall();

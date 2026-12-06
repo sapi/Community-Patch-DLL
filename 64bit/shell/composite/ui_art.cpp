@@ -375,7 +375,8 @@ namespace
 			ALOG("ui art: %d%%\\%s: size %ux%u refused", pct, name, rec.outW, rec.outH);
 			return LA_FAIL;
 		}
-		const uint64_t want = sizeof(UiArtFmt::FileHeader) + (uint64_t)rec.outW * rec.outH * 4;   // 64-bit: <= 1 GiB + 32 here
+		if (rec.mips != 1) { ALOG("ui art: %d%%\\%s: a mipped original is not supported yet", pct, name); return LA_FAIL; }
+		const uint64_t want = sizeof(UiArtFmt::FileHeader) + UiArtFmt::LevelBytes(rec.outW, rec.outH, 0);   // 64-bit: <= 1 GiB + 32 here
 		std::vector<uint8_t> data;
 		Why why = {};
 		const ReadResult rr = ReadAll(StorePath(pct, name), want, want, &data, &why);

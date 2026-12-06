@@ -31,17 +31,17 @@ static Bytes MakeIndex(uint32_t pct, const std::vector<UiArtFmt::IndexRecord>& r
 {
 	UiArtFmt::IndexHeader h = {};
 	memcpy(h.magic, UiArtFmt::kIndexMagic, 8);
-	h.version = 1; h.pct = pct; h.count = (uint32_t)recs.size();
+	h.version = 2; h.pct = pct; h.count = (uint32_t)recs.size();
 	Bytes b(32 + 32 * recs.size());
 	memcpy(&b[0], &h, 32);
 	if (!recs.empty()) memcpy(&b[32], &recs[0], 32 * recs.size());
 	return b;
 }
 
-static UiArtFmt::IndexRecord Rec(uint64_t hash, uint32_t w, uint32_t h, uint32_t pct, uint32_t format = 27)
+static UiArtFmt::IndexRecord Rec(uint64_t hash, uint32_t w, uint32_t h, uint32_t pct, uint32_t format = 27, uint32_t mips = 1)
 {
 	UiArtFmt::IndexRecord r = {};
-	r.hash = hash; r.w = w; r.h = h; r.format = format;
+	r.hash = hash; r.w = w; r.h = h; r.format = format; r.mips = (uint16_t)mips;
 	r.outW = UiArtFmt::OutSize(w, (int)pct); r.outH = UiArtFmt::OutSize(h, (int)pct);
 	return r;
 }
@@ -50,7 +50,8 @@ static Bytes MakeFile(const UiArtFmt::IndexRecord& r, uint32_t codec, uint32_t s
 {
 	UiArtFmt::FileHeader f = {};
 	memcpy(f.magic, UiArtFmt::kFileMagic, 8);
-	f.version = 1; f.outW = r.outW; f.outH = r.outH; f.format = r.format; f.codec = codec; f.storedBytes = storedBytes;
+	f.version = 2; f.outW = r.outW; f.outH = r.outH; f.format = 27; f.codec = (uint16_t)codec; f.storedBytes = storedBytes;
+	f.levels = (uint16_t)(r.mips > 1 ? UiArtFmt::ChainLevels(r.outW, r.outH) : 1);
 	Bytes b(32 + payload);
 	memcpy(&b[0], &f, 32);
 	return b;
@@ -98,7 +99,7 @@ static void TestFormat()
 
 	// ParseIndex
 	const char* err = nullptr;
-	std::vector<IndexRecord> good = { Rec(5, 45, 45, 150), Rec(5, 45, 46, 150), Rec(5, 46, 1, 150), Rec(9, 8, 8, 150, 27), Rec(9, 8, 8, 150, 28) };
+	std::vector<IndexRecord> good = { Rec(5, 45, 45, 150), Rec(5, 45, 46, 150), Rec(5, 46, 1, 150), Rec(9, 8, 8, 150, 27), Rec(9, 8, 8, 150, 70) };
 	Bytes gi = MakeIndex(150, good);
 	IndexHeader hdr = {}; const IndexRecord* recs = nullptr;
 	CHECK(ParseIndex(gi.data(), gi.size(), &hdr, &recs, &err) && hdr.count == 5 && hdr.pct == 150 && recs && recs->hash == 5);
@@ -111,7 +112,7 @@ static void TestFormat()
 	CHECK(!Parse(bad, &err) && err);
 	bad = gi; bad[7] = 'A';   // magic's NUL replaced
 	CHECK(!Parse(bad, &err));
-	bad = gi; bad[8] = 2;     // version 2
+	bad = gi; bad[8] = 3;     // version 3
 	CHECK(!Parse(bad, &err));
 	err = nullptr;
 	CHECK(!Parse(MakeIndex(175, { Rec(1, 45, 45, 175) }), &err) && err);
@@ -139,7 +140,7 @@ static void TestFormat()
 	{
 		IndexHeader h = {};
 		memcpy(h.magic, kIndexMagic, 8);
-		h.version = 1; h.pct = 150; h.count = 0x08000001u;
+		h.version = 2; h.pct = 150; h.count = 0x08000001u;
 		memcpy(&wrap[0], &h, 32);
 		IndexRecord r = Rec(1, 45, 45, 150);
 		memcpy(&wrap[32], &r, 32);
@@ -157,7 +158,7 @@ static void TestFormat()
 	CHECK(!Find(&good[0], 5, 4, 45, 45, 27));
 	CHECK(!Find(&good[0], 5, 10, 8, 8, 27));
 	CHECK(!Find(&good[0], 5, 9, 8, 8, 29));
-	CHECK(!Find(&good[0], 5, 5, 45, 45, 28));
+	CHECK(!Find(&good[0], 5, 5, 45, 45, 70));
 	CHECK(!Find(&good[0], 0, 5, 45, 45, 27));
 	CHECK(!Find(nullptr, 0, 5, 45, 45, 27));
 
@@ -172,15 +173,16 @@ static void TestFormat()
 	err = nullptr;
 	file[0] = 'X';
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err) && err);
-	file = MakeFile(want, 0, (uint32_t)px, px); file[8] = 2;
+	file = MakeFile(want, 0, (uint32_t)px, px); file[8] = 3;
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
 	file = MakeFile(want, 0, (uint32_t)px, px);
 	IndexRecord wrongW = want; wrongW.outW = 69;
 	CHECK(!ParseFileHeader(file.data(), file.size(), wrongW, &fh, &err));
 	IndexRecord wrongH = want; wrongH.outH = 69;
 	CHECK(!ParseFileHeader(file.data(), file.size(), wrongH, &fh, &err));
-	IndexRecord wrongF = want; wrongF.format = 28;
-	CHECK(!ParseFileHeader(file.data(), file.size(), wrongF, &fh, &err));
+	file = MakeFile(want, 0, (uint32_t)px, px); file[20] = 76;   // the substitute's format is always 27
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 0, (uint32_t)px, px);
 	file = MakeFile(want, 1, (uint32_t)px, px);   // codec 1 is not yet supported
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
 	file = MakeFile(want, 0, (uint32_t)px - 4, px);   // storedBytes mismatch
@@ -195,6 +197,65 @@ static void TestFormat()
 	IndexRecord huge = want; huge.outW = huge.outH = 0x10000;
 	file = MakeFile(huge, 0, 0, 0);   // storedBytes 0 = the wrapped product
 	CHECK(!ParseFileHeader(file.data(), file.size(), huge, &fh, &err));
+	// version 2: a 1-mip RGBA record, a BC3 record and a mipped record all parse; each negative is refused
+	{
+		const std::vector<IndexRecord> ok = { Rec(1, 16, 16, 150, 27, 1), Rec(2, 16, 16, 150, 76, 1), Rec(3, 16, 16, 150, 70, 5), Rec(4, 16, 16, 150, 73, 3) };
+		CHECK(Parse(MakeIndex(150, ok), &err));
+		err = nullptr;
+		CHECK(!Parse(MakeIndex(150, { Rec(1, 16, 16, 150, 28, 1) }), &err) && err);      // not an art format
+		CHECK(!Parse(MakeIndex(150, { Rec(1, 16, 16, 150, 0, 1) }), &err));
+		CHECK(!Parse(MakeIndex(150, { Rec(1, 16, 16, 150, 27, 0) }), &err));             // mips 0
+		CHECK(!Parse(MakeIndex(150, { Rec(1, 16, 16, 150, 27, 6) }), &err));             // the chain of 16 x 16 is 5 levels
+		CHECK(Parse(MakeIndex(150, { Rec(1, 16, 16, 150, 27, 5) }), &err));
+		CHECK(!Parse(MakeIndex(150, { Rec(1, 64, 3, 150, 76, 8) }), &err));              // the larger side counts: 7
+		CHECK(Parse(MakeIndex(150, { Rec(1, 64, 3, 150, 76, 7) }), &err));
+		Bytes old = MakeIndex(150, ok); old[8] = 1;                                       // a version 1 index
+		CHECK(!Parse(old, &err));
+	}
+	// IsArtFormat, ChainLevels, LevelBytes
+	CHECK(IsArtFormat(27) && IsArtFormat(70) && IsArtFormat(73) && IsArtFormat(76) && !IsArtFormat(28) && !IsArtFormat(0) && !IsArtFormat(71));
+	CHECK(ChainLevels(1, 1) == 1 && ChainLevels(45, 45) == 6 && ChainLevels(64, 3) == 7 && ChainLevels(0xffffffffu, 1) == 32 && ChainLevels(0, 0) == 0);
+	CHECK(LevelBytes(5, 3, 0) == 60 && LevelBytes(5, 3, 1) == 8 && LevelBytes(5, 3, 2) == 4 && LevelBytes(5, 3, 31) == 4 && LevelBytes(5, 3, 40) == 4);
+	CHECK(LevelBytes(0x10000, 0x10000, 0) == 0x10000ull * 0x10000ull * 4);   // no 32-bit wrap
+	// HashBlocks: pinned from a Python standard library FNV over the same bytes (byte i = i * 37 + 11 mod 256)
+	{
+		uint8_t v[64];
+		for (int i = 0; i < 64; ++i) v[i] = (uint8_t)(i * 37 + 11);
+		CHECK(HashBlocks(v, 16, 8, 4, 8) == 0xabe96772d4e34c95ull);     // BC1, one row of 2 blocks
+		CHECK(HashBlocks(v, 32, 8, 4, 16) == 0x98005e0e1048b9c5ull);    // BC3
+		CHECK(HashBlocks(v, 32, 5, 4, 16) == 0x98005e0e1048b9c5ull);    // 5 wide is still 2 blocks
+		CHECK(HashBlocks(v, 24, 8, 5, 8) == 0x036aa717866c1f85ull);     // 2 block rows, 8 bytes of padding per row ignored
+		CHECK(HashBlocks(v, 16, 8, 4, 8) != HashBlocks(v, 16, 8, 4, 16));
+		CHECK(HashBlocks(v, 16, 0, 0, 8) == 0xcbf29ce484222325ull);     // empty = the offset basis
+	}
+	// version 2 files: one level, a BC3 original stored as 32-bit art, and the whole chain for a mipped record
+	{
+		const IndexRecord rgba = Rec(1, 16, 16, 150), bc3 = Rec(2, 16, 16, 150, 76), mip = Rec(3, 16, 16, 150, 70, 5);   // 24 x 24 out
+		const size_t one = (size_t)LevelBytes(24, 24, 0);
+		size_t chain = 0;
+		for (uint32_t l = 0; l < ChainLevels(24, 24); ++l) chain += (size_t)LevelBytes(24, 24, l);
+		CHECK(chain == (576 + 144 + 36 + 9 + 1) * 4);
+		FileHeader fh = {};
+		Bytes f = MakeFile(rgba, 0, (uint32_t)one, one);
+		CHECK(ParseFileHeader(f.data(), f.size(), rgba, &fh, &err) && fh.levels == 1 && fh.format == 27);
+		f = MakeFile(bc3, 0, (uint32_t)one, one);
+		CHECK(ParseFileHeader(f.data(), f.size(), bc3, &fh, &err));
+		f = MakeFile(mip, 0, (uint32_t)chain, chain);
+		CHECK(ParseFileHeader(f.data(), f.size(), mip, &fh, &err) && fh.levels == ChainLevels(24, 24) && fh.storedBytes == chain);
+		// negatives: levels against the record, stored bytes against the levels, a short payload
+		f = MakeFile(mip, 0, (uint32_t)one, one);                    // level 0 only, for a mipped record
+		{ const uint16_t n = 1; memcpy(&f[26], &n, 2); }
+		CHECK(!ParseFileHeader(f.data(), f.size(), mip, &fh, &err));
+		f = MakeFile(mip, 0, (uint32_t)chain, chain);                 // a chain, for a 1-mip record
+		CHECK(!ParseFileHeader(f.data(), f.size(), rgba, &fh, &err));
+		f = MakeFile(mip, 0, (uint32_t)chain, chain);                 // one level too few
+		{ const uint16_t n = 4; memcpy(&f[26], &n, 2); }
+		CHECK(!ParseFileHeader(f.data(), f.size(), mip, &fh, &err));
+		f = MakeFile(mip, 0, (uint32_t)chain, chain - 4);
+		CHECK(!ParseFileHeader(f.data(), f.size(), mip, &fh, &err));
+		f = MakeFile(mip, 0, (uint32_t)chain - 4, chain);
+		CHECK(!ParseFileHeader(f.data(), f.size(), mip, &fh, &err));
+	}
 	printf("ui_art_test: format: done\n");
 }
 
@@ -895,6 +956,29 @@ static void TestOtherDevicePassesThrough()
 	printf("ui_art_test: otherdevice: done\n");
 }
 
+static void TestMippedRecordNotLoaded()
+{
+	// this task loads 1-level art only: a record that says its original is mipped is refused on load (not a crash, not a half texture)
+	const std::wstring root = MakeRoot(L"mipped");
+	const std::wstring dir = root + L"\\150";
+	CreateDirectoryW(dir.c_str(), nullptr);
+	const UiArtFmt::IndexRecord r = Rec(PixHash(7), 4, 4, 150, 27, 3);   // 4 x 4 -> 6 x 6, a 3 level chain
+	CHECK(WriteAll(dir + L"\\index.bin", MakeIndex(150, { r })));
+	size_t chain = 0;
+	for (uint32_t l = 0; l < UiArtFmt::ChainLevels(r.outW, r.outH); ++l) chain += (size_t)UiArtFmt::LevelBytes(r.outW, r.outH, l);
+	Bytes f = MakeFile(r, 0, (uint32_t)chain, chain);
+	char name[48];
+	UiArtFmt::FileName(name, r.hash, r.w, r.h);
+	CHECK(WriteAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f));
+	CHECK(Begin(root) == 1);
+	ID3D11Texture2D* t = Create(7);
+	ID3D11ShaderResourceView* v = View(t);
+	UiArt_Tick(g_dev, g_ctx, 150);
+	CHECK(UiArt_Counts().failed == 1 && LogHas("mipped original") && SubWidth(v) == 0);
+	Rel(v); Rel(t);
+	printf("ui_art_test: mipped: done\n");
+}
+
 static void TestDamagedStore()
 {
 	const std::wstring root = MakeRoot(L"damaged");
@@ -1045,6 +1129,7 @@ static void TestArtSwitch(const char* scratch)
 	TestSwitchOff();
 	TestOtherDevicePassesThrough();
 	TestDamagedStore();
+	TestMippedRecordNotLoaded();
 	TestSecondThread();
 	TestLateCreation();
 	UiArt_ResetForTest();

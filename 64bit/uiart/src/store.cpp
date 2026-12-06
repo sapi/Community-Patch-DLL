@@ -17,7 +17,13 @@ void StoreWriter::Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector
 {
 	const size_t k = (size_t)(std::find(sizes_.begin(), sizes_.end(), pct) - sizes_.begin());
 	if (k == sizes_.size()) throw std::invalid_argument("StoreWriter: a size not being written");
-	if (r.outW != UiArtFmt::OutSize(r.w, pct) || r.outH != UiArtFmt::OutSize(r.h, pct) || (uint64_t)bytes.size() != (uint64_t)r.outW * r.outH * 4)
+	// 32-bit art only: the original's format is a 32-bit one and the file holds the whole chain when it has mips
+	if (r.format != 27 || r.mips < 1 || r.mips > UiArtFmt::ChainLevels(r.w, r.h))
+		throw std::invalid_argument("StoreWriter: a record this writer cannot store");
+	const uint32_t levels = r.mips > 1 ? UiArtFmt::ChainLevels(r.outW, r.outH) : 1;
+	uint64_t want = 0;
+	for (uint32_t l = 0; l < levels; ++l) want += UiArtFmt::LevelBytes(r.outW, r.outH, l);
+	if (r.outW != UiArtFmt::OutSize(r.w, pct) || r.outH != UiArtFmt::OutSize(r.h, pct) || (uint64_t)bytes.size() != want)
 		throw std::invalid_argument("StoreWriter: the record and the bytes do not agree");
 	UiArtFmt::FileHeader fh;
 	memset(&fh, 0, sizeof fh);
@@ -25,8 +31,9 @@ void StoreWriter::Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector
 	fh.version = UiArtFmt::kVersion;
 	fh.outW = r.outW;
 	fh.outH = r.outH;
-	fh.format = r.format;
+	fh.format = 27;
 	fh.codec = 0;
+	fh.levels = (uint16_t)levels;
 	fh.storedBytes = (uint32_t)bytes.size();
 	std::vector<uint8_t> file(sizeof fh + bytes.size());
 	memcpy(&file[0], &fh, sizeof fh);
