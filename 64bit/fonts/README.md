@@ -1,8 +1,10 @@
 # fonts/ - vp64fonts: the interface fonts at 2x and 4x (x64 tree only)
 
-`vp64fonts.exe` rebuilds the six Tw Cen MT interface fonts of Civilization V at twice their resolution (or four and twice
-with `--scale 4`), from the player's own install and without any font file. The VP64 installer runs it as an optional step and places the result as a package
-folder that the game loads. Design and measurements: `research/05-graphics-composition/ui-fonts-2x.md`.
+`vp64fonts.exe` rebuilds the six Tw Cen MT interface fonts of Civilization V at twice their resolution (or four and
+twice with `--scale 4`), from the player's own install and without any font file. The VP64 installer runs it after the
+install for the UI sizes ticked (`--scale 2` for 1.25x to 2x, `--scale 4` when 2.5x or 3x is ticked) and places the
+result as a package folder that the game loads. Design and measurements:
+`research/05-graphics-composition/ui-fonts-2x.md`.
 
 ## What it does
 

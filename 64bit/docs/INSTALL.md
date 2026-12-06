@@ -5,15 +5,19 @@ Civilization V folder, shows the patch's options, and installs. Running it again
 its first page takes the patch away and puts Vox Populi's own files back. Everything it puts in is listed in an install
 record under `Documents\My Games\Sid Meier's Civilization 5\VP64\install`, and the removal works from that list.
 
-## Sharper interface text for UI scaling (optional)
+## Sharper interface text for UI scaling
 
-When you scale the game's interface up, its text is drawn from small font pictures and looks soft. This option rebuilds
-those fonts at twice the size.
+When you scale the game's interface up, its text is drawn from small font pictures and looks soft. The installer
+rebuilds those fonts at a larger size for the interface sizes you choose.
 
-- It is off unless you tick the box "Sharper interface text for UI scaling" (the page after the options page). When an
-  earlier install of the patch put the sharper text into the same game folder, the box comes up ticked, so an update
-  keeps it; untick it to leave it out. In a silent install the same holds; add `/P64FONTS=1` to put it in, or
-  `/P64FONTS=0` to leave it out, whatever was there before.
+- It follows the interface sizes on the options page ("Scale the interface" and the sizes under it, `[Interface]` in
+  `VP64Options.ini`). With any of 1.25x, 1.5x or 2x ticked it builds the fonts at 2x; with 2.5x or 3x ticked, at 4x
+  (about four times the disk space). With "Scale the interface" off, or no size
+  ticked, it builds nothing. There is no separate box. In a silent install the same keys decide (`/P64OPT`, or the
+  defaults: 1.5x and 2x).
+- Each font file also carries the game's own font, unchanged. The game picks the right one for the size in use by
+  itself, so changing the interface size in the game, or turning it off, needs no restart and shows the game's own
+  text at 1x.
 - It works from your own copy of the game: the installer runs `vp64fonts.exe`, which reads the game's own fonts and
   builds the larger ones on your computer. Nothing of the game is included in the installer, and nothing is kept
   between runs. It takes a minute or two; the installer's progress text says "Building sharper interface text" while
@@ -29,7 +33,6 @@ those fonts at twice the size.
 ### Removing it
 
 Choosing Remove in the installer removes the folder with the rest of the patch. An update removes it first, like every
-other file of the earlier install, and builds it again when the box is ticked (it comes up ticked when the earlier
-install had it). To remove
-only the fonts, delete the `VP64_HiDPI_Fonts` folder from `Assets\DLC` yourself (the installer's later removal then
+other file of the earlier install, and builds it again for the sizes ticked then (they are kept in `VP64Options.ini`).
+To remove only the fonts, delete the `VP64_HiDPI_Fonts` folder from `Assets\DLC` yourself (the installer's later removal then
 finds the files already gone).

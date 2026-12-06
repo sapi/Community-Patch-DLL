@@ -2462,26 +2462,41 @@ var
   // what P64PlaceFonts did, for the log and the finished page ('' = the step was not run)
   P64FontsSummary: String;
 
-// True when the install record in MyGames names <GameDir>\Assets\DLC\VP64_HiDPI_Fonts as a folder of the install: the
-// fonts step ran there before. The installer reads it before installing (an update removes the earlier install, fonts
-// included, first) to tick the box again, so that an update keeps the sharper text. No record, or one it cannot read:
-// False.
-function P64FontsRecorded(const MyGames, GameDir: String): Boolean;
+// The scale the fonts step builds for, from the UI sizes of the install (plan-ui-scale-option.md 3: [Interface] in
+// VP64Options.ini; the same keys the options page shows): 0 = none, 2 = the 2x chain (2x and the game's 1x, for 1.25x,
+// 1.5x and 2x), 4 = the 4x chain (4x, 2x, 1x: 2.5x or 3x is ticked; it covers the smaller sizes too). Keys[0] is the
+// parent (UIScaling), Keys[1..5] the sizes 1.25x, 1.5x, 2x, 2.5x, 3x; Defaults[i] the option table's default of Keys[i],
+// '' when this build's table does not have the key (then nothing is built). A key missing from IniFile (or no file)
+// takes its default, as the patch itself does. Why says what decided it, for the log.
+function P64FontsScale(const IniFile: String; const Keys, Defaults: TArrayOfString; var Why: String): Integer;
 var
-  H: TP64Head;
-  E: TP64Entries;
-  Target, Err: String;
+  V: array of Integer;
   i: Integer;
+  S: String;
 begin
-  Result := False;
-  if (MyGames = '') or (GameDir = '') then Exit;
-  if not P64ReadRecord(MyGames, H, E, Err) then Exit;
-  Target := AddBackslash(AddBackslash(P64Norm(GameDir)) + 'Assets\DLC') + P64FontsDirName;
-  for i := 0 to GetArrayLength(E) - 1 do
-    if (E[i].Kind = 'dir') and P64SameText(E[i].Path, Target) then begin
-      Result := True;
+  Result := 0;
+  Why := '';
+  if (GetArrayLength(Keys) <> 6) or (GetArrayLength(Defaults) <> 6) then begin
+    Why := 'no UI size keys given';
+    Exit;
+  end;
+  SetArrayLength(V, 6);
+  for i := 0 to 5 do begin
+    if Defaults[i] = '' then begin
+      Why := 'this build has no UI size option ' + Keys[i];
       Exit;
     end;
+    S := Trim(GetIniString('Interface', Keys[i], '', IniFile));
+    if S = '' then S := Defaults[i];
+    V[i] := StrToIntDef(S, 0);
+    if Why <> '' then Why := Why + ' ';
+    Why := Why + Keys[i] + '=' + IntToStr(V[i]);
+  end;
+  if V[0] = 0 then Exit;
+  if (V[4] <> 0) or (V[5] <> 0) then
+    Result := 4
+  else if (V[1] <> 0) or (V[2] <> 0) or (V[3] <> 0) then
+    Result := 2;
 end;
 
 procedure P64AddEntry(var E: TP64Entries; const Kind, Path, H1: String);
