@@ -100,16 +100,23 @@ int KOf(int pct)
 
 // The working memory of one texture of w x h (larger: its larger copy's size, 0 x 0 when none) at every size: the source and its
 // bytes, the larger copy twice (straight and premultiplied), per K the K x image with UpscaleCells' largest cell, then the K x copies
-// of the check (straight, bytes, premultiplied), and per size the made image with its bytes and the nearest bytes.
-size_t Estimate(int w, int h, const std::vector<Cell>& cells, int lw, int lh, const std::vector<int>& sizes)
+// of the check (straight, bytes, premultiplied), and per size the made image with its bytes and the nearest bytes. A mipped original
+// (mipped) adds its lower levels and the larger copy's (a third of level 0 each), keeps the 2 x image beside the 3 x one (its levels
+// below a 3 x top are made from it), and its made chain is a third more.
+size_t Estimate(int w, int h, const std::vector<Cell>& cells, int lw, int lh, const std::vector<int>& sizes, bool mipped)
 {
 	const size_t px = (size_t)w * h;
-	size_t base = px * 20 + (size_t)lw * lh * 32, upscale = 0, made = 0;
+	size_t base = px * 20 + (size_t)lw * lh * 32, upscale = 0, made = 0, kept = 0, work = 0;
+	if (mipped) base += (px + (size_t)lw * lh) * 16 / 3 + 16;
+	bool k3 = false;
+	for (size_t i = 0; i < sizes.size(); ++i) k3 = k3 || KOf(sizes[i]) == 3;
 	for (int K = 2; K <= 3; ++K)
 	{
 		bool used = false;
 		for (size_t i = 0; i < sizes.size(); ++i) used = used || KOf(sizes[i]) == K;
+		if (mipped && K == 2 && k3) used = true;
 		if (!used) continue;
+		if (mipped) kept += px * K * K * 16;
 		size_t peak = 0;
 		if (cells.empty())
 			peak = UpscalePeakBytes(w, h, K);
@@ -121,13 +128,14 @@ size_t Estimate(int w, int h, const std::vector<Cell>& cells, int lw, int lh, co
 				if (cw > 0 && ch > 0) peak = std::max(peak, UpscalePeakBytes(cw, ch, K));
 			}
 		upscale = std::max(upscale, px * K * K * 16 + std::max(peak, px * K * K * 20));
+		work = std::max(work, std::max(peak, px * K * K * 20));
 	}
 	for (size_t i = 0; i < sizes.size(); ++i)
 	{
 		const size_t o = (size_t)UiArtFmt::OutSize((uint32_t)w, sizes[i]) * UiArtFmt::OutSize((uint32_t)h, sizes[i]);
-		made = std::max(made, o * 24);
+		made = std::max(made, mipped ? o * 32 + 64 : o * 24);
 	}
-	return base + upscale + made;
+	return base + (mipped ? kept + work : upscale) + made;
 }
 
 std::string Mb(size_t n)
@@ -355,6 +363,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 		bool ok = false;
 		int w = 0, h = 0;
 		uint32_t format = kStoreFormat;
+		uint32_t mips = 1;
 		uint64_t hash = 0;
 		std::string err;
 	};
@@ -367,6 +376,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 		if (!LoadCandidate(files, fsLock, c.name, c.candIndex, img, k.err, &orig)) return;
 		k.hash = orig.hash;  // the upload rows of 32-bit art, or level 0's blocks of BC art
 		k.format = orig.format;
+		k.mips = orig.mips;
 		k.w = img.w;
 		k.h = img.h;
 		k.ok = true;
@@ -395,6 +405,9 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			const Candidate& k = en.todo[it->second];
 			if (!SameCells(k.cells, c.cells) || k.larger != c.larger || k.largerSize != c.largerSize)
 				Line(log, "duplicate with different cell metadata (its made images can differ): kept " + k.origin + ", dropped " + c.origin);
+			if (keys[it->second].mips != keys[i].mips)
+				Line(log, "duplicate with a different mip count (" + std::to_string(keys[it->second].mips) + " kept, " + std::to_string(keys[i].mips) +
+				              " dropped): kept " + k.origin + ", dropped " + c.origin);
 			excluded.push_back(Exclusion{c.name, c.origin, "duplicate"});
 		}
 	}
@@ -412,7 +425,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 		int lw = 0, lh = 0;
 		if (!c.larger.empty() && c.largerSize > 0 && !c.cells.empty() && c.cells[0].w > 0)
 			lw = (int)((int64_t)k.w * c.largerSize / c.cells[0].w), lh = (int)((int64_t)k.h * c.largerSize / c.cells[0].w);
-		cost[i] = Estimate(k.w, k.h, c.cells, lw, lh, a.sizes);
+		cost[i] = Estimate(k.w, k.h, c.cells, lw, lh, a.sizes, k.mips > 1);
 		largest = std::max(largest, cost[i]);
 	}
 	size_t budget = a.memBudgetForTest;
@@ -445,7 +458,8 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 		store.Finish();
 
 		// 6. the accounting, in index order: a texture made at any size is made; one made at none is excluded with its first reason
-		std::map<std::pair<int, std::string>, size_t> madeHow, notMade;
+		std::map<std::pair<int, std::string>, size_t> madeHow, notMade, levelHow;
+		std::map<int, size_t> mippedMade;
 		size_t made = 0;
 		for (size_t i = 0; i < kept.size(); ++i)
 		{
@@ -456,6 +470,11 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			{
 				++(oc.made[si] ? madeHow : notMade)[std::make_pair(a.sizes[si], oc.how[si])];
 				any = any || oc.made[si];
+				if (oc.made[si] && oc.mips > 1)
+				{
+					++mippedMade[a.sizes[si]];
+					for (size_t l = 0; l < oc.levels[si].size(); ++l) ++levelHow[std::make_pair(a.sizes[si], oc.levels[si][l])];
+				}
 			}
 			if (any)
 				++made;
@@ -471,6 +490,15 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			Line(log, "  at " + std::to_string(it->first.first) + ": made, " + it->first.second + ": " + std::to_string(it->second));
 		for (std::map<std::pair<int, std::string>, size_t>::const_iterator it = notMade.begin(); it != notMade.end(); ++it)
 			Line(log, "  at " + std::to_string(it->first.first) + ": not made, " + it->first.second + ": " + std::to_string(it->second));
+		// the mipped textures made at each size and the method of their levels (spec 5.8 fix 3)
+		for (size_t si = 0; si < a.sizes.size(); ++si)
+		{
+			const int pct = a.sizes[si];
+			std::string l = "  at " + std::to_string(pct) + ": mipped made: " + std::to_string(mippedMade[pct]) + ", levels:";
+			const char* methods[4] = {"area", "game", "game larger", "upscale"};
+			for (int m = 0; m < 4; ++m) l += std::string(m ? ", " : " ") + methods[m] + " " + std::to_string(levelHow[std::make_pair(pct, std::string(methods[m]))]);
+			Line(log, l);
+		}
 		for (size_t si = 0; si < a.sizes.size(); ++si)
 			Line(log, "  store " + std::to_string(a.sizes[si]) + ": " + std::to_string(store.Count(a.sizes[si])) + " images");
 		std::map<std::string, size_t> why;
