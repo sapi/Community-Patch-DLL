@@ -126,13 +126,9 @@ var
   VpFixBox: TNewCheckBox;
   VpFixText: TNewStaticText;
   VpFixApplies: Boolean;
-  { the optional fonts step "Sharper interface text for UI scaling" (ticked when the install record names its folder in
-    the game folder chosen, so that an update keeps it; else not; /P64FONTS=1 or =0 decides it instead): its page, what
-    the step said for the finished page ('' = not run, or placed without a remark), and the My Games and game folders
-    the box's default was worked out for ('' = not yet; FontsDefault) }
-  FontsPage: TInputOptionWizardPage;
+  { the fonts step (sharper interface text for the UI sizes of the install, FontsStep): what it said for the finished
+    page ('' = not run, or placed without a remark) }
   FontsNote: String;
-  FontsDefaultFor: String;
   { what the art step said for the finished page ('' = not run, or placed without a remark) }
   UiArtNote: String;
   GameDirPage: TInputDirWizardPage;
@@ -2079,13 +2075,6 @@ begin
   if TestMode and (ExpandConstant('{param:P64PAGETEST|}') <> '') then
     OptPageSelfTest(ExpandConstant('{param:P64PAGETEST|}'));
 
-  { the optional fonts step, right after the options page (install only; ShouldSkipPage): one box (FontsDefault) }
-  FontsPage := CreateInputOptionPage(OptPage.ID, 'Sharper interface text', 'For a larger interface (UI scaling).',
-    'The installer can rebuild the game''s interface fonts at twice the size, from your own copy of the game, so that text stays sharp when you scale the interface up. It takes a minute or two, puts one folder (VP64_HiDPI_Fonts) into the game''s Assets\DLC folder, and removing the patch removes it again. The game''s own files are not changed. If it fails, the patch is installed without it. When an earlier install put it in, the box is ticked, so that an update keeps it.',
-    False, False);
-  FontsPage.Add('Sharper interface text for UI scaling');
-  FontsDefaultFor := '';
-
   { ticket 0955 (fork #16): which Vox Populi, when it is in MODS and in one modpack (made last, after the game folder
     page, so that it comes right after it); its captions name the folders found (VpFormFill) }
   VpFormPage := CreateInputOptionPage(GameDirPage.ID, 'Which Vox Populi', 'Vox Populi is installed twice: in your mods and in a modpack.',
@@ -2261,34 +2250,6 @@ begin
   SaveStringToFile(OutFile, Out_, False);
 end;
 
-{ The fonts box's default, worked out before installing (an update removes the earlier install, fonts included, first):
-  /P64FONTS=1 or =0 decides it; else it is ticked when the install record names VP64_HiDPI_Fonts in the game folder
-  chosen (P64FontsRecorded), so that an update keeps the sharper text. On the page it is worked out again only when the
-  My Games or game folder changed, so a player's own choice stays; OnlyIfUnset (the install step of a silent run, which
-  shows no page) works it out only when no page did. }
-procedure FontsDefault(OnlyIfUnset: Boolean);
-var
-  Key, Param: String;
-begin
-  Key := MyGames + '|' + GameDir;
-  if (FontsDefaultFor = Key) or (OnlyIfUnset and (FontsDefaultFor <> '')) then
-    Exit;
-  FontsDefaultFor := Key;
-  Param := ExpandConstant('{param:P64FONTS|}');
-  if Param <> '' then
-    FontsPage.Values[0] := Param = '1'
-  else
-    FontsPage.Values[0] := P64FontsRecorded(MyGames, GameDir);
-  if Param <> '' then
-    Param := 'by /P64FONTS'
-  else
-    Param := 'by the install record';
-  if FontsPage.Values[0] then
-    Log('fonts: box ticked ' + Param)
-  else
-    Log('fonts: box not ticked ' + Param);
-end;
-
 procedure CurPageChanged(CurPageID: Integer);
 var
   Report: TStringList;
@@ -2320,8 +2281,6 @@ begin
     VpFormFill   { ticket 0955 }
   else if CurPageID = VpuiPage.ID then
     VpuiFill     { ticket 5096 }
-  else if CurPageID = FontsPage.ID then
-    FontsDefault(False)
   else if CurPageID = OptPage.ID then
   begin
     { one-off 9081: the values for the My Games folder chosen (again when it changed) }
@@ -2357,7 +2316,7 @@ begin
   { the game folder is asked on Remove too: a patch installed by hand into a modpack is found through it; the options
     page (one-off 9081) only on install; "Which Vox Populi" (ticket 0955) only on install with Vox Populi in MODS and in
     one modpack }
-  Result := ((PageID = OptPage.ID) or (PageID = FontsPage.ID)) and IsRemove;
+  Result := (PageID = OptPage.ID) and IsRemove;
   if PageID = VpFormPage.ID then
     Result := IsRemove or not TwoForms(ModsCp, PackCp);
   { ticket 5096: Vox Populi's interface files, only on install and only when the checks (run on leaving the checks
@@ -2693,20 +2652,54 @@ begin
   DelTree(OutDir + '.partial', True, True, True);
 end;
 
+{ The UI size keys (plan-ui-scale-option.md 3), the parent first, then 1.25x, 1.5x, 2x, 2.5x, 3x. }
+function FontsSizeKeys: TArrayOfString;
+begin
+  SetArrayLength(Result, 6);
+  Result[0] := 'UIScaling';
+  Result[1] := 'UIScale125';
+  Result[2] := 'UIScale150';
+  Result[3] := 'UIScale200';
+  Result[4] := 'UIScale250';
+  Result[5] := 'UIScale300';
+end;
+
+{ The scale the fonts are built for (0, 2 or 4; P64FontsScale): from VP64Options.ini as the install left it, which holds
+  the page's choices (or /P64OPT's), with the option table's defaults for keys it does not set. }
+function FontsScaleWanted(var Why: String): Integer;
+var
+  Keys, Defs: TArrayOfString;
+  i, k: Integer;
+begin
+  Keys := FontsSizeKeys;
+  SetArrayLength(Defs, 6);
+  for i := 0 to 5 do
+  begin
+    k := OptFind(Keys[i]);
+    if k >= 0 then
+      Defs[i] := RowField(OptOpts[k], 2)
+    else
+      Defs[i] := '';
+  end;
+  Result := P64FontsScale(AddBackslash(MyGames) + 'VP64Options.ini', Keys, Defs, Why);
+end;
+
 { The optional fonts step, after P64Install succeeded: vp64fonts.exe rebuilds the interface fonts into a folder in
   Setup's temp folder, P64PlaceFonts puts them into the game's Assets\DLC and records them. It never fails the
   install: whatever goes wrong is one WARNING line in the log and one sentence on the finished page, and nothing
   of the fonts is recorded. }
 procedure FontsStep;
 var
-  Exe, OutDir, LogFile, Err, Args, OldStatus: String;
-  Code: Integer;
+  Exe, OutDir, LogFile, Err, Args, OldStatus, Why: String;
+  Code, Scale: Integer;
   Started: Boolean;
 begin
   FontsNote := '';
-  if not FontsPage.Values[0] then
+  Scale := FontsScaleWanted(Why);
+  Log('fonts: ' + Why);
+  if Scale = 0 then
   begin
-    Log('fonts: not ticked, step skipped');
+    Log('fonts: no UI size of this install needs them, step skipped');
     Exit;
   end;
   Exe := ExpandConstant('{tmp}\payload\') + Variant + '\' + FontsExeName;
@@ -2715,7 +2708,8 @@ begin
   DelTree(OutDir, True, True, True);   { the generator refuses an output folder that exists (exit 5) }
   DeleteFile(LogFile);
   Code := -1;
-  Args := '--game ' + FontsQuote(GameDir) + ' --out ' + FontsQuote(OutDir) + ' --log ' + FontsQuote(LogFile);
+  Args := '--game ' + FontsQuote(GameDir) + ' --out ' + FontsQuote(OutDir) + ' --log ' + FontsQuote(LogFile) +
+          ' --scale ' + IntToStr(Scale);
   Log('fonts: run ' + Exe + ' ' + Args);
   { the generator takes 25 to 90 seconds with no window: say so, or the installer looks hung }
   OldStatus := WizardForm.StatusLabel.Caption;
@@ -2780,8 +2774,6 @@ begin
   else
   begin
     Payload := ExpandConstant('{tmp}\payload\') + Variant;
-    { the fonts box's default when no page worked it out (a silent run), from the record before the install replaces it }
-    FontsDefault(True);
     { ticket 0638 (D225): Vox Populi's own Lua fixes, when they apply and the box is ticked }
     P64VpFixDir := '';
     P64VpFixOffNote := '';

@@ -29,7 +29,8 @@ DisableDirPage=yes
 
 function InitializeSetup: Boolean;
 var
-  MG, Game, Src, Res, Err: String;
+  MG, Game, Src, Res, Err, S: String;
+  Keys, Defs: TArrayOfString;
   Out_: TArrayOfString;
   H: TP64Head;
   E: TP64Entries;
@@ -37,6 +38,30 @@ var
   Ok: Boolean;
 begin
   Result := False;
+  // /MOVESRC, /MOVEDEST: only P64MoveRetry (replace, write through), then exit
+  if ExpandConstant('{param:MOVESRC|}') <> '' then begin
+    if P64MoveRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDEST|}'), P64MoveReplace or P64MoveWriteThrough, n) then
+      SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|True', 'code|0'], False)
+    else
+      SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|False', 'code|' + IntToStr(n)], False);
+    Exit;
+  end;
+  // /SCALEINI: only P64FontsScale (the fonts step's scale from the UI size keys), with the defaults of /SCALEDEFS
+  if ExpandConstant('{param:SCALEINI|}') <> '' then begin
+    Keys := ['UIScaling', 'UIScale125', 'UIScale150', 'UIScale200', 'UIScale250', 'UIScale300'];
+    Defs := ['', '', '', '', '', ''];
+    S := ExpandConstant('{param:SCALEDEFS|}') + ',';
+    for i := 0 to 5 do begin
+      n := Pos(',', S);
+      if n = 0 then Break;
+      Defs[i] := Copy(S, 1, n - 1);
+      if Defs[i] = '-' then Defs[i] := '';
+      Delete(S, 1, n);
+    end;
+    n := P64FontsScale(ExpandConstant('{param:SCALEINI|}'), Keys, Defs, Err);
+    SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['scale|' + IntToStr(n), 'why|' + Err], False);
+    Exit;
+  end;
   MG := ExpandConstant('{param:MG|}');
   Game := ExpandConstant('{param:GAME|}');
   Src := ExpandConstant('{param:SRC|}');
@@ -45,6 +70,8 @@ begin
   P64StepCount := 0;
   P64FaultAt := StrToIntDef(ExpandConstant('{param:FAULT|0}'), 0);   // N > 0: the N-th checkpoint of the step fails
   P64FaultKill := ExpandConstant('{param:KILL|0}') = '1';
+  P64FaultSpoil := StrToIntDef(ExpandConstant('{param:SPOIL|0}'), 0);   // N > 0: the N-th placed file changed before the check
+  P64FaultSpoilAll := ExpandConstant('{param:SPOILALL|0}') = '1';
   if ExpandConstant('{param:GENLOG|}') <> '' then P64FontsCopyLog(ExpandConstant('{param:GENLOG|}'));
   ForceDirectories(P64InstallDir(MG));
   P64Head.MyGames := MG;
@@ -59,28 +86,12 @@ begin
     SaveStringsToUTF8File(Res, ['setup-failed|' + Err], False);
     Exit;
   end;
-  // P64FontsRecorded, the fonts box's default: before and after the step, and for other spellings and folders
-  n := GetArrayLength(Out_);
-  SetArrayLength(Out_, n + 1);
-  if P64FontsRecorded(MG, Game) then Out_[n] := 'recorded_before|True' else Out_[n] := 'recorded_before|False';
   Ok := P64PlaceFonts(Src, Game, Err);
   n := GetArrayLength(Out_);
   SetArrayLength(Out_, n + 3);
   if Ok then Out_[n] := 'result|True' else Out_[n] := 'result|False';
   Out_[n + 1] := 'err|' + Err;
   Out_[n + 2] := 'summary|' + P64FontsSummary;
-  n := GetArrayLength(Out_);
-  SetArrayLength(Out_, n + 1);
-  if P64FontsRecorded(MG, Game) then Out_[n] := 'recorded_after|True' else Out_[n] := 'recorded_after|False';
-  n := GetArrayLength(Out_);
-  SetArrayLength(Out_, n + 1);
-  if P64FontsRecorded(MG, Uppercase(Game) + '\') then Out_[n] := 'recorded_spelling|True' else Out_[n] := 'recorded_spelling|False';
-  n := GetArrayLength(Out_);
-  SetArrayLength(Out_, n + 1);
-  if P64FontsRecorded(MG, Game + '2') then Out_[n] := 'recorded_other_game|True' else Out_[n] := 'recorded_other_game|False';
-  n := GetArrayLength(Out_);
-  SetArrayLength(Out_, n + 1);
-  if P64FontsRecorded(MG + '2', Game) then Out_[n] := 'recorded_no_mygames|True' else Out_[n] := 'recorded_no_mygames|False';
   if P64ReadRecord(MG, H, E, Err) then
     for i := 0 to GetArrayLength(E) - 1 do begin
       n := GetArrayLength(Out_);

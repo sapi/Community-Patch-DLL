@@ -359,6 +359,45 @@ void TestWriteA8WithMipRoundsHalfToEven()
 	CHECK(o[132] == 0 && o[133] == 2 && o[134] == 255 && o[135] == 255);
 	CHECK(o[136] == 2 && o[137] == 4);
 }
+void TestWriteA8LevelsThreeLevels()
+{
+	Bytes orig = DdsHeader(4, 2, 8, "BC004");
+	orig[0x79] = orig[0x7A] = orig[0x7B] = 0x55;
+	const Image l0 = Filled(16, 8, 10.0f), l1 = Filled(8, 4, 20.5f);
+	Image l2(4, 2);
+	for (size_t i = 0; i < l2.px.size(); ++i) l2.px[i] = (float)(i * 30);
+	std::vector<const Image*> lv;
+	lv.push_back(&l0), lv.push_back(&l1), lv.push_back(&l2);
+	const Bytes o = WriteA8Levels(orig, lv);
+	CHECK(o.size() == 128 + (size_t)(16 * 8) + (size_t)(8 * 4) + (size_t)(4 * 2));
+	if (o.size() != 128 + 128 + 32 + 8) return;
+	bool hdrOk = true;
+	for (size_t i = 0; i < 128; ++i)
+	{
+		if ((i >= 8 && i < 24) || (i >= 28 && i < 32) || (i >= 108 && i < 112) || (i >= 0x74 && i < 0x7C)) continue;
+		hdrOk = hdrOk && o[i] == orig[i];
+	}
+	CHECK(hdrOk);
+	CHECK(Get32(o, 12) == 8 && Get32(o, 16) == 16 && Get32(o, 20) == 0);
+	CHECK(Get32(o, 8) == (0x1007u | 0x20000u) && Get32(o, 28) == 3 && Get32(o, 108) == (0x1000u | 0x400008u));
+	bool zero = true;
+	for (size_t i = 0x74; i < 0x7C; ++i) zero = zero && o[i] == 0;
+	CHECK(zero);
+	bool lv0 = true, lv1 = true, lv2 = true;
+	for (size_t i = 0; i < 128; ++i) lv0 = lv0 && o[128 + i] == (uint8_t)(10 + i % 7);
+	for (size_t i = 0; i < 32; ++i) lv1 = lv1 && o[256 + i] == (uint8_t)nearbyintf(20.5f + (float)(i % 7));  // half to even, as the 2-level writer
+	for (size_t i = 0; i < 8; ++i) lv2 = lv2 && o[288 + i] == (uint8_t)(i * 30);
+	CHECK(lv0 && lv1 && lv2);
+	// two levels: byte for byte the two-level writer (also with a short header)
+	std::vector<const Image*> two;
+	two.push_back(&l1), two.push_back(&l2);
+	CHECK(WriteA8Levels(orig, two) == WriteA8WithMip(orig, l1, l2));
+	const Bytes shortHdr(40, 0);
+	CHECK(WriteA8Levels(shortHdr, two) == WriteA8WithMip(shortHdr, l1, l2));
+	CHECK(WriteA8Levels(shortHdr, lv).size() == 128 + 128 + 32 + 8);
+	CHECK(WriteA8Levels(orig, two) != WriteA8Levels(orig, lv));  // negative
+}
+
 // ---- image operations (Task 3) ----
 // Reference values: scipy 1.18.1 / numpy 2.5.5 on the synthetic inputs below (computed once offline; script not committed):
 //   ndimage.zoom(a, 3, order=3, mode='grid-constant', grid_mode=True) and ndimage.gaussian_filter(b, 1.3, mode='constant', truncate=4.0).
@@ -1052,6 +1091,30 @@ void TestStrokeGrowsByR()
 	CHECK(covers);
 }
 
+// StrokeTiled gives Stroke's pixels for any thread count, also with ink at the image's edges and over many tiles.
+void TestStrokeTiledMatchesStroke()
+{
+	Image cov = g_si.Find(14)->base;  // 512 x 512, several tiles
+	for (int y = 0; y < 5; ++y)
+		for (int x = 0; x < 7; ++x) cov.at(x, y) = cov.at(cov.w - 1 - x, cov.h - 1 - y) = 255.0f;  // ink in two corners
+	for (int y = 200; y < 330; ++y) cov.at(cov.w - 1, y) = 200.0f;                               // and along the right edge
+	const double rs[] = {1.3, 9.6};
+	for (int k = 0; k < 2; ++k)
+	{
+		const Image whole = Stroke(cov, rs[k]);
+		const Image t1 = StrokeTiled(cov, rs[k], 1);
+		CHECK(t1.w == cov.w && t1.h == cov.h);
+		CHECK(t1.px == whole.px);
+		CHECK(StrokeTiled(cov, rs[k], 5).px == whole.px);
+		CHECK(StrokeTiled(cov, rs[k], 0).px == whole.px);
+	}
+	CHECK(StrokeTiled(cov, 1.3, 2).px != StrokeTiled(cov, 2.0, 2).px);  // negative: r matters
+	const Image blank(300, 200);
+	const Image sb = StrokeTiled(blank, 4.0, 3);
+	CHECK(sb.w == 300 && sb.h == 200 && sb.px == blank.px);
+	CHECK(StrokeTiled(Image(), 4.0, 3).px.empty());
+}
+
 // ---- Task 4: outlines rebuilt from the 24 pt bitmaps ----
 
 // Where the ink of a cell (2x, margin M = 4 1x px) is: first/last edge along one axis from the row/column sums of coverage.
@@ -1269,6 +1332,36 @@ void TestBandHeightOnWholePixel()
 	}
 }
 
+// Cell at K: K = 2 is the default; K = 4 is Sample at 4 x 4 points per 1x px with the band snapped at 4, box-averaged by 4.
+void TestOutlineCellAtK()
+{
+	const SynthFont& s24 = *g_si.Find(24);
+	const SynthFont& t = *g_si.Find(16);
+	const Outline o(s24.font, s24.base, t.font, true);
+	const char chs[] = "H9aQ";
+	for (int c = 0; chs[c]; ++c)
+	{
+		const Glyph& g = *FindGlyph(t.font, chs[c]);
+		const Image c2 = o.Cell(g, 1.02, 0.98, 0.25, -0.125);
+		CHECK(o.Cell(g, 1.02, 0.98, 0.25, -0.125, 2).px == c2.px);
+		const Image c4 = o.Cell(g, 1.02, 0.98, 0.25, -0.125, 4);
+		CHECK(c4.w == 4 * (g.width + 8) && c4.h == 4 * (g.height + 8));
+		std::vector<double> xs((size_t)c4.w * 4), ys((size_t)c4.h * 4);
+		for (size_t i = 0; i < xs.size(); ++i) xs[i] = ((double)i + 0.5) / 16.0 - 4.0;
+		for (size_t j = 0; j < ys.size(); ++j) ys[j] = ((double)j + 0.5) / 16.0 - 4.0;
+		Image big(c4.w * 4, c4.h * 4);
+		o.Sample(g, &xs[0], big.w, &ys[0], big.h, 1.02, 0.98, 0.25, -0.125, 4.0, &big.px[0]);
+		CHECK(BoxDown(big, 4).px == c4.px);
+		// shrunk to 2x it is close to the 2x cell
+		const Image d = BoxDown(c4, 2);
+		double s = 0;
+		for (size_t i = 0; i < d.px.size() && i < c2.px.size(); ++i) s += ((double)d.px[i] - c2.px[i]) * ((double)d.px[i] - c2.px[i]);
+		const double r = std::sqrt(s / (double)c2.px.size());
+		printf("  Cell '%c' at 4x shrunk to 2x vs the 2x cell: rmse %.2f\n", chs[c], r);
+		CHECK(d.w == c2.w && d.h == c2.h && r < 12.0);
+	}
+}
+
 void TestOutlineConcurrentCellsMatch()
 {
 	const SynthFont& s24 = *g_si.Find(24);
@@ -1465,7 +1558,7 @@ void TestFitThreadsOneEqualsMany()
 	CHECK(!SameFit(r1, d));
 }
 
-void TestRenderBase2xPlacesCells()
+void TestRenderBasePlacesCells(int K)
 {
 	// the bar source of CheckBarAt, two target glyphs whose margins overlap
 	Font src;
@@ -1494,16 +1587,17 @@ void TestRenderBase2xPlacesCells()
 	fit.sx = 1.0, fit.sy = 1.0;
 	fit.shift[a.ch] = std::make_pair(0.25, -0.5);
 	fit.shift[b.ch] = std::make_pair(-0.25, 0.0);
-	const Image r = RenderBase2x(o, tgt, fit);
-	CHECK(r.w == 128 && r.h == 128);
-	const Image ca = o.Cell(a, 1.0, 1.0, 0.25, -0.5), cb = o.Cell(b, 1.0, 1.0, -0.25, 0.0);
+	const Image r = RenderBase(o, tgt, fit, K);
+	if (K == 2) CHECK(RenderBase2x(o, tgt, fit).px == r.px);
+	CHECK(r.w == 64 * K && r.h == 64 * K);
+	const Image ca = o.Cell(a, 1.0, 1.0, 0.25, -0.5, K), cb = o.Cell(b, 1.0, 1.0, -0.25, 0.0, K);
 	// where only one cell reaches, the pixel is its value; where both do, the larger; elsewhere 0
 	bool exact = true, anyBoth = false, anyInk = false;
 	for (int y = 0; y < r.h; ++y)
 		for (int x = 0; x < r.w; ++x)
 		{
 			float va = 0, vb = 0;
-			const int ax = x - 2 * (a.u - 4), ay = y - 2 * (a.v - 4), bx = x - 2 * (b.u - 4), by = y - 2 * (b.v - 4);
+			const int ax = x - K * (a.u - 4), ay = y - K * (a.v - 4), bx = x - K * (b.u - 4), by = y - K * (b.v - 4);
 			const bool inA = ax >= 0 && ay >= 0 && ax < ca.w && ay < ca.h, inB = bx >= 0 && by >= 0 && bx < cb.w && by < cb.h;
 			if (inA) va = ca.at(ax, ay);
 			if (inB) vb = cb.at(bx, by);
@@ -1516,7 +1610,7 @@ void TestRenderBase2xPlacesCells()
 	// negative: not the sum, not a different shift
 	FitResult other = fit;
 	other.shift[a.ch] = std::make_pair(0.0, 0.0);
-	CHECK(RenderBase2x(o, tgt, other).px != r.px);
+	CHECK(RenderBase(o, tgt, other, K).px != r.px);
 }
 
 void TestOutlinesShareOneSource()
@@ -1608,6 +1702,15 @@ void TestCliUsage()
 	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--log"}, a));
 	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--log", L""}, a));
 	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--log", L"a", L"--log", L"b"}, a));
+	// --scale: 2 (the default) or 4, once
+	CHECK(Parse({L"--game", L"G", L"--out", L"O"}, a) && a.scale == 2);
+	CHECK(Parse({L"--game", L"G", L"--out", L"O", L"--scale", L"2"}, a) && a.scale == 2);
+	CHECK(Parse({L"--scale", L"4", L"--game", L"G", L"--out", L"O", L"--threads", L"1"}, a) && a.scale == 4 && a.threads == 1);
+	const wchar_t* badScale[] = {L"0", L"1", L"3", L"8", L"02", L"4 ", L" 4", L"-2", L"x", L"", L"2.0", L"44"};
+	for (size_t i = 0; i < sizeof badScale / sizeof badScale[0]; ++i) CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--scale", badScale[i]}, a));
+	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--scale"}, a));
+	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--scale", L"2", L"--scale", L"4"}, a));
+	CHECK(!Parse({L"--game", L"G", L"--out", L"O", L"--scale", L"4", L"--scale", L"4"}, a));
 	// RunGenerator itself: empty folders or a negative thread count are exit 2 and write nothing
 	std::string log;
 	GenArgs b;
@@ -1617,6 +1720,15 @@ void TestCliUsage()
 	b.threads = -1;
 	CHECK(RunGenerator(b, log) == 2);
 	CHECK(GetFileAttributesW(b.out.c_str()) == INVALID_FILE_ATTRIBUTES);
+	// and so is a scale other than 2 or 4
+	const int badScales[] = {0, 1, 3, 8, -2};
+	b.threads = 0;
+	for (int i = 0; i < 5; ++i)
+	{
+		b.scale = badScales[i];
+		CHECK(RunGenerator(b, log) == 2);
+	}
+	CHECK(GetFileAttributesW(b.out.c_str()) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW((b.out + L".partial").c_str()) == INVALID_FILE_ATTRIBUTES);
 }
 
 
@@ -1682,14 +1794,14 @@ struct Gen
 	int rc;
 	std::string log;
 };
-Gen RunGen(const std::wstring& game, const std::wstring& out, int threads, int failAfter = -1)
+Gen RunGen(const std::wstring& game, const std::wstring& out, int threads, int failAfter = -1, int scale = 2)
 {
 	GenArgs a;
-	a.game = game, a.out = out, a.threads = threads, a.failAfterWrites = failAfter;
+	a.game = game, a.out = out, a.threads = threads, a.failAfterWrites = failAfter, a.scale = scale;
 	Gen g;
 	const DWORD t0 = GetTickCount();
 	g.rc = RunGenerator(a, g.log);
-	printf("  RunGenerator(threads %d) exit %d in %lu ms\n", threads, g.rc, (unsigned long)(GetTickCount() - t0));
+	printf("  RunGenerator(threads %d, scale %d) exit %d in %lu ms\n", threads, scale, g.rc, (unsigned long)(GetTickCount() - t0));
 	return g;
 }
 // A failed run leaves neither the output folder nor its .partial.
@@ -1852,7 +1964,7 @@ void TestGeneratorThreadsOneEqualsMany()
 {
 	// one thread, in another folder with a space and non-ASCII letters; every file is identical to the all-threads run
 	g_genOut1 = g_scratch + L"\\gen out one \u00e4\u00f6";
-	const Gen g = RunGen(g_synthRoot, g_genOut1, 1);
+	const Gen g = RunGen(g_synthRoot, g_genOut1, 1, -1, 2);  // scale 2 given explicitly (the all-threads run uses the default)
 	CHECK(g.rc == 0);
 	std::vector<std::wstring> a, b;
 	ListTree(g_genOut, L"", a);
@@ -1864,6 +1976,166 @@ void TestGeneratorThreadsOneEqualsMany()
 	CHECK(same);
 	// negative: the comparison sees a difference
 	CHECK(ReadText(g_genOut + L"\\VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds") != ReadText(g_genOut + L"\\VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds"));
+}
+
+// The --scale 2 output of the synthetic install, pinned: files.txt as the generator wrote it before --scale existed (the SHA-256 of
+// every other file, so this pins all 34 files). Captured from the release build and checked equal under the ASan (/Od) build.
+// It changes only when the 2x output is meant to change; then capture it again from a run of the program on --make-synth.
+const char* kRefFilesTxt =
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14.dds\t9acaef9460d5489db5e1961b408b09765284e1dea5b064904ba643da722a22b2\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Base.dds\t9acaef9460d5489db5e1961b408b09765284e1dea5b064904ba643da722a22b2\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Shadow.dds\t014b6983312222d569964d9930957f750770b14c54064ff33f9753549b521561\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Soft.dds\t5e2f952db8efd23812bc4bf8d6ffa5672f9ff51fc97017f4598879e91db7a2e5\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Stroke.dds\tcae4138ab407c8bae90d55b48be48b0df0543097c228a3fea8cbde50f27d0977\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds\t90c9935dee5c3b27767aea8238e7530a75734f2ae6aad8330e061d89baab26e8\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds\t90c9935dee5c3b27767aea8238e7530a75734f2ae6aad8330e061d89baab26e8\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Shadow.dds\t85b0f0266cf3e01d30b50eaa076b97e90a1ebee04ecb796d2b01ad5606f7a07b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Soft.dds\t5070c1e65bffbcfc309002f0e12feb0f74efc5ae0f7ec9b9d55061c554dee77d\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds\t982b05a9e7eec1e209dd8fce910b60b85da25dc08cb28028a32d1b76e79e1009\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18 Soft.dds\tcdf6ea9444a6f44b8c8bd3c3887a92c3d2e6f0b4dbc5143166f787bffb1af9b1\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18.dds\t63f61eb0c2bee75055067da0ee90b06535418ba0ae293fa2eec6117166129d05\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Base.dds\t63f61eb0c2bee75055067da0ee90b06535418ba0ae293fa2eec6117166129d05\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Shadow.dds\t7d2f950d09511202b91b6544a3f8caca12c12aa1cbb7ee9498312831c0eb04de\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Stroke.dds\tae75246c1739731bf4951886a2b9e6712d947a358a48d8d8cf2c5116eaf8cc72\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20.dds\ta5b4db597626a93bb8a5a0137da1ebe889950d0d9b023df09e9ab9fc050c05e3\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Base.dds\ta5b4db597626a93bb8a5a0137da1ebe889950d0d9b023df09e9ab9fc050c05e3\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Shadow.dds\tbe5f8da37ab9a7da6c2c65251337056be8dadabb6081f5e84d276e9d167a5b1d\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Soft.dds\t1903b5cd09cfffe29f8c8a651dd79c027cc1858cc8fc374417bb205d25c8cf3d\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Stroke.dds\tac36ebaaa341eeba3128dad76b25eedde1d4a065fc28bc85fcc2195e974d9bf9\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22.dds\tf5ed417e569fa28d6f8485df4bbc5e8889197a5780ce7252ade19ecd92dbb54b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Base.dds\tf5ed417e569fa28d6f8485df4bbc5e8889197a5780ce7252ade19ecd92dbb54b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Shadow.dds\tc9c5729b4047dcf5c536b2aaaf79604ba36d1c206b9623608e04cc983f550bce\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Soft.dds\t0619e72a1c9a0635fd86a6fd26a0fd06b8d50ebdb14032d28cc317d6eee93c92\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Stroke.dds\tec0024b9007f8fcba21733c078496b5891d1b9ef105a06fd96e7227521299a8b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24.dds\t96f043c884c357e1735a193d0c142dad5a4d76ec28798fcb154d862ca90bb537\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Base.dds\t96f043c884c357e1735a193d0c142dad5a4d76ec28798fcb154d862ca90bb537\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Shadow.dds\t33a85261bae3796c4ec719b0c5ca68fda6c1370d0701b1e4b454483f90f0194e\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Soft.dds\tcd88d44c3858e7f6c1a401ed2dfdac8e60c19605b014e136fceb5ecc82dcb1f3\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Stroke.dds\t1a74e71c8a3d1411487386cd325d60684dc1bacf29513e2bd62ddf48a03389bb\n"
+    "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_0.Civ5Pkg\t565de210d7d0b606e6da0079c89ce4a7b13e39470a02ff14c23761d27838b651\n"
+    "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_1.Civ5Pkg\t93c7ef2cfb0bce25d1dea7858753a10e0c3dc97da6f4db38c3f4d358043f8947\n"
+    "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_2.Civ5Pkg\tf544e96408e5cc9a993f63d166cf3656f47a2d2283797266e887eec4ce4e3909\n";
+void TestGeneratorScale2MatchesReference()
+{
+	const std::string ft = ReadText(g_genOut + L"\\files.txt");
+	const std::string want = kRefFilesTxt;
+	CHECK(ft == want);
+	if (ft == want) return;
+	for (size_t p = 0; p < want.size();)  // name the lines that differ
+	{
+		const size_t e = want.find('\n', p);
+		const std::string line = want.substr(p, e - p + 1);
+		if (ft.find(line) == std::string::npos) printf("  differs from the reference: %s", line.c_str());
+		p = e + 1;
+	}
+}
+
+// --scale 4: the same files; each texture's levels are 4x, then exactly the --scale 2 file's two levels; the header is the 2x file's
+// with the size doubled and three levels. The 4x run uses all threads; its thread independence follows from the parts: the fit (shared
+// with 2x, checked 1 thread vs many by TestGeneratorThreadsOneEqualsMany through level 1), RenderBase, Shadow and Soft (one thread)
+// and StrokeTiled (TestStrokeTiledMatchesStroke) - a second full single-threaded run at 4x would double the suite's time.
+std::wstring g_genOut4;
+void TestGeneratorScale4()
+{
+	g_genOut4 = g_scratch + L"\\gen out four \u00e9";
+	const Gen g = RunGen(g_synthRoot, g_genOut4, 0, -1, 4);
+	if (g.rc != 0) printf("%s\n", g.log.c_str());
+	CHECK(g.rc == 0);
+	CHECK(!Exists(g_genOut4 + L".partial"));
+	CHECK(Contains(g.log, "4x") && Contains(g.log, "TwCenMT24") && Contains(g.log, "total"));
+	std::vector<std::wstring> a, b;
+	ListTree(g_genOut, L"", a);
+	ListTree(g_genOut4, L"", b);
+	CHECK(a.size() == 34 && a == b);
+	if (a != b) return;
+	// files.txt lists every other file with its hash
+	const std::string ft = ReadText(g_genOut4 + L"\\files.txt");
+	size_t lines = 0;
+	bool hashes = true;
+	for (size_t p = 0; p < ft.size();)
+	{
+		const size_t e = ft.find('\n', p), t = ft.find('\t', p);
+		if (e == std::string::npos || t == std::string::npos || t > e) break;
+		const std::string rel = ft.substr(p, t - p);
+		const std::string data = ReadText(g_genOut4 + L"\\" + std::wstring(rel.begin(), rel.end()));
+		if (Sha256Hex((const uint8_t*)data.data(), data.size()) != ft.substr(t + 1, e - t - 1)) hashes = false;
+		++lines, p = e + 1;
+	}
+	CHECK(lines == 33 && hashes);
+	size_t dds = 0;
+	bool sizes = true, headers = true, level1 = true, level2 = true, nonzero = true;
+	for (size_t i = 0; i < a.size(); ++i)
+	{
+		const std::string two = ReadText(g_genOut + L"\\" + a[i]), four = ReadText(g_genOut4 + L"\\" + a[i]);
+		if (a[i].size() < 4 || a[i].substr(a[i].size() - 4) != L".dds")
+		{
+			if (a[i] != L"files.txt") CHECK(two == four);  // the Civ5Pkg files
+			continue;
+		}
+		++dds;
+		const Bytes h2(two.begin(), two.begin() + std::min<size_t>(two.size(), 128));
+		if (h2.size() < 128) { sizes = false; continue; }
+		const size_t W = Get32(h2, 16), H = Get32(h2, 12), n2 = W * H, n1 = n2 / 4, n4 = n2 * 4;
+		if (two.size() != 128 + n2 + n1 || four.size() != 128 + n4 + n2 + n1) { sizes = false; continue; }
+		const Bytes h4(four.begin(), four.begin() + 128);
+		for (size_t k = 0; k < 128; ++k)
+			if (!((k >= 12 && k < 20) || (k >= 28 && k < 32)) && h4[k] != h2[k]) headers = false;
+		if (Get32(h4, 12) != 2 * H || Get32(h4, 16) != 2 * W || Get32(h4, 28) != 3 || Get32(h2, 28) != 2) headers = false;
+		if (four.compare(128 + n4, n2, two, 128, n2) != 0) level1 = false;
+		if (four.compare(128 + n4 + n2, n1, two, 128 + n2, n1) != 0) level2 = false;
+		if (four.find_first_not_of('\0', 128) >= 128 + n4) nonzero = false;
+	}
+	CHECK(dds == 30 && sizes && headers && level1 && level2 && nonzero);
+	// level 0 is a plausible 4x: shrunk to 2x it is close to level 1, for the Base and every effect layer of one font
+	const wchar_t* srcs[] = {L"TwCenMT16Base.dds", L"TwCenMT16Stroke.dds", L"TwCenMT16Shadow.dds", L"TwCenMT16Soft.dds"};
+	for (int s = 0; s < 4; ++s)
+	{
+		const std::string four = ReadText(g_genOut4 + L"\\VP64_HiDPI_Fonts\\Fonts\\" + srcs[s]);
+		if (four.size() != 128 + 2048 * 2048 + 1024 * 1024 + 512 * 512)
+		{
+			CHECK(false);
+			continue;
+		}
+		Image l0(2048, 2048), l1(1024, 1024);
+		for (size_t k = 0; k < l0.px.size(); ++k) l0.px[k] = (float)(uint8_t)four[128 + k];
+		for (size_t k = 0; k < l1.px.size(); ++k) l1.px[k] = (float)(uint8_t)four[128 + 2048 * 2048 + k];
+		const double r = RmseVs(l0, l1);
+		printf("  4x level of %ls shrunk to 2x vs its 2x level: rmse %.2f\n", srcs[s], r);
+		CHECK(r < 12.0);
+	}
+	// the plain layer's 4x is the Base's 4x
+	const std::string pl = ReadText(g_genOut4 + L"\\VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds");
+	const std::string bs = ReadText(g_genOut4 + L"\\VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds");
+	CHECK(pl.size() == bs.size() && pl.size() > 128 && pl.compare(128, 2048 * 2048, bs, 128, 2048 * 2048) == 0);
+}
+
+// A 4x run fails where a 2x run fails, with the same exit code, and leaves nothing.
+void TestGeneratorScale4FailsAlike()
+{
+	SynthInstall si = FreshInstall(L"badfit4");
+	std::map<std::string, Bytes> r;
+	r["twcenmt14base.dds"] = FlatDds(512, 512, 255);
+	CHECK(ReplaceInPack(si, r));
+	const std::wstring out = g_scratch + L"\\gen four fail out";
+	const Gen g = RunGen(si.root, out, 0, -1, 4);
+	CHECK(g.rc == 4 && Contains(g.log, "TwCenMT14") && Contains(g.log, "median"));
+	CheckNothingWritten(out);
+	SynthOptions o;
+	o.missingFont = 18;
+	SynthInstall s2 = FreshInstall(L"nofont4", o);
+	const Gen g2 = RunGen(s2.root, out, 0, -1, 4);
+	CHECK(g2.rc == 3 && Contains(g2.log, "TwCenMT18"));
+	CheckNothingWritten(out);
+	const Gen g3 = RunGen(g_synthRoot, g_genOut4, 0, -1, 4);  // an existing output
+	CHECK(g3.rc == 5 && !Exists(g_genOut4 + L".partial"));
+	const int fails[] = {0, 4};
+	for (int k = 0; k < 2; ++k)
+	{
+		const std::wstring so = g_scratch + L"\\gen four seam " + std::to_wstring(fails[k]);
+		const Gen s = RunGen(g_synthRoot, so, 0, fails[k], 4);
+		CHECK(s.rc == 5 && Contains(s.log, "error:"));
+		CheckNothingWritten(so);
+	}
 }
 
 void TestGeneratorRefusesMissingPack()
@@ -2060,6 +2332,41 @@ void TestGeneratorLeavesNothingOnOutputError()
 	}
 }
 
+// The final rename of <out>.partial: an antivirus scan of a file just written holds it for a moment, and Windows refuses
+// to rename a folder while a file in it is open without FILE_SHARE_DELETE. RenameWithRetry tries again, logging each try.
+void TestRenameRetriesWhileAFileIsHeld()
+{
+	const std::wstring root = g_scratch + L"\\rename";
+	CHECK(MakeDirs(root + L"\\held"));
+	const std::wstring inner = root + L"\\held\\a.dds";
+	CHECK(WriteFile(inner, Bytes(64, 7)));
+	std::string log;
+	DWORD err = 0;
+	// free: one try, nothing logged
+	CHECK(RenameWithRetry(root + L"\\held", root + L"\\free", 5, 10, log, err));
+	CHECK(Exists(root + L"\\free\\a.dds") && log.empty());
+	CHECK(MoveFileExW((root + L"\\free").c_str(), (root + L"\\held").c_str(), 0) != 0);
+	// held for about 300 ms (as a scan does), then let go: the rename lands after a few retries, each logged
+	HANDLE h = CreateFileW(inner.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	CHECK(h != INVALID_HANDLE_VALUE);
+	CHECK(!MoveFileExW((root + L"\\held").c_str(), (root + L"\\out").c_str(), 0));   // the hold really blocks it
+	std::thread release([h] { Sleep(300); CloseHandle(h); });
+	log.clear();
+	const bool ok = RenameWithRetry(root + L"\\held", root + L"\\out", 40, 50, log, err);
+	release.join();
+	CHECK(ok);
+	CHECK(Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\held"));
+	CHECK(Contains(log, "retry 1 of 40") && Contains(log, "cannot rename yet"));
+	// held for longer than all the tries: false, the folder where it was, the last error given, every try logged
+	h = CreateFileW((root + L"\\out\\a.dds").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	CHECK(h != INVALID_HANDLE_VALUE);
+	log.clear();
+	err = 0;
+	CHECK(!RenameWithRetry(root + L"\\out", root + L"\\never", 3, 10, log, err));
+	CloseHandle(h);
+	CHECK(err != 0 && Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\never"));
+	CHECK(Contains(log, "retry 3 of 3") && !Contains(log, "retry 4"));
+}
 
 }  // namespace
 
@@ -2089,6 +2396,7 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadTextureTaggedBoundsOutputSize();
 	TestWriteA8WithMipHeaderAndLevels();
 	TestWriteA8WithMipRoundsHalfToEven();
+	TestWriteA8LevelsThreeLevels();
 	TestZoomCubicMatchesReference();
 	TestZoomCubicConstantStaysConstant();
 	TestGaussianSum();
@@ -2112,16 +2420,19 @@ int wmain(int argc, wchar_t** argv)
 	TestShadowExactOnSynthetic();
 	TestSoftFormula();
 	TestStrokeGrowsByR();
+	TestStrokeTiledMatchesStroke();
 	TestOutlineRectangleEdgesLand();
 	TestOutlineSelfAt24IsCloseToSource();
 	TestBandPutsHangingNineOnBaseline();
 	TestBandLeavesLowercaseAndQ();
 	TestBandHeightOnWholePixel();
+	TestOutlineCellAtK();
 	TestOutlineConcurrentCellsMatch();
 	TestFitEffectsRecoversSyntheticParameters();
 	TestFitEffectsNegative();
 	TestOutlinesShareOneSource();
-	TestRenderBase2xPlacesCells();
+	TestRenderBasePlacesCells(2);
+	TestRenderBasePlacesCells(4);
 	TestFitRecoversKnownScaleAndShift();
 	TestFitWrongParamsScoreWorse();
 	TestFitThreadsOneEqualsMany();
@@ -2129,7 +2440,10 @@ int wmain(int argc, wchar_t** argv)
 	TestSha256KnownAnswers();
 	TestCliUsage();
 	TestGeneratorWritesPackage();
+	TestGeneratorScale2MatchesReference();
 	TestGeneratorThreadsOneEqualsMany();
+	TestGeneratorScale4();
+	TestGeneratorScale4FailsAlike();
 	TestGeneratorRefusesMissingPack();
 	TestGeneratorRefusesMissingFont();
 	TestGeneratorWritesLogFile();
@@ -2141,6 +2455,7 @@ int wmain(int argc, wchar_t** argv)
 	TestGeneratorRefusesFontWithNoScorableGlyph();
 	TestGeneratorRefusesExistingOut();
 	TestGeneratorLeavesNothingOnOutputError();
+	TestRenameRetriesWhileAFileIsHeld();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

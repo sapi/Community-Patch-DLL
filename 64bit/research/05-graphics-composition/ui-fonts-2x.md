@@ -116,7 +116,9 @@ scale tried (1.25, 1.33, 1.5 and 1.75), today's 1x texture furthest.
 
 One 2x set covers 1.25-2x; snapping quads (an engine change) does not help. With the mip level the sampler may blend
 toward level 1 at fractional scales [I: depends on the sampler's mip filter, not measured]. Above 2x the same reasoning
-points to a texture at ceil(s). Below 1.25x not studied.
+points to a texture at ceil(s). Below 1.25x not studied. For 2.5x and 3x the generator's `--scale 4` writes a 4x + 2x +
+1x chain (mip levels must halve, so 4x rather than 3x; level 1 is the 2x texture of `--scale 2` byte for byte) [C:
+`fonts/` tests; I: the game at those scales, not run live].
 
 ## 7. Cost [C: spike, Python with numpy, one thread, 32-thread desktop, 2026-12-06]
 

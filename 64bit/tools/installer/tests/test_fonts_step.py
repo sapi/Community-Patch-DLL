@@ -1,5 +1,5 @@
-"""The installer's optional fonts step, "Sharper interface text for UI scaling": vp64fonts.exe (64bit/fonts/) rebuilds the
-game's interface fonts at 2x from the player's own install; the installer runs it after P64Install and places its output
+"""The installer's fonts step, sharper interface text for the UI sizes of the install: vp64fonts.exe (64bit/fonts/) rebuilds
+the game's interface fonts at 2x (4x when 2.5x or 3x is ticked) from the player's own install; the installer runs it after P64Install and places its output
 as <game>\\Assets\\DLC\\VP64_HiDPI_Fonts\\..., recorded in the install record (dir / added with SHA-256), so that the removal
 takes it away like every other file.
 
@@ -13,7 +13,7 @@ What runs where:
     Inno Setup.
   * GeneratorContractTests: the built vp64fonts.exe on test_fonts.exe --make-synth's synthetic install (the contract
     P64PlaceFonts relies on). Skipped until `python ipc/build.py --arch x64 --target vp64fonts --target test_fonts` has run.
-  * HarnessInstallerTests: the five whole-installer cases, in the style of tools/harness/tests/test_installer.py (the
+  * HarnessInstallerTests: the six whole-installer cases, in the style of tools/harness/tests/test_installer.py (the
     maintainers' harness, not in this repository); skipped with a reason when it is absent.
 Nothing of the game is read or written; every tree is synthetic, under the user's temp folder (removed at the end).
 """
@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -70,7 +71,7 @@ def compile_step_exe(out: Path) -> Path:
 
 
 def run_step_exe(tc: unittest.TestCase, exe: Path, root: Path, mg: Path, game: Path, src: Path, remove=False, fault=0,
-                 kill=False, genlog=None):
+                 kill=False, genlog=None, spoil=0, spoil_all=False):
     """Runs the compiled step test; returns its result lines (entry -> list of (kind, path, sha)) and the Setup log."""
     res, log = root / 'result.txt', root / 'setup.log'
     if res.exists():
@@ -85,6 +86,10 @@ def run_step_exe(tc: unittest.TestCase, exe: Path, root: Path, mg: Path, game: P
         cmd.append('/KILL=1')
     if genlog:
         cmd.append('/GENLOG=' + str(genlog))
+    if spoil:
+        cmd.append('/SPOIL=%d' % spoil)
+    if spoil_all:
+        cmd.append('/SPOILALL=1')
     subprocess.run(cmd, capture_output=True, timeout=300)
     tc.assertTrue(res.is_file(), 'no result file; log: ' + (log.read_text(encoding='utf-8-sig', errors='replace')[-2000:]
                                                              if log.is_file() else '(none)'))
@@ -176,31 +181,22 @@ class ScriptTests(unittest.TestCase):
         cls.stub = STUB_ISS.read_text(encoding='utf-8')
         cls.step = cls.main[cls.main.index('procedure FontsStep;'):cls.main.index('procedure CurStepChanged')]
 
-    def test_default_follows_the_record_with_a_silent_switch(self):
-        # ticked when the install record names the fonts folder (an update keeps them), else not; /P64FONTS decides
-        self.assertIn("FontsPage.Add('Sharper interface text for UI scaling');", self.main)
-        self.assertNotIn('{param:P64FONTS|0}', self.main)
-        d = self.main[self.main.index('procedure FontsDefault(OnlyIfUnset: Boolean);'):
-                      self.main.index('procedure CurPageChanged')]
-        self.assertIn("Param := ExpandConstant('{param:P64FONTS|}');", d)
-        self.assertIn("FontsPage.Values[0] := Param = '1'", d)
-        self.assertIn('FontsPage.Values[0] := P64FontsRecorded(MyGames, GameDir);', d)
-        # worked out again only for another My Games or game folder, so a player's own choice on the page stays
-        self.assertIn("Key := MyGames + '|' + GameDir;", d)
-        self.assertIn("if (FontsDefaultFor = Key) or (OnlyIfUnset and (FontsDefaultFor <> '')) then", d)
+    def test_no_page_of_its_own_and_no_switch(self):
+        # the UI sizes of the options page ([Interface], plan-ui-scale-option.md 3) are the only choice
+        self.assertNotIn('FontsPage', self.main)
+        self.assertNotIn('P64FONTS', self.main)
+        self.assertIn('Result := (PageID = OptPage.ID) and IsRemove;', self.main)
 
-    def test_default_is_worked_out_before_the_install_replaces_the_record(self):
-        # on the page, and in the install step before P64Install (a silent run shows no page): an update removes the
-        # earlier install, fonts and record entries included, before FontsStep runs
-        self.assertIn('else if CurPageID = FontsPage.ID then\n    FontsDefault(False)', self.main)
-        post = self.main[self.main.index('procedure CurStepChanged'):]
-        i = post.index('FontsDefault(True);')
-        self.assertLess(i, post.index('P64Install('))
-        self.assertLess(i, post.index('\n      FontsStep;'))
-        self.assertLess(self.main.index('procedure FontsDefault'), self.main.index('procedure CurPageChanged'))
-
-    def test_page_only_on_install(self):
-        self.assertIn('Result := ((PageID = OptPage.ID) or (PageID = FontsPage.ID)) and IsRemove;', self.main)
+    def test_scale_follows_the_ui_size_keys(self):
+        keys = self.main[self.main.index('function FontsSizeKeys'):self.main.index('function FontsScaleWanted')]
+        self.assertEqual(re.findall(r"Result\[\d\] := '(\w+)';", keys),
+                         ['UIScaling', 'UIScale125', 'UIScale150', 'UIScale200', 'UIScale250', 'UIScale300'])
+        w = self.main[self.main.index('function FontsScaleWanted'):self.main.index('procedure FontsStep;')]
+        self.assertIn('Defs[i] := RowField(OptOpts[k], 2)', w)          # the option table's default
+        self.assertIn("Defs[i] := '';", w)                              # a key this build does not have
+        self.assertIn("P64FontsScale(AddBackslash(MyGames) + 'VP64Options.ini', Keys, Defs, Why)", w)
+        self.assertIn("' --scale ' + IntToStr(Scale)", self.step)
+        self.assertRegex(self.step, r"(?s)Scale := FontsScaleWanted\(Why\);.*if Scale = 0 then.*step skipped.*Exit;")
 
     def test_runs_only_after_a_successful_install(self):
         self.assertEqual(self.main.count('\n      FontsStep;'), 1)
@@ -257,7 +253,7 @@ class ScriptTests(unittest.TestCase):
         self.assertIn('P64FontsSummary: String;', self.stub)
         self.assertIn('procedure P64FontsCopyLog(const FileName: String);', self.stub)
         self.assertIn('procedure P64FontsCopyLog(const FileName: String);', self.inst)
-        sig = 'function P64FontsRecorded(const MyGames, GameDir: String): Boolean;'
+        sig = 'function P64FontsScale(const IniFile: String; const Keys, Defaults: TArrayOfString; var Why: String): Integer;'
         self.assertIn(sig, self.stub)
         self.assertIn(sig, self.inst)
 
@@ -280,6 +276,48 @@ class PlaceFontsTests(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp(prefix='t8-'))
         cls.exe = compile_step_exe(cls.tmp / 'exe')
         cls.n = 0
+
+    def fonts_scale(self, ini_text, defs='1,0,1,1,0,0'):
+        """P64FontsScale on an ini with ini_text (None = no file) and the table defaults defs ('-' = no such key)."""
+        self.__class__.n += 1
+        root = self.tmp / ('scale%d' % self.n)
+        root.mkdir()
+        ini, res = root / 'VP64 Options é.ini', root / 'result.txt'
+        if ini_text is not None:
+            ini.write_text(ini_text, encoding='utf-8')
+        subprocess.run([str(self.exe), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SCALEINI=' + str(ini),
+                        '/SCALEDEFS=' + defs, '/RES=' + str(res)], capture_output=True, timeout=120)
+        d = dict(ln.split('|', 1) for ln in res.read_text(encoding='utf-8-sig').splitlines() if '|' in ln)
+        return int(d['scale']), d['why']
+
+    def test_scale_from_the_ui_size_keys(self):
+        # 0 none, 2 the 2x chain (1.25x/1.5x/2x), 4 the 4x chain (2.5x or 3x); the table's defaults (the owner's:
+        # UIScaling 1, 1.5x and 2x ticked) fill keys the file does not set; UIScaling = 0 builds nothing
+        cases = [
+            (None, 2),                                                          # no file: the defaults
+            ('[Interface]\n', 2),
+            ('[Interface]\nUIScaling = 0\n', 0),
+            ('[Interface]\nUIScale150 = 0\nUIScale200 = 0\n', 0),               # no size ticked
+            ('[Interface]\nUIScale150 = 0\nUIScale200 = 0\nUIScale125 = 1\n', 2),
+            ('[Interface]\nUIScale250 = 1\n', 4),
+            ('[Interface]\nUIScale150=0\nUIScale200=0\nUIScale300=1\n', 4),
+            ('[Interface]\nUIScaling = 0\nUIScale300 = 1\n', 0),
+            ('[Other]\nUIScaling = 0\n[Interface]\nUIScale200 = 1\n', 2),       # only [Interface] counts
+            ('[Interface]\nUIScale = 5\n', 2),                                  # the size in use does not decide
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                self.assertEqual(self.fonts_scale(text)[0], want)
+        scale, why = self.fonts_scale('[Interface]\nUIScale250 = 1\n')
+        self.assertIn('UIScaling=1', why)
+        self.assertIn('UIScale250=1', why)
+
+    def test_scale_is_zero_when_the_build_has_no_size_keys(self):
+        # a build whose option table lacks the keys (before the UI size options) builds no fonts and says why
+        scale, why = self.fonts_scale('[Interface]\nUIScaling = 1\nUIScale200 = 1\n', defs='-,-,-,-,-,-')
+        self.assertEqual(scale, 0)
+        self.assertIn('no UI size option UIScaling', why)
+        self.assertEqual(self.fonts_scale(None, defs='1,0,1,1,0,-')[0], 0)
 
     @classmethod
     def tearDownClass(cls):
@@ -312,8 +350,53 @@ class PlaceFontsTests(unittest.TestCase):
             (game / 'Assets' / 'DLC' / rel).write_bytes(data)
         return types.SimpleNamespace(root=root, mg=mg, game=game, src=src, dlc=game / 'Assets' / 'DLC')
 
-    def run_step(self, c, remove=False, fault=0, kill=False, genlog=None):
-        return run_step_exe(self, self.exe, c.root, c.mg, c.game, c.src, remove, fault, kill, genlog)
+    def run_step(self, c, remove=False, fault=0, kill=False, genlog=None, spoil=0, spoil_all=False):
+        return run_step_exe(self, self.exe, c.root, c.mg, c.game, c.src, remove, fault, kill, genlog, spoil, spoil_all)
+
+    def test_rename_waits_for_a_held_destination(self):
+        # P64MoveRetry: an antivirus scan (here: this process) holds the destination open without delete sharing, so
+        # MoveFileEx(replace) is refused; it is tried again, one log line per try, and lands once the hold ends
+        self.__class__.n += 1
+        root = self.tmp / ('move%d' % self.n)
+        root.mkdir()
+        src, dest, res, log = root / 'new é.dds', root / 'held é.dds', root / 'result.txt', root / 'setup.log'
+        src.write_bytes(b'new bytes')
+        dest.write_bytes(b'old bytes')
+        held = open(dest, 'rb')        # Python opens with read/write sharing only: no FILE_SHARE_DELETE
+        releaser = threading.Timer(0.8, held.close)
+        releaser.start()
+        try:
+            subprocess.run([str(self.exe), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MOVESRC=' + str(src),
+                            '/MOVEDEST=' + str(dest), '/RES=' + str(res), '/LOG=' + str(log)], capture_output=True,
+                           timeout=120)
+        finally:
+            releaser.join()
+            held.close()
+        d = dict(ln.split('|', 1) for ln in res.read_text(encoding='utf-8-sig').splitlines() if '|' in ln)
+        text = log.read_text(encoding='utf-8-sig', errors='replace')
+        self.assertEqual(d['move'], 'True', text[-2000:])
+        self.assertEqual(dest.read_bytes(), b'new bytes')
+        self.assertFalse(src.exists())
+        self.assertIn('cannot rename yet (error 5', text)
+        self.assertIn('retry 1 of 40 in 250 ms', text)
+
+    def test_a_file_changed_after_placing_is_placed_again(self):
+        # the check after placing: the 2nd file changed (as a scanner would) is found by its SHA-256 and placed again
+        c = self.case()
+        r = self.run_step(c, spoil=2)
+        self.assertEqual(r['result'], 'True', r)
+        for rel, data in self.FILES.items():
+            self.assertEqual((c.dlc / rel).read_bytes(), data, rel)
+        self.assertEqual(len(re.findall(r'is not the file placed \(SHA-256 [0-9a-f]{64}\), placing it again', r['log'])), 1)
+        self.assertEqual(len([k for k, _p, _h in r['entry'] if k == 'added']), len(self.FILES))
+
+    def test_a_file_that_stays_wrong_fails_and_takes_everything_back(self):
+        c = self.case()
+        r = self.run_step(c, spoil=2, spoil_all=True)
+        self.assertEqual(r['result'], 'False', r)
+        self.assertIn('is still not the file placed after placing it again', r['err'])
+        self.assertFalse((c.dlc / FONTS_DIR).exists())
+        self.assertEqual(r['entry'], [], 'nothing recorded')
 
     def tree(self, p: Path):
         return sorted(str(q.relative_to(p)) for q in p.rglob('*')) if p.is_dir() else []
@@ -332,10 +415,6 @@ class PlaceFontsTests(unittest.TestCase):
         self.assertEqual(dirs, [str(target), str(target / 'Fonts')])   # outermost first, each once
         self.assertIn('3 files placed', r['summary'])
         self.assertIn('placed ' + str(c.dlc / FONTS_DIR / 'Fonts' / 'A.dds'), r['log'])   # the P64PlaceFile route
-        # the fonts box's default (P64FontsRecorded): not before the step, ticked after it for this game folder in any
-        # spelling, not for another game folder or another My Games folder
-        self.assertEqual((r['recorded_before'], r['recorded_after'], r['recorded_spelling']), ('False', 'True', 'True'))
-        self.assertEqual((r['recorded_other_game'], r['recorded_no_mygames']), ('False', 'False'))
 
     def test_fonts_removed_with_patch(self):
         c = self.case()
@@ -358,7 +437,6 @@ class PlaceFontsTests(unittest.TestCase):
         self.assertEqual(self.tree(c.dlc), before)
         self.assertEqual((c.dlc / FONTS_DIR / 'Fonts' / 'A.dds').read_bytes(), b"somebody else's font")
         self.assertEqual(r['entry'], [], 'nothing recorded')
-        self.assertEqual(r['recorded_after'], 'False', "somebody else's folder never ticks the box")
 
     def test_existing_folder_survives_a_removal(self):
         c = self.case(existing={FONTS_DIR + '\\Fonts\\A.dds': b"somebody else's font"})
@@ -558,8 +636,11 @@ if (HARNESS / 'test_installer.py').is_file():
         import test_installer as ti  # noqa: E402
     except ImportError:   # pragma: no cover
         ti = None
-WHY_HARNESS = ("the maintainers' harness tools/harness/tests/test_installer.py is not in this repository; these five "
+WHY_HARNESS = ("the maintainers' harness tools/harness/tests/test_installer.py is not in this repository; these six "
                'cases need it (synthetic work folders with bin/vp64fonts.exe, the hidden desktop, real install.iss runs)')
+
+
+NO_SCALING = '/P64OPT=Interface.UIScaling=0'
 
 
 @unittest.skipIf(ti is None or not GENERATOR.is_file(), WHY_HARNESS + ' and a built vp64fonts.exe')
@@ -574,20 +655,22 @@ class HarnessInstallerTests(unittest.TestCase):
         rec = t.record()
         return rec if isinstance(rec, str) else (rec or '')
 
-    def test_fonts_off_by_default(self):
-        # a silent run without /P64FONTS: no generator run, no VP64_HiDPI_Fonts folder, nothing about it in the record
+    def test_fonts_off_without_ui_scaling(self):
+        # UIScaling = 0: no generator run, no VP64_HiDPI_Fonts folder, nothing about it in the record
         t = self.case(mods=ti.VP_STD)
-        rc, log = self.run_setup(t, 'install')
+        rc, log = self.run_setup(t, 'install', NO_SCALING)
         self.assertEqual(rc, 0, log[-3000:])
-        self.assertIn('fonts: not ticked, step skipped', log)
+        self.assertIn('fonts: no UI size of this install needs them, step skipped', log)
         self.assertFalse((t.game / 'Assets' / 'DLC' / FONTS_DIR).exists())
         self.assertNotIn(FONTS_DIR, self.record_text(t))
 
     def test_fonts_installed_and_recorded(self):
-        # /P64FONTS=1 on a synthetic game install: the 30 textures and 3 package files under Assets\DLC\VP64_HiDPI_Fonts,
-        # each an `added` line with its SHA-256, every folder a `dir` line
+        # the default sizes (1.5x and 2x) on a synthetic game install: the generator runs with --scale 2; the 30
+        # textures and 3 package files under Assets\DLC\VP64_HiDPI_Fonts, each an `added` line with its SHA-256, every
+        # folder a `dir` line
         t = self.case(mods=ti.VP_STD)
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=1')
+        rc, log = self.run_setup(t, 'install')
+        self.assertIn(' --scale 2', log)
         self.assertEqual(rc, 0, log[-3000:])
         folder = t.game / 'Assets' / 'DLC' / FONTS_DIR
         self.assertTrue(folder.is_dir(), log[-3000:])
@@ -598,33 +681,32 @@ class HarnessInstallerTests(unittest.TestCase):
 
     def test_fonts_removed_with_patch(self):
         t = self.case(mods=ti.VP_STD)
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=1')
+        rc, log = self.run_setup(t, 'install')
         self.assertEqual(rc, 0, log[-3000:])
         rc, log = self.run_setup(t, 'remove')
         self.assertEqual(rc, 0, log[-3000:])
         self.assertFalse((t.game / 'Assets' / 'DLC' / FONTS_DIR).exists())
 
-    def test_fonts_kept_by_an_update(self):
-        # an update without /P64FONTS over an install with the fonts: the box is ticked by the record, the update
-        # removes the old folder and puts a new one in; /P64FONTS=0 on the next update takes them away
+    def test_fonts_follow_the_sizes_on_an_update(self):
+        # 3x ticked: the 4x chain; an update keeps the ticks (VP64Options.ini) and builds again; UIScaling = 0 on the
+        # next update leaves the fonts out (the update's removal took the old ones)
         t = self.case(mods=ti.VP_STD)
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=1')
+        rc, log = self.run_setup(t, 'install', '/P64OPT=Interface.UIScale300=1')
         self.assertEqual(rc, 0, log[-3000:])
+        self.assertIn(' --scale 4', log)
         rc, log = self.run_setup(t, 'install')
         self.assertEqual(rc, 0, log[-3000:])
-        self.assertIn('fonts: box ticked by the install record', log)
         self.assertTrue((t.game / 'Assets' / 'DLC' / FONTS_DIR).is_dir(), log[-3000:])
         self.assertIn(FONTS_DIR, self.record_text(t))
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=0')
+        rc, log = self.run_setup(t, 'install', NO_SCALING)
         self.assertEqual(rc, 0, log[-3000:])
-        self.assertIn('fonts: box not ticked by /P64FONTS', log)
         self.assertFalse((t.game / 'Assets' / 'DLC' / FONTS_DIR).exists())
 
     def test_fonts_generator_failure_installs_without_fonts(self):
         # a game folder the generator cannot read (exit 3): the patch installs (exit 0), one WARNING line, no fonts
         t = self.case(mods=ti.VP_STD)
         shutil.rmtree(t.game / 'Assets' / 'UI' / 'Fonts', ignore_errors=True)
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=1')
+        rc, log = self.run_setup(t, 'install')
         self.assertEqual(rc, 0, log[-3000:])
         self.assertIsNotNone(t.record(), 'the patch is installed')
         self.assertEqual(len([ln for ln in log.splitlines() if 'WARNING: sharper interface text not installed' in ln]), 1)
@@ -636,7 +718,7 @@ class HarnessInstallerTests(unittest.TestCase):
         mine = t.game / 'Assets' / 'DLC' / FONTS_DIR
         mine.mkdir(parents=True)
         (mine / 'mine.txt').write_bytes(b'not from the installer')
-        rc, log = self.run_setup(t, 'install', '/P64FONTS=1')
+        rc, log = self.run_setup(t, 'install')
         self.assertEqual(rc, 0, log[-3000:])
         self.assertEqual([p.name for p in mine.iterdir()], ['mine.txt'])
         self.assertIn('is not from this installer', log)

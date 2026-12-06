@@ -567,8 +567,8 @@ class PlaceUiArtTests(unittest.TestCase):
         return d, log.read_text(encoding='utf-8-sig', errors='replace')
 
     def test_rename_retries_only_while_the_file_is_held(self):
-        # P64MoveOver (P64PlaceFile, P64WriteRecord): a destination held open (as an antivirus scan holds it) is tried
-        # again 20 times; a permanent error (a folder that does not exist) returns at once
+        # P64MoveRetry (P64PlaceFile, P64WriteRecord): a destination held open (as an antivirus scan holds it) is tried
+        # again 40 times; a permanent error (a folder that does not exist) returns at once
         root = self.tmp / ('move ' + ODD)
         root.mkdir()
         d, log = self.move(root / 'a.tmp', root / 'a.txt')
@@ -583,7 +583,7 @@ class PlaceUiArtTests(unittest.TestCase):
             d, log = self.move(root / 'c.tmp', held)
         self.assertEqual(d['move'], 'False', log[-2000:])
         self.assertIn(d['code'], ('5', '32'))
-        self.assertEqual(log.count('cannot rename yet'), 20)
+        self.assertEqual(log.count('cannot rename yet'), 40)
 
 
 # ------------------------------------------------------------------------------------------------- UiArtSizes

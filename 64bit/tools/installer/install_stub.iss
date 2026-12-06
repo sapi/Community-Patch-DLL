@@ -113,10 +113,29 @@ begin
   Log('stub: generator log ' + FileName);
 end;
 
-// The fonts box default: the stub keeps no record of the fonts, so it is never ticked by one.
-function P64FontsRecorded(const MyGames, GameDir: String): Boolean;
+// The fonts step's scale: the stub reads the same keys as install.iss (the decision is not the stub's to fake).
+function P64FontsScale(const IniFile: String; const Keys, Defaults: TArrayOfString; var Why: String): Integer;
+var
+  i, Parent, Big, Small: Integer;
+  S: String;
 begin
-  Result := False;
+  Result := 0;
+  Why := 'stub';
+  if (GetArrayLength(Keys) <> 6) or (GetArrayLength(Defaults) <> 6) then Exit;
+  Parent := 0; Big := 0; Small := 0;
+  for i := 0 to 5 do begin
+    if Defaults[i] = '' then Exit;
+    S := Trim(GetIniString('Interface', Keys[i], '', IniFile));
+    if S = '' then S := Defaults[i];
+    if StrToIntDef(S, 0) <> 0 then
+      case i of
+        0: Parent := 1;
+        1, 2, 3: Small := 1;
+        4, 5: Big := 1;
+      end;
+  end;
+  if Parent = 0 then Exit;
+  if Big <> 0 then Result := 4 else if Small <> 0 then Result := 2;
 end;
 
 function P64PlaceFonts(const Src, GameDir: String; var Err: String): Boolean;

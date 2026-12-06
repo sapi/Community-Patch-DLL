@@ -1,4 +1,4 @@
-// generate.cpp - RunGenerator: read the install, fit and render the six Tw Cen MT fonts at 2x, write the package atomically.
+// generate.cpp - RunGenerator: read the install, fit and render the six Tw Cen MT fonts at 2x (and 4x), write the package atomically.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_fonts.h"
 #include <windows.h>
@@ -14,6 +14,8 @@ namespace Vp64Fonts
 {
 namespace
 {
+// the final rename (RenameWithRetry): 40 more tries, 250 ms apart
+const int kRenameTries = 40, kRenameWaitMs = 250;
 const char* kPackageName = "VP64_HiDPI_Fonts";
 const int kPoints[] = {14, 16, 18, 20, 22, 24};
 const int kSourcePt = 24;
@@ -270,7 +272,7 @@ void Line(std::string& log, const std::string& s)
 int Run(const GenArgs& a, std::string& log)
 {
 	const double t0 = Now();
-	if (a.game.empty() || a.out.empty() || a.threads < 0) return kExitUsage;
+	if (a.game.empty() || a.out.empty() || a.threads < 0 || (a.scale != 2 && a.scale != 4)) return kExitUsage;
 	std::wstring out = a.out;
 	while (out.size() > 1 && (out[out.size() - 1] == L'\\' || out[out.size() - 1] == L'/')) out.erase(out.size() - 1);
 	const std::wstring partial = out + L".partial";
@@ -302,7 +304,8 @@ int Run(const GenArgs& a, std::string& log)
 	for (size_t i = 0; i < fonts.size(); ++i)
 		if (fonts[i].pt == kSourcePt) sourceIdx = (int)i;
 	const int threads = a.threads > 0 ? a.threads : (int)std::max(1u, std::thread::hardware_concurrency());
-	Line(log, "read the pack and six .ggxml in " + Fmt("%.1f", tReadEnd - tRead) + " s; " + std::to_string(threads) + " thread(s)");
+	Line(log, "read the pack and six .ggxml in " + Fmt("%.1f", tReadEnd - tRead) + " s; " + std::to_string(threads) + " thread(s)" +
+	              (a.scale == 4 ? "; levels 4x 2x 1x" : ""));
 
 	// 2. the output folder (made before the long part, so an unwritable place is found at once)
 	Writer w;
@@ -345,12 +348,31 @@ int Run(const GenArgs& a, std::string& log)
 			layers2[kSoft] = Soft(base2, e.softSigma * 2.0, e.softGain);
 			layers2[kStroke] = Stroke(base2, e.strokeR * 2.0);
 			const double tRen = Now() - tr;
+			// --scale 4: a 4x level on top, from the same fit and effect parameters (scaled by 4: shadow offset 4 px, sigma and r * 4)
+			const double t4 = Now();
+			Image layers4[kRoles];
+			if (a.scale == 4)
+			{
+				const Image base4 = RenderBase(outline, fd.font, fit, 4);
+				layers4[kPlain] = base4;
+				layers4[kBase] = base4;
+				layers4[kShadow] = Shadow(base4, 4.0, e.shadowOp);
+				layers4[kSoft] = Soft(base4, e.softSigma * 4.0, e.softGain);
+				layers4[kStroke] = StrokeTiled(base4, e.strokeR * 4.0, a.threads);
+			}
+			const double tRen4 = Now() - t4;
 			for (int r = 0; r < kRoles; ++r)
-				w.File(std::string(kPackageName) + "\\Fonts\\" + fd.layer[r].src, WriteA8WithMip(fd.layer[r].header, layers2[r], fd.layer[r].one));
+			{
+				std::vector<const Image*> levels;
+				if (a.scale == 4) levels.push_back(&layers4[r]);
+				levels.push_back(&layers2[r]);
+				levels.push_back(&fd.layer[r].one);
+				w.File(std::string(kPackageName) + "\\Fonts\\" + fd.layer[r].src, WriteA8Levels(fd.layer[r].header, levels));
+			}
 			Line(log, fd.name + ": scale " + Fmt("%.2f", fit.sx) + " x " + Fmt("%.2f", fit.sy) + ", fit median " + Fmt("%.2f", fit.medianRmse) + " p90 " +
 			              Fmt("%.2f", fit.p90Rmse) + "; shadowOp " + Fmt("%.2f", e.shadowOp) + " softSigma " + Fmt("%.2f", e.softSigma) + " softGain " +
 			              Fmt("%.2f", e.softGain) + " strokeR " + Fmt("%.2f", e.strokeR) + "; fit " + Fmt("%.1f", tFit) + " s, effects " +
-			              Fmt("%.1f", tEff) + " s, render " + Fmt("%.1f", tRen) + " s");
+			              Fmt("%.1f", tEff) + " s, render " + Fmt("%.1f", tRen) + " s" + (a.scale == 4 ? ", render 4x " + Fmt("%.1f", tRen4) + " s" : ""));
 		}
 
 		// 4. the package files and files.txt
@@ -368,7 +390,10 @@ int Run(const GenArgs& a, std::string& log)
 		w.File("files.txt", std::vector<uint8_t>(ft.begin(), ft.end()), false);
 
 		// 5. all of it or nothing
-		if (!MoveFileExW(partial.c_str(), out.c_str(), 0)) throw Fail(kExitOutput, "cannot rename <out>.partial to the output folder");
+		// (an antivirus scan of the files just written can hold them for a few seconds: about 10 s of retries)
+		DWORD renameErr = 0;
+		if (!RenameWithRetry(partial, out, kRenameTries, kRenameWaitMs, log, renameErr))
+			throw Fail(kExitOutput, "cannot rename <out>.partial to the output folder (error " + std::to_string(renameErr) + ")");
 	}
 	catch (...)
 	{
@@ -404,6 +429,24 @@ static int RunGeneratorCore(const GenArgs& a, std::string& log)
 	}
 }
 
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
+                     unsigned long& lastErr)
+{
+	for (int i = 0;; ++i)
+	{
+		if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
+		lastErr = GetLastError();
+		if (i >= tries) return false;
+		char msg[512] = {};
+		FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, lastErr, 0, msg, sizeof msg, nullptr);
+		std::string text = msg;
+		while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+		Line(log, "cannot rename yet (error " + std::to_string(lastErr) + ": " + text + "), retry " + std::to_string(i + 1) + " of " +
+		              std::to_string(tries) + " in " + std::to_string(waitMs) + " ms");
+		Sleep((DWORD)waitMs);
+	}
+}
+
 int RunGenerator(const GenArgs& a, std::string& log)
 {
 	const int rc = RunGeneratorCore(a, log);
@@ -422,12 +465,12 @@ int RunGenerator(const GenArgs& a, std::string& log)
 
 bool ParseCommandLine(int argc, wchar_t** argv, GenArgs& a, std::string& err)
 {
-	bool game = false, out = false, thr = false, lg = false;
+	bool game = false, out = false, thr = false, lg = false, sc = false;
 	GenArgs r;
 	for (int i = 1; i < argc; ++i)
 	{
 		const std::wstring k = argv[i];
-		const bool known = k == L"--game" || k == L"--out" || k == L"--threads" || k == L"--log";
+		const bool known = k == L"--game" || k == L"--out" || k == L"--threads" || k == L"--log" || k == L"--scale";
 		if (!known)
 		{
 			err = "unknown argument: " + Narrow(k);
@@ -451,6 +494,13 @@ bool ParseCommandLine(int argc, wchar_t** argv, GenArgs& a, std::string& err)
 				n = n * 10 + (v[c] - L'0');
 			}
 			r.threads = n;
+		}
+		else if (k == L"--scale")
+		{
+			if (sc) return err = "--scale given twice", false;
+			sc = true;
+			if (v != L"2" && v != L"4") return err = "--scale needs 2 or 4", false;
+			r.scale = v == L"4" ? 4 : 2;
 		}
 		else if (k == L"--log")
 		{

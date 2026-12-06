@@ -1,4 +1,4 @@
-// dds.cpp - the DDS subset the game's font textures use: plain 8/16 bit surfaces, block-tagged atlases, A8 with a mip.
+// dds.cpp - the DDS subset the game's font textures use: plain 8/16 bit surfaces, block-tagged atlases, A8 with mip levels.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_fonts.h"
 #include <math.h>
@@ -123,20 +123,34 @@ bool LoadTexture(const Pack& pack, const std::string& name, Image& out, std::str
 	return true;
 }
 
-std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1)
+std::vector<uint8_t> WriteA8Levels(const std::vector<uint8_t>& origHeader, const std::vector<const Image*>& levels)
 {
 	std::vector<uint8_t> o(128, 0);
 	for (size_t i = 0; i < 128 && i < origHeader.size(); ++i) o[i] = origHeader[i];
-	PutU32(o, 12, (uint32_t)lvl0.h);
-	PutU32(o, 16, (uint32_t)lvl0.w);
+	const Image empty;
+	const Image& top = levels.empty() || !levels[0] ? empty : *levels[0];
+	PutU32(o, 12, (uint32_t)top.h);
+	PutU32(o, 16, (uint32_t)top.w);
 	PutU32(o, 20, 0);
 	PutU32(o, 8, U32(o, 8) | 0x20000);
-	PutU32(o, 28, 2);
+	PutU32(o, 28, (uint32_t)levels.size());
 	PutU32(o, 108, U32(o, 108) | 0x400008);
 	for (size_t i = 0x74; i < 0x7C; ++i) o[i] = 0;
-	o.reserve(128 + lvl0.px.size() + lvl1.px.size());
-	for (size_t i = 0; i < lvl0.px.size(); ++i) o.push_back(Q(lvl0.px[i]));
-	for (size_t i = 0; i < lvl1.px.size(); ++i) o.push_back(Q(lvl1.px[i]));
+	size_t total = 128;
+	for (size_t l = 0; l < levels.size(); ++l)
+		if (levels[l]) total += levels[l]->px.size();
+	o.reserve(total);
+	for (size_t l = 0; l < levels.size(); ++l)
+		if (levels[l])
+			for (size_t i = 0; i < levels[l]->px.size(); ++i) o.push_back(Q(levels[l]->px[i]));
 	return o;
+}
+
+std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1)
+{
+	std::vector<const Image*> levels;
+	levels.push_back(&lvl0);
+	levels.push_back(&lvl1);
+	return WriteA8Levels(origHeader, levels);
 }
 }  // namespace Vp64Fonts

@@ -33,6 +33,11 @@ const
   // waiting this long before each try: about 2 s in all
   P64DeleteRetries = 20;
   P64DeleteWaitMs = 100;
+  // the same for P64MoveRetry's renames (P64PlaceFile's checked copy over its destination, P64PlaceIniModeOff's,
+  // P64WriteRecord's record): an antivirus scan of the file just written, or of the file it replaces, refusing with
+  // error 5 or 32: this many more tries, this long apart, about 10 s in all
+  P64MoveRetries = 40;
+  P64MoveWaitMs = 250;
   // ticket 0574: the release's option set in the payload (configuration i3), lines "Section<TAB>Key<TAB>Value"
   P64OptionsSetName = 'VP64\release-options.txt';
   P64OptionsFileName = 'VP64Options.ini';
@@ -75,6 +80,10 @@ type
 var
   P64FaultAt: Integer;     // tests only (tools/installer/tests/p64test.iss): N > 0 makes the N-th install step fail
   P64FaultKill: Boolean;   // tests only (fonts_step_test.iss, uiart_step_test.iss): the fonts or art step's failure leaves everything as it is, like a killed process
+  // tests only (fonts_step_test.iss): N > 0 changes the N-th placed fonts file after the placing (as a scanner that
+  // quarantines or rewrites it would), before the check; P64FaultSpoilAll does it before the second check too
+  P64FaultSpoil: Integer;
+  P64FaultSpoilAll: Boolean;
   P64StepCount: Integer;
   P64Head: TP64Head;
   P64Steps: TP64Entries;   // the journal of the install in progress
@@ -207,31 +216,30 @@ begin
   if Result then P64Log('deleted ' + FileName) else P64Log('cannot delete ' + FileName);
 end;
 
-// Renames the installer's own temporary file Tmp over Dest (MoveFileEx, replace existing, write through). As
-// P64DeleteOwn (ticket 5162), a rename refused with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32) is tried
-// again P64DeleteRetries times, P64DeleteWaitMs apart, one log line per retry: an antivirus scan of the file just
-// written can hold it for a moment (seen as "Access is denied" on record.partial in the art step's whole-installer
-// tests). Any other error returns at once. Code = the last error when it fails.
-function P64MoveOver(const Tmp, Dest: String; var Code: Integer): Boolean;
+// MoveFileEx(Src, Dest, Flags). As P64DeleteOwn (ticket 5162), a rename refused with ERROR_ACCESS_DENIED (5) or
+// ERROR_SHARING_VIOLATION (32) is tried again P64MoveRetries times, P64MoveWaitMs apart, one log line per retry: an
+// antivirus scan of a file just written can hold it for a moment (seen as "Access is denied" on record.partial in
+// the art step's whole-installer tests). Any other error returns at once. False after the last try; Code its error.
+function P64MoveRetry(const Src, Dest: String; Flags: Cardinal; var Code: Integer): Boolean;
 var
   Tries: Integer;
 begin
   Tries := 0;
   Code := 0;
   repeat
-    Result := P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough);
-    if Result then Break;
+    Result := P64MoveFileEx(Src, Dest, Flags);
+    if Result then Exit;
     Code := DLLGetLastError;
-    if ((Code <> 5) and (Code <> 32)) or (Tries >= P64DeleteRetries) then Break;
+    if ((Code <> 5) and (Code <> 32)) or (Tries >= P64MoveRetries) then Exit;
     Tries := Tries + 1;
     P64Log('cannot rename yet (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '), retry ' + IntToStr(Tries) +
-      ' of ' + IntToStr(P64DeleteRetries) + ' in ' + IntToStr(P64DeleteWaitMs) + ' ms: ' + Tmp);
-    Sleep(P64DeleteWaitMs);
+      ' of ' + IntToStr(P64MoveRetries) + ' in ' + IntToStr(P64MoveWaitMs) + ' ms: ' + Src + ' -> ' + Dest);
+    Sleep(P64MoveWaitMs);
   until False;
 end;
 
-// Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (P64MoveOver).
-// Dest is never left half written.
+// Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (MoveFileEx,
+// replace existing, write through; P64MoveRetry). Dest is never left half written.
 function P64PlaceFile(const Src, Dest, WantSha: String; var Err: String): Boolean;
 var
   Tmp, H: String;
@@ -253,7 +261,7 @@ begin
     Err := 'the copy ' + Tmp + ' has SHA-256 ' + H + ', expected ' + WantSha;
     Exit;
   end;
-  if not P64MoveOver(Tmp, Dest, Code) then begin
+  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
@@ -312,7 +320,7 @@ function P64PlaceIniModeOff(const Src, Dest: String; var Err: String): Boolean;
 var
   S, Outp: AnsiString;
   Line: String;
-  i, Start: Integer;
+  i, Start, Code: Integer;
   Tmp: String;
   Done: Boolean;
 begin
@@ -350,8 +358,8 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;
@@ -573,7 +581,7 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveOver(Tmp, FileName, Code) then begin
+  if not P64MoveRetry(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
@@ -2486,26 +2494,41 @@ var
   // what P64PlaceFonts did, for the log and the finished page ('' = the step was not run)
   P64FontsSummary: String;
 
-// True when the install record in MyGames names <GameDir>\Assets\DLC\VP64_HiDPI_Fonts as a folder of the install: the
-// fonts step ran there before. The installer reads it before installing (an update removes the earlier install, fonts
-// included, first) to tick the box again, so that an update keeps the sharper text. No record, or one it cannot read:
-// False.
-function P64FontsRecorded(const MyGames, GameDir: String): Boolean;
+// The scale the fonts step builds for, from the UI sizes of the install (plan-ui-scale-option.md 3: [Interface] in
+// VP64Options.ini; the same keys the options page shows): 0 = none, 2 = the 2x chain (2x and the game's 1x, for 1.25x,
+// 1.5x and 2x), 4 = the 4x chain (4x, 2x, 1x: 2.5x or 3x is ticked; it covers the smaller sizes too). Keys[0] is the
+// parent (UIScaling), Keys[1..5] the sizes 1.25x, 1.5x, 2x, 2.5x, 3x; Defaults[i] the option table's default of Keys[i],
+// '' when this build's table does not have the key (then nothing is built). A key missing from IniFile (or no file)
+// takes its default, as the patch itself does. Why says what decided it, for the log.
+function P64FontsScale(const IniFile: String; const Keys, Defaults: TArrayOfString; var Why: String): Integer;
 var
-  H: TP64Head;
-  E: TP64Entries;
-  Target, Err: String;
+  V: array of Integer;
   i: Integer;
+  S: String;
 begin
-  Result := False;
-  if (MyGames = '') or (GameDir = '') then Exit;
-  if not P64ReadRecord(MyGames, H, E, Err) then Exit;
-  Target := AddBackslash(AddBackslash(P64Norm(GameDir)) + 'Assets\DLC') + P64FontsDirName;
-  for i := 0 to GetArrayLength(E) - 1 do
-    if (E[i].Kind = 'dir') and P64SameText(E[i].Path, Target) then begin
-      Result := True;
+  Result := 0;
+  Why := '';
+  if (GetArrayLength(Keys) <> 6) or (GetArrayLength(Defaults) <> 6) then begin
+    Why := 'no UI size keys given';
+    Exit;
+  end;
+  SetArrayLength(V, 6);
+  for i := 0 to 5 do begin
+    if Defaults[i] = '' then begin
+      Why := 'this build has no UI size option ' + Keys[i];
       Exit;
     end;
+    S := Trim(GetIniString('Interface', Keys[i], '', IniFile));
+    if S = '' then S := Defaults[i];
+    V[i] := StrToIntDef(S, 0);
+    if Why <> '' then Why := Why + ' ';
+    Why := Why + Keys[i] + '=' + IntToStr(V[i]);
+  end;
+  if V[0] = 0 then Exit;
+  if (V[4] <> 0) or (V[5] <> 0) then
+    Result := 4
+  else if (V[1] <> 0) or (V[2] <> 0) or (V[3] <> 0) then
+    Result := 2;
 end;
 
 procedure P64AddEntry(var E: TP64Entries; const Kind, Path, H1: String);
@@ -2621,7 +2644,7 @@ var
   E, Full, Added: TP64Entries;
   L, Rels, Shas: TArrayOfString;
   Dlc, Target, Rel, Sha, Line, Dest, E2: String;
-  i, k: Integer;
+  i, k, Pass, Bad: Integer;
   Recorded: Boolean;
 begin
   Result := False;
@@ -2691,6 +2714,24 @@ begin
       P64FontsMakeDirs(ExtractFileDir(Dest));
       if not P64PlaceFile(AddBackslash(Src) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
       P64Checkpoint('fonts ' + Dest);   // tests only: P64FaultAt makes the N-th step fail
+    end;
+    // the check: every placed file read back by its SHA-256 (a scanner may quarantine or change a file after it was
+    // placed); one that is missing or changed is placed once more, and if it is still not right the step fails
+    for Pass := 1 to 2 do begin
+      if (P64FaultSpoil > 0) and (P64FaultSpoil <= GetArrayLength(Rels)) and ((Pass = 1) or P64FaultSpoilAll) then
+        SaveStringToFile(AddBackslash(Dlc) + Rels[P64FaultSpoil - 1], 'spoilt (tests only)', False);
+      Bad := 0;
+      for i := 0 to GetArrayLength(Rels) - 1 do begin
+        Dest := AddBackslash(Dlc) + Rels[i];
+        if FileExists(Dest) then Sha := P64Sha(Dest) else Sha := '(missing)';
+        if Sha = Shas[i] then continue;
+        Bad := Bad + 1;
+        if Pass = 2 then
+          RaiseException(Dest + ' is still not the file placed after placing it again (SHA-256 ' + Sha + ')');
+        P64Log('fonts: ' + Dest + ' is not the file placed (SHA-256 ' + Sha + '), placing it again');
+        if not P64PlaceFile(AddBackslash(Src) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
+      end;
+      if Bad = 0 then Break;
     end;
     P64FontsSummary := IntToStr(GetArrayLength(Rels)) + ' files placed in ' + Target;
     P64Log('fonts: ' + P64FontsSummary + ', recorded');

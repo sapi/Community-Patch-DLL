@@ -38,6 +38,9 @@ bool LoadTexture(const Pack& pack, const std::string& name, Image& out, std::str
 // An untagged A8 DDS with two levels: origHeader's first 128 bytes with height/width of lvl0, pitch 0, flags |= 0x20000,
 // mip count 2, caps |= 0x400008, bytes 0x74-0x7B zero; then lvl0 and lvl1 (half size), each rounded half-to-even and clipped to 0..255.
 std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1);
+// The same with any number of levels (the caller's, each normally half the one before): height/width of levels[0], mip count
+// levels.size(), the same flag, caps and tag changes; then every level in order. WriteA8WithMip(h, a, b) == WriteA8Levels(h, {&a, &b}).
+std::vector<uint8_t> WriteA8Levels(const std::vector<uint8_t>& origHeader, const std::vector<const Image*>& levels);
 // imageops.cpp.
 // scipy ndimage.zoom(order=3, mode='grid-constant', grid_mode=True): output pixel centres map to the input by (i+0.5)/U-0.5;
 // cubic B-spline with prefilter (pole sqrt(3)-2) on the input padded by 12 zeros, zero outside. Output is (w*U) x (h*U).
@@ -87,6 +90,11 @@ Image Soft(const Image& base, double sigma, double gain);
 // The coverage grown by r px: cubic upsample x8, ink where >= 127.5, distance to ink <= r * 8, box-averaged back to 1x (0 or 255
 // at 1/8 px steps). Works on the bounding box of the ink plus ceil(r) + 1 px, which gives the same result as the whole image.
 Image Stroke(const Image& cov, double r);
+// Stroke done in square tiles of the image, each with a margin of ceil(r) + 25 px (every pixel sees all the ink within r, and the
+// zoom's prefilter tail from beyond the margin is far below float precision), on up to `threads` threads (0 = hardware concurrency,
+// at most 8 at once). The same pixels as Stroke in bounded memory: Stroke of a whole 4x texture would need gigabytes. The result
+// does not depend on threads.
+Image StrokeTiled(const Image& cov, double r, int threads);
 
 // outline.cpp. The glyph outlines rebuilt from the bitmaps of the 24 pt font (the spike's BitmapOutline). Per source glyph: its cell
 // +- 6 px, cubic upsample x12, Gaussian sigma 0.35 source px, ink where >= 128 (a binary mask in source box coordinates). A target
@@ -126,8 +134,9 @@ public:
 	// where the band's height is snapped to whole texture pixels). A glyph the source lacks, or with no width, gives zeros.
 	void Sample(const Glyph& g, const double* xs, int nx, const double* ys, int ny, double sx, double sy, double dx, double dy,
 	            double K, float* out) const;
-	// The 2x cell of g with a 4 px margin: Sample at 2 x 4 points per 1x px, box-averaged by 4. (h + 8) * 2 rows, (w + 8) * 2 columns.
-	Image Cell(const Glyph& g, double sx, double sy, double dx, double dy) const;
+	// The Kx cell of g with a 4 px margin: Sample at K x 4 points per 1x px (the band snapped at K), box-averaged by 4. (h + 8) * K
+	// rows, (w + 8) * K columns. K = 2 is the fit's and the 2x texture's, K = 4 the 4x level's.
+	Image Cell(const Glyph& g, double sx, double sy, double dx, double dy, int K = 2) const;
 	// Source ink top and bottom of a glyph in source box y (1x px, down), false when the glyph has no mask or no ink.
 	bool Extent(int ch, double& top, double& bottom) const;
 	// The flat glyphs' median height in source px (0 when band is off or none of them exists).
@@ -154,7 +163,9 @@ void ParallelRun(int n, int threads, const std::function<void(int)>& fn);
 // squared difference of the 2x cell box-averaged to 1x vs the 1x Base cell +- 4 px). Work is split by index over `threads` threads
 // (0 = hardware concurrency) and summed in index order, so the result is the same for every thread count.
 FitResult FitFont(const Outline& outline, const Font& target, const Image& base1x, int threads);
-// The 2x Base texture (2 * texW x 2 * texH): every glyph's Cell at its fitted shift, max-merged at (2 (v - 4), 2 (u - 4)).
+// The Kx Base texture (K * texW x K * texH): every glyph's Cell at K and its fitted shift, max-merged at (K (v - 4), K (u - 4)).
+Image RenderBase(const Outline& outline, const Font& target, const FitResult& fit, int K);
+// RenderBase at K = 2.
 Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& fit);
 
 // The effect parameters of one font (the shadow offset is fixed, not fitted).
@@ -176,6 +187,8 @@ struct GenArgs
 	std::wstring game;  // the game's install folder (read only)
 	std::wstring out;   // the folder to create; must not exist, and its parent must
 	int threads = 0;    // 0 = all hardware threads
+	// 2: every texture 2x + the game's 1x. 4: 4x + the same 2x + the game's 1x (for UI scales above 2). Anything else is a usage error.
+	int scale = 2;
 	// A file that gets the whole log text (UTF-8, as RunGenerator returns it) when the run ends, success or failure; empty = none. It is
 	// not part of <out> and is never shipped (it may name files and sizes of the player's install). A log that cannot be written is
 	// ignored: it never changes the exit code. A usage error is never logged to the file (it goes to stderr only).
@@ -185,11 +198,18 @@ struct GenArgs
 };
 // Exit codes of RunGenerator and of vp64fonts.exe.
 enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOutput = 5 };
-// Reads the pack and the six .ggxml of the install, fits and renders every font at 2x, and writes the package into <out>.partial,
+// Reads the pack and the six .ggxml of the install, fits every font once and renders it at 2x (and 4x for scale 4), and writes the package into <out>.partial,
 // then renames it to <out> (so <out> holds all of it or nothing). Returns the exit code; log gets one text line per stage and font
 // (UTF-8, newline-ended), and an "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
 int RunGenerator(const GenArgs& a, std::string& log);
-// vp64fonts.exe --game <dir> --out <dir> [--threads N] [--log <file>]: false with a message in err on anything else (unknown or repeated option,
-// missing value, a thread count that is not a whole number >= 0, extra arguments, an empty folder name).
+// Renames the folder (or file) from to to (MoveFileEx, no replace). A refused rename is tried again up to tries times,
+// waitMs apart, with one line per retry in log ("cannot rename yet (error N: text), retry i of tries in waitMs ms"):
+// an antivirus scan of a file just written holds it for a moment, and Windows refuses to rename a folder while a file
+// in it is open without FILE_SHARE_DELETE. false after the last try, lastErr the last GetLastError.
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
+                     unsigned long& lastErr);
+// vp64fonts.exe --game <dir> --out <dir> [--scale 2|4] [--threads N] [--log <file>]: false with a message in err on anything else (unknown or
+// repeated option, missing value, a scale other than 2 or 4, a thread count that is not a whole number >= 0, extra arguments, an empty
+// folder name).
 bool ParseCommandLine(int argc, wchar_t** argv, GenArgs& a, std::string& err);
 }  // namespace Vp64Fonts
