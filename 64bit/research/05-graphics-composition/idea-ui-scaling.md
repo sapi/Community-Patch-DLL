@@ -727,6 +727,25 @@ Not run:
 - the non-EUI tech tree, because EUI is installed in the game's own `Assets/DLC/UI_bc1`, so a run without it needs
   the install changed.
 
+### 7b.1 Second live round: soak, other scales, minimise, full screen (2026-12-06) [L: same setup as 7b]
+
+Four launches of the same build, each with the files put back by SHA-256 afterwards:
+
+| Run | Result |
+|---|---|
+| 25 turns at 2x (turns 91 to 116, ended by the driver, AI leader screens refused) | every turn ended; no EXCEPTION or DISABLED line; EXE private memory 1,533-1,577 MB throughout; clip draws scaled about 425,000-535,000 per 30 s with 2 constant buffers; the research popups, the "Greatest Builders" popup, notifications, turn banners and the ranged-attack preview drawn right; the layout written once and never again |
+| `ui_scale=150` at 5114x2120 | `layout 3409x1413 written (... scale 1.500 ...)`, clip factor 1.5001 x 1.5004; map, tech tree and menu right; a real click on OPTIONS opened it |
+| `ui_scale=200` in a 1920x1080 window | client 1914x1040; `layout 1413x768 written (... scale 1.354, capped so the layout stays 768 high ...)`; map, tech tree and menu right; the hovered menu item highlighted under the real cursor, and a real click landed |
+| minimise and restore (windowed, ShowWindow) | `ui mouse scale: off (... client 0x0)` while minimised, `on` after; the layout kept; a real click on a popup's Continue landed |
+| exclusive full screen (`FullScreen = 1`, 5120x2160; the swap chain made with windowed 0) | `layout 2560x1080 written`; a real Alt+Tab, and a minimise and restore of the window, made no ResizeBuffers call and no layout write; the UI right afterwards |
+
+So on this machine no in-game event ran the video-mode function, not even in exclusive full screen. The
+"written again" path is still tested only on the stand-in (7a).
+
+A side effect of the soak: the game keeps the newest 25 autosaves, and the run's turns replaced the older ones in the
+user's autosave folder. Later runs should keep their autosaves apart (the driver now copies them before a run and puts
+them back after).
+
 ## 8. Next steps (2026-12-05)
 
 On a Windows machine with the game: a claimed pool instance or a test copy where there is one. *Stages 1 and 2 ran
@@ -741,8 +760,9 @@ on a contributor's own Steam install, with their consent, without changing any g
    `ui_clip_scale` scales it for all 11 clip programs. The tech tree, Civilopedia, city screen, policies and economic
    overview draw correctly at 2x. The mouse is mapped in the same build (`ui_mouse_scale`, 6d), so s = 2 can be used.
    ~~The layout write and ScreenResize in the compositor~~ done (6d: `ui_scale`, with `UIScaleWatch.lua` for the
-   re-layout and the end of a game by the map grid; tested in 7a). Live (7b): the leader screen, the Strategic View
-   and the overviews pass; a resize or mode change cannot happen in game. Still open: a second game after Exit to Main
+   re-layout and the end of a game by the map grid; tested in 7a). Live (7b, 7b.1): the leader screen, the Strategic View,
+   the overviews, a 25-turn soak, 150 %, the 768-high cap and exclusive full screen pass; a resize or mode change does
+   not happen in game. Still open: a second game after Exit to Main
    Menu (blocked by the proxy's exit crash) and the non-EUI tech tree.
 3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
    trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
