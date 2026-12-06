@@ -174,7 +174,8 @@ atlases (BC1/BC2/BC3_TYPELESS) and mipped frame, scrollbar and slider art.
   substitute's whole chain. A view of part of the chain, or of any other format, keeps the original: counted and logged once
   per texture (`... gets no substitute ...`).
 - **Log:** `ui art: size 200%: N textures switched in M ms, K not in the store, F failed` at every switch (and `ui art: off:
-  art released for N textures in M ms`); the game-end line separates textures recorded during the game from those alive, and
+  art released for N textures in M ms`); the game-end line separates textures recorded during the game (since the previous game end, or the session's start:
+  front end, load and play), with the session's total beside it, from those alive, and
   counts views without a substitute and the audit's textures.
 - **The map-draw audit** (fix 4): with `ui_art_misses=1`, each draw hook asks ui_scale's UI-draw test (the mip bias's:
   the vertex shader learned from a clip program's draw, `UiBias_IsUiDraw`). At a draw it does not count as UI, every

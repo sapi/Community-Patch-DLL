@@ -151,6 +151,9 @@ struct UiArtCounts
 	LONG nonUiDraw;          // texture hashes logged by the map-draw audit (UiArt_NoteNonUiDraw)
 };
 UiArtCounts UiArt_Counts();
+// The game-end line's "recorded during the game": textures recorded (recordedTotal's growth) since the previous call, or since the
+// start for the first call, so each game's count covers its front end, load and play. Each call starts the next count from now.
+LONG UiArt_TakeGameRecorded();
 
 // The device is going (or the swap chain changed devices): every art object, table, record, slot reference and queued texture is
 // released, the bind cache emptied and the device forgotten; the stores stay loaded. Call it on the thread that owns the immediate

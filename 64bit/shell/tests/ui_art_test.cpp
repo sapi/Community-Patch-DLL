@@ -1637,6 +1637,17 @@ static void TestBlockCompressed()
 	Rel(v1m0); Rel(v1m); Rel(t1m); Rel(v2); Rel(t2); Rel(v1); Rel(t1); Rel(v3a); Rel(v3s); Rel(v3); Rel(t3);
 	g_ctx->Flush();
 	CHECK(UiArt_ViewCountForTest() == 0 && UiArt_Counts().recorded == 0 && UiArt_Counts().recordedTotal == 6);
+	// the game-end line's count: every recording since the start (6, all freed by now: not alive, still counted), then from the
+	// previous call on
+	CHECK(UiArt_TakeGameRecorded() == 6 && UiArt_TakeGameRecorded() == 0);
+	ID3D11Texture2D* g1 = CreateArt(DXGI_FORMAT_BC3_TYPELESS, 11, 8, 8, 1);
+	ID3D11Texture2D* g2 = CreateArt(DXGI_FORMAT_BC2_TYPELESS, 13, 8, 8, 1);
+	Rel(g1);
+	CHECK(UiArt_Counts().recorded == 1 && UiArt_TakeGameRecorded() == 2 && UiArt_Counts().recordedTotal == 8);
+	CHECK(UiArt_TakeGameRecorded() == 0);
+	Rel(g2);
+	UiArt_ResetForTest();
+	CHECK(UiArt_TakeGameRecorded() == 0);   // a reset starts from 0 again
 	printf("ui_art_test: bc: done\n");
 }
 

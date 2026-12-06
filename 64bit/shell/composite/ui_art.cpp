@@ -86,6 +86,7 @@ namespace
 	uint64_t g_epoch;
 	void* (*g_keyMap)(void*);
 	UiArtCounts g_counts;
+	LONG g_gameBase;   // recordedTotal at the last UiArt_TakeGameRecorded (under g_cs; 0: the start)
 	std::unordered_set<uint64_t> g_audited;   // hashes the map-draw audit logged (under g_cs; once per hash for the session)
 
 	typedef std::vector<IUnknown*> RelList;
@@ -1469,6 +1470,14 @@ UiArtCounts UiArt_Counts()
 	return g_counts;
 }
 
+LONG UiArt_TakeGameRecorded()
+{
+	Lock l;
+	const LONG n = g_counts.recordedTotal - g_gameBase;
+	g_gameBase = g_counts.recordedTotal;
+	return n;
+}
+
 void UiArt_ReleaseDevice()
 {
 	RelList rel;
@@ -1513,6 +1522,7 @@ void UiArt_ResetForTest()
 	Lock l;
 	g_keyMap = nullptr;
 	memset(&g_counts, 0, sizeof g_counts);
+	g_gameBase = 0;
 	g_audited.clear();
 	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
 	g_sizes.clear();

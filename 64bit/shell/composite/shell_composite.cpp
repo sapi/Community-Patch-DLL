@@ -6751,7 +6751,6 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 static void UiArtPresentTick()
 {
 	static bool grid;
-	static LONG recordedAtStart;   // UiArtCounts::recordedTotal when the game began (the map grid came)
 	if (!g_uiArtStores || !g_dev || !g_ctx) return;
 	const int saved = t_inComposite;
 	if (!g_swOn[SW_UIART] || g_uiArtFault)
@@ -6780,14 +6779,15 @@ static void UiArtPresentTick()
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the Present tick", GetExceptionCode()); }
 	t_inComposite = saved;
 	const bool g = g_camBlk.gridValid == 1;
-	if (!grid && g && !g_uiArtFault) recordedAtStart = UiArt_Counts().recordedTotal;
 	if (grid && !g && !g_uiArtFault)
 	{
+		// recorded during the game: since the previous game end (the first game: since the start), so front end, load and play
+		const LONG game = UiArt_TakeGameRecorded();
 		const UiArtCounts k = UiArt_Counts();
-		Log("ui art: game end: %ld textures recorded during the game, %ld alive; %ld switches, %ld not in a store, %ld failed, %ld binds substituted, "
+		Log("ui art: game end: %ld textures recorded during the game (%ld this session), %ld alive; %ld switches, %ld not in a store, %ld failed, %ld binds substituted, "
 		    "%ld dropped by a write, %ld loads stopped (out of memory or device removed), %ld views without a substitute (part of the chain or "
 		    "format), %ld non-ui draw textures; at first bind %ld checked, %ld recorded, %ld refused by description, %ld queue full; size in use %d %%",
-		    k.recordedTotal - recordedAtStart, k.recorded, k.switched, k.notInStore, k.failed, k.substitutedBinds, k.droppedWritten, k.oom,
+		    game, k.recordedTotal, k.recorded, k.switched, k.notInStore, k.failed, k.substitutedBinds, k.droppedWritten, k.oom,
 		    k.viewsRefused, k.nonUiDraw, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct());
 	}
 	grid = g;
