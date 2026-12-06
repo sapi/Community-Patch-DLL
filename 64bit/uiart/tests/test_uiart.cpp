@@ -2606,17 +2606,20 @@ void TestLargerRemainder()
 	Rgba r16 = Smooth(32, 17, 90);
 	for (int x = 0; x < 32; ++x) SetPx(r16, x, 16, (float)(x * 7), 20, 200, 255);  // the remainder row: opaque, its own colours
 	const Rgba r32 = Smooth(64, 32, 91), t16 = Smooth(32, 17, 92), t32 = Smooth(64, 33, 93), w16 = Smooth(32, 32, 94), w32 = Smooth(64, 32, 95);
+	// BIGL: the 1x image has a 1-pixel remainder, but its larger copy is a whole larger cell (32 rows) over its grid: rejected
+	const Rgba b16 = Smooth(32, 17, 96), b32 = Smooth(64, 64, 97);
 	std::string xml = "<GameData><IconTextureAtlases>";
-	const char* rows[6][3] = {{"REM", "16", "rem16.dds"}, {"REM", "32", "rem32.dds"}, {"TWO", "16", "two16.dds"},
-	                          {"TWO", "32", "two32.dds"}, {"WHOLE", "16", "whole16.dds"}, {"WHOLE", "32", "whole32.dds"}};
-	for (int i = 0; i < 6; ++i)
+	const char* rows[8][3] = {{"REM", "16", "rem16.dds"}, {"REM", "32", "rem32.dds"}, {"TWO", "16", "two16.dds"},  {"TWO", "32", "two32.dds"},
+	                          {"WHOLE", "16", "whole16.dds"}, {"WHOLE", "32", "whole32.dds"}, {"BIGL", "16", "bigl16.dds"}, {"BIGL", "32", "bigl32.dds"}};
+	for (int i = 0; i < 8; ++i)
 		xml += std::string("<Row><Atlas>") + rows[i][0] + "</Atlas><IconSize>" + rows[i][1] + "</IconSize><Filename>" + rows[i][2] +
 		       "</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>";
 	xml += "</IconTextureAtlases></GameData>\n";
 	CHECK(MakeDirs(dir + L"Art") && WriteFileBytes(dir + L"Atlases.xml", Bytes(xml.begin(), xml.end())) &&
 	      WriteFileBytes(dir + L"Art\\rem16.dds", WriteUntaggedA8R8G8B8(r16)) && WriteFileBytes(dir + L"Art\\rem32.dds", WriteUntaggedA8R8G8B8(r32)) &&
 	      WriteFileBytes(dir + L"Art\\two16.dds", WriteUntaggedA8R8G8B8(t16)) && WriteFileBytes(dir + L"Art\\two32.dds", WriteUntaggedA8R8G8B8(t32)) &&
-	      WriteFileBytes(dir + L"Art\\whole16.dds", WriteUntaggedA8R8G8B8(w16)) && WriteFileBytes(dir + L"Art\\whole32.dds", WriteUntaggedA8R8G8B8(w32)));
+	      WriteFileBytes(dir + L"Art\\whole16.dds", WriteUntaggedA8R8G8B8(w16)) && WriteFileBytes(dir + L"Art\\whole32.dds", WriteUntaggedA8R8G8B8(w32)) &&
+	      WriteFileBytes(dir + L"Art\\bigl16.dds", WriteUntaggedA8R8G8B8(b16)) && WriteFileBytes(dir + L"Art\\bigl32.dds", WriteUntaggedA8R8G8B8(b32)));
 	GenArgs a;
 	a.game = si.root;
 	a.mods = si.mods;
@@ -2646,6 +2649,83 @@ void TestLargerRemainder()
 	CHECK(MakeSize(w16, c16, NULL, NULL, 200, NULL, mw) && mw.how == "upscale");
 	const Bytes* pw = PayloadOf(s, UploadHash(w16), 32, 32);
 	CHECK(pw && *pw == mw.bytes);
+	// the larger copy's side: a whole cell over its grid is rejected too, and the upscale is used
+	CHECK(log.find("larger copy bigl32.dds of ") != std::string::npos && log.find("not used: 64x64 is not 32/16 of 32x17") != std::string::npos);
+	Made mb;
+	CHECK(MakeSize(b16, c16, NULL, NULL, 200, NULL, mb) && mb.how == "upscale");
+	const Bytes* pb = PayloadOf(s, UploadHash(b16), 32, 17);
+	CHECK(pb && *pb == mb.bytes);
+}
+
+// Solid colour (opaque) over a rectangle.
+void FillRect(Rgba& r, int x0, int y0, int w, int h, float R, float G, float B)
+{
+	for (int y = y0; y < y0 + h; ++y)
+		for (int x = x0; x < x0 + w; ++x) SetPx(r, x, y, R, G, B, 255);
+}
+// true when every pixel of the rectangle of b (w wide, R,G,B,A bytes) is that opaque colour
+bool RectIs(const Bytes& b, int w, int x0, int y0, int rw, int rh, int R, int G, int B)
+{
+	for (int y = y0; y < y0 + rh; ++y)
+		for (int x = x0; x < x0 + rw; ++x)
+			if (!PxIs(b, w, x, y, R, G, B, 255)) return false;
+	return true;
+}
+
+void TestMipChainRemainder()
+{
+	// a mipped 2 x 1 atlas of 16 px cells at 36 x 20 (a 4-pixel remainder on both sides, green); cells red and blue
+	Art a;
+	a.cells = {Cell{0, 0, 16, 16}, Cell{16, 0, 16, 16}};
+	a.src = MakeImg(36, 20);
+	FillRect(a.src, 0, 0, 36, 20, 0, 255, 0);
+	FillRect(a.src, 0, 0, 16, 16, 255, 0, 0);
+	FillRect(a.src, 16, 0, 16, 16, 0, 0, 255);
+	for (int l = 1; l < 6; ++l)
+	{
+		Rgba lv = MakeImg(std::max(36 >> l, 1), std::max(20 >> l, 1));
+		FillRect(lv, 0, 0, lv.w, lv.h, 9, 9, 9);
+		a.lower.push_back(lv);
+	}
+	// its larger copy at 32 px laid out exactly on its grid (64 x 32: a remainder rule copy), with a 32 x 16 level whose cells are red and blue
+	a.haveLarger = true;
+	a.largerRemainder = true;
+	a.larger = Smooth(64, 32, 4);  // textured, so level 0 (made from it) is not "no gain"
+	a.largerCells = {Cell{0, 0, 32, 32}, Cell{32, 0, 32, 32}};
+	Rgba l1 = MakeImg(32, 16);
+	FillRect(l1, 0, 0, 16, 16, 255, 0, 0);
+	FillRect(l1, 16, 0, 16, 16, 0, 0, 255);
+	a.largerLower.push_back(l1);
+	// at 150 (54 x 30), level 1 is 27 x 15: the smallest game image at least that size is the larger copy's 32 x 16 level (rule 3). Its
+	// cells map to the output cells (0..12, 12..24 across, 0..12 down); the remainder band (x >= 24 or y >= 12) is the source's green
+	Made m;
+	CHECK(MakeChain(a, 150, NULL, m));
+	std::vector<Bytes> lv = SplitLevels(m.bytes, 54, 30);
+	CHECK(lv.size() == 6 && m.levelHow[1] == "area");
+	CHECK(lv.size() == 6 && RectIs(lv[1], 27, 0, 0, 12, 12, 255, 0, 0) && RectIs(lv[1], 27, 12, 0, 12, 12, 0, 0, 255));
+	CHECK(lv.size() == 6 && RectIs(lv[1], 27, 24, 0, 3, 15, 0, 255, 0) && RectIs(lv[1], 27, 0, 12, 27, 3, 0, 255, 0));
+	// rule 1 in remainder mode: a larger copy at 24 px of 54 x 30 (grid 48 x 24, a 6-pixel remainder, magenta) is exactly level 0 at 150;
+	// its cells are taken as they are and the remainder band comes from the source (green), not from the copy (magenta)
+	Art b = a;
+	b.larger = Smooth(54, 30, 5);
+	FillRect(b.larger, 48, 0, 6, 30, 255, 0, 255);
+	FillRect(b.larger, 0, 24, 54, 6, 255, 0, 255);
+	b.largerCells = {Cell{0, 0, 24, 24}, Cell{24, 0, 24, 24}};
+	b.largerLower.clear();
+	Made mb;
+	CHECK(MakeChain(b, 150, NULL, mb));
+	lv = SplitLevels(mb.bytes, 54, 30);
+	CHECK(lv.size() == 6 && mb.levelHow[0] == "game larger");
+	const Bytes lb = UploadBytes(b.larger);
+	bool cellsSame = lv.size() == 6;
+	for (int y = 0; cellsSame && y < 24; ++y) cellsSame = memcmp(&lv[0][(size_t)y * 54 * 4], &lb[(size_t)y * 54 * 4], 48 * 4) == 0;
+	CHECK(cellsSame);
+	CHECK(lv.size() == 6 && RectIs(lv[0], 54, 48, 0, 6, 30, 0, 255, 0) && RectIs(lv[0], 54, 0, 24, 54, 6, 0, 255, 0));
+	// negative: the same copy without the remainder flag (an exact layout) is taken whole, band and all
+	Art c = b;
+	c.largerRemainder = false;
+	Made mc;
+	CHECK(MakeChain(c, 150, NULL, mc) && SplitLevels(mc.bytes, 54, 30).size() == 6 && SplitLevels(mc.bytes, 54, 30)[0] == lb);
 }
 
 void TestGeneratorMips()
@@ -2778,6 +2858,7 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadMips();
 	TestMipChain();
 	TestLargerRemainder();
+	TestMipChainRemainder();
 	TestGeneratorMips();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;

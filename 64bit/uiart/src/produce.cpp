@@ -102,6 +102,58 @@ void NearestOutside(Rgba& pm, const Rgba& src, const std::vector<Cell>& outCells
 	}
 }
 
+// g (straight) mapped cell by cell onto outW x outH: out cell k from g's cell k (gCells and outCells of the same length, each clipped to
+// its image). A cell of the same size is copied; else it is area-downscaled premultiplied and unpremultiplied within the cell. Later
+// cells win. Pixels outside every out cell are the nearest pixel of fill (straight: the original's level 0, spec 5.3 step 6). For a
+// larger copy laid out with a remainder, whose extent is not proportional to the original's.
+Rgba CellByCell(const Rgba& g, const std::vector<Cell>& gCells, int outW, int outH, const std::vector<Cell>& outCells, const Rgba& fill)
+{
+	if (gCells.size() != outCells.size()) throw std::invalid_argument("CellByCell: the cell lists differ in length");
+	Rgba out;
+	out.w = outW;
+	out.h = outH;
+	out.px.assign((size_t)outW * outH * 4, 0.0f);
+	std::vector<char> in((size_t)outW * outH, 0);
+	const auto clip = [](const Cell& c, int w, int h, Cell& r) {
+		const int x0 = std::max(c.x, 0), y0 = std::max(c.y, 0), x1 = std::min(c.x + c.w, w), y1 = std::min(c.y + c.h, h);
+		r = Cell{x0, y0, x1 - x0, y1 - y0};
+		return x1 > x0 && y1 > y0;
+	};
+	for (size_t k = 0; k < outCells.size(); ++k)
+	{
+		Cell G, O;
+		if (!clip(gCells[k], g.w, g.h, G) || !clip(outCells[k], outW, outH, O)) continue;
+		Rgba crop;
+		crop.w = G.w;
+		crop.h = G.h;
+		crop.px.resize((size_t)G.w * G.h * 4);
+		for (int y = 0; y < G.h; ++y)
+			memcpy(&crop.px[(size_t)y * G.w * 4], &g.px[((size_t)(G.y + y) * g.w + G.x) * 4], (size_t)G.w * 4 * sizeof(float));
+		if (G.w != O.w || G.h != O.h)
+		{
+			Premultiply(crop);
+			crop = AreaDownCells(crop, std::vector<Cell>(), 1, O.w, O.h);
+			Unpremultiply(crop, std::vector<Cell>());
+		}
+		for (int y = 0; y < O.h; ++y)
+		{
+			memcpy(&out.px[((size_t)(O.y + y) * outW + O.x) * 4], &crop.px[(size_t)y * O.w * 4], (size_t)O.w * 4 * sizeof(float));
+			memset(&in[(size_t)(O.y + y) * outW + O.x], 1, (size_t)O.w);
+		}
+	}
+	for (int y = 0; y < outH; ++y)
+	{
+		const int sy = (int)(((int64_t)2 * y + 1) * fill.h / ((int64_t)2 * outH));
+		for (int x = 0; x < outW; ++x)
+		{
+			if (in[(size_t)y * outW + x]) continue;
+			const int sx = (int)(((int64_t)2 * x + 1) * fill.w / ((int64_t)2 * outW));
+			memcpy(&out.px[((size_t)y * outW + x) * 4], &fill.px[((size_t)sy * fill.w + sx) * 4], 4 * sizeof(float));
+		}
+	}
+	return out;
+}
+
 // src at outW x outH (spec 5.3 steps 1-4): larger (non-null: use it) as it is when largerExact, else shrunk per cell; otherwise the
 // upscale at K (kxCache: UpscaleCells(src, cells, K), or null), area-downscaled when the target is not K x, with the check. noGain:
 // MakeSize's no-gain test.
@@ -239,15 +291,19 @@ bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol)
 		const Rgba* img;
 		std::vector<Cell> cells;
 		const char* how;
+		bool byCell;  // a larger copy laid out with a remainder: mapped cell by cell (CellByCell), never as a whole
 	};
 	std::vector<Game> game;
-	game.push_back(Game{&src, a.cells, "game"});
-	for (size_t l = 0; l < a.lower.size(); ++l) game.push_back(Game{&a.lower[l], CellsTo(a.cells, w, h, a.lower[l].w, a.lower[l].h), "game"});
+	game.push_back(Game{&src, a.cells, "game", false});
+	for (size_t l = 0; l < a.lower.size(); ++l)
+		game.push_back(Game{&a.lower[l], CellsTo(a.cells, w, h, a.lower[l].w, a.lower[l].h), "game", false});
 	if (larger)
 	{
-		game.push_back(Game{larger, a.largerCells, "game larger"});
+		const bool byCell = a.largerRemainder && !a.cells.empty();
+		game.push_back(Game{larger, a.largerCells, "game larger", byCell});
 		for (size_t l = 0; l < a.largerLower.size(); ++l)
-			game.push_back(Game{&a.largerLower[l], CellsTo(a.largerCells, larger->w, larger->h, a.largerLower[l].w, a.largerLower[l].h), "game larger"});
+			game.push_back(Game{&a.largerLower[l], CellsTo(a.largerCells, larger->w, larger->h, a.largerLower[l].w, a.largerLower[l].h), "game larger",
+			                    byCell});
 	}
 
 	const int outW = (int)UiArtFmt::OutSize((uint32_t)w, pct), outH = (int)UiArtFmt::OutSize((uint32_t)h, pct);
@@ -255,6 +311,9 @@ bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol)
 	Made res;
 	res.outW = outW;
 	res.outH = outH;
+	uint64_t total = 0;
+	for (uint32_t i = 0; i < n; ++i) total += UiArtFmt::LevelBytes((uint32_t)outW, (uint32_t)outH, i);
+	res.bytes.reserve((size_t)total);
 	for (uint32_t i = 0; i < n; ++i)
 	{
 		const int wi = std::max(outW >> i, 1), hi = std::max(outH >> i, 1);
@@ -273,7 +332,9 @@ bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol)
 		std::string how;
 		if (exact)
 		{
-			lb = UploadBytes(*exact->img);
+			// unchanged; a remainder layout's cells sit elsewhere, so cell by cell (the same bytes inside the cells when they agree)
+			lb = exact->byCell ? UploadBytes(CellByCell(*exact->img, exact->cells, wi, hi, CellsTo(a.cells, w, h, wi, hi), src))
+			                   : UploadBytes(*exact->img);
 			how = exact->how;
 			if (i == 0 && WithinTwo(lb, NearestBytes(UploadBytes(src), w, h, outW, outH)))
 			{
@@ -281,6 +342,11 @@ bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol)
 				out.how = "no gain";
 				return false;
 			}
+		}
+		else if (from && from->byCell)
+		{
+			lb = UploadBytes(CellByCell(*from->img, from->cells, wi, hi, CellsTo(a.cells, w, h, wi, hi), src));
+			how = "area";
 		}
 		else if (from)
 		{

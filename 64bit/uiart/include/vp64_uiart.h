@@ -296,6 +296,9 @@ struct KxImages
 //      that size, else the upscale at the smallest K of 2 and 3 that covers it, area-downscaled, with the check);
 //   3. else, the area downscale per cell (AreaDownCells at K = 1, cells mapped by CellsTo) of the smallest game image (by pixel count,
 //      originals first) at least that size on both sides ("area"); none (a side larger than the original's): as 2.
+// A larger copy laid out with a remainder (largerRemainder) is never taken as a whole in 1 or 3: each output cell (CellsTo of cells) comes
+// from its own cell of that image (copied when of the same size, else area-downscaled), and pixels outside every cell are the nearest
+// pixel of src (spec 5.3 step 6).
 // The no-gain test applies to level 0 only; a failed check at any level fails the size (how "check failed"). kx may be null.
 bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol = 1.0);
 // Nearest replication of w x h R,G,B,A bytes to outW x outH: target j takes source floor((j + 0.5) * w / outW).
