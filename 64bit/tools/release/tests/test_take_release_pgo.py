@@ -53,6 +53,7 @@ class Ctx:
         self.desc = SimpleNamespace()
         self.runs = []
         self.dll_sha, self.retrain, self.summary_sha = dll_sha, retrain, summary_sha
+        self.no_fonts_exe = False   # the fake build leaves out bin/vp64fonts.exe
 
     def tool(self, name):
         return ['python', name]
@@ -85,6 +86,8 @@ class Ctx:
             src = deps / 'dll' / DLL if deps else None
             (out / 'bin' / DLL).write_bytes(src.read_bytes() if src else b'MZplain')
             (out / 'bin' / 'server.exe').write_bytes(b'MZ')
+            if not self.no_fonts_exe:
+                (out / 'bin' / 'vp64fonts.exe').write_bytes(b'MZ')
             (out / 'proxy' / 'bin' / DLL).write_bytes(b'MZ')
         return SimpleNamespace(rc=0, log=self.tmp / f'{name}.log', seconds=1.0, tail=lambda n=10: '')
 
@@ -186,6 +189,21 @@ class PgoStage(unittest.TestCase):
         res, _ = self.build(c)
         self.assertEqual(res.status, 'failed')
         self.assertIn('.vppgo', res.what)
+
+    def test_the_build_leaves_vp64fonts_exe_in_bin(self):
+        """The installer build (the 2x font step) refuses an x64 layout without bin/vp64fonts.exe, so the build stage requires it."""
+        c = self.ctx(release_config=None)
+        res, rec = self.build(c)
+        self.assertIsNone(res)
+        self.assertTrue((Path(rec['out']) / 'bin' / 'vp64fonts.exe').is_file())
+
+    def test_a_build_without_vp64fonts_exe_fails(self):
+        c = self.ctx(release_config=None)
+        c.no_fonts_exe = True
+        res, _ = self.build(c)
+        self.assertEqual(res.status, 'failed')
+        self.assertIn('vp64fonts.exe', res.what)
+        self.assertIn('missing', res.what)
 
     def test_an_unknown_configuration_is_a_stop(self):
         res, _ = sb.pgo_plan(Ctx(self.tmp, {'dll_lock': self.lock(), 'x64_config': 'fast'}), PIN)

@@ -1,0 +1,195 @@
+// vp64_fonts.h - public types and entry points of vp64fonts (the 2x interface font generator of the VP64 installer).
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <stdint.h>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace Vp64Fonts
+{
+// A grey image, row-major, one float per pixel in 0..255 (not clipped while it is being processed).
+struct Image
+{
+	int w = 0, h = 0;
+	std::vector<float> px;
+	Image() {}
+	Image(int w_, int h_) : w(w_), h(h_), px((size_t)w_ * (size_t)h_, 0.0f) {}
+	float& at(int x, int y) { return px[(size_t)y * (size_t)w + (size_t)x]; }
+	const float& at(int x, int y) const { return px[(size_t)y * (size_t)w + (size_t)x]; }
+};
+
+// The entries of a UI pack (.fpk), keyed by lower-cased entry name.
+using Pack = std::map<std::string, std::vector<uint8_t>>;
+
+// fpk.cpp. Layout: u32 version, "FPK_", u16 0, u32 count; per entry u32 name length, name (padded to 4), u32 a, u32 b,
+// u32 size, u32 offset. false with a message in err when the file is missing or not in that form.
+bool ReadFpk(const std::wstring& path, Pack& out, std::string& err);
+
+// dds.cpp.
+// n from the "BC0nn" block tag at offset 0x74 of a DDS file, 0 when there is none.
+int BlockTag(const std::vector<uint8_t>& dds);
+// The texture as the game sees it: an untagged DDS is its plain 8 or 16 bit surface; a block-tagged one is rebuilt from
+// its atlas tiles gathered by the 16-bit <name minus .dds>-index.dds, row-major, tiles per row = atlas width / n.
+bool LoadTexture(const Pack& pack, const std::string& name, Image& out, std::string& err);
+// An untagged A8 DDS with two levels: origHeader's first 128 bytes with height/width of lvl0, pitch 0, flags |= 0x20000,
+// mip count 2, caps |= 0x400008, bytes 0x74-0x7B zero; then lvl0 and lvl1 (half size), each rounded half-to-even and clipped to 0..255.
+std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1);
+// imageops.cpp.
+// scipy ndimage.zoom(order=3, mode='grid-constant', grid_mode=True): output pixel centres map to the input by (i+0.5)/U-0.5;
+// cubic B-spline with prefilter (pole sqrt(3)-2) on the input padded by 12 zeros, zero outside. Output is (w*U) x (h*U).
+Image ZoomCubic(const Image& src, int U);
+// In place, separable, kernel radius int(4*sigma+0.5), truncate 4. Edge::Zero = scipy mode='constant'; Edge::Reflect = scipy
+// mode='reflect' (half-sample symmetric, repeated for kernels wider than the image).
+enum class Edge { Zero, Reflect };
+void Gaussian(Image& img, double sigma, Edge edge = Edge::Zero);
+// Euclidean distance of every pixel to the nearest non-zero pixel of ink (scipy distance_transform_edt(ink == 0)); with no
+// ink at all every value is 1e9.
+std::vector<float> DistanceToInk(const std::vector<uint8_t>& ink, int w, int h);
+// Bilinear sample at (x, y) in pixel-index space (pixel i is at coordinate i); a point outside [0, n-1] gives 0 (scipy map_coordinates order=1,
+// mode='constant'), no blending toward 0 in the half-pixel band outside.
+float SampleBilinear(const Image& img, double x, double y);
+// Mean of each k x k block; trailing partial blocks are dropped (output is (w/k) x (h/k)).
+Image BoxDown(const Image& img, int k);
+// The image moved right by dx and down by dy as scipy shift(order=1, mode='constant'): a source point outside [0, n-1] gives 0,
+// inside it interpolates real pixels only (no blending toward 0 across the border).
+Image ShiftBilinear(const Image& img, double dx, double dy);
+
+// ggxml.cpp. One record of <glyphs>: ch = character code, (u, v, width, height) = rectangle in the texture, a/b/c = advances
+// (left bearing, ink width, right bearing), (originx, originy) = offset of the cell from the pen position on the baseline.
+struct Glyph
+{
+	int ch = 0, u = 0, v = 0, width = 0, height = 0, a = 0, b = 0, c = 0, originx = 0, originy = 0;
+};
+struct Font
+{
+	double pt = 0;  // toolonly/metainfo pt (0 when absent)
+	int texW = 0, texH = 0;  // <textures width height>
+	std::vector<std::pair<std::string, std::string> > textures;  // <texture name src>; name "" is the plain layer
+	std::vector<Glyph> glyphs;
+};
+// The subset of .ggxml the game's fonts use: <textures width height> with <texture name src>, <glyphs> with <glyph .../>,
+// <toolonly><metainfo pt/>. Attributes in any order, '...' or "..." quoting, the five named entities and numeric entities in
+// values; comments, the XML declaration and unknown elements are skipped. false with a message in err otherwise (missing
+// file, missing textures width/height, a malformed or truncated document, a bad number).
+bool ParseGgxml(const std::wstring& path, Font& out, std::string& err);
+
+// effects.cpp. The layer formulas of the game's glyph textures (coverage 0..255, float, not clipped to integers).
+// alpha-over of two coverages: top + under * (1 - top / 255). Sizes must match (an empty image is returned when they do not).
+Image Over(const Image& top, const Image& under);
+// Over(base, base shifted right/down by off px (bilinear, zeros enter) times op).
+Image Shadow(const Image& base, double off, double op);
+// Over(base, clip(Gaussian(base, sigma, zero edge) * gain, 0, 255)).
+Image Soft(const Image& base, double sigma, double gain);
+// The coverage grown by r px: cubic upsample x8, ink where >= 127.5, distance to ink <= r * 8, box-averaged back to 1x (0 or 255
+// at 1/8 px steps). Works on the bounding box of the ink plus ceil(r) + 1 px, which gives the same result as the whole image.
+Image Stroke(const Image& cov, double r);
+
+// outline.cpp. The glyph outlines rebuilt from the bitmaps of the 24 pt font (the spike's BitmapOutline). Per source glyph: its cell
+// +- 6 px, cubic upsample x12, Gaussian sigma 0.35 source px, ink where >= 128 (a binary mask in source box coordinates). A target
+// cell samples that mask through the scale (source pt / target pt) * (sx, sy) and a shift (dx, dy): x from box centre to box centre,
+// y from baseline to baseline. With band, the digits and capitals (0-9, A-P, R-Z) share one top and bottom: the height of the flat
+// glyphs (1 2 4 5 7 E F H I L T Z, median) scaled to the target and snapped to a whole texture pixel, anything past the band
+// squeezed back to within 2 % of it; their dy is ignored. Prepare() (also run by the constructor) builds every mask; afterwards
+// Sample and Cell are const, allocate nothing shared and may run on any number of threads.
+// The prepared source of the outlines: every 24 pt glyph's mask, which does not depend on the target font. Build it once per run
+// and share it between the Outlines of all target fonts (std::shared_ptr<const SourceMasks>). Immutable after the constructor.
+struct SourceMasks
+{
+	struct Mask
+	{
+		int w = 0, h = 0;
+		std::vector<uint8_t> ink;
+		Glyph src;
+		bool hasInk = false;
+		double top = 0, bottom = 0;
+	};
+	SourceMasks(const Font& src24, const Image& base24);
+	Font src;
+	std::map<int, Mask> masks;
+	double flatHeight = 0;  // the flat glyphs' median height in source px (0 when none of them has ink)
+};
+
+class Outline
+{
+public:
+	// Builds its own SourceMasks (about a second for the synthetic font).
+	Outline(const Font& src24, const Image& base24, const Font& target, bool band);
+	// Shares a prepared source.
+	Outline(std::shared_ptr<const SourceMasks> source, const Font& target, bool band);
+	const SourceMasks& Source() const { return *sm_; }
+	// Ink 0..255 at the points xs[0..nx) (columns) x ys[0..ny) (rows), given in target 1x box coordinates of glyph g (the cell
+	// of the target font; the origin is its top left corner), written row-major to out[ny * nx]. K = texture px per 1x px (only
+	// where the band's height is snapped to whole texture pixels). A glyph the source lacks, or with no width, gives zeros.
+	void Sample(const Glyph& g, const double* xs, int nx, const double* ys, int ny, double sx, double sy, double dx, double dy,
+	            double K, float* out) const;
+	// The 2x cell of g with a 4 px margin: Sample at 2 x 4 points per 1x px, box-averaged by 4. (h + 8) * 2 rows, (w + 8) * 2 columns.
+	Image Cell(const Glyph& g, double sx, double sy, double dx, double dy) const;
+	// Source ink top and bottom of a glyph in source box y (1x px, down), false when the glyph has no mask or no ink.
+	bool Extent(int ch, double& top, double& bottom) const;
+	// The flat glyphs' median height in source px (0 when band is off or none of them exists).
+	double FlatHeight() const { return band_ ? sm_->flatHeight : 0.0; }
+
+private:
+	std::shared_ptr<const SourceMasks> sm_;
+	double pt_;
+	bool band_;
+};
+
+// fit.cpp. The registration of one target font against the game's 1x Base layer: scale (sx, sy) and a per-glyph shift.
+struct FitResult
+{
+	double sx = 1, sy = 1;
+	std::map<int, std::pair<double, double> > shift;  // by character code, every glyph with width != 0 (dx, dy in 1x px)
+	double medianRmse = 0, p90Rmse = 0;                // per-glyph rmse of the scored glyphs (width >= 3, 33 <= ch < 127)
+};
+// Runs fn(i) for i in [0, n) on up to `threads` threads (0 = hardware concurrency), i split by stride. An exception from fn is carried
+// to the caller (the lowest thread's, after every thread has finished) instead of ending the program.
+void ParallelRun(int n, int threads, const std::function<void(int)>& fn);
+// The pinned search (scale subset = every 4th scored glyph; coarse shifts -1..1 step 0.25; scale grid 0.86..1.14 step 0.04 with every
+// 2nd coarse shift; fine = best +-0.03 step 0.01 with all coarse shifts; per glyph best coarse then +-0.1875 step 0.0625; error = mean
+// squared difference of the 2x cell box-averaged to 1x vs the 1x Base cell +- 4 px). Work is split by index over `threads` threads
+// (0 = hardware concurrency) and summed in index order, so the result is the same for every thread count.
+FitResult FitFont(const Outline& outline, const Font& target, const Image& base1x, int threads);
+// The 2x Base texture (2 * texW x 2 * texH): every glyph's Cell at its fitted shift, max-merged at (2 (v - 4), 2 (u - 4)).
+Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& fit);
+
+// The effect parameters of one font (the shadow offset is fixed, not fitted).
+struct Effects
+{
+	double shadowOp, softSigma, softGain, strokeR;
+};
+// Fits the layer formulas to the game's 1x layers of one font (grids: shadow opacity 0.30..0.70 step 0.05; soft sigma 1.0..3.0
+// step 0.25 x gain 0.75..2.5 step 0.25, then +-0.2 step 0.05 around the best; stroke r 1.0..2.5 step 0.1). Each is the grid
+// value with the least rms difference over the pixels where either image is non-zero. The images must be the same size.
+Effects FitEffects(const Image& base1x, const Image& stroke1x, const Image& shadow1x, const Image& soft1x);
+
+// sha256.cpp. Lower-case hex SHA-256 of n bytes (FIPS 180-4).
+std::string Sha256Hex(const uint8_t* data, size_t n);
+
+// generate.cpp. The whole run of vp64fonts.exe.
+struct GenArgs
+{
+	std::wstring game;  // the game's install folder (read only)
+	std::wstring out;   // the folder to create; must not exist, and its parent must
+	int threads = 0;    // 0 = all hardware threads
+	// A file that gets the whole log text (UTF-8, as RunGenerator returns it) when the run ends, success or failure; empty = none. It is
+	// not part of <out> and is never shipped (it may name files and sizes of the player's install). A log that cannot be written is
+	// ignored: it never changes the exit code. A usage error is never logged to the file (it goes to stderr only).
+	std::wstring logFile;
+	// Test seam, never set by the CLI: the Nth (0-based) output file write fails as if the disk were full; -1 = never.
+	int failAfterWrites = -1;
+};
+// Exit codes of RunGenerator and of vp64fonts.exe.
+enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOutput = 5 };
+// Reads the pack and the six .ggxml of the install, fits and renders every font at 2x, and writes the package into <out>.partial,
+// then renames it to <out> (so <out> holds all of it or nothing). Returns the exit code; log gets one text line per stage and font
+// (UTF-8, newline-ended), and an "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
+int RunGenerator(const GenArgs& a, std::string& log);
+// vp64fonts.exe --game <dir> --out <dir> [--threads N] [--log <file>]: false with a message in err on anything else (unknown or repeated option,
+// missing value, a thread count that is not a whole number >= 0, extra arguments, an empty folder name).
+bool ParseCommandLine(int argc, wchar_t** argv, GenArgs& a, std::string& err);
+}  // namespace Vp64Fonts

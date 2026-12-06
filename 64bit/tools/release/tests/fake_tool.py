@@ -77,7 +77,7 @@ if name == 'build_server':
         sys.exit(3)
     fail_if('FAKE_BUILD_SERVER_FAIL')
     deps = opt('--deps')   # as the real script: --deps reuses a build_all folder, whose DLL goes into bin/
-    for rel in ('bin/CvGameCore_Expansion2.dll', 'bin/server.exe', 'bin/lua51_x64.dll',
+    for rel in ('bin/CvGameCore_Expansion2.dll', 'bin/server.exe', 'bin/vp64fonts.exe', 'bin/lua51_x64.dll',
                 'proxy/bin/CvGameCore_Expansion2.dll'):
         p = out / rel
         p.parent.mkdir(parents=True, exist_ok=True)

@@ -174,6 +174,7 @@ General rules:
 |---|---|---|
 | `ipc/` | `python ipc/build.py --arch both --test` | the toolchain |
 | `options/`, `docs/OPTIONS.md` | `python ipc/build.py --arch both --target test_options`, then each `build/<arch>/Release/options/test_options.exe docs/OPTIONS.md <scratch folder>`; `python options/test_asan.py` | the toolchain |
+| `fonts/` | `python ipc/build.py --arch x64 --target test_fonts`, then `build/x64/Release/fonts/test_fonts.exe <scratch folder>`; `python fonts/test_asan.py` | the toolchain |
 | `models/` | `python models/build.py --test` (`--allow-skip` on a machine without extracted game models) | the toolchain; game files for the full run |
 | `render/` | `python render/build.py --test --game-dir <copy of the game> --exe <its CivilizationV_DX11.exe>`, and once with `--asan` | a copy of the game |
 | `server/src/`, `proxy/` | the one command of `BUILDING.md` (it builds the server and the proxy and runs the proxy's audit), then the test scripts of the area you touched under `server/tests/` and `proxy/tests/`; each script's header gives its command | the DLL source, a copy of the game |

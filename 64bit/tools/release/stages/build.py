@@ -623,7 +623,8 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
         if stop:
             return stop, None
         return StageResult.failed(f'server/build_server.py exit {r.rc}; {r.log}\n{r.tail(10)}'), None
-    need = [out / 'bin' / DLL, out / 'bin' / 'server.exe', out / 'proxy' / 'bin' / DLL]
+    # bin/vp64fonts.exe (fonts/, built by server/build_server.py beside civ5save.exe): the installer build refuses a layout without it
+    need = [out / 'bin' / DLL, out / 'bin' / 'server.exe', out / 'proxy' / 'bin' / DLL, out / 'bin' / 'vp64fonts.exe']
     missing = [str(p) for p in need if not p.is_file()]
     if missing:
         return StageResult.failed(f'build_server.py exit 0 but missing: {", ".join(missing)}'), None

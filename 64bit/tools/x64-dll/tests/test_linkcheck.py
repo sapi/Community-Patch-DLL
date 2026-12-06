@@ -298,6 +298,29 @@ def test_build_server_copy_bin(build_server, tmp_path):
     assert sum("sha256" in s for s in said) == 7
 
 
+def test_build_server_copy_bin_lays_out_vp64fonts_exe(build_server, tmp_path):
+    """The installer build refuses an x64 layout without bin/vp64fonts.exe: it is copied with the server and civ5save."""
+    exe, tool, dlldir, stubs = _server_tree(tmp_path)
+    fonts = _file(tmp_path / "out" / "server" / "vp64fonts" / "vp64fonts.exe", b"fonts")
+    bin_ = tmp_path / "bin"
+    recs = build_server.copy_bin(bin_, exe, tool, dlldir, stubs, say=lambda *_: None, fonts_tool=fonts)
+    assert (bin_ / "vp64fonts.exe").read_bytes() == b"fonts"
+    assert "vp64fonts.exe" in {Path(r["path"]).name for r in recs}
+    # without it (the earlier call form) nothing of the kind appears: the file list is exactly the one asked for
+    other = tmp_path / "bin2"
+    assert "vp64fonts.exe" not in {Path(r["path"]).name for r in build_server.copy_bin(other, exe, tool, dlldir, stubs, say=lambda *_: None)}
+
+
+def test_build_server_copy_bin_refuses_a_missing_vp64fonts_exe(build_server, tmp_path, capsys):
+    exe, tool, dlldir, stubs = _server_tree(tmp_path)
+    missing = tmp_path / "out" / "server" / "vp64fonts" / "vp64fonts.exe"
+    bin_ = tmp_path / "bin"
+    with pytest.raises(SystemExit) as e:
+        build_server.copy_bin(bin_, exe, tool, dlldir, stubs, say=lambda *_: None, fonts_tool=missing)
+    assert e.value.code == 1 and "FAILED" in capsys.readouterr().out
+    assert not (bin_ / "server.exe").exists()                      # nothing copied
+
+
 def test_build_server_copy_bin_refuses_a_missing_dll(build_server, tmp_path, capsys):
     exe, tool, dlldir, stubs = _server_tree(tmp_path)
     (dlldir / "CvGameCore_Expansion2.dll").unlink()

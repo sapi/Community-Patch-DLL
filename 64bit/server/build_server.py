@@ -33,7 +33,7 @@ Steps:
    vp_exe_tables.gen.h from the local per-build tables (setting exe_tables) before any compile; every unit (render units
    too) has `exebuild/include` and `<out>/gen-exebuild` on its include path. Without the tables the build fails, naming
    the setting.
-3. `<out>/bin`: server.exe, civ5save.exe, CvGameCore_Expansion2.dll, lua51_x64.dll, CvGameDatabase_x64.dll,
+3. `<out>/bin`: server.exe, civ5save.exe, vp64fonts.exe (fonts/, the installer's 2x font generator), CvGameCore_Expansion2.dll, lua51_x64.dll, CvGameDatabase_x64.dll,
    CvLocalization_x64.dll and their PDBs, ready for
    `server/run_server.py --bin <out>/bin`.
 4. The x86 proxy (task 2302): `proxy/build_proxy.py --out <out>/proxy --src <src> --gen <out>/gen --config <config>`
@@ -285,6 +285,45 @@ def build_civ5save_tool(sdir, config, env, say, zsrc, zobjs):
     return exe
 
 
+def build_vp64fonts_tool(sdir, config, env, say):
+    """vp64fonts.exe (fonts/, the installer's 2x interface font generator): every fonts/src/*.cpp, compiled with the flags of
+    fonts/CMakeLists.txt (/W4 /WX), no library beyond the C runtime. The unit tests are built by CMake (test_fonts), not here."""
+    tdir = sdir / 'vp64fonts'
+    tdir.mkdir(parents=True, exist_ok=True)
+    fdir = REPO / 'fonts'
+    args = ['-m64', '/c', '/nologo', '/MD', '/GS', '/EHsc', '/Zi', '/FS', '/std:c++14', '/W4', '/WX', '/utf-8', '/fp:precise',
+            '-fdiagnostics-absolute-paths', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_WIN32_WINNT=0x0601',
+            '/D_CRT_SECURE_NO_WARNINGS', f'/I{fdir / "include"}']
+    args += x64build.repro_cl_args((REPO, 'VPREPO'), (sdir.parent, 'VPOUT'))   # issue 0115
+    args += ['/O2', '/DNDEBUG'] if config == 'release' else ['/Od']
+    objs = []
+    for cpp in sorted((fdir / 'src').glob('*.cpp')):
+        obj = tdir / (cpp.stem + '.obj')
+        cwd, rel = x64build.source_cwd(cpp, REPO)   # issue 0115: relative source name
+        cp = subprocess.run([str(x64build.CLANG_CL)] + args + x64build.objname_args(obj, sdir.parent) +
+                            [f'/Fo{obj}', f'/Fd{tdir / "vc.pdb"}', rel],
+                            capture_output=True, text=True, errors='replace', env=env, cwd=cwd)
+        say(f'compile {cpp.name} (vp64fonts.exe): rc={cp.returncode}', echo=cp.returncode != 0)
+        if cp.stdout.strip() or cp.stderr.strip():
+            say((cp.stdout + cp.stderr).rstrip(), echo=cp.returncode != 0)
+        if cp.returncode != 0:
+            fail(f'vp64fonts.exe: {cpp.name} did not compile')
+        objs.append(obj)
+    exe = tdir / 'vp64fonts.exe'
+    lp = lambda q: x64build.link_path(q, tdir)   # issue 0115: the PDB records the paths the linker is given
+    cmd = [str(x64build.LLD_LINK), f'/OUT:{lp(exe)}', f'/PDB:{lp(exe.with_suffix(".pdb"))}', '/MACHINE:X64',
+           '/SUBSYSTEM:CONSOLE', '/DEBUG', '/DYNAMICBASE', '/NXCOMPAT'] + x64build.REPRO_LINK + [lp(o) for o in objs] + ['kernel32.lib']
+    started = time.time()
+    cp = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=env, cwd=str(tdir))
+    say(f'link vp64fonts.exe: rc={cp.returncode}')
+    if cp.stdout.strip() or cp.stderr.strip():
+        say((cp.stdout + cp.stderr).rstrip())
+    why = linkcheck.link_failure(cp.returncode, cp.stdout + cp.stderr, exe, started)
+    if why:
+        fail(f'vp64fonts.exe link: {why}')
+    return exe
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--src', type=Path, default=None, help='DLL fork source at the deps/dll.lock commit')
@@ -433,6 +472,7 @@ def main():
         fail(str(e))
     zobjs = build_zlib(out, a.config, env, say, zsrc)
     tool = build_civ5save_tool(sdir, a.config, env, say, zsrc, zobjs)
+    fonts_tool = build_vp64fonts_tool(sdir, a.config, env, say)
     c5render = build_c5render(out, say)   # issue 3301: the terrain renderer's static library (render/build.py, gated)
     args = ['-m64', '-msse3', '/c', '/MD', '/GS', '/EHsc', '/fp:precise', '/Zc:wchar_t', '/Zi', '/FS', '/std:c++14',
             '-fdiagnostics-absolute-paths', '/W3', '/WX']
@@ -537,7 +577,7 @@ def main():
 
     # 3. bin
     bin_ = out / ('bin-testdialog' if a.test_dialog else 'bin')
-    copied = copy_bin(bin_, exe, tool, dlldir, stubs, say)
+    copied = copy_bin(bin_, exe, tool, dlldir, stubs, say, fonts_tool)
     (bin_ / 'build.json').write_text(json.dumps({'src': str(a.src), 'config': a.config, 'deps': str(deps),
                                                  'deps_config': deps_config,   # ticket 0513: release-pgo's DLL
                                                  'test_dialog': bool(a.test_dialog), 'heap_type': a.heap_type,
@@ -592,12 +632,12 @@ def heap_manifest_link_lines(heap_type, sdir, lp, say=print):
     return ['/MANIFEST:EMBED', '/MANIFESTUAC:NO', f'"/MANIFESTINPUT:{lp(man)}"']
 
 
-def copy_bin(bin_, exe, tool, dlldir, stubs, say=print):
+def copy_bin(bin_, exe, tool, dlldir, stubs, say=print, fonts_tool=None):
     """Step 3 (one-off 9023, P10): the binaries the server runs with, into bin_. Every .exe and .dll is required (a
     missing one fails the build and nothing is copied); a missing .pdb removes the earlier build's copy. One line per
     file with SHA-256, size and timestamp; returns their records for build.json."""
     files = []
-    for f in [exe, tool, dlldir / 'CvGameCore_Expansion2.dll', stubs / 'lua51_x64.dll', stubs / 'CvGameDatabase_x64.dll',
+    for f in [exe, tool] + ([fonts_tool] if fonts_tool else []) + [dlldir / 'CvGameCore_Expansion2.dll', stubs / 'lua51_x64.dll', stubs / 'CvGameDatabase_x64.dll',
               stubs / 'CvLocalization_x64.dll']:
         files += [(f, True), (f.with_suffix('.pdb'), False)]
     try:

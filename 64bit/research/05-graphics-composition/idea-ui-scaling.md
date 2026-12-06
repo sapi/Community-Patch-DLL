@@ -627,8 +627,8 @@ SetTextureAndResize); skip the block-tagged textures.
 `height` to be declared in the `.ggxml` (it refuses the font with an error otherwise), and the glyph parser computes each
 glyph's texture coordinates once, at load, as its pixel rectangle divided by those declared values; glyph quad sizes
 come from the `.ggxml` metrics. The font texture's real size is not read there. So **a 2x font texture with the
-unchanged `.ggxml` should just work**: no patch code, an asset swap through the mod file system [I until a live test
-with one 2x font texture: the font texture's load path itself was not traced].
+unchanged `.ggxml` works**: no patch code, an asset swap through the mod file system [L, 2026-12-06: all the font
+textures at 2x in a package folder, `ui-fonts-2x.md`; replaces "[I until a live test with one 2x font texture]"].
 
 **Unchanged by this:** scaling first (sections 2 and 6), textures as a later extra; D83 still rules out shipping game
 art or upscales of it (original art, a separate pack, or 2x versions generated on the player's machine); 2x textures
