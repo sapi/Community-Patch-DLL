@@ -79,6 +79,10 @@ public:
 	// Writes files.txt (rel<TAB>sha256 per listed file, sorted by rel, '/' separators) and renames <out>.partial to <out>.
 	void Commit();
 	size_t ListedCount() const;
+	// The folder being written (<out>.partial), for tools that mount it while the run is still going.
+	std::wstring PartialDir() const;
+	// Deletes a file written by File (and its files.txt record), then its folders while they are empty. A name never written: no-op.
+	void Remove(const std::string& rel);
 
 private:
 	struct Impl;
@@ -117,7 +121,9 @@ std::vector<std::wstring> ModRoots(const std::wstring& mods);
 void ForEachGameFile(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const char* ext,
                      const std::function<void(const std::string& rel, const std::vector<uint8_t>& bytes)>& fn);
 // The discovery file system: keepShadowed, the Expansion2 UI skin, every mod root as an extra loose root. false with err on failure.
-bool OpenDiscovery(c5r::gamefs::GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err);
+// packageDirs: package folders mounted as if they were in Assets/DLC (GameFiles::Options::extraPackageDirs).
+bool OpenDiscovery(c5r::gamefs::GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err,
+                   const std::vector<std::wstring>& packageDirs = std::vector<std::wstring>());
 struct Candidate
 {
 	std::string name;    // lower case, e.g. "foo.dds"
@@ -143,6 +149,20 @@ struct Enumeration
 // .lua files of fs; every atlas Filename and icon font file of t; every .dds file under the mod roots. Lower case, -index.dds names
 // dropped, in name order; every candidate of every name is considered.
 Enumeration Enumerate(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const AtlasTables& t);
+
+// package.cpp. The package of untagged 1x copies (spec 5.4), VP64_HiDPI_Art/ in the output. Tagged atlases are uploaded by the game as tiles, so
+// their logical image is never one texture; the copy is that image, untagged, in a DLC-like package that outranks the base packs.
+// Writes VP64_HiDPI_Art/Art/<name> for each candidate of tagged that is the winner of its name in fs (the resolution file system: no
+// mod roots, keepShadowed) and that winner is in a pack, then VP64_HiDPI_Art/VP64_HiDPI_Art_0.Civ5Pkg when at least one copy was made
+// (none made: nothing is written). Every other candidate of tagged goes to notCopied with "not in the package" (a loose winner, a shadowed
+// or mod variant, a name that cannot be a file name), or "not loadable (<why>)" when it is the winner and does not load.
+void WritePackage(OutputWriter& w, const c5r::gamefs::GameFiles& fs, const std::vector<Candidate>& tagged, std::vector<Exclusion>& notCopied);
+// After WritePackage: remounts the install with the mods (before: the same without the package) and the package under w's partial folder.
+// A copy of copied whose name was won by a loose file before is removed again with "loose file wins"; one that the remounted file system
+// does not resolve to the copy is removed with "package would not win". Both go to notCopied (the candidate that was the copy). The
+// package folder is removed when no copy is left.
+void CheckPackage(OutputWriter& w, const c5r::gamefs::GameFiles& before, const std::wstring& game, const std::vector<std::wstring>& modRoots,
+                  const std::vector<Candidate>& copied, std::vector<Exclusion>& notCopied);
 
 // upscale.cpp. The constrained upscale at a whole factor K (spec 5.3 step 2). Premultiplied images are in 0..255 units
 // (colour = straight colour * alpha / 255). K is 2 or 3; any other K throws std::invalid_argument, as does a size mismatch.

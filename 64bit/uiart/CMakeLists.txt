@@ -12,6 +12,7 @@ set(VP64UIART_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/args.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/upscale.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/resize.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/produce.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/package.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/store.cpp)
 # The game file system of render/, compiled in with render's own warning set (render/CMakeLists.txt: /wd4100 under cl,
 # -Wno-unused-parameter under clang-cl) and its UNICODE definitions.

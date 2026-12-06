@@ -163,6 +163,34 @@ size_t OutputWriter::ListedCount() const
 	return p_->records.size();
 }
 
+std::wstring OutputWriter::PartialDir() const
+{
+	return p_->partial;
+}
+
+void OutputWriter::Remove(const std::string& rel)
+{
+	if (!SafeRel(rel)) throw OutputError("not a usable output path: " + rel);
+	std::string norm = rel;
+	std::replace(norm.begin(), norm.end(), '\\', '/');
+	std::wstring path = p_->partial + L"\\" + std::wstring(norm.begin(), norm.end());  // SafeRel: printable ASCII only
+	std::replace(path.begin() + (std::ptrdiff_t)p_->partial.size(), path.end(), L'/', L'\\');
+	SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+	if (!DeleteFileW(path.c_str()) && Probe(path) != 0) throw OutputError("cannot remove " + rel);
+	for (size_t i = 0; i < p_->records.size(); ++i)
+		if (p_->records[i].first == norm)
+		{
+			p_->records.erase(p_->records.begin() + (std::ptrdiff_t)i);
+			break;
+		}
+	// the folders left empty, up to (not including) the partial folder
+	for (size_t cut = path.find_last_of(L'\\'); cut != std::wstring::npos && cut > p_->partial.size(); cut = path.find_last_of(L'\\', cut - 1))
+	{
+		path.resize(cut);
+		if (!RemoveDirectoryW(path.c_str())) break;
+	}
+}
+
 void OutputWriter::Commit()
 {
 	std::sort(p_->records.begin(), p_->records.end());

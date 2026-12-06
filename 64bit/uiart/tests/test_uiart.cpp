@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <new>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 using namespace Vp64UiArt;
@@ -325,7 +326,7 @@ void TestGeneratorWritesStores()
 		const std::string key = "ui-art/" + std::to_string(pcts[k]) + "/index.bin";
 		CHECK(listed[key] == Vp64Fonts::Sha256Hex(idx.data(), idx.size()));
 	}
-	CHECK(listed.size() == 2 + records);
+	CHECK(listed.size() == 2 + records + 3);  // the two index.bin files, the images, and the package: two copies and its .Civ5Pkg
 	CHECK(g.log.find("error") == std::string::npos);
 	// --threads does not change the output
 	const std::wstring out2 = base + L"\\out two";
@@ -1431,7 +1432,7 @@ void TestStoresRoundTrip()
 		const Bytes* pb = PayloadOf(s, hb, 16, 16);
 		CHECK(pa && pb && *pa != *pb);
 	}
-	CHECK(ListedFiles(a.out) == total + 3);
+	CHECK(ListedFiles(a.out) == total + 3 + 3);  // + the package's three files
 	// the 64 px atlas has its 128 px copy: made from it at 125 and 150 (2x and over), by the upscale at 300
 	CHECK(log.find("at 125: made, game larger: 1\n") != std::string::npos && log.find("at 150: made, game larger: 1\n") != std::string::npos);
 	CHECK(log.find("at 300: made, game larger") == std::string::npos);
@@ -1651,9 +1652,11 @@ void TestNotLoadable()
 	const std::wstring base = g_scratch + L"\\not loadable";
 	const SynthInstall si = MakeSynthInstall(base + L"\\install");
 	CHECK(si.ok);
-	// a tile-tagged mod texture without its -index.dds
-	CHECK(MakeDirs(si.mods + L"\\Tag Mod\\Art") &&
-	      WriteFileBytes(si.mods + L"\\Tag Mod\\Art\\orphantag.dds", MakeDds(4, 4, 32, "BC002", Bytes(64, 77))));
+	// a tile-tagged pack texture without its -index.dds (the pack winner: the package cannot copy it), named by a mod's Lua
+	CHECK(WriteSynthPack(si.root + L"\\Resource\\DX9\\OtherTextures.fpk",
+	                     {{"unlisted.dds", PlainDds(4, 4, 13)}, {"orphantag.dds", MakeDds(4, 4, 32, "BC002", Bytes(64, 77))}}));
+	const std::string lua = "local t = 'orphantag.dds'\n";
+	CHECK(MakeDirs(si.mods + L"\\Tag Mod") && WriteFileBytes(si.mods + L"\\Tag Mod\\Orphan.lua", Bytes(lua.begin(), lua.end())));
 	GenArgs a;
 	a.game = si.root;
 	a.mods = si.mods;
@@ -1670,6 +1673,246 @@ void TestNotLoadable()
 	CHECK(ReadStore(a.out, 200, s) && LoadUiTexture(PlainDds(4, 4, 2), NULL, pb, err) && PayloadOf(s, UploadHash(pb), 4, 4) != NULL);
 	CHECK(log.find("check failed at 200") == std::string::npos);
 }
+// ---- the package of untagged copies (spec 5.4) ----
+const std::wstring kPkgDir = L"\\VP64_HiDPI_Art";
+std::string TextOfFile(const std::wstring& p)
+{
+	Bytes b;
+	return ReadAll(p, b) ? std::string(b.begin(), b.end()) : std::string("(unreadable)");
+}
+GenArgs PkgArgs(const SynthInstall& si, const std::wstring& out)
+{
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 1;
+	a.out = out;
+	return a;
+}
+// the logical image of name as the game's own file system resolves it today (no package)
+bool LogicalOf(const SynthInstall& si, const std::string& name, Rgba& img)
+{
+	c5r::gamefs::GameFiles fs;
+	std::string err;
+	std::mutex lock;
+	return OpenDiscovery(fs, si.root, std::vector<std::wstring>(), err) && LoadCandidate(fs, lock, name, 0, img, err);
+}
+// A BC002 atlas of 2 x 2 tiles of 2 px with its 8-bit index: the pack entries of a variant with the given seed.
+void AddTaggedPair(std::vector<std::pair<std::string, Bytes> >& pack, const std::string& base, int seed)
+{
+	Bytes atlas, index;
+	for (int i = 0; i < 64; ++i) atlas.push_back((uint8_t)(i * 7 + seed));
+	for (int i = 0; i < 4; ++i) index.push_back((uint8_t)(3 - i));
+	pack.push_back(std::make_pair(base + ".dds", MakeDds(4, 4, 32, "BC002", atlas)));
+	pack.push_back(std::make_pair(base + "-index.dds", MakeDds(2, 2, 8, "", index)));
+}
+// A DLC package folder naming one pack of Resource/DX9 that holds a variant of tagged16 (seed) and of tagged8 (seed + 11).
+bool AddTaggedDlc(const SynthInstall& si, const char* folder, const char* priority, int seed)
+{
+	std::vector<std::pair<std::string, Bytes> > pack;
+	AddTaggedPair(pack, "tagged16", seed);
+	AddTaggedPair(pack, "tagged8", seed + 11);
+	const std::wstring dlc = si.root + L"\\Assets\\DLC\\" + std::wstring(folder, folder + strlen(folder));
+	const std::string pk = std::string(folder) + "Tex.fpk";
+	const std::string pkg = std::string("<?xml version=\"1.0\"?>\n<Civ5Package><Priority>") + priority + "</Priority><Paks><File>" + pk +
+	                        "</File></Paks></Civ5Package>\n";
+	return MakeDirs(dlc) && WriteSynthPack(si.root + L"\\Resource\\DX9\\" + std::wstring(pk.begin(), pk.end()), pack) &&
+	       WriteFileBytes(dlc + L"\\" + std::wstring(folder, folder + strlen(folder)) + L".Civ5Pkg", Bytes(pkg.begin(), pkg.end()));
+}
+
+void TestPackageText()
+{
+	const std::wstring base = g_scratch + L"\\package text";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	const GenArgs a = PkgArgs(si, base + L"\\out");
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	const std::string t = TextOfFile(a.out + kPkgDir + L"\\VP64_HiDPI_Art_0.Civ5Pkg");
+	CHECK(t.find("<GUID>{3b7e9d21-6a4f-4c88-b1d5-0e92f4a6c713}</GUID>") != std::string::npos);
+	CHECK(t.find("<Directory>Art</Directory>") != std::string::npos);
+	CHECK(t.find("<Priority>250</Priority>") != std::string::npos);
+	CHECK(t.find("<UISkin name=\"Expansion2Primary\" set=\"Expansion2\" platform=\"Common\">") != std::string::npos);
+	CHECK(t.find("<Value language=\"en_US\">VP64 sharper interface art</Value>") != std::string::npos);
+	CHECK(t.find("<Value language=\"en_US\">Untagged copies of the game's interface atlases, made on this computer by the VP64 installer.</Value>") !=
+	      std::string::npos);
+	size_t lf = 0, crlf = 0;
+	for (size_t i = 0; i < t.size(); ++i)
+		if (t[i] == '\n')
+		{
+			++lf;
+			crlf += i > 0 && t[i - 1] == '\r';
+		}
+	CHECK(lf > 5 && lf == crlf);
+	// one package only
+	CHECK(!Exists(a.out + kPkgDir + L"\\VP64_HiDPI_Art_1.Civ5Pkg"));
+	// the files are listed in files.txt
+	const std::string ft = TextOfFile(a.out + L"\\files.txt");
+	CHECK(ft.find("VP64_HiDPI_Art/VP64_HiDPI_Art_0.Civ5Pkg\t") != std::string::npos && ft.find("VP64_HiDPI_Art/Art/tagged16.dds\t") != std::string::npos);
+}
+
+void TestPackageCopiesResolve()
+{
+	const std::wstring base = g_scratch + L"\\package resolve";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	const GenArgs a = PkgArgs(si, base + L"\\out");
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+	c5r::gamefs::GameFiles::Options o;
+	o.keepShadowed = true;
+	o.extraPackageDirs.push_back(a.out + kPkgDir);
+	c5r::gamefs::GameFiles fs;
+	CHECK(fs.open(si.root, o).ok());
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	const char* names[2] = {"tagged16.dds", "tagged8.dds"};
+	for (int k = 0; k < 2; ++k)
+	{
+		const std::string n = names[k];
+		const std::vector<c5r::gamefs::GameFiles::Candidate> cs = fs.candidates(n);
+		CHECK(cs.size() == 2 && cs[0].active && !cs[0].fromPak && cs[0].origin.find("VP64_HiDPI_Art") != std::string::npos && cs[1].fromPak);
+		Bytes copy;
+		Rgba got, want;
+		std::string err;
+		CHECK(fs.read(n, copy).ok() && Vp64Fonts::BlockTag(copy) == 0 && copy.size() == 128 + 4 * 4 * 4);  // untagged, 1x
+		CHECK(LoadUiTexture(copy, NULL, got, err) && LogicalOf(si, n, want) && got.w == want.w && got.h == want.h && got.px == want.px);
+		CHECK(want.w == 4 && PayloadOf(s, UploadHash(want), 4, 4) != NULL);  // the stores key on the copy's upload hash
+	}
+	// the untagged files of the install are not copied
+	CHECK(!Exists(a.out + kPkgDir + L"\\Art\\plain_a.dds") && !Exists(a.out + kPkgDir + L"\\Art\\tagged16-index.dds"));
+	CHECK(log.find("package: 2 copies") != std::string::npos);
+}
+
+void TestPackageLooseWins()
+{
+	const std::wstring base = g_scratch + L"\\package loose";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a mod's loose tagged16.dds wins over the pack's
+	const Rgba modArt = Smooth(4, 4, 21);
+	CHECK(MakeDirs(si.mods + L"\\Loose Mod\\Art") && WriteFileBytes(si.mods + L"\\Loose Mod\\Art\\tagged16.dds", WriteUntaggedA8R8G8B8(modArt)));
+	const GenArgs a = PkgArgs(si, base + L"\\out");
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+	CHECK(!Exists(a.out + kPkgDir + L"\\Art\\tagged16.dds") && Exists(a.out + kPkgDir + L"\\Art\\tagged8.dds"));
+	CHECK(log.find("excluded, loose file wins: 1\n") != std::string::npos);
+	CHECK(TextOfFile(a.out + L"\\files.txt").find("Art/tagged16.dds") == std::string::npos);
+	// the mod's own file is made (the pack's tagged16 has the same image as its tagged8 in this install; both are checked below)
+	Store s;
+	CHECK(ReadStore(a.out, 200, s) && PayloadOf(s, UploadHash(modArt), 4, 4) != NULL);
+	// the mod's tagged file instead: the pack's copy is dropped the same way, the mod's file is not in the package
+	const SynthInstall si2 = MakeSynthInstall(base + L"\\install 2");
+	CHECK(si2.ok && MakeDirs(si2.mods + L"\\Loose Mod\\Art"));
+	std::vector<std::pair<std::string, Bytes> > two;
+	AddTaggedPair(two, "tagged16", 5);
+	AddTaggedPair(two, "tagged8", 9);
+	for (size_t i = 0; i < two.size(); ++i)
+		CHECK(WriteFileBytes(si2.mods + L"\\Loose Mod\\Art\\" + std::wstring(two[i].first.begin(), two[i].first.end()), two[i].second));
+	GenArgs b = PkgArgs(si2, base + L"\\out 2");
+	CHECK(RunGenerator(b, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+	// withdrawn before production: no record for the pack's art (the mod's tagged files are not in the package either)
+	Rgba packArt;
+	Store s2;
+	CHECK(LogicalOf(si2, "tagged16.dds", packArt) && ReadStore(b.out, 200, s2) && PayloadOf(s2, UploadHash(packArt), 4, 4) == NULL);
+	CHECK(log.find("excluded, loose file wins: 2\n") != std::string::npos && log.find("excluded, not in the package: 2\n") != std::string::npos);
+	// nothing left to copy: no package folder at all, no entry of it in files.txt
+	CHECK(!Exists(b.out + kPkgDir) && TextOfFile(b.out + L"\\files.txt").find("VP64_HiDPI_Art") == std::string::npos);
+	CHECK(log.find("package: 0 copies") != std::string::npos);
+}
+
+void TestPackageShadowedVariant()
+{
+	const std::wstring base = g_scratch + L"\\package shadowed";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a DLC pack holds other tagged16.dds and tagged8.dds files and wins over the UITextures.fpk ones: the base variants are shadowed
+	CHECK(AddTaggedDlc(si, "Shadow", "100", 33));
+	const GenArgs a = PkgArgs(si, base + L"\\out");
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+	CHECK(log.find("excluded, not in the package: 2\n") != std::string::npos);
+	CHECK(log.find("package: 2 copies, 2 tagged candidates not copied") != std::string::npos);
+	std::vector<std::pair<std::string, Bytes> > pack;
+	AddTaggedPair(pack, "tagged16", 33);
+	AddTaggedPair(pack, "tagged8", 44);
+	Rgba dlcArt, dlcArt8, baseArt, got;
+	std::string err;
+	Bytes idx = pack[1].second, idx8 = pack[3].second;
+	CHECK(LoadUiTexture(pack[2].second, &idx8, dlcArt8, err));
+	const SynthInstall si0 = MakeSynthInstall(base + L"\\install without the DLC");
+	CHECK(si0.ok && LoadUiTexture(pack[0].second, &idx, dlcArt, err) && LogicalOf(si0, "tagged16.dds", baseArt));
+	CHECK(dlcArt.px != baseArt.px);  // the winner today is the DLC's
+	Bytes copy;
+	CHECK(ReadAll(a.out + kPkgDir + L"\\Art\\tagged16.dds", copy) && LoadUiTexture(copy, NULL, got, err) && got.px == dlcArt.px);
+	CHECK(ReadAll(a.out + kPkgDir + L"\\Art\\tagged8.dds", copy) && LoadUiTexture(copy, NULL, got, err) && got.px == dlcArt8.px);
+	// store records for the copied variants only
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	CHECK(PayloadOf(s, UploadHash(dlcArt), 4, 4) != NULL && PayloadOf(s, UploadHash(dlcArt8), 4, 4) != NULL);
+	CHECK(PayloadOf(s, UploadHash(baseArt), 4, 4) == NULL);
+}
+
+void TestPackageWouldNotWin()
+{
+	const std::wstring base = g_scratch + L"\\package not win";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// WritePackage copies tagged16 and tagged8; plain_a is claimed as a copy that was never written: the remounted install resolves it to
+	// its pack entry, not to a copy
+	OutputWriter w(base + L"\\out", -1);
+	c5r::gamefs::GameFiles disc;
+	std::string err;
+	CHECK(OpenDiscovery(disc, si.root, std::vector<std::wstring>(), err));
+	Candidate t16, ghost;
+	t16.name = "tagged16.dds", t16.candIndex = 0, t16.origin = disc.candidates("tagged16.dds")[0].origin, t16.tagged = true, t16.largerSize = 0;
+	ghost.name = "plain_a.dds", ghost.candIndex = 0, ghost.origin = disc.candidates("plain_a.dds")[0].origin, ghost.tagged = false, ghost.largerSize = 0;
+	std::vector<Candidate> tagged(1, t16);
+	std::vector<Exclusion> out;
+	WritePackage(w, disc, tagged, out);
+	CHECK(out.empty() && Exists(w.PartialDir() + kPkgDir + L"\\Art\\tagged16.dds"));
+	std::vector<Candidate> copied;
+	copied.push_back(t16);
+	copied.push_back(ghost);
+	CheckPackage(w, disc, si.root, std::vector<std::wstring>(), copied, out);
+	CHECK(out.size() == 1 && out[0].name == "plain_a.dds" && out[0].reason == "package would not win" && out[0].origin == ghost.origin);
+	CHECK(Exists(w.PartialDir() + kPkgDir + L"\\Art\\tagged16.dds"));
+}
+
+void TestPackageEdgeCases()
+{
+	const std::wstring base = g_scratch + L"\\package none";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	OutputWriter w(base + L"\\out", -1);
+	c5r::gamefs::GameFiles disc;
+	std::string err;
+	CHECK(OpenDiscovery(disc, si.root, std::vector<std::wstring>(), err));
+	Candidate c;
+	c.name = "plain_a.dds", c.candIndex = 0, c.origin = disc.candidates("plain_a.dds")[0].origin, c.tagged = true, c.largerSize = 0;
+	Candidate bad = c;
+	bad.name = "n\xc3\xa4me.dds";
+	std::vector<Candidate> tagged(1, c);
+	tagged.push_back(bad);
+	std::vector<Exclusion> out;
+	WritePackage(w, disc, tagged, out);  // plain_a.dds is a pack entry but not tagged: it loads, so it is copied; the other name is not a usable file name
+	CHECK(out.size() == 1 && out[0].name == bad.name && out[0].reason == "not in the package");
+	// OutputWriter::Remove: the file, its record and its empty folders
+	const size_t before = w.ListedCount();
+	w.File("a/b/c.bin", Bytes(3, 1));
+	w.File("a/d.bin", Bytes(3, 2));
+	CHECK(w.ListedCount() == before + 2);
+	w.Remove("a/b/c.bin");
+	CHECK(!Exists(w.PartialDir() + L"\\a\\b") && Exists(w.PartialDir() + L"\\a\\d.bin") && w.ListedCount() == before + 1);
+	w.Remove("a/b/c.bin");  // already gone: nothing
+	w.Remove("a\\d.bin");
+	CHECK(!Exists(w.PartialDir() + L"\\a") && w.ListedCount() == before);
+	bool threw = false;
+	try { w.Remove("../x"); } catch (const OutputError&) { threw = true; }
+	CHECK(threw);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1717,6 +1960,12 @@ int wmain(int argc, wchar_t** argv)
 	TestThreeCellsAt125();
 	TestLargerBesideCandidate();
 	TestNotLoadable();
+	TestPackageText();
+	TestPackageCopiesResolve();
+	TestPackageLooseWins();
+	TestPackageShadowedVariant();
+	TestPackageWouldNotWin();
+	TestPackageEdgeCases();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

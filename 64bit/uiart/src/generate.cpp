@@ -14,8 +14,10 @@
 #include <condition_variable>
 #include <exception>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <thread>
 
 namespace Vp64UiArt
@@ -198,6 +200,59 @@ int Run(const GenArgs& a, std::string& log)
 		throw Fail(kExitBadInput, "coverage: " + std::to_string(en.seen > accounted ? en.seen - accounted : accounted - en.seen) +
 		                              " candidates unaccounted");
 
+	// 3b. the package of untagged copies, decided before any size is produced: a tagged candidate that is not the one copied is excluded
+	// here, so it never gets a store record (the copy's upload hash is the key of the tagged atlas's art)
+	std::unique_ptr<OutputWriter> out;
+	try
+	{
+		out.reset(new OutputWriter(a.out, a.failAfterWrites));
+	}
+	catch (const OutputError& e)
+	{
+		throw Fail(kExitOutput, e.what());
+	}
+	OutputWriter& w = *out;
+	{
+		std::vector<Candidate> tagged;
+		for (size_t i = 0; i < en.todo.size(); ++i)
+			if (en.todo[i].tagged) tagged.push_back(en.todo[i]);
+		std::vector<Exclusion> notCopied;
+		if (!tagged.empty())
+		{
+			try
+			{
+				c5r::gamefs::GameFiles resolution;  // what the game resolves with no mods: the pack winners the copies are made from
+				if (!OpenDiscovery(resolution, game, std::vector<std::wstring>(), err))
+					throw Fail(kExitMissing, "the game install cannot be opened: " + err);
+				WritePackage(w, resolution, tagged, notCopied);
+				std::vector<Candidate> copied;
+				for (size_t i = 0; i < tagged.size(); ++i)
+				{
+					bool no = false;
+					for (size_t k = 0; k < notCopied.size() && !no; ++k) no = notCopied[k].name == tagged[i].name && notCopied[k].origin == tagged[i].origin;
+					if (!no) copied.push_back(tagged[i]);
+				}
+				if (!copied.empty()) CheckPackage(w, files, game, modRoots, copied, notCopied);
+				Line(log, "package: " + std::to_string(tagged.size() - notCopied.size()) + " copies, " + std::to_string(notCopied.size()) +
+				              " tagged candidates not copied");
+			}
+			catch (const OutputError& e)
+			{
+				throw Fail(kExitOutput, e.what());
+			}
+		}
+		else
+			Line(log, "package: 0 copies, 0 tagged candidates not copied");
+		std::set<std::pair<std::string, std::string> > drop;
+		for (size_t i = 0; i < notCopied.size(); ++i) drop.insert(std::make_pair(notCopied[i].name, notCopied[i].origin));
+		std::vector<Candidate> keep;
+		for (size_t i = 0; i < en.todo.size(); ++i)
+			if (!en.todo[i].tagged || !drop.count(std::make_pair(en.todo[i].name, en.todo[i].origin))) keep.push_back(en.todo[i]);
+		en.todo.swap(keep);
+		en.excluded.insert(en.excluded.end(), notCopied.begin(), notCopied.end());
+		if (en.todo.size() + en.excluded.size() != en.seen) throw Fail(kExitBadInput, "coverage: the package decision lost a candidate");
+	}
+
 	// 4. each candidate loaded and hashed (the upload bytes the compositor hashes); the same key twice keeps the first
 	const double t4 = Now();
 	std::mutex fsLock;
@@ -283,7 +338,6 @@ int Run(const GenArgs& a, std::string& log)
 	int maxInFlight = 0;
 	try
 	{
-		OutputWriter w(a.out, a.failAfterWrites);
 		StoreWriter store(w, a.sizes);
 		Vp64Fonts::ParallelRun((int)kept.size(), effective, [&](int i) {
 			const size_t t = kept[(size_t)i];

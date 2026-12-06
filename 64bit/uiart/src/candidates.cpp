@@ -295,12 +295,14 @@ std::vector<std::wstring> ModRoots(const std::wstring& mods)
 	return v;
 }
 
-bool OpenDiscovery(GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err)
+bool OpenDiscovery(GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err,
+                   const std::vector<std::wstring>& packageDirs)
 {
 	GameFiles::Options o;
 	o.keepShadowed = true;
 	o.skinSet = "Expansion2";  // VP needs Brave New World
 	o.extraLooseRoots = modRoots;
+	o.extraPackageDirs = packageDirs;
 	const c5r::Status st = fs.open(game, o);
 	if (!st.ok()) return err = st.str(), false;
 	return true;
