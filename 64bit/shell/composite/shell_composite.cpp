@@ -4353,7 +4353,10 @@ static volatile LONG g_uiBlockPct;      // the block's pct at the last read (ren
 static volatile LONG g_uiScaleFault;
 static inline int UiScalePct() { return g_uiScaleFault ? 0 : g_cfg.uiScalePct ? g_cfg.uiScalePct : (int)g_uiBlockPct; }
 static inline bool UiClipWanted() { return g_cfg.uiClipScale || UiScalePct() > 100 || g_uiScaleActive; }
-static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || UiScalePct() > 100 || g_uiScaleActive; }
+// g_uiMouseLive: the mapping is on (UiMouseTick's last call): its tick runs once more after the scale is turned off, to
+// turn it off (the turn-off makes the rest false on the same tick that writes the full size back).
+static volatile LONG g_uiMouseLive;
+static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || UiScalePct() > 100 || g_uiScaleActive || g_uiMouseLive; }
 
 // Every Present of the target, first: the proxy's part of VPShellUiScale read under its seqlock (a torn or unwritten block
 // keeps the last value), and the compositor's part written (the client size every 15th Present, the applied scale).
@@ -6408,6 +6411,7 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 	if (hw) GetClientRect(hw, &rc);
 	const bool on = UiMouseOnFor(w, h, rc.right, rc.bottom);
 	UiMouse_Set(g_targetHwnd, w, h, on);
+	InterlockedExchange(&g_uiMouseLive, on ? 1 : 0);
 	if ((LONG)on != loggedOn)
 	{
 		Log("ui mouse scale: %s (layout %dx%d, client %ldx%ld)", on ? "on" : "off", w, h, rc.right, rc.bottom);
@@ -6528,7 +6532,7 @@ static void UiClipTick()
 		const LONG n = UiClip_TakeScaled();
 		if (n) { Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", n, UiClip_CbCount()); lastLog = now; }
 	}
-	if (UiMouseWanted()) UiMouseTick(w, h, now);
+	if (UiMouseWanted()) UiMouseTick(w, h, now);   // after a turn-off once more (g_uiMouseLive), to turn it off
 }
 
 // The context hooks' guards (the EXE's buffers and shaders may be freed under a hook)

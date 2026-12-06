@@ -617,8 +617,7 @@ popup and tooltip, laid out as the game lays it out for a smaller screen and dra
 and the mouse pointer match the larger drawing.
 
 This option and the five below decide which sizes you can choose. The size in use is `UIScale`, which you change in
-the game: in the game's Options screen, Interface tab (with EUI), or in the "Interface Size" entry of the menu at the top
-right of the map (with or without EUI). The change takes effect at once. The installer shows these options as one box,
+the game: in the game's Options screen, Interface tab (with EUI). The change takes effect at once. The installer shows these options as one box,
 "Scale the interface", with the five sizes under it.
 
 | Value | Meaning |

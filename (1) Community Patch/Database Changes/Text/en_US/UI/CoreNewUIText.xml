@@ -3941,7 +3941,7 @@
 			<Text>Turn every open slot nobody has joined into an AI player, up to the player limit of the map.</Text>
 		</Row>
 
-		<!-- VP64 interface size (UIScalePanel.lua, EUI OptionsMenu.lua) -->
+		<!-- VP64 interface size (EUI OptionsMenu.lua) -->
 		<Row Tag="TXT_KEY_VP64_UISCALE_TITLE">
 			<Text>Interface Size</Text>
 		</Row>

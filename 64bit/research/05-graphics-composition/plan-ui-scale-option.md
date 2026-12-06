@@ -135,11 +135,12 @@ leaves about 2100, still enough for 2.5x.
 | E | A keyboard shortcut cycling the ticked sizes | both | no UI to build | not discoverable; key clashes; still needs a confirmation on screen |
 | F | No in-game control: the installer page and the file only | both | no UI work | a change needs the installer or Notepad, and a restart |
 
-**Decided (the owner, 2026-12-06): A and C together.**
+**Decided (the owner, 2026-12-06): A only.** (First A and C together; C was built, then dropped the same day: "there
+is no need for the interface size button in the top right panel. The standard options menu is fine.")
 - A is where EUI players look.
-- C is the same panel's code, and it reaches everyone, including players without EUI.
-- Both call the same `VP64UIScale` functions and show only the ticked sizes. A size that does not fit the window shows
+- It calls the `VP64UIScale` functions and shows only the ticked sizes. A size that does not fit the window shows
   greyed, with a tooltip naming the height it needs.
+- Without EUI there is no in-game control: the size is the installer's choice (or `UIScale` in `VP64Options.ini`).
 - The main menu needs nothing: the scale is in force only in a game.
 
 ## 7. The contract with the art work (to agree with the art sessions)
@@ -209,14 +210,14 @@ Each stage gets its own commit, with tests.
 2. The `[Interface]` keys, the runtime rule, `docs/OPTIONS.md` and the installer page (plus the `install.iss` check).
 3. The proxy publishes the size in force; the compositor reads it (section 4.2); `ui_scale` becomes the override.
 4. The proxy's `VP64UIScale` table and `Vp64Opt::SetValue` (section 5).
-5. The control: C first (both UIs), then A.
+5. The control: A (C was built, then dropped; section 6).
 6. The live run and the notes (idea-ui-scaling.md, `shell/README.md` error table, `docs/OPTIONS.md`).
 
 Stages 1 and 2 do not depend on each other. Stage 3 needs both; 4 needs 3; 5 needs 4. The art's live swap (section 7) is
 the art sessions' work. It needs only stage 3's block, so it can start once that block's layout is agreed. Stage 6
 checks the layout and the art together.
 
-**Built so far (2026-12-06, not committed yet; the live run is stage 6):**
+**Built (2026-12-06):**
 
 | Stage | Where | Tests |
 |---|---|---|
@@ -224,7 +225,8 @@ checks the layout and the art together.
 | 2 | `options/` (ids 55-61, `UIScaleInForce`, `SetValueInFile`), `docs/OPTIONS.md`, `tools/installer/patch64.iss` (the preselect and the check) | `test_options` 1659 checks (x64, x86, ASan); `test_options_schema.py` 34. `patch64.iss` compiled with Inno Setup 6.2.2 (stub payload, the real option schema) and run with `/P64PAGETEST`: 2x preselected on a 2160-high monitor, a file's own `UIScale` kept, an unticked size refused, unticking 2x moves the preselect to 1.5x |
 | 3 | `shell/common/shell_shared.h` `VPShellUiScale` (offset 960), `proxy/src/proxy_uiscale.cpp` (published from `BeforeUpdate`), the compositor's `UiScaleBlockTick` | `test_ui_scale.py::test_the_proxys_block_sets_the_size_and_the_ini_overrides_it`; `proxy/tests/uiscale` 41 checks (clang-cl -m32 and ASan) |
 | 4 | `proxy/src/proxy_uiscale_lua.cpp`, set in `proxy_lua.cpp`'s RegisterScriptLibraries hook after the Exe table | `proxy/tests/uiscale/uiscale_lua_test.cpp` 19 checks against stock Lua 5.1.4 (clang-cl -m32 and ASan) |
-| 5 | C: `(1) Community Patch/Core Files/New UI/UIScalePanel.lua`/`.xml` (InGameUIAddin), texts in `CoreNewUIText.xml`; A: `UI_bc1/Options/OptionsMenu.lua`/`.xml` (`VP64UIScalePull` in `IFacePanel`) | `shell/tests/test_ui_scale_control.py` 16 (lupa) |
+| 5 | A: `UI_bc1/Options/OptionsMenu.lua`/`.xml` (`VP64UIScalePull` in `IFacePanel`), texts in `CoreNewUIText.xml` | `shell/tests/test_ui_scale_control.py` 8 (lupa) |
+| 6 | the live run below; the mouse fix in `shell_composite.cpp` (`g_uiMouseLive`) | `test_ui_scale.py::test_mouse_mapping_off_when_the_scale_is_turned_off` (fails without the fix) |
 
 - Section 5's "to check first" is answered by proxy-design.md 24.2: the engine copies the DLL's globals from the
   registration state into each UI context when the context is made, so the table set in RegisterScriptLibraries (as the
@@ -234,11 +236,29 @@ checks the layout and the art together.
 - `Set` saves with `Vp64Opt::SetValueInFile` (the plan's `SetValue`): the key's line replaced in place, comments and
   order kept, the file's encoding and line ends kept, written through a temporary file.
 
+**The live run (stage 6, 2026-12-06, c5auto on a 5120 x 2160 screen, client 5114 x 2120, the turn-91 save, CP + VP +
+EUI; `VP64Options.ini` with 1.5x and 2x ticked):**
+- Round 1 found two bugs:
+  - After Off, clicks at 1x landed at half their position. The turn-off made the mouse mapping unwanted on the same
+    tick that wrote the full size back, so its tick never ran again and the mapping stayed on with the 2x factor.
+    Fixed: the mapping's tick runs while the mapping is on (`g_uiMouseLive`), so the next tick turns it off.
+  - Panel C's five lines of help ran over its first size. It was fixed, then C was dropped.
+- Round 2, with the fix, all with real clicks:
+  - The Options pulldown (Interface tab) lists Off, 1.5x and 2x, with its tooltip.
+  - Off to 2x: the layout 2557 x 1060 is written, the mouse mapping goes on, `UIScale = 3` is saved, and the pulldown
+    then works at 2x.
+  - 2x to Off: the full size comes back, the log says `ui mouse scale: off`, `UIScale = 0` is saved, and the next click
+    at 1x lands.
+  - Off to 1.5x: the layout is 3409 x 1413 and `UIScale = 2` is saved.
+  - Restart: the proxy boots with 200 % from the file, and the 2x layout is written when the map shows.
+- Not checked live: refusing a size that does not fit. The tests cover it (`uiscale_lua_test`, the lupa test).
+
 ## 10. The owner's decisions (2026-12-06)
 
 1. **The list:** 1.25x, 1.5x, 2x, 2.5x, 3x. 1.5x and 2x ticked by default.
 2. **The parent checkbox:** yes, "Scale the interface" (`UIScaling`) over the five sizes.
-3. **Where the control goes:** A (EUI's Options, Interface tab) and C (the "additional information" menu's VP64 panel).
+3. **Where the control goes:** A (EUI's Options, Interface tab). C (the "additional information" menu's VP64 panel) was
+   chosen too, built, and dropped the same day: the Options screen is enough.
 4. **The art after a change during a game:** it changes in the game too, not at the next start. Agree it with the art
    sessions (section 7).
 5. **The starting size:** the installer preselects the largest ticked size that fits the display it runs on (2x on a 4K

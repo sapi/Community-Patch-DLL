@@ -298,6 +298,27 @@ def test_mouse_probes_mapped_and_the_repost_left_alone(run, tmp_path):
     run.host.kill()
 
 
+def test_mouse_mapping_off_when_the_scale_is_turned_off(run):
+    """The scale turned off during a game (the game's control, or the ini): the full size back and the mouse mapping off
+    with it. Before: the turn-off made the mapping unwanted on the same tick the full size came back, so its tick never ran
+    again and the mapping stayed on with the old factor - clicks at 1x landed at half the position (found live)."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", seconds=60)
+    run.wait_log(r"ui mouse scale: on \(layout 1365x768, client 1920x1080\)", timeout_s=30)
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15)
+    start = len(run.log_lines("host"))
+    run.set_ini(ui_scale="0")
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)", timeout_s=15)
+    run.wait_log(r"ui mouse scale: off \(layout 1920x1080, client 1920x1080\)", timeout_s=15)
+    run.wait_log(r"mouse probe: cursor at 960,540", which="host", timeout_s=15, start=start)
+    run.set_ini(ui_scale="200")   # and on again: mapped again
+    start = len(run.log_lines("host"))
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15, start=start)
+    assert len(lines_matching(run, r"ui mouse scale: on \(layout 1365x768")) == 2
+    run.host.kill()
+
+
 def test_mouse_hook_survives_the_game_dll_unload(run, tmp_path, built, host_closer):
     """The crash at Exit to Main Menu (2026-12-05): the hook called the unloaded game DLL's thunk. Here the slot holds a
     module named CvGameCore_Expansion2.dll; it is unloaded while the loop calls through the slot."""
