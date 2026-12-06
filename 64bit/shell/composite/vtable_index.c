@@ -51,3 +51,6 @@ const unsigned VT_Context_Unmap = SLOT(ID3D11DeviceContextVtbl, Unmap);
 const unsigned VT_Context_UpdateSubresource = SLOT(ID3D11DeviceContextVtbl, UpdateSubresource);
 const unsigned VT_Context_CopyResource = SLOT(ID3D11DeviceContextVtbl, CopyResource);
 const unsigned VT_Context_CopySubresourceRegion = SLOT(ID3D11DeviceContextVtbl, CopySubresourceRegion);
+/* the UI art switch (ui_art.cpp): views of its textures at creation, its substitutes at the pixel shader's binds */
+const unsigned VT_Device_CreateShaderResourceView = SLOT(ID3D11DeviceVtbl, CreateShaderResourceView);
+const unsigned VT_Context_PSSetShaderResources = SLOT(ID3D11DeviceContextVtbl, PSSetShaderResources);

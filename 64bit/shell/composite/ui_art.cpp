@@ -601,6 +601,15 @@ int UiArt_LoadStores()
 	return n;
 }
 
+int UiArt_LoadedSizes(int* out, int max)
+{
+	Lock l;
+	int n = 0;
+	for (int i = 0; i < 5 && n < max && out; ++i)
+		if (g_stores[i].loaded) out[n++] = UiArtFmt::kSizes[i];
+	return n;
+}
+
 int UiArtPickPct(LONG appliedPct, const int* built, int n)
 {
 	if (appliedPct <= 100 || !built) return 0;

@@ -909,6 +909,11 @@ static void TestDamagedStore()
 	UiArt_SetEnv(e);
 	CHECK(UiArt_LoadStores() == 2);
 	CHECK(LogHas("index: size does not match the count") && LogHas("250"));
+	{
+		int sz[5] = { 0, 0, 0, 0, 0 };
+		CHECK(UiArt_LoadedSizes(sz, 5) == 2 && sz[0] == 150 && sz[1] == 200);   // the refused 250 is not among them
+		CHECK(UiArt_LoadedSizes(sz, 1) == 1 && sz[0] == 150 && UiArt_LoadedSizes(nullptr, 0) == 0);
+	}
 	ID3D11Texture2D* t1 = Create(1);
 	ID3D11ShaderResourceView* v1 = View(t1);
 	UiArt_Tick(g_dev, g_ctx, 250);
@@ -930,6 +935,10 @@ static void TestDamagedStore()
 
 	// no store at all
 	CHECK(Begin(MakeRoot(L"empty")) == 0);
+	{
+		int sz[5] = { 0, 0, 0, 0, 0 };
+		CHECK(UiArt_LoadedSizes(sz, 5) == 0);
+	}
 	t1 = Create(1);
 	CHECK(UiArt_Counts().recorded == 0 && UiArt_Counts().notInStore == 0);   // no size of any store
 	Rel(t1);

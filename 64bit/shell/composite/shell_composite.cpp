@@ -68,6 +68,7 @@
 #include "farm_guard.h"      // ticket 0527: the farm builder guard (the builder's listener word; the free-list check after each call)
 #include "landmark_box.h"    // ticket 0792: the EXE's landmark cull box under the patch (the views listener's node word)
 #include "ui_scale.h"         // UI scaling (ui_scale, ui_clip_scale, ui_mouse_scale; idea-ui-scaling.md): the logic, tested offline
+#include "ui_art.h"           // the UI art switch (ui_art, ui_art_misses): the interface textures at the size in use, tested offline
 #include "minimap_copy.h"    // ticket 5200 (epic 0377, R2): the minimap texture probe (minimap_probe, TEST ONLY)
 #include "vp_frame.h"        // issue 3304: the publish block, lockstep
 #include "frame_source.h"    // issue 3304: the hand-over behind vpframe::FrameSource (v3 here, ring in shell/frame)
@@ -109,6 +110,8 @@ extern "C" const unsigned VT_Device_CreateVertexShader, VT_Device_CreatePixelSha
 // epic 0561, ticket 4874: the model tap's hooks (unit_filter.cpp), under hook_models
 extern "C" const unsigned VT_Device_CreateBuffer, VT_Device_CreateTexture2D, VT_Context_Map, VT_Context_Unmap,
 	VT_Context_UpdateSubresource, VT_Context_CopyResource, VT_Context_CopySubresourceRegion;
+// the UI art switch's own hooks (ui_art.cpp), under the switch uiart
+extern "C" const unsigned VT_Device_CreateShaderResourceView, VT_Context_PSSetShaderResources;
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -141,10 +144,14 @@ static const char* kInsNames[] = { "clear", "nthclear", "omset", "present", "exe
 static const char* kRuleNames[] = { "after", "before", "inlist" };
 
 // Kill switches (one per hooked method group, ini key hook_<name>)
-enum { SW_PRESENT, SW_RESIZE, SW_CREATESC, SW_CREATEDEF, SW_CLEAR, SW_CLEARDSV, SW_OMSET, SW_FINISH, SW_EXEC, SW_UNITS, SW_MODELS, SW_COUNT };
+// SW_UIART has no hook_ key: the UI art switch is on when ui_art=1 and a store was loaded (UiArtWanted); the switches with a
+// hook_<name> key are the first SW_INI_COUNT.
+enum { SW_PRESENT, SW_RESIZE, SW_CREATESC, SW_CREATEDEF, SW_CLEAR, SW_CLEARDSV, SW_OMSET, SW_FINISH, SW_EXEC, SW_UNITS, SW_MODELS, SW_UIART, SW_COUNT };
+static const int SW_INI_COUNT = SW_UIART;
 static const char* kSwNames[SW_COUNT] = { "present", "resize", "create_swapchain", "create_deferred", "clear", "clear_dsv", "omset", "finish", "exec",
 	"units",     // issue 4752: hook_units, every hook of the unit-draw filter (also the model filter's draws and binds)
-	"models" };  // ticket 4874: hook_models, the model tap's own hooks (CreateBuffer, CreateTexture2D, Map, Unmap)
+	"models",    // ticket 4874: hook_models, the model tap's own hooks (CreateBuffer, CreateTexture2D, Map, Unmap)
+	"uiart" };   // the UI art switch's hooks (CreateShaderResourceView, PSSetShaderResources; it shares CreateTexture2D and the writes)
 
 // Tags recorded per deferred context and attached to its command list
 enum : uint32_t
@@ -202,7 +209,7 @@ struct Config
 	int vtableHook = 1;         // ticket 0895: give the target swap chain object a private vtable copy whose Present, Present1 and
 	                            // ResizeBuffers slots reach this DLL first (another hooker's rewrite of dxgi's first bytes, RTSS's
 	                            // take-back of fork #14, can no longer remove the composite); 0 = the inline hooks alone (as before)
-	int hookSw[SW_COUNT];
+	int hookSw[SW_INI_COUNT];
 	DWORD timeoutMs = 0;        // issue 3014: clamped to 0 .. kMaxTimeoutMs; timeoutNote says when the ini value was not used
 	int timeoutNote = 0;        // 0 = as given, 1 = not a number (0 used), 2 = out of range (clamped)
 	wchar_t timeoutText[24] = L"";
@@ -272,6 +279,11 @@ struct Config
 	                            // window's client area, the game window's mouse messages carry layout coordinates (UiMouse*)
 	float uiMipBias = -0.49f;   // UI scaling (plan-ui-scale-option.md 7): while a scale is in force, the UI's samplers get this
 	                            // mip LOD bias (UiBias*; -4 .. 4, 0 = off); nothing changes while no scale is in force
+	int uiArt = 1;              // the UI art switch (ui_art.h): 1 = the interface textures made at install for the size in use
+	                            // replace the magnified ones while a scale is in force; acts only when a store was loaded at start
+	int uiArtMisses = 0;        // 1 = log each qualifying texture found in no store ("ui art: miss ..."; read at start)
+	int uiArtNote = 0, uiArtMissesNote = 0;   // 1 = neither 0 nor 1 (the default used)
+	wchar_t uiArtText[24] = L"", uiArtMissesText[24] = L"";
 	int lockstepProbe = 0;      // issue 9039: time from UpdateViews to the scene-clear list, per frame (diagnostic)
 	// issue 3304 (lockstep, hand-over, depth; vp_frame.h, research/05-graphics-composition/renderer-in-server-design.md 3-5)
 	int lockstep = 1;           // 1 = publish the camera at UpdateViews (the 9039 hook) and wait for that frame at the insertion; 1 since 0490
@@ -437,7 +449,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 	if (get(L"tag_keep", v, MAX_PATH) && v[0]) c.tagKeep = _wtoi(v);
 	if (get(L"adopt_on_create", v, MAX_PATH) && v[0]) c.adoptOnCreate = _wtoi(v);
 	if (get(L"vtable_hook", v, MAX_PATH) && v[0]) c.vtableHook = _wtoi(v) != 0;   // ticket 0895
-	for (int s = 0; s < SW_COUNT; ++s)
+	for (int s = 0; s < SW_INI_COUNT; ++s)
 	{
 		wchar_t key[48]; _snwprintf_s(key, _TRUNCATE, L"hook_%S", kSwNames[s]);
 		if (get(key, v, MAX_PATH) && v[0]) c.hookSw[s] = _wtoi(v) != 0;
@@ -529,6 +541,16 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 		c.uiMipBias = b == b ? (float)std::max(-4.0, std::min(4.0, b)) : 0.0f;
 	}
 	if (get(L"ui_scale", v, MAX_PATH) && v[0]) c.uiScalePct = std::max(0, std::min(400, _wtoi(v)));
+	if (get(L"ui_art", v, MAX_PATH) && v[0])   // the UI art switch: 0 or 1, anything else the default (a CONFIG ERROR)
+	{
+		wcsncpy_s(c.uiArtText, v, _TRUNCATE);
+		if (!wcscmp(v, L"0") || !wcscmp(v, L"1")) c.uiArt = v[0] == L'1'; else { c.uiArt = d.uiArt; c.uiArtNote = 1; }
+	}
+	if (get(L"ui_art_misses", v, MAX_PATH) && v[0])
+	{
+		wcsncpy_s(c.uiArtMissesText, v, _TRUNCATE);
+		if (!wcscmp(v, L"0") || !wcscmp(v, L"1")) c.uiArtMisses = v[0] == L'1'; else { c.uiArtMisses = d.uiArtMisses; c.uiArtMissesNote = 1; }
+	}
 	if (get(L"lockstep_probe", v, MAX_PATH) && v[0]) c.lockstepProbe = _wtoi(v) != 0;
 	if (get(L"lockstep", v, MAX_PATH) && v[0]) c.lockstep = _wtoi(v) != 0;
 	if (get(L"lockstep_bound_us", v, MAX_PATH) && v[0])
@@ -4299,8 +4321,11 @@ static void DumpBackBuffer(IDXGISwapChain* sc, int listK = -1)
 enum HookId { H_PRESENT, H_PRESENT1, H_RESIZE, H_CREATESC, H_CREATESC_HWND, H_CREATEDEF, H_CLEAR_RTV, H_CLEAR_DSV, H_OMSET, H_FINISH, H_EXEC,
 	// issue 4752: the unit-draw filter (unit_filter.cpp), all under the kill switch hook_units
 	H_CREATE_VS, H_CREATE_PS, H_VSSET, H_PSSET, H_DRAW_II, H_DRAW_I, H_DRAW, H_DRAW_INST, H_DRAW_IIIND, H_DRAW_INSTIND, H_DRAW_AUTO,
-	// ticket 4874: the model tap (unit_filter.cpp), under the kill switch hook_models
-	H_CREATE_BUF, H_CREATE_TEX2D, H_MAP, H_UNMAP, H_UPDATESUB, H_COPYRES, H_COPYSUB, H_COUNT };
+	// ticket 4874: the model tap (unit_filter.cpp), under the kill switch hook_models; CreateTexture2D and the writes (Map,
+	// UpdateSubresource, CopyResource, CopySubresourceRegion) also under the UI art switch (kHookSw2)
+	H_CREATE_BUF, H_CREATE_TEX2D, H_MAP, H_UNMAP, H_UPDATESUB, H_COPYRES, H_COPYSUB,
+	// the UI art switch (ui_art.cpp), under uiart
+	H_CREATE_SRV, H_PSSET_SRV, H_COUNT };
 static const char* kHookNames[H_COUNT] = { "IDXGISwapChain::Present", "IDXGISwapChain1::Present1", "IDXGISwapChain::ResizeBuffers",
 	"IDXGIFactory::CreateSwapChain", "IDXGIFactory2::CreateSwapChainForHwnd", "ID3D11Device::CreateDeferredContext[1-3]",
 	"ID3D11DeviceContext::ClearRenderTargetView", "ID3D11DeviceContext::ClearDepthStencilView", "ID3D11DeviceContext::OMSetRenderTargets",
@@ -4309,17 +4334,24 @@ static const char* kHookNames[H_COUNT] = { "IDXGISwapChain::Present", "IDXGISwap
 	"ID3D11DeviceContext::DrawIndexedInstanced", "ID3D11DeviceContext::DrawIndexed", "ID3D11DeviceContext::Draw", "ID3D11DeviceContext::DrawInstanced",
 	"ID3D11DeviceContext::DrawIndexedInstancedIndirect", "ID3D11DeviceContext::DrawInstancedIndirect", "ID3D11DeviceContext::DrawAuto",
 	"ID3D11Device::CreateBuffer", "ID3D11Device::CreateTexture2D", "ID3D11DeviceContext::Map", "ID3D11DeviceContext::Unmap",
-	"ID3D11DeviceContext::UpdateSubresource", "ID3D11DeviceContext::CopyResource", "ID3D11DeviceContext::CopySubresourceRegion" };
+	"ID3D11DeviceContext::UpdateSubresource", "ID3D11DeviceContext::CopyResource", "ID3D11DeviceContext::CopySubresourceRegion",
+	"ID3D11Device::CreateShaderResourceView", "ID3D11DeviceContext::PSSetShaderResources" };
 static const int kHookSw[H_COUNT] = { SW_PRESENT, SW_PRESENT, SW_RESIZE, SW_CREATESC, SW_CREATESC, SW_CREATEDEF, SW_CLEAR, SW_CLEARDSV, SW_OMSET, SW_FINISH, SW_EXEC,
 	SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS, SW_UNITS,
-	SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS };
+	SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_MODELS, SW_UIART, SW_UIART };
+// A second switch that also wants the hook (-1: none): the hook is enabled while either wants it, and each caller in the
+// detour checks its own switch (with hook_models=0 the model tap's calls are skipped exactly as when the hook was off)
+static const int kHookSw2[H_COUNT] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+	-1, SW_UIART, SW_UIART, -1, SW_UIART, SW_UIART, SW_UIART, -1, -1 };
+static inline bool HookWanted(const bool* on, int id) { return on[kHookSw[id]] || (kHookSw2[id] >= 0 && on[kHookSw2[id]]); }
 static const int kVar = 4;                     // distinct implementation functions per method (immediate, deferred, FL variants)
 static void* volatile g_tr[H_COUNT][kVar];     // trampolines (the original functions)
 
 // lost/foreign: ticket 0877, the 2 s check (OverlayTick): the enabled hook's first bytes no longer reach our detour, and the
 // first foreign module its jump chain lands in (at hook time: the hooker that was there first; at the check: the taker)
 struct Target { void* addr; int id; int var; unsigned char orig[8]; bool enabled; bool queued; char mod[64]; bool lost; char foreign[64]; };
-static Target g_tg[192];                       // issue 4752: 64 -> 128 (11 more methods, each on the immediate and deferred contexts); 4874: 160 (4 more)
+static Target g_tg[192];                       // issue 4752: 64 -> 128 (11 more methods, each on the immediate and deferred contexts); 4874: 160 (4 more); ui art: 2 more
 static int g_nTg;
 static CRITICAL_SECTION g_hookLock;
 static bool g_swOn[SW_COUNT];
@@ -4416,6 +4448,57 @@ static volatile LONG g_uiBiasOn;   // 1 while the mip bias is set (UiBias_Set fr
 static bool UiBiasPre(ID3D11DeviceContext* c, UiBiasSave* s);
 static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s);
 
+// ---- the UI art switch (ui_art.h; ui_art, ui_art_misses) ----
+// Its stores are loaded once at start (UiArtInit, before the hooks); the switch uiart is on while ui_art=1 and a store was
+// loaded (UiArtWanted). Every call into ui_art.cpp is guarded: an exception logs one line and turns the art off for the
+// session (g_uiArtFault; its hooks stay installed and pass straight through).
+static int g_uiArtStores;              // stores loaded at start
+static int g_uiArtBuilt[5], g_uiArtNBuilt;   // their sizes, ascending (UiArtPickPct's list)
+static volatile LONG g_uiArtFault;
+static inline bool UiArtWanted(const Config& c) { return c.mode != MODE_OFF && c.uiArt && g_uiArtStores > 0; }
+static inline bool UiArtLive() { return g_swOn[SW_UIART] && !g_uiArtFault && !t_inComposite; }
+static void UiArtFault(const char* where, DWORD code)
+{
+	if (InterlockedExchange(&g_uiArtFault, 1) == 0) Log("ui art: EXCEPTION 0x%08X in %s - ui art off for the session", code, where);
+}
+static void UiArtCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D* t)
+{
+	__try { UiArt_OnCreateTex2D(d, td, sd, t); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("CreateTexture2D", GetExceptionCode()); }
+}
+static void UiArtCreateSRV(ID3D11Device* d, ID3D11Resource* r, const D3D11_SHADER_RESOURCE_VIEW_DESC* vd, ID3D11ShaderResourceView* v)
+{
+	__try { UiArt_OnCreateSRV(d, r, vd, v); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("CreateShaderResourceView", GetExceptionCode()); }
+}
+static void UiArtWrite(ID3D11Resource* r, const char* where)
+{
+	__try { UiArt_OnWrite(r); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault(where, GetExceptionCode()); }
+}
+typedef void(STDMETHODCALLTYPE* PFN_PSSetSRV)(ID3D11DeviceContext*, UINT, UINT, ID3D11ShaderResourceView* const*);
+// The bind: the substitutes in force passed to the trampoline; on the immediate context (GetType: the shadows ui_art keeps
+// for the rebind at a switch belong to the immediate context alone; a deferred context gets the substitution only). After
+// an exception in BeginBind the game's own views are bound and nothing is released (a reference may leak, once).
+static void UiArtPSSetSRV(PFN_PSSetSRV tr, ID3D11DeviceContext* c, UINT start, UINT n, ID3D11ShaderResourceView* const* in)
+{
+	UiArtBind b;
+	b.nHeld = 0;
+	bool sub = false, began = false;
+	__try { sub = UiArt_BeginBind(start, n, in, &b); began = true; }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("PSSetShaderResources", GetExceptionCode()); sub = false; }
+	tr(c, start, n, sub ? b.views : in);
+	if (!began) return;
+	__try
+	{
+		if (c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) UiArt_AfterImmediateBind(start, n, in, sub, &b);
+		UiArt_EndBind(&b);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("PSSetShaderResources", GetExceptionCode()); }
+}
+static void UiArtPresentTick();   // the Present tick, after UiClipTick (below, with UI scaling)
+static void UiArtReleaseDevice();  // DropTarget: the device goes
+
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present(IDXGISwapChain* sc, UINT a, UINT b) { return Do_Present((PFN_Present)g_tr[H_PRESENT][V], sc, a, b); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present1(IDXGISwapChain1* sc, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) { return Do_Present1((PFN_Present1)g_tr[H_PRESENT1][V], sc, a, b, p); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Resize(IDXGISwapChain* sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) { return Do_Resize((PFN_ResizeBuffers)g_tr[H_RESIZE][V], sc, n, w, h, f, fl); }
@@ -4441,19 +4524,65 @@ template <int V> static void STDMETHODCALLTYPE D_DrawInstInd(ID3D11DeviceContext
 template <int V> static void STDMETHODCALLTYPE D_DrawAuto(ID3D11DeviceContext* c) { UnitFilter_DrawAuto((PFN_UfDrawAuto)g_tr[H_DRAW_AUTO][V], c); }
 // ticket 4874: the model tap's detours (bodies in unit_filter.cpp)
 template <int V> static HRESULT STDMETHODCALLTYPE D_CreateBuf(ID3D11Device* d, const D3D11_BUFFER_DESC* bd, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Buffer** o) { return UnitFilter_CreateBuffer((PFN_UfCreateBuffer)g_tr[H_CREATE_BUF][V], d, bd, sd, o); }
-template <int V> static HRESULT STDMETHODCALLTYPE D_CreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D** o) { return UnitFilter_CreateTexture2D((PFN_UfCreateTex2D)g_tr[H_CREATE_TEX2D][V], d, td, sd, o); }
-template <int V> static HRESULT STDMETHODCALLTYPE D_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m) { HRESULT hr = UnitFilter_Map((PFN_UfMap)g_tr[H_MAP][V], c, r, s, t, f, m); if (g_uiClipOn && SUCCEEDED(hr)) UiClipMap(c, r, s, t, m); return hr; }
+// CreateTexture2D, Map, UpdateSubresource, CopyResource and CopySubresourceRegion are shared with the UI art switch (kHookSw2):
+// the model tap's part (and the clip scale's Map copy, which needs hook_models) runs only while hook_models is on, the art's
+// only while uiart is
+template <int V> static HRESULT STDMETHODCALLTYPE D_CreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D** o)
+{
+	const PFN_UfCreateTex2D tr = (PFN_UfCreateTex2D)g_tr[H_CREATE_TEX2D][V];
+	const HRESULT hr = g_swOn[SW_MODELS] ? UnitFilter_CreateTexture2D(tr, d, td, sd, o) : tr(d, td, sd, o);
+	if (SUCCEEDED(hr) && o && *o && UiArtLive()) UiArtCreateTex2D(d, td, sd, *o);
+	return hr;
+}
+template <int V> static HRESULT STDMETHODCALLTYPE D_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m)
+{
+	const PFN_UfMap tr = (PFN_UfMap)g_tr[H_MAP][V];
+	const bool models = g_swOn[SW_MODELS];
+	const HRESULT hr = models ? UnitFilter_Map(tr, c, r, s, t, f, m) : tr(c, r, s, t, f, m);
+	if (models && g_uiClipOn && SUCCEEDED(hr)) UiClipMap(c, r, s, t, m);
+	if (SUCCEEDED(hr) && t != D3D11_MAP_READ && UiArtLive()) UiArtWrite(r, "Map");
+	return hr;
+}
 template <int V> static void STDMETHODCALLTYPE D_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s) { if (g_uiClipOn) UiClipUnmap(c, r, s); UnitFilter_Unmap((PFN_UfUnmap)g_tr[H_UNMAP][V], c, r, s); }
-template <int V> static void STDMETHODCALLTYPE D_UpdateSub(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp) { UnitFilter_UpdateSubresource((PFN_UfUpdateSub)g_tr[H_UPDATESUB][V], c, r, s, b, p, rp, dp); }
-template <int V> static void STDMETHODCALLTYPE D_CopyRes(ID3D11DeviceContext* c, ID3D11Resource* d, ID3D11Resource* s) { UnitFilter_CopyResource((PFN_UfCopyRes)g_tr[H_COPYRES][V], c, d, s); }
-template <int V> static void STDMETHODCALLTYPE D_CopySub(ID3D11DeviceContext* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* b) { UnitFilter_CopySubresourceRegion((PFN_UfCopySubRegion)g_tr[H_COPYSUB][V], c, d, ds, x, y, z, s, ss, b); }
+template <int V> static void STDMETHODCALLTYPE D_UpdateSub(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, const D3D11_BOX* b, const void* p, UINT rp, UINT dp)
+{
+	const PFN_UfUpdateSub tr = (PFN_UfUpdateSub)g_tr[H_UPDATESUB][V];
+	if (g_swOn[SW_MODELS]) UnitFilter_UpdateSubresource(tr, c, r, s, b, p, rp, dp); else tr(c, r, s, b, p, rp, dp);
+	if (UiArtLive()) UiArtWrite(r, "UpdateSubresource");
+}
+template <int V> static void STDMETHODCALLTYPE D_CopyRes(ID3D11DeviceContext* c, ID3D11Resource* d, ID3D11Resource* s)
+{
+	const PFN_UfCopyRes tr = (PFN_UfCopyRes)g_tr[H_COPYRES][V];
+	if (g_swOn[SW_MODELS]) UnitFilter_CopyResource(tr, c, d, s); else tr(c, d, s);
+	if (UiArtLive()) UiArtWrite(d, "CopyResource");
+}
+template <int V> static void STDMETHODCALLTYPE D_CopySub(ID3D11DeviceContext* c, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* b)
+{
+	const PFN_UfCopySubRegion tr = (PFN_UfCopySubRegion)g_tr[H_COPYSUB][V];
+	if (g_swOn[SW_MODELS]) UnitFilter_CopySubresourceRegion(tr, c, d, ds, x, y, z, s, ss, b); else tr(c, d, ds, x, y, z, s, ss, b);
+	if (UiArtLive()) UiArtWrite(d, "CopySubresourceRegion");
+}
+// the UI art switch's own detours
+typedef HRESULT(STDMETHODCALLTYPE* PFN_CreateSRV)(ID3D11Device*, ID3D11Resource*, const D3D11_SHADER_RESOURCE_VIEW_DESC*, ID3D11ShaderResourceView**);
+template <int V> static HRESULT STDMETHODCALLTYPE D_CreateSRV(ID3D11Device* d, ID3D11Resource* r, const D3D11_SHADER_RESOURCE_VIEW_DESC* vd, ID3D11ShaderResourceView** o)
+{
+	const HRESULT hr = ((PFN_CreateSRV)g_tr[H_CREATE_SRV][V])(d, r, vd, o);
+	if (SUCCEEDED(hr) && o && *o && UiArtLive()) UiArtCreateSRV(d, r, vd, *o);
+	return hr;
+}
+template <int V> static void STDMETHODCALLTYPE D_PSSetSRV(ID3D11DeviceContext* c, UINT start, UINT n, ID3D11ShaderResourceView* const* in)
+{
+	const PFN_PSSetSRV tr = (PFN_PSSetSRV)g_tr[H_PSSET_SRV][V];
+	if (UiArtLive()) UiArtPSSetSRV(tr, c, start, n, in); else tr(c, start, n, in);
+}
 
 #define DV(f) { (void*)&f<0>, (void*)&f<1>, (void*)&f<2>, (void*)&f<3> }
 static void* const kDetours[H_COUNT][kVar] = {
 	DV(D_Present), DV(D_Present1), DV(D_Resize), DV(D_CreateSc), DV(D_CreateScHwnd), DV(D_CreateDeferred),
 	DV(D_ClearRTV), DV(D_ClearDSV), DV(D_OMSet), DV(D_Finish), DV(D_Exec),
 	DV(D_CreateVS), DV(D_CreatePS), DV(D_VSSet), DV(D_PSSet), DV(D_DrawII), DV(D_DrawI), DV(D_Draw), DV(D_DrawInst), DV(D_DrawIIInd),
-	DV(D_DrawInstInd), DV(D_DrawAuto), DV(D_CreateBuf), DV(D_CreateTex2D), DV(D_Map), DV(D_Unmap), DV(D_UpdateSub), DV(D_CopyRes), DV(D_CopySub) };
+	DV(D_DrawInstInd), DV(D_DrawAuto), DV(D_CreateBuf), DV(D_CreateTex2D), DV(D_Map), DV(D_Unmap), DV(D_UpdateSub), DV(D_CopyRes), DV(D_CopySub),
+	DV(D_CreateSRV), DV(D_PSSetSRV) };
 
 static bool ModuleOf(void* p, char* name, size_t n, HMODULE* mod)
 {
@@ -4507,14 +4636,17 @@ static bool HookTarget(int id, void* addr)
 		if (st != MH_OK) { Log("hook %s: MH_CreateHook(%p) failed: %s", kHookNames[id], addr, MH_StatusToString(st)); break; }
 		g_nTg++;
 		// enabled in one batch by CommitHooks (each MH_EnableHook freezes every thread: ~0.1 s on this machine)
-		t.queued = g_swOn[kHookSw[id]] && MH_QueueEnableHook(addr) == MH_OK;
+		t.queued = HookWanted(g_swOn, id) && MH_QueueEnableHook(addr) == MH_OK;
 		char first[400];
 		if (pre.empty()) strcpy_s(first, "first bytes: no jump (no other hooker)");
 		else
 			_snprintf_s(first, _TRUNCATE, "first bytes: a jump to %s (foreign module %s: another hooker was here first)", pre.c_str(),
 			            fm.empty() ? "none named" : fm.c_str());
-		Log("hook %s var %d target %p (%s+0x%X) orig %02X %02X %02X %02X %02X switch hook_%s %s; %s", kHookNames[id], var, addr, mod,
-			(unsigned)((char*)addr - (char*)m), t.orig[0], t.orig[1], t.orig[2], t.orig[3], t.orig[4], kSwNames[kHookSw[id]],
+		char sw[64];   // the UI art switch has no hook_ key: its own hooks say ui_art, the shared ones "hook_models (or ui_art)"
+		if (kHookSw[id] == SW_UIART) strcpy_s(sw, "ui_art");
+		else _snprintf_s(sw, _TRUNCATE, "hook_%s%s", kSwNames[kHookSw[id]], kHookSw2[id] == SW_UIART ? " (or ui_art)" : "");
+		Log("hook %s var %d target %p (%s+0x%X) orig %02X %02X %02X %02X %02X switch %s %s; %s", kHookNames[id], var, addr, mod,
+			(unsigned)((char*)addr - (char*)m), t.orig[0], t.orig[1], t.orig[2], t.orig[3], t.orig[4], sw,
 			t.queued ? "created, enable queued" : "created, disabled", first);
 		ok = true;
 	} while (0);
@@ -4540,17 +4672,24 @@ static void CommitHooks(const char* where)
 	LeaveCriticalSection(&g_hookLock);
 }
 
+// Each switch's state for c: hook_<name> (and mode=off); the UI art switch from ui_art and the stores loaded.
+static void SwitchesFor(const Config& c, bool* on)
+{
+	for (int s = 0; s < SW_INI_COUNT; ++s) on[s] = c.mode != MODE_OFF && c.hookSw[s];
+	on[SW_UIART] = UiArtWanted(c);
+}
+
 // Apply the kill switches (and mode=off) to every hook: one MH_ApplyQueued, i.e. one thread freeze per change.
 static void ApplySwitches(const Config& c)
 {
 	if (!g_mhOk) return;
 	EnterCriticalSection(&g_hookLock);
 	bool on[SW_COUNT];
-	for (int s = 0; s < SW_COUNT; ++s) on[s] = c.mode != MODE_OFF && c.hookSw[s];
+	SwitchesFor(c, on);
 	int changes = 0;
 	for (int i = 0; i < g_nTg; ++i)
 	{
-		bool want = on[kHookSw[g_tg[i].id]];
+		bool want = HookWanted(on, g_tg[i].id);
 		g_tg[i].queued = false;
 		if (want != g_tg[i].enabled) { (want ? MH_QueueEnableHook : MH_QueueDisableHook)(g_tg[i].addr); changes++; }
 	}
@@ -4559,7 +4698,7 @@ static void ApplySwitches(const Config& c)
 	if (st == MH_OK)
 		for (int i = 0; i < g_nTg; ++i)
 		{
-			bool want = on[kHookSw[g_tg[i].id]];
+			bool want = HookWanted(on, g_tg[i].id);
 			if (want != g_tg[i].enabled)
 			{
 				g_tg[i].enabled = want;
@@ -4966,6 +5105,7 @@ static void DiscoverContext(ID3D11DeviceContext* c)
 	HookTarget(H_UPDATESUB, vt[VT_Context_UpdateSubresource]);   // a later write clears a resource's identity
 	HookTarget(H_COPYRES, vt[VT_Context_CopyResource]);
 	HookTarget(H_COPYSUB, vt[VT_Context_CopySubresourceRegion]);
+	HookTarget(H_PSSET_SRV, vt[VT_Context_PSSetShaderResources]);   // the UI art switch: its substitutes at bind
 }
 
 static void DiscoverDevice(ID3D11Device* d)
@@ -4975,6 +5115,7 @@ static void DiscoverDevice(ID3D11Device* d)
 	HookTarget(H_CREATE_PS, (*(void***)d)[VT_Device_CreatePixelShader]);
 	HookTarget(H_CREATE_BUF, (*(void***)d)[VT_Device_CreateBuffer]);       // ticket 4874: the model tap's resource identity
 	HookTarget(H_CREATE_TEX2D, (*(void***)d)[VT_Device_CreateTexture2D]);
+	HookTarget(H_CREATE_SRV, (*(void***)d)[VT_Device_CreateShaderResourceView]);   // the UI art switch: views of its textures
 	ID3D11Device1* d1 = nullptr; ID3D11Device2* d2 = nullptr; ID3D11Device3* d3 = nullptr;
 	if (SUCCEEDED(d->QueryInterface(__uuidof(ID3D11Device1), (void**)&d1))) { HookTarget(H_CREATEDEF, (*(void***)d1)[VT_Device1_CreateDeferredContext1]); d1->Release(); }
 	if (SUCCEEDED(d->QueryInterface(__uuidof(ID3D11Device2), (void**)&d2))) { HookTarget(H_CREATEDEF, (*(void***)d2)[VT_Device2_CreateDeferredContext2]); d2->Release(); }
@@ -5498,6 +5639,7 @@ static void DropTarget(const char* why)
 	g_vtTargetCopy = nullptr;
 	ReleaseAll(why);
 	LkDeleteSource(why);   // issue 3304: a source belongs to one device
+	UiArtReleaseDevice();  // the UI art switch's objects and slot references on this device
 	ID3D11DeviceContext* c = g_ctx; g_ctx = nullptr; SafeRelease(c);
 	SafeRelease(g_dev1); SafeRelease(g_dev);
 	g_target = nullptr;
@@ -6068,6 +6210,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	SafeOnPresent(sc);
 	if (sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && sc == g_target) UiClipTick();   // UI scaling
+	if (sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
 	if (LsRows() && sc == g_target) g_lsPrevRet = Qpc();
@@ -6083,6 +6226,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	SafeOnPresent((IDXGISwapChain*)sc);
 	if ((IDXGISwapChain*)sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
+	if ((IDXGISwapChain*)sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
 	if (LsRows() && (IDXGISwapChain*)sc == g_target) g_lsPrevRet = Qpc();
@@ -6559,6 +6703,67 @@ static void UiClipTick()
 	if (UiMouseWanted()) UiMouseTick(w, h, now);   // after a turn-off once more (g_uiMouseLive), to turn it off
 }
 
+// ---- the UI art switch: start, the Present tick, the device's end ----
+// Control thread, once, before the hooks are installed: the services and the stores, <folder of the game EXE>\VP64\ui-art
+// (the installer's art step puts them there).
+static void UiArtInit(const Config& c, const wchar_t* exePath)
+{
+	std::wstring root(exePath);
+	const size_t slash = root.find_last_of(L'\\');
+	root = (slash == std::wstring::npos ? std::wstring() : root.substr(0, slash + 1)) + L"VP64\\ui-art";
+	UiArtEnv e;
+	e.log = Log;
+	e.ownFlag = UiOwnFlag;
+	e.storeRoot = root;
+	e.listMisses = c.uiArtMisses != 0;
+	UiArt_SetEnv(e);
+	g_uiArtStores = UiArt_LoadStores();
+	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, 5);
+	if (!c.uiArt) Log("ui art: off (ui_art=0)");
+	else if (!g_uiArtStores) Log("ui art: no store, off (%ls)", root.c_str());
+	else
+	{
+		char sizes[64] = "";
+		for (int i = 0; i < g_uiArtNBuilt; ++i) { char one[8]; _snprintf_s(one, _TRUNCATE, "%s%d", i ? " " : "", g_uiArtBuilt[i]); strcat_s(sizes, one); }
+		Log("ui art: on: sizes %s %% (%ls)", sizes, root.c_str());
+	}
+}
+
+// Every Present of the target, after UiClipTick (the layout): the size whose art to use follows the scale applied; one line
+// with the switch's counts when a game ends (the camera block's map grid goes).
+static void UiArtPresentTick()
+{
+	static bool grid;
+	if (!g_swOn[SW_UIART] || g_uiArtFault || !g_dev || !g_ctx) return;
+	const int pct = UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
+	const int saved = t_inComposite;
+	t_inComposite = 1;   // the rebind's PSSetShaderResources and the art's creations pass every hook untouched
+	__try { UiArt_Tick(g_dev, g_ctx, pct); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the Present tick", GetExceptionCode()); }
+	t_inComposite = saved;
+	const bool g = g_camBlk.gridValid == 1;
+	if (grid && !g && !g_uiArtFault)
+	{
+		const UiArtCounts k = UiArt_Counts();
+		Log("ui art: game end: %ld textures recorded, %ld switches, %ld not in a store, %ld failed, %ld binds substituted, %ld dropped by a write, "
+		    "%ld loads stopped (out of memory or device removed); size in use %d %%", k.recorded, k.switched, k.notInStore, k.failed,
+		    k.substitutedBinds, k.droppedWritten, k.oom, UiArt_CurrentPct());
+	}
+	grid = g;
+}
+
+// The device goes (DropTarget: a retarget, a new swap chain): every art object and slot reference on it is released on this
+// (the render) thread, or the shadows would keep the old device alive.
+static void UiArtReleaseDevice()
+{
+	if (!g_uiArtStores || g_uiArtFault) return;
+	const int saved = t_inComposite;
+	t_inComposite = 1;
+	__try { UiArt_ReleaseDevice(); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the device's release", GetExceptionCode()); }
+	t_inComposite = saved;
+}
+
 // The context hooks' guards (the EXE's buffers and shaders may be freed under a hook)
 static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s)
 {
@@ -6797,7 +7002,7 @@ static bool TakeTrigger(const wchar_t* name, int* value)
 static void LogConfig(const char* what, const Config& c)
 {
 	char sw[200] = "";
-	for (int s = 0; s < SW_COUNT; ++s) { char one[40]; _snprintf_s(one, _TRUNCATE, "%shook_%s=%d", s ? " " : "", kSwNames[s], c.hookSw[s]); strcat_s(sw, one); }
+	for (int s = 0; s < SW_INI_COUNT; ++s) { char one[40]; _snprintf_s(one, _TRUNCATE, "%shook_%s=%d", s ? " " : "", kSwNames[s], c.hookSw[s]); strcat_s(sw, one); }
 	Log("%s: mode=%s insert=%s nth=%d rule=%s match='%s'%s anchor='%s'%s tag_nth=%d tag_keep=%d adopt_on_create=%d timeout=%u blend=%s hide_when_stale=%d camera=%d camera_test=%s "
 		"tap=%d tap_test=%s tap_test_load=%d tap_ack_timeout_ms=%u tap_delay_frames=%d tap_scene_frames=%d tap_first_load=%d tap_first_delay_frames=%d tap_byte_layer=%d tap_chunk_kb=%d depth_probe=%d lockstep_probe=%d section=%ls %s",
 		what, kModeNames[c.mode], kInsNames[c.insert], c.nth, kRuleNames[c.tagRule], c.match.text, c.match.impossible ? " (UNKNOWN TOKEN: matches nothing)" : "",
@@ -6829,6 +7034,9 @@ static void LogConfig(const char* what, const Config& c)
 			c.modelFilter == UF_MODE_ON ? "the city and landmark colour draws in the identity set are dropped whatever the mode word says"
 			                            : "no city or landmark draw is dropped whatever the mode word says", c.hookSw[SW_MODELS]);
 	if (c.modelTapPassed) Log("%s: model_tap_passed=1 - TEST ONLY: the passed city and landmark draws are tapped as well", what);
+	// the UI art switch (its stores are loaded once at start, before the hooks; ui_art_misses is read then)
+	if (c.uiArtNote) Log("%s: CONFIG ERROR ui_art='%ls' is neither 0 nor 1 - %d used", what, c.uiArtText, c.uiArt);
+	if (c.uiArtMissesNote) Log("%s: CONFIG ERROR ui_art_misses='%ls' is neither 0 nor 1 - %d used", what, c.uiArtMissesText, c.uiArtMisses);
 	// issue 3304
 	Log("%s: lockstep=%d lockstep_bound_us=%u lockstep_giveup=%d handover=%s depth_write=%d lockstep_csv=%d lockstep_check=%d ring_slots=%d ring_sync=%s",
 		what, c.lockstep, c.boundUs, c.giveup, kHandoverNames[c.handover], c.depthWrite, c.lockstepCsv, c.lockstepCheck, c.ringSlots,
@@ -6893,7 +7101,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("tag_keep", "%d", c.tagKeep);
 	add("adopt_on_create", "%d", c.adoptOnCreate);
 	add("vtable_hook", "%d", c.vtableHook);   // ticket 0895
-	for (int s = 0; s < SW_COUNT; ++s) { char k[40]; _snprintf_s(k, _TRUNCATE, "hook_%s", kSwNames[s]); add(k, "%d", c.hookSw[s]); }
+	for (int s = 0; s < SW_INI_COUNT; ++s) { char k[40]; _snprintf_s(k, _TRUNCATE, "hook_%s", kSwNames[s]); add(k, "%d", c.hookSw[s]); }
 	add("timeout_ms", "%u", c.timeoutMs);
 	add("blend", "%s", c.alphaBlend ? "alpha" : "opaque");
 	add("hide_when_stale", "%d", c.hideWhenStale);
@@ -6919,6 +7127,8 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("ui_mouse_scale", "%d", c.uiMouseScale);
 	add("ui_mip_bias", "%.2f", c.uiMipBias);
 	add("ui_scale", "%d", c.uiScalePct);
+	add("ui_art", "%d", c.uiArt);
+	add("ui_art_misses", "%d", c.uiArtMisses);
 	add("lockstep_probe", "%d", c.lockstepProbe);
 	add("lockstep", "%d", c.lockstep);
 	add("lockstep_bound_us", "%u", c.boundUs);
@@ -7070,7 +7280,8 @@ static DWORD WINAPI ControlThread(LPVOID)
 	MH_STATUS st = MH_Initialize();
 	g_mhOk = st == MH_OK;
 	if (!g_mhOk) Log("MH_Initialize failed: %s - staying inert", MH_StatusToString(st));
-	for (int s = 0; s < SW_COUNT; ++s) g_swOn[s] = c.mode != MODE_OFF && c.hookSw[s];
+	UiArtInit(c, exe);   // the UI art switch's services and stores, before any hook can call it
+	SwitchesFor(c, g_swOn);
 	if (g_mhOk && c.mode != MODE_OFF) { DiscoverWithDummy(); InterlockedExchange(&g_discovered, 1); ApplySwitches(c); }
 	LsApply(c, g_mhOk);   // issue 9039
 	if (g_mhOk && c.hookTest)

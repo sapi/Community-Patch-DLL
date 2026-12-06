@@ -625,7 +625,8 @@ def test_composite_wires_ui_scale():
     for d in ("D_DrawII", "D_DrawI", "D_Draw", "D_DrawInst"):
         m = re.search(r"static void STDMETHODCALLTYPE %s\(.*" % d, src)
         assert m and "g_uiClipOn && UiClipPre(c, &cs)" in m.group(0) and "if (uc) UiClipPost(c, &cs);" in m.group(0), d
-    assert re.search(r"D_Map\(.*UiClipMap\(c, r, s, t, m\)", src) and re.search(r"D_Unmap\(.*UiClipUnmap\(c, r, s\)", src)
+    # (D_Map's body spans lines since the UI art switch shares the hook)
+    assert re.search(r"D_Map\(.*?UiClipMap\(c, r, s, t, m\)", src, re.S) and re.search(r"D_Unmap\(.*UiClipUnmap\(c, r, s\)", src)
     # the guards around the module's calls, and the Present tick (Present and Present1) on the target chain
     for w in ("__try { return UiClip_Pre(c, s); }", "__try { UiClip_Post(c, s); }", "__try { UiClip_Map(c, r, sub, t, m); }",
               "__try { UiClip_Unmap(c, r, sub); }"):

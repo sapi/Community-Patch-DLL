@@ -1,7 +1,7 @@
 # Interface images (not fonts) at 2x: probes and an upscaling spike (2026-12-06)
 
 Status: probes and spike done; the install-time generator `vp64uiart` (64bit/uiart) is built and was run on a real
-install (section 6). Branch `claude/scale-game-assets-eaab6f` (on top of
+install (section 6); the compositor's art switch is wired in (section 7). Branch `claude/scale-game-assets-eaab6f` (on top of
 `vp64-ui-scaling-idea`). Companion to [ui-fonts-2x.md](ui-fonts-2x.md) (fonts) and [idea-ui-scaling.md](idea-ui-scaling.md)
 section 7 (why a dropped-in 2x image breaks layouts). Measured on build 26577625, VP 5.5 with CP, VP and EUI, the turn-91
 save of the UI scaling tests, windowed 5114x2120 client, UI at 2x (layout 2557x1060) unless marked.
@@ -125,3 +125,33 @@ XPRESS_HUFF (Windows Compression API, buffer mode) over each image's payload:
 - **Decision: codec 0 (raw) stays.** Codec 1 remains reserved in the format (`ParseFileHeader` rejects it). It would be
   worth revisiting if the switch decoded on worker threads or loaded art lazily at first bind; the disk saving at 200
   would be large.
+
+## 7. The switch in the compositor: no store, and how the UI binds its textures [L: 2026-12-07]
+
+The art switch (`shell/composite/ui_art.h`) is wired into `shell_composite.dll`: CreateTexture2D and the writes
+(UpdateSubresource, CopyResource, CopySubresourceRegion, Map) are shared with the model tap, CreateShaderResourceView and
+PSSetShaderResources are its own hooks, and the Present tick picks the size from the applied scale. Its hooks are on
+only while `ui_art=1` and a store under `<game folder>\VP64\ui-art` was loaded when the compositor started. The turn-91
+save as in section 2 (CP, VP, EUI, 5114x2120, `ui_scale=200`), driven by civ5-dev-tools `c5auto.py` and `survey.py`.
+
+- **No store, no change.** Without the folder the log says `ui art: no store, off` and the switch's hooks stay
+  disabled (`hooks: ... models=1 uiart=0`). The survey's screens against two runs of the previous build: the UI is
+  unchanged on every screen; the only pixels that moved between launches are the animated forests and water, which
+  also differ between any two launches.
+- **How the UI binds its textures** (a TEST ONLY trace build, not committed, with no store installed: every view of a
+  texture that would qualify, i.e. 32-bit with initial data, default or immutable, one level, not a target; one load
+  and one survey pass, about 15,000 frames):
+
+| | Count |
+|---|---|
+| PSSetShaderResources binds of those views, immediate context | 14,996 (about one a frame) |
+| the same on deferred contexts | 4,060,272 |
+| VS, GS, HS, DS or CS SetShaderResources binds of those views | 0 (of 1.66 million VS calls and about 15,000 each for the others) |
+| command lists executed / holding such a bind | 1,119,666 / 15,252 |
+| command lists executed in more than one frame (any list) | 0 |
+| draws with such a view bound, immediate / deferred | 29,992 / 4,158,833 |
+| of them, a view bound in an earlier frame | 0 / 0 |
+
+So the UI binds its art only through PSSetShaderResources, almost all of it on deferred contexts recorded and executed
+within the frame, and no list is replayed: substitution at bind, with the immediate context's rebind at a switch, covers
+every view the game uses (the gate of the plan's Task 3 holds).

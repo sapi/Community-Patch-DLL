@@ -33,6 +33,8 @@ void UiArt_SetEnv(const UiArtEnv& env);
 // with ParseIndex's message (a missing index is not a refusal: that size was not built). Call it before the hooks call in: the
 // stores are read without a lock afterwards.
 int UiArt_LoadStores();
+// The sizes UiArt_LoadStores loaded, ascending, at most max of them into out; returns how many were written.
+int UiArt_LoadedSizes(int* out, int max);
 
 // The size whose art to use: the largest built pct with pct <= appliedPct; 0 when appliedPct <= 100 or none qualifies.
 // appliedPct is UiScale_AppliedPct() (client height / layout height in percent, rounded down; 0 while no layout is written).

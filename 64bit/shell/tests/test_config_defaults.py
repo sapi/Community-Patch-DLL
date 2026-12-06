@@ -162,6 +162,30 @@ def test_unit_filter_keys(plain, key, value):
     assert first_values(plain)[key] == value
 
 
+@pytest.mark.parametrize("key,value", [
+    ("ui_art", "1"),          # the UI art switch (ui_art.h): on, it acts only when a store is installed
+    ("ui_art_misses", "0"),   # the switch's diagnostic list of qualifying textures in no store
+])
+def test_ui_art_keys(plain, key, value):
+    """Each key of the UI art switch is in the shipped ini with the built-in value, and logged as used."""
+    assert ini_keys(SHIPPED).get(key) == value, (key, ini_keys(SHIPPED).get(key))
+    start(plain)
+    finish(plain)
+    assert first_values(plain)[key] == value
+
+
+def test_ui_art_keys_unknown_value_takes_the_default(plain):
+    """Negative: a value of ui_art or ui_art_misses that is neither 0 nor 1 is a CONFIG ERROR, and the default is used."""
+    plain.set_ini(ui_art="yes", ui_art_misses="2")
+    start(plain)
+    finish(plain)
+    lines = plain.log_lines()
+    assert any("CONFIG ERROR ui_art='yes' is neither 0 nor 1 - 1 used" in ln for ln in lines), lines[:60]
+    assert any("CONFIG ERROR ui_art_misses='2' is neither 0 nor 1 - 0 used" in ln for ln in lines), lines[:60]
+    used = first_values(plain)
+    assert used["ui_art"] == "1" and used["ui_art_misses"] == "0", used
+
+
 def test_an_ini_value_that_differs_is_named(plain):
     """Negative: an ini whose value differs from the default is reported key by key (a changed ini cannot go unseen)."""
     plain.set_ini(tap="0", handover="v3")

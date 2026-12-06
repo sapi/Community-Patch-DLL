@@ -75,7 +75,7 @@ class Mf:
         self.code = None
         run.set_ini(**KEYS)
 
-    def go(self, *args, env=None, seconds=90, table=None, expect_code=0, hold=False):
+    def go(self, *args, env=None, seconds=90, table=None, expect_code=0, hold=False, exe=None):
         # ticket 0788: the tests below pin the frame a cell's drops start in, so they run with the one-frame hold of a newly
         # droppable key off (C5_SHELL_MODEL_HOLD=0, the diagnostic switch); the hold's own tests (hold=True) run the product's default
         e = {"VPSHELL_LOG": str(self.run.composite_log), "VPSHELL_SECTION": self.run.section,
@@ -83,7 +83,7 @@ class Mf:
         if not hold:
             e["C5_SHELL_MODEL_HOLD"] = "0"
         e.update(env or {})
-        cmd = [str(host_exe()), "--dll", str(self.run.dll), "--log", str(self.run.host_log), "--section", self.run.section,
+        cmd = [str(exe or host_exe()), "--dll", str(self.run.dll), "--log", str(self.run.host_log), "--section", self.run.section,
                "--models", *args]
         p = shellrun.launch(cmd, self.run.desktop, env=e)
         self.code = p.wait(seconds)
@@ -491,6 +491,24 @@ def test_kill_switch_hook_models(mf):
     assert all(x["imm"] == ALL_P and x["def_"] == ALL_P for x in fr), fr
     assert all(x["fs2"] == fs2(cannot(R_NO_HOOKS), cannot(R_NO_HOOKS)) for x in fr[3:]), [hex(x["fs2"]) for x in fr]
     assert any(re.search(r"\bhooks: .*\bmodels=0\b", ln) for ln in mf.lines())
+    t = mf.mtotals()
+    assert t["buf_init"] == 0 and t["tex_init"] == 0, t
+
+
+def test_kill_switch_hook_models_with_the_ui_art_on(mf):
+    """hook_models=0 with ui_art=1 and a store installed beside the host: the art switch takes CreateTexture2D, Map,
+    UpdateSubresource, CopyResource and CopySubresourceRegion for itself, and the model tap behaves exactly as with the art
+    off (test_kill_switch_hook_models): every cell passes, no hooks reported, nothing identified at creation."""
+    from test_ui_art import host_beside, write_store
+    exe = host_beside(mf.run, "unit_filter_host.exe")
+    write_store(mf.run.dir, 200)
+    mf.run.set_ini(hook_models="0")
+    mf.go("--frames", "6", "--word", "0:6", exe=exe)
+    fr = mf.mframes()
+    assert all(x["imm"] == ALL_P and x["def_"] == ALL_P for x in fr), fr
+    assert all(x["fs2"] == fs2(cannot(R_NO_HOOKS), cannot(R_NO_HOOKS)) for x in fr[3:]), [hex(x["fs2"]) for x in fr]
+    assert any(re.search(r"\bhooks: .*\bmodels=0 uiart=1\b", ln) for ln in mf.lines()), \
+        [ln for ln in mf.lines() if "hooks:" in ln or "ui art" in ln]
     t = mf.mtotals()
     assert t["buf_init"] == 0 and t["tex_init"] == 0, t
 
