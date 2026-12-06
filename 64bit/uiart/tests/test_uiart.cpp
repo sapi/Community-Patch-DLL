@@ -15,11 +15,66 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <algorithm>
+#include <new>
 #include <map>
 #include <sstream>
 
 using namespace Vp64UiArt;
+
+// Heap accounting for TestUpscalePeakBytes: the global operator new and delete of this program count the bytes of the blocks
+// allocated while g_heapTrack is set (single-threaded use only: tracking is switched on around one call).
+namespace
+{
+bool g_heapTrack = false;
+size_t g_heapNow = 0, g_heapPeak = 0;
+const size_t kHeapHeader = 16;  // keeps 16-byte alignment; holds the size and whether it was counted
+void* CountedAlloc(size_t n)
+{
+	size_t* p = static_cast<size_t*>(malloc(n + kHeapHeader));
+	if (!p) throw std::bad_alloc();
+	p[0] = n;
+	p[1] = g_heapTrack ? 1 : 0;
+	if (g_heapTrack)
+	{
+		g_heapNow += n;
+		g_heapPeak = std::max(g_heapPeak, g_heapNow);
+	}
+	return reinterpret_cast<char*>(p) + kHeapHeader;
+}
+void CountedFree(void* q)
+{
+	if (!q) return;
+	size_t* p = reinterpret_cast<size_t*>(static_cast<char*>(q) - kHeapHeader);
+	if (p[1]) g_heapNow -= p[0];
+	free(p);
+}
+}  // namespace
+void* operator new(size_t n)
+{
+	return CountedAlloc(n);
+}
+void* operator new[](size_t n)
+{
+	return CountedAlloc(n);
+}
+void operator delete(void* q) noexcept
+{
+	CountedFree(q);
+}
+void operator delete[](void* q) noexcept
+{
+	CountedFree(q);
+}
+void operator delete(void* q, size_t) noexcept
+{
+	CountedFree(q);
+}
+void operator delete[](void* q, size_t) noexcept
+{
+	CountedFree(q);
+}
 
 namespace
 {
@@ -855,6 +910,8 @@ void TestCellsDoNotBleed()
 		// the red cell's output is exactly that of the red cell on its own: nothing of the blue cell reaches it
 		const Rgba alone = UpscaleCells(Crop(img, 0, 0, 8, 8), std::vector<Cell>(), K);
 		CHECK(MaxAbsDiff(Crop(out, 0, 0, 8 * K, 8 * K), alone) == 0.0);
+		// and the blue cell's that of the blue cell on its own
+		CHECK(MaxAbsDiff(Crop(out, 8 * K, 0, 8 * K, 8 * K), UpscaleCells(Crop(img, 8, 0, 8, 8), std::vector<Cell>(), K)) == 0.0);
 		// negative: as one cell, the blue neighbour does reach it (its border pixels may then go below the red cell's own range)
 		const Rgba one = UpscaleCells(img, std::vector<Cell>(), K);
 		CHECK(MaxAbsDiff(Crop(one, 0, 0, 8 * K, 8 * K), alone) > 0.5);
@@ -879,6 +936,17 @@ void TestTilesMatchWhole()
 		for (int x = 12 * 3; x < 48 * 3; ++x)
 			for (int c = 0; c < 4; ++c) worst = std::max(worst, (double)fabsf(Px(part3, x, y)[c] - Px(whole3, 130 * 3 + x, y)[c]));
 	CHECK(worst == 0.0);
+	// a crop (untiled) across the first tile seam (x = 128) agrees with the tiled whole there, for both K
+	const Rgba seam = Crop(big, 100, 0, 60, 40);
+	for (int K = 2; K <= 3; ++K)
+	{
+		const Rgba whole = UpscaleK(big, K), part = UpscaleK(seam, K);
+		double d = 0;
+		for (int y = 0; y < 40 * K; ++y)
+			for (int x = 12 * K; x < 48 * K; ++x)
+				for (int c = 0; c < 4; ++c) d = std::max(d, (double)fabsf(Px(part, x, y)[c] - Px(whole, 100 * K + x, y)[c]));
+		CHECK(d == 0.0);
+	}
 	// negative: near the crop's own edge it does differ (the crop is edge-padded, the whole image is not)
 	double edge = 0;
 	for (int y = 0; y < 40 * 3; ++y) edge = std::max(edge, (double)fabsf(Px(part3, 0, y)[0] - Px(whole3, 130 * 3, y)[0]));
@@ -987,6 +1055,86 @@ void TestUnpremultiplyFill()
 		CHECK(MaxAbsDiff(a, b) == 0.0);
 	}
 }
+// FNV-1a 64 over the float bytes of an image
+uint64_t FloatHash(const Rgba& r)
+{
+	uint64_t h = 0xcbf29ce484222325ULL;
+	const uint8_t* b = reinterpret_cast<const uint8_t*>(r.px.data());
+	for (size_t i = 0; i < r.px.size() * sizeof(float); ++i) h = (h ^ b[i]) * 0x100000001b3ULL;
+	return h ^ ((uint64_t)r.w << 32) ^ (uint64_t)r.h;
+}
+Rgba HardEdges(int n)
+{
+	Rgba hard = MakeImg(n, n);
+	for (int y = 0; y < n; ++y)
+		for (int x = 0; x < n; ++x)
+			SetPx(hard, x, y, (float)(127.5 + 127.5 * sin(x * 0.4) * cos(y * 0.3)), (float)((x * y) % 256), 0,
+			      ((x / 8 + y / 8) & 1) ? 255.0f : (float)((x * 13) % 256));
+	return hard;
+}
+
+void TestUpscalePeakBytes()
+{
+	// the computed peak against the heap's measured peak during one UpscaleCells call (whose output image is counted too):
+	// an untiled cell at K = 3 and a tiled one at K = 2
+	struct Case
+	{
+		int w, h, K;
+	};
+	const Case cases[] = {{40, 30, 3}, {300, 40, 2}, {150, 150, 3}};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+	{
+		const Case& c = cases[i];
+		const Rgba img = Noise(c.w, c.h, 3);
+		UpscaleCells(img, std::vector<Cell>(), c.K);  // warm: one-time tables
+		g_heapNow = g_heapPeak = 0;
+		g_heapTrack = true;
+		size_t outBytes = 0;
+		{
+			const Rgba out = UpscaleCells(img, std::vector<Cell>(), c.K);
+			outBytes = out.px.size() * sizeof(float);
+		}
+		g_heapTrack = false;
+		const size_t want = UpscalePeakBytes(c.w, c.h, c.K) + outBytes;
+		const double ratio = (double)g_heapPeak / (double)want;
+		if (ratio < 0.99 || ratio > 1.01)
+			printf("peak %dx%d K=%d: measured %zu, computed %zu\n", c.w, c.h, c.K, g_heapPeak, want);
+		CHECK(ratio >= 0.99 && ratio <= 1.01);
+	}
+	// negative: the measure tells a larger cell apart
+	CHECK(UpscalePeakBytes(41, 30, 3) > UpscalePeakBytes(40, 30, 3) && UpscalePeakBytes(1024, 1024, 3) > UpscalePeakBytes(1024, 1024, 2));
+}
+
+void TestPinnedOutputs()
+{
+	// the outputs of the first version of the upscale (a3fefc1bb), pinned bit for bit: later memory work must not change them
+	struct Case
+	{
+		const char* name;
+		Rgba out;
+		uint64_t want;
+	};
+	std::vector<Cell> two;
+	two.push_back(Cell{0, 0, 32, 64});
+	two.push_back(Cell{24, 8, 40, 40});
+	Rgba discPm = SoftDisc(24);
+	Premultiply(discPm);
+	const Case cases[] = {
+	    {"disc K2", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 2), 0xfbe69851a4f178a2ULL},
+	    {"disc K3", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 3), 0xbc03e0fe3176a0feULL},
+	    {"hard K3", UpscaleCells(HardEdges(64), std::vector<Cell>(), 3), 0x95c14f3600e435feULL},
+	    {"hard cells K2", UpscaleCells(HardEdges(64), two, 2), 0xe61f5367c9302fbbULL},
+	    {"noise tiled K2", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 2), 0x6bb2f3ccf2c40ee4ULL},
+	    {"noise tiled K3", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 3), 0x578e61f367cfbf1eULL},
+	    {"disc rounds only K3", Constrain(UpscaleK(discPm, 3), discPm, 3, 80, false), 0x17135aba9004f036ULL},
+	};
+	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+	{
+		const uint64_t got = FloatHash(cases[i].out);
+		if (got != cases[i].want) printf("pinned %s: got 0x%016llxULL\n", cases[i].name, (unsigned long long)got);
+		CHECK(got == cases[i].want);
+	}
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1018,6 +1166,8 @@ int wmain(int argc, wchar_t** argv)
 	TestCellsDoNotBleed();
 	TestTilesMatchWhole();
 	TestUnpremultiplyFill();
+	TestPinnedOutputs();
+	TestUpscalePeakBytes();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

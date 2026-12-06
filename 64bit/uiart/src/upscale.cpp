@@ -209,13 +209,20 @@ Rgba CropImg(const Rgba& s, int x0, int y0, int w, int h)
 	return r;
 }
 
-// The 1/4-px lattice of pm edge-padded by kPad: Q[4i][4j] = padded[i][j]. Two passes; the first lattice is edge-padded by 2 before
-// the second and the second cropped by 4, as in the spike.
+// The 1/4-px lattice of pm edge-padded by kPad, uncropped: Q[4i][4j] = padded[i][j] is at L2[4 + 4i][4 + 4j] (kQuarterCrop). Two
+// passes; the first lattice is edge-padded by 2 before the second, as in the spike. Each stage frees what it no longer needs
+// (DirectPeakBytes counts the same stages).
+const int kQuarterCrop = 4;
 Rgba QuarterLattice(const Rgba& pm)
 {
-	const Rgba L1 = DcciLattice(PadEdge(pm, kPad));
-	const Rgba L2 = DcciLattice(PadEdge(L1, 2));
-	return CropImg(L2, 4, 4, L2.w - 8, L2.h - 8);
+	Rgba L1;
+	{
+		const Rgba padded = PadEdge(pm, kPad);
+		L1 = DcciLattice(padded);
+	}
+	const Rgba L1p = PadEdge(L1, 2);
+	L1 = Rgba();
+	return DcciLattice(L1p);
 }
 
 // Lattice coordinate of output j: u = 4 ((j + 0.5) / K - 0.5 + kPad) = (2 (2j + 1) + (4 kPad - 2) K) / K, as index and fraction.
@@ -235,7 +242,8 @@ void LatticeAxis(int n, int K, std::vector<int>& idx, std::vector<float>& frac)
 // every fraction is 0: the lattice points themselves).
 Rgba UpscaleDirect(const Rgba& pm, int K)
 {
-	const Rgba Q = QuarterLattice(pm);
+	const Rgba L2 = QuarterLattice(pm);
+	const int cr = kQuarterCrop, qw = L2.w - 2 * cr, qh = L2.h - 2 * cr;  // the cropped lattice, read in place
 	Rgba out = Make(pm.w * K, pm.h * K);
 	std::vector<int> ix, iy;
 	std::vector<float> fx, fy;
@@ -243,12 +251,12 @@ Rgba UpscaleDirect(const Rgba& pm, int K)
 	LatticeAxis(pm.h, K, iy, fy);
 	for (int y = 0; y < out.h; ++y)
 	{
-		const float* r0 = &Q.px[(size_t)iy[y] * Q.w * 4];
-		const float* r1 = &Q.px[(size_t)std::min(iy[y] + 1, Q.h - 1) * Q.w * 4];
+		const float* r0 = &L2.px[((size_t)(cr + iy[y]) * L2.w + cr) * 4];
+		const float* r1 = &L2.px[((size_t)(cr + std::min(iy[y] + 1, qh - 1)) * L2.w + cr) * 4];
 		float* d = &out.px[(size_t)y * out.w * 4];
 		for (int x = 0; x < out.w; ++x)
 		{
-			const int x0 = ix[x] * 4, x1 = std::min(ix[x] + 1, Q.w - 1) * 4;
+			const int x0 = ix[x] * 4, x1 = std::min(ix[x] + 1, qw - 1) * 4;
 			for (int c = 0; c < 4; ++c)
 			{
 				const float top = (1 - fx[x]) * r0[x0 + c] + fx[x] * r0[x1 + c];
@@ -261,39 +269,59 @@ Rgba UpscaleDirect(const Rgba& pm, int K)
 }
 
 // Centre-aligned resampling by K along both axes: output j reads source a0[j], a1[j] = clamp(floor(t)), clamp(floor(t) + 1) with
-// weight f[j] on a1, t = (j + 0.5) / K - 0.5.
+// weight f[j] on a1, t = (j + 0.5) / K - 0.5. p[j] = floor(t) + 1 (0..n) numbers the pair (a0, a1): the neighbourhood ranges are
+// kept per pair, (w + 1) x (h + 1), instead of per output pixel.
 struct Axis
 {
-	std::vector<int> a0, a1;
+	std::vector<int> a0, a1, p;
 	std::vector<float> f;
-	Axis(int n, int K) : a0((size_t)n * K), a1((size_t)n * K), f((size_t)n * K)
+	Axis(int n, int K) : a0((size_t)n * K), a1((size_t)n * K), p((size_t)n * K), f((size_t)n * K)
 	{
 		for (int j = 0; j < n * K; ++j)
 		{
 			const int t = SrcFloor(j, K);
 			a0[j] = Clamp(t, 0, n - 1);
 			a1[j] = Clamp(t + 1, 0, n - 1);
+			p[j] = t + 1;
 			f[j] = SrcFrac(j, K);
 		}
 	}
+	static size_t Bytes(int n, int K) { return (size_t)n * K * (3 * sizeof(int) + sizeof(float)); }
 };
 
-// tmp (h rows of W = w * K pixels) = r upsampled horizontally.
-void LinUpRows(const float* r, int w, int h, const Axis& ax, float* tmp)
+// One source row s (w pixels) upsampled horizontally into d (W = w * K pixels).
+void LinUpRow(const float* s, const Axis& ax, float* d)
 {
 	const int W = (int)ax.f.size();
-	for (int y = 0; y < h; ++y)
+	for (int X = 0; X < W; ++X)
 	{
-		const float* s = r + (size_t)y * w * 4;
-		float* d = tmp + (size_t)y * W * 4;
-		for (int X = 0; X < W; ++X)
-		{
-			const float f = ax.f[X];
-			const float* p = s + ax.a0[X] * 4;
-			const float* q = s + ax.a1[X] * 4;
-			for (int c = 0; c < 4; ++c) d[X * 4 + c] = (1 - f) * p[c] + f * q[c];
-		}
+		const float f = ax.f[X];
+		const float* p = s + ax.a0[X] * 4;
+		const float* q = s + ax.a1[X] * 4;
+		for (int c = 0; c < 4; ++c) d[X * 4 + c] = (1 - f) * p[c] + f * q[c];
 	}
+}
+
+// The per-channel min and max of the source pixels of every (row pair, column pair): (w + 1) x (h + 1) x 4 each. Output pixel
+// (X, Y) has its range at index (ay.p[Y] * (w + 1) + ax.p[X]) * 4.
+void PairRanges(const Rgba& P, std::vector<float>& lo, std::vector<float>& hi)
+{
+	const int w = P.w, h = P.h;
+	lo.assign((size_t)(w + 1) * (h + 1) * 4, 0.0f);
+	hi.assign(lo.size(), 0.0f);
+	for (int py = 0; py <= h; ++py)
+		for (int px = 0; px <= w; ++px)
+		{
+			const int y0 = Clamp(py - 1, 0, h - 1), y1 = Clamp(py, 0, h - 1), x0 = Clamp(px - 1, 0, w - 1), x1 = Clamp(px, 0, w - 1);
+			const float* s[4] = {&P.px[((size_t)y0 * w + x0) * 4], &P.px[((size_t)y0 * w + x1) * 4], &P.px[((size_t)y1 * w + x0) * 4],
+			                     &P.px[((size_t)y1 * w + x1) * 4]};
+			const size_t o = ((size_t)py * (w + 1) + px) * 4;
+			for (int c = 0; c < 4; ++c)
+			{
+				lo[o + c] = std::min(std::min(s[0][c], s[1][c]), std::min(s[2][c], s[3][c]));
+				hi[o + c] = std::max(std::max(s[0][c], s[1][c]), std::max(s[2][c], s[3][c]));
+			}
+		}
 }
 
 // floor(a / b) for b > 0
@@ -306,7 +334,8 @@ inline long long FloorDiv(long long a, long long b)
 // while staying in [lo, hi]: x_j = clamp(x_j + lambda, lo_j, hi_j), lambda solved exactly (the sum is piecewise linear and
 // non-decreasing in lambda). Blocks already within 1e-4 are left. The back-projection alone can stall for K = 3 where hard edges
 // meet: neighbouring blocks' corrections pull against each other through the shared bilinear weights.
-void ProjectBlocks(float* X, const float* lo, const float* hi, const float* P, int w, int h, int K)
+void ProjectBlocks(float* X, const std::vector<float>& lo, const std::vector<float>& hi, const Axis& ax, const Axis& ay,
+                   const float* P, int w, int h, int K)
 {
 	const int W = w * K, n = K * K;
 	double xv[9], lv[9], hv[9], bp[18];
@@ -317,10 +346,11 @@ void ProjectBlocks(float* X, const float* lo, const float* hi, const float* P, i
 				double sum = 0;
 				for (int j = 0; j < n; ++j)
 				{
-					const size_t o = ((size_t)(y * K + j / K) * W + x * K + j % K) * 4 + c;
-					xv[j] = X[o];
-					lv[j] = lo[o];
-					hv[j] = hi[o];
+					const int Y = y * K + j / K, Xc = x * K + j % K;
+					const size_t r = ((size_t)ay.p[Y] * (w + 1) + ax.p[Xc]) * 4 + c;
+					xv[j] = X[((size_t)Y * W + Xc) * 4 + c];
+					lv[j] = lo[r];
+					hv[j] = hi[r];
 					sum += xv[j];
 				}
 				const double target = (double)P[((size_t)y * w + x) * 4 + c] * n;
@@ -357,6 +387,42 @@ void ProjectBlocks(float* X, const float* lo, const float* hi, const float* P, i
 					X[o] = (float)std::min(std::max(xv[j] + lam, lv[j]), hv[j]);
 				}
 			}
+}
+
+size_t ImgBytes(int w, int h)
+{
+	return (size_t)w * h * 4 * sizeof(float);
+}
+
+// UpscaleDirect's peak (its own output included): padded + L1 + guide, L1 + L1 padded, L1 padded + L2 + guide, L2 + the output and
+// its lattice tables.
+size_t DirectPeakBytes(int w, int h, int K)
+{
+	const int pw = w + 2 * kPad, ph = h + 2 * kPad, l1w = 2 * pw - 1, l1h = 2 * ph - 1, qw = l1w + 4, qh = l1h + 4;
+	const int l2w = 2 * qw - 1, l2h = 2 * qh - 1;
+	const size_t a = ImgBytes(pw, ph) + ImgBytes(l1w, l1h) + (size_t)l1w * l1h * sizeof(float);
+	const size_t b = ImgBytes(l1w, l1h) + ImgBytes(qw, qh);
+	const size_t c = ImgBytes(qw, qh) + ImgBytes(l2w, l2h) + (size_t)l2w * l2h * sizeof(float);
+	const size_t d = ImgBytes(l2w, l2h) + ImgBytes(w * K, h * K) + (size_t)(w + h) * K * (sizeof(int) + sizeof(float));
+	return std::max(std::max(a, b), std::max(c, d));
+}
+
+bool Tiled(int w, int h)
+{
+	return w > kTile + 2 * kTileMargin || h > kTile + 2 * kTileMargin;
+}
+
+// fn(tx, ty, tw, th, cx, cy, cw, ch) for each tile (tx, ty, tw, th) and its context (cx, cy, cw, ch).
+template <class Fn>
+void ForEachTile(int w, int h, Fn fn)
+{
+	for (int ty = 0; ty < h; ty += kTile)
+		for (int tx = 0; tx < w; tx += kTile)
+		{
+			const int tw = std::min(kTile, w - tx), th = std::min(kTile, h - ty);
+			const int cx = std::max(tx - kTileMargin, 0), cy = std::max(ty - kTileMargin, 0);
+			fn(tx, ty, tw, th, cx, cy, std::min(tx + tw + kTileMargin, w) - cx, std::min(ty + th + kTileMargin, h) - cy);
+		}
 }
 }  // namespace
 
@@ -472,23 +538,18 @@ Rgba UpscaleK(const Rgba& pm, int K)
 {
 	RequireK(K);
 	if (pm.w <= 0 || pm.h <= 0 || pm.px.size() != (size_t)pm.w * pm.h * 4) throw std::invalid_argument("upscale: bad image");
-	if (pm.w <= kTile + 2 * kTileMargin && pm.h <= kTile + 2 * kTileMargin) return UpscaleDirect(pm, K);
+	if (!Tiled(pm.w, pm.h)) return UpscaleDirect(pm, K);
 	// tiles of kTile source pixels, each upscaled with kTileMargin of real context (the lattice of a whole large image would
 	// need about 16 times the image's memory); the context's own padded border never reaches the part kept
 	Rgba out = Make(pm.w * K, pm.h * K);
-	for (int ty = 0; ty < pm.h; ty += kTile)
-		for (int tx = 0; tx < pm.w; tx += kTile)
+	ForEachTile(pm.w, pm.h, [&](int tx, int ty, int tw, int th, int cx, int cy, int cw, int ch) {
+		const Rgba part = UpscaleDirect(CropImg(pm, cx, cy, cw, ch), K);
+		for (int y = 0; y < th * K; ++y)
 		{
-			const int tw = std::min(kTile, pm.w - tx), th = std::min(kTile, pm.h - ty);
-			const int cx = std::max(tx - kTileMargin, 0), cy = std::max(ty - kTileMargin, 0);
-			const int cw = std::min(tx + tw + kTileMargin, pm.w) - cx, ch = std::min(ty + th + kTileMargin, pm.h) - cy;
-			const Rgba part = UpscaleDirect(CropImg(pm, cx, cy, cw, ch), K);
-			for (int y = 0; y < th * K; ++y)
-			{
-				const float* s = &part.px[((size_t)((ty - cy) * K + y) * part.w + (tx - cx) * K) * 4];
-				std::copy(s, s + (size_t)tw * K * 4, &out.px[((size_t)(ty * K + y) * out.w + tx * K) * 4]);
-			}
+			const float* s = &part.px[((size_t)((ty - cy) * K + y) * part.w + (tx - cx) * K) * 4];
+			std::copy(s, s + (size_t)tw * K * 4, &out.px[((size_t)(ty * K + y) * out.w + tx * K) * 4]);
 		}
+	});
 	return out;
 }
 
@@ -519,7 +580,7 @@ Rgba LinUp(const Rgba& img, int K)
 	const Axis ax(img.w, K), ay(img.h, K);
 	const int W = img.w * K;
 	std::vector<float> tmp((size_t)img.h * W * 4);
-	LinUpRows(&img.px[0], img.w, img.h, ax, &tmp[0]);
+	for (int y = 0; y < img.h; ++y) LinUpRow(&img.px[(size_t)y * img.w * 4], ax, &tmp[(size_t)y * W * 4]);
 	Rgba out = Make(W, img.h * K);
 	for (int Y = 0; Y < out.h; ++Y)
 	{
@@ -532,31 +593,31 @@ Rgba LinUp(const Rgba& img, int K)
 	return out;
 }
 
-Rgba Constrain(const Rgba& estimate, const Rgba& pmSrc, int K, int rounds, bool exactFinish)
+Rgba Constrain(Rgba X, const Rgba& pmSrc, int K, int rounds, bool exactFinish)
 {
 	RequireK(K);
 	const int w = pmSrc.w, h = pmSrc.h, W = w * K, H = h * K;
-	if (w <= 0 || h <= 0 || pmSrc.px.size() != (size_t)w * h * 4 || estimate.w != W || estimate.h != H ||
-	    estimate.px.size() != (size_t)W * H * 4)
+	if (w <= 0 || h <= 0 || pmSrc.px.size() != (size_t)w * h * 4 || X.w != W || X.h != H || X.px.size() != (size_t)W * H * 4)
 		throw std::invalid_argument("Constrain: the estimate is not K times the source");
 	const Axis ax(w, K), ay(h, K);
-	// each output pixel's range: its 2x2 source neighbourhood
-	std::vector<float> lo((size_t)W * H * 4), hi((size_t)W * H * 4);
+	// each output pixel's range is that of its 2x2 source neighbourhood, kept per (row pair, column pair)
+	std::vector<float> lo, hi;
+	PairRanges(pmSrc, lo, hi);
+	const size_t rw = (size_t)(w + 1) * 4;
 	for (int Y = 0; Y < H; ++Y)
-		for (int X = 0; X < W; ++X)
-		{
-			const float* s[4] = {&pmSrc.px[((size_t)ay.a0[Y] * w + ax.a0[X]) * 4], &pmSrc.px[((size_t)ay.a0[Y] * w + ax.a1[X]) * 4],
-			                     &pmSrc.px[((size_t)ay.a1[Y] * w + ax.a0[X]) * 4], &pmSrc.px[((size_t)ay.a1[Y] * w + ax.a1[X]) * 4]};
-			const size_t o = ((size_t)Y * W + X) * 4;
+	{
+		float* d = &X.px[(size_t)Y * W * 4];
+		const float* l = &lo[ay.p[Y] * rw];
+		const float* u = &hi[ay.p[Y] * rw];
+		for (int Xc = 0; Xc < W; ++Xc)
 			for (int c = 0; c < 4; ++c)
 			{
-				lo[o + c] = std::min(std::min(s[0][c], s[1][c]), std::min(s[2][c], s[3][c]));
-				hi[o + c] = std::max(std::max(s[0][c], s[1][c]), std::max(s[2][c], s[3][c]));
+				const size_t r = (size_t)ax.p[Xc] * 4 + c;
+				d[Xc * 4 + c] = std::min(std::max(d[Xc * 4 + c], l[r]), u[r]);
 			}
-		}
-	Rgba X = estimate;
-	for (size_t i = 0; i < X.px.size(); ++i) X.px[i] = std::min(std::max(X.px[i], lo[i]), hi[i]);
-	std::vector<float> R((size_t)w * h * 4), tmp((size_t)h * W * 4);
+	}
+	// the residual at source size, and two of its rows upsampled horizontally (rows move monotonically with Y)
+	std::vector<float> R((size_t)w * h * 4), rows((size_t)2 * W * 4);
 	const float inv = 1.0f / (float)(K * K);
 	for (int round = 0; round < rounds; ++round)
 	{
@@ -574,19 +635,34 @@ Rgba Constrain(const Rgba& estimate, const Rgba& pmSrc, int K, int rounds, bool 
 				for (int c = 0; c < 4; ++c) R[o + c] = pmSrc.px[o + c] - sum[c] * inv;
 			}
 		// X = clamp(X + LinUp(R), lo, hi)
-		LinUpRows(&R[0], w, h, ax, &tmp[0]);
+		int rowOf[2] = {-1, -1};
+		auto row = [&](int r) {
+			float* d = &rows[(size_t)(r & 1) * W * 4];
+			if (rowOf[r & 1] != r)
+			{
+				LinUpRow(&R[(size_t)r * w * 4], ax, d);
+				rowOf[r & 1] = r;
+			}
+			return d;
+		};
 		for (int Y = 0; Y < H; ++Y)
 		{
 			const float f = ay.f[Y];
-			const float* t0 = &tmp[(size_t)ay.a0[Y] * W * 4];
-			const float* t1 = &tmp[(size_t)ay.a1[Y] * W * 4];
-			const size_t o = (size_t)Y * W * 4;
-			float* d = &X.px[o];
-			for (int i = 0; i < W * 4; ++i)
-				d[i] = std::min(std::max(d[i] + (1 - f) * t0[i] + f * t1[i], lo[o + i]), hi[o + i]);
+			const float* t0 = row(ay.a0[Y]);
+			const float* t1 = row(ay.a1[Y]);
+			float* d = &X.px[(size_t)Y * W * 4];
+			const float* l = &lo[ay.p[Y] * rw];
+			const float* u = &hi[ay.p[Y] * rw];
+			for (int Xc = 0; Xc < W; ++Xc)
+				for (int c = 0; c < 4; ++c)
+				{
+					const int i = Xc * 4 + c;
+					const size_t r = (size_t)ax.p[Xc] * 4 + c;
+					d[i] = std::min(std::max(d[i] + (1 - f) * t0[i] + f * t1[i], l[r]), u[r]);
+				}
 		}
 	}
-	if (exactFinish) ProjectBlocks(&X.px[0], &lo[0], &hi[0], &pmSrc.px[0], w, h, K);
+	if (exactFinish) ProjectBlocks(&X.px[0], lo, hi, ax, ay, &pmSrc.px[0], w, h, K);
 	return X;
 }
 
@@ -595,14 +671,19 @@ Rgba UpscaleCells(const Rgba& straight, const std::vector<Cell>& cellsIn, int K)
 	RequireK(K);
 	const int w = straight.w, h = straight.h;
 	if (w <= 0 || h <= 0 || straight.px.size() != (size_t)w * h * 4) throw std::invalid_argument("UpscaleCells: bad image");
-	Rgba pm = straight;
-	Premultiply(pm);
-	// pixels outside every cell: nearest-replicated
+	// pixels outside every cell: nearest-replicated (premultiplied as Premultiply does)
 	Rgba out = Make(w * K, h * K);
 	for (int Y = 0; Y < out.h; ++Y)
 		for (int X = 0; X < out.w; ++X)
-			std::copy(&pm.px[((size_t)(Y / K) * w + X / K) * 4], &pm.px[((size_t)(Y / K) * w + X / K) * 4] + 4,
-			          &out.px[((size_t)Y * out.w + X) * 4]);
+		{
+			const float* s = &straight.px[((size_t)(Y / K) * w + X / K) * 4];
+			float* d = &out.px[((size_t)Y * out.w + X) * 4];
+			const float a = s[3] / 255.0f;
+			d[0] = s[0] * a;
+			d[1] = s[1] * a;
+			d[2] = s[2] * a;
+			d[3] = s[3];
+		}
 	std::vector<Cell> cells = cellsIn;
 	if (cells.empty()) cells.push_back(Cell{0, 0, w, h});
 	for (size_t k = 0; k < cells.size(); ++k)
@@ -610,11 +691,30 @@ Rgba UpscaleCells(const Rgba& straight, const std::vector<Cell>& cellsIn, int K)
 		const int x0 = std::max(cells[k].x, 0), y0 = std::max(cells[k].y, 0);
 		const int x1 = std::min(cells[k].x + cells[k].w, w), y1 = std::min(cells[k].y + cells[k].h, h);
 		if (x1 <= x0 || y1 <= y0) continue;
-		const Rgba sub = CropImg(pm, x0, y0, x1 - x0, y1 - y0);
-		const Rgba up = Constrain(UpscaleK(sub, K), sub, K);
+		Rgba sub = CropImg(straight, x0, y0, x1 - x0, y1 - y0);
+		Premultiply(sub);
+		const Rgba up = Constrain(UpscaleK(sub, K), sub, K);  // the estimate moves into Constrain, which works on it in place
 		for (int y = 0; y < up.h; ++y)
 			std::copy(&up.px[(size_t)y * up.w * 4], &up.px[(size_t)(y + 1) * up.w * 4], &out.px[((size_t)(y0 * K + y) * out.w + x0 * K) * 4]);
 	}
 	return out;
+}
+
+size_t UpscalePeakBytes(int cw, int ch, int K)
+{
+	RequireK(K);
+	if (cw <= 0 || ch <= 0) return 0;
+	const size_t sub = ImgBytes(cw, ch), est = ImgBytes(cw * K, ch * K);
+	// the estimate: one lattice, or the whole estimate plus one tile at a time (a tile's crop and its lattice)
+	size_t upscale = 0;
+	if (!Tiled(cw, ch))
+		upscale = DirectPeakBytes(cw, ch, K);
+	else
+		ForEachTile(cw, ch, [&](int, int, int, int, int, int, int tcw, int tch) {
+			upscale = std::max(upscale, est + ImgBytes(tcw, tch) + DirectPeakBytes(tcw, tch, K));
+		});
+	// Constrain: the estimate worked in place, the pair ranges, the residual, two upsampled rows, the axis tables
+	const size_t constrain = est + 2 * ImgBytes(cw + 1, ch + 1) + sub + 2 * ImgBytes(cw * K, 1) + Axis::Bytes(cw, K) + Axis::Bytes(ch, K);
+	return sub + std::max(upscale, constrain);
 }
 }  // namespace Vp64UiArt

@@ -162,12 +162,17 @@ Rgba LinUp(const Rgba& img, int K);
 // floor(t) and floor(t) + 1 on each axis, t = (j + 0.5) / K - 0.5, edge clamped), then rounds times
 // X = clamp(X + LinUp(pmSrc - BoxDown(X, K), K), lo, hi). exactFinish: then each K x K block still off its source pixel by more
 // than 1e-4 gets the exact projection x_j = clamp(x_j + lambda, lo_j, hi_j) with lambda making the block's mean the source value
-// (the rounds alone can stall at K = 3 where hard edges meet), so BoxDown(result) equals pmSrc to float precision.
-Rgba Constrain(const Rgba& estimate, const Rgba& pmSrc, int K, int rounds = 80, bool exactFinish = true);
+// (the rounds alone can stall at K = 3 where hard edges meet), so every block's mean is within 1e-4 of its source pixel.
+// The estimate is taken by value and worked on in place: pass a temporary (or std::move) to avoid a copy.
+Rgba Constrain(Rgba estimate, const Rgba& pmSrc, int K, int rounds = 80, bool exactFinish = true);
 // Premultiplies straight, runs Constrain(UpscaleK(cell)) on each cell separately (each edge-clamped on its own; empty cells: the
 // whole image) and writes it back at K x; pixels outside every cell are nearest-replicated; overlaps: the later cell wins.
 // The result is premultiplied, (w*K, h*K).
 Rgba UpscaleCells(const Rgba& straight, const std::vector<Cell>& cells, int K);
+// The peak working memory in bytes of UpscaleCells for one cell of cellW x cellH at K, not counting its output image (w*K x h*K x
+// 16 bytes) or its input; for sizing the number of threads. Cells run one after another, so a call's peak is the output plus the
+// largest cell's figure.
+size_t UpscalePeakBytes(int cellW, int cellH, int K);
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
