@@ -10,7 +10,10 @@ art switch (shell/composite/ui_art.cpp).
   a switch (the original put back only from the slot's own reference), the switch turned off and on again with a write in
   between, another device, damaged and missing stores, a second thread and a creation while a size is in use; textures made before the switch loaded,
   recognised at their first bind (queued, read back on the render thread, recorded or marked once; DYNAMIC never read back,
-  freed while queued, a deferred-context bind, the written-later rule, the queue's cap of 256 with 300 textures).
+  freed while queued, a deferred-context bind, the written-later rule, the queue's cap of 256 with 300 textures, a write
+  while queued); block-compressed (BC1/2/3) and mipped originals with RGBA substitutes holding every level, the view formats
+  mapped (SRGB to SRGB), part-of-chain views refused, wrong mips, BC4, data for level 0 only; the line at every switch; the
+  map-draw audit (a substitute at a non-UI draw logged once per hash, only with ui_art_misses).
 - the wiring in shell_composite.dll (test_host.exe on the hidden desktop, copied beside the run's DLL when a store is wanted,
   since the store root is <folder of the EXE>\\VP64\\ui-art): no store leaves the switch and its hooks off; a store (an
   index without records) turns its hooks on, PSSetShaderResources on every context variant; ui_art=0 keeps them off with a
@@ -30,7 +33,8 @@ import shellrun
 
 MIN_UNIT_CHECKS = 200   # 2026-12-06: a lower bound
 SECTIONS = ("format", "pick", "record", "notrecorded", "reused", "viewonly", "held", "bindargs", "written", "rebind",
-            "shadow", "switchoff", "otherdevice", "damaged", "thread", "late", "early", "earlycap")
+            "shadow", "switchoff", "otherdevice", "damaged", "thread", "late", "early", "earlycap",
+            "bc", "mipchain", "audit", "queuedwrite")
 
 
 def run_unit(built, tmp_path, hidden_desktop, *args):

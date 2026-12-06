@@ -421,10 +421,8 @@ static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11Samp
 	return copy;
 }
 
-bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
+bool UiBias_IsUiDraw(ID3D11DeviceContext* c)
 {
-	const LONG bits = g_uiBiasBits;
-	if (!bits || UiScale_AppliedPct() == 0 || UiOwnGet()) return false;
 	ID3D11VertexShader* vs = nullptr;
 	c->VSGetShader(&vs, nullptr, nullptr);
 	if (!vs) return false;
@@ -455,7 +453,14 @@ bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
 		}
 	}
 	vs->Release();
-	if (!ui) return false;
+	return ui;
+}
+
+bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
+{
+	const LONG bits = g_uiBiasBits;
+	if (!bits || UiScale_AppliedPct() == 0 || UiOwnGet()) return false;
+	if (!UiBias_IsUiDraw(c)) return false;
 	ID3D11SamplerState* cur[kUiBiasSlots] = {};
 	c->PSGetSamplers(0, kUiBiasSlots, cur);
 	ID3D11SamplerState* rep[kUiBiasSlots] = {};

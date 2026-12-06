@@ -159,3 +159,25 @@ every view the game uses (the gate of the plan's Task 3 holds).
 Turning `ui_art` to 0 while the game runs puts the game's own textures back at the next Present and frees the art and
 every record (`ui art: off at run time`); its hooks may go off with it, so a texture written meanwhile would be unseen.
 Back at 1, the art follows textures created from then on, i.e. after the next load (`ui art: on again`).
+
+## 8. Block-compressed and mipped originals, the log, the map-draw audit [O: ui_art_test on WARP, synthetic stores; 2026-12-07]
+
+The switch now takes the originals the root-cause run found it refusing (design 5.8 fixes 2 and 3): block-compressed icon
+atlases (BC1/BC2/BC3_TYPELESS) and mipped frame, scrollbar and slider art.
+
+- **Qualifying:** an original's format (27, 70, 73, 76), any mip count, initial data for every level; only level 0 is
+  hashed (block rows for BC). The record's mip count must equal the texture's: a mismatch is a miss. Textures seen first at
+  a bind are read back the same way (level 0 into a 1-level staging texture of the same format).
+- **The substitute** is always `R8G8B8A8_TYPELESS` with every level of its file (the output size's whole chain for a mipped
+  original). Each view is mapped when recorded: `BCn_UNORM` to `R8G8B8A8_UNORM`, `BCn_UNORM_SRGB` to `R8G8B8A8_UNORM_SRGB`,
+  R8G8B8A8 view formats unchanged, and a whole-chain view (MostDetailedMip 0, MipLevels -1 or the original's count) to the
+  substitute's whole chain. A view of part of the chain, or of any other format, keeps the original: counted and logged once
+  per texture (`... gets no substitute ...`).
+- **Log:** `ui art: size 200%: N textures switched in M ms, K not in the store, F failed` at every switch (and `ui art: off:
+  art released for N textures in M ms`); the game-end line separates textures recorded during the game from those alive, and
+  counts views without a substitute and the audit's textures.
+- **The map-draw audit** (fix 4): with `ui_art_misses=1`, each draw hook asks ui_scale's UI-draw test (the mip bias's:
+  the vertex shader learned from a clip program's draw, `UiBias_IsUiDraw`). At a draw it does not count as UI, every
+  substitute in pixel-shader slots 0-15 is logged once per hash: `ui art: non-ui draw <hash> <w>x<h>`; that texture belongs
+  in the generator's name rule. Nothing is logged until a UI vertex shader is known. With `ui_art_misses=0` a draw costs
+  one test of a flag. The live check is Task 19.

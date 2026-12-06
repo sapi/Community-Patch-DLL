@@ -134,6 +134,10 @@ float UiBias_Get();
 // The draw hooks: Pre before a draw, true when samplers were replaced (then Post after the draw puts the EXE's back).
 // Draws are biased only while the bias is set and UiScale_AppliedPct() != 0.
 bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s);
+// The test UiBias_Pre uses, on its own (also the UI art's map-draw audit, ui_art.h): is the draw about to be made on c a UI draw,
+// i.e. is its vertex shader a learned UI vertex shader? A draw with a clip program's pixel shader teaches its vertex shader
+// first. Learning happens whatever the bias; nothing else is checked (no scale, own-flag or bias test).
+bool UiBias_IsUiDraw(ID3D11DeviceContext* c);
 void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s);
 LONG UiBias_TakeDraws();     // UI draws biased since the last call
 LONG UiBias_VsCount();       // UI vertex shaders learned (references held, so an address is never reused)

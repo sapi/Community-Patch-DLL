@@ -847,6 +847,21 @@ static void TestBias()
 	CHECK(LogHas("ui mip bias: 64 sampler copies held: further samplers drawn without the bias"));
 	UiBias_ResetForTest();
 	CHECK(UiBias_CopyCount() == 0 && UiBias_VsCount() == 0);
+	// the UI-draw test alone (UiBias_IsUiDraw, which the UI art's map-draw audit shares): it learns from a clip program's draw
+	// even with the bias off, and tells a map draw from a UI one
+	CHECK(UiBias_Get() == 0.0f);
+	g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+	g_ctx->PSSetShader(r.psMip, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 0);   // not learned yet
+	g_ctx->PSSetShader(r.psClip, nullptr, 0);
+	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
+	g_ctx->PSSetShader(r.psMip, nullptr, 0);
+	CHECK(UiBias_IsUiDraw(g_ctx));
+	g_ctx->VSSetShader(r.vsMap, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx));
+	g_ctx->VSSetShader(nullptr, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
+	UiBias_ResetForTest();
 	for (ID3D11SamplerState* s : many) if (s) s->Release();
 	if (own) own->Release();
 	if (dc) dc->Release();
