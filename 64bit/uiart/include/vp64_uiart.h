@@ -2,9 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <stdint.h>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+namespace c5r
+{
+namespace gamefs
+{
+class GameFiles;
+}
+}  // namespace c5r
 
 namespace Vp64UiArt
 {
@@ -26,6 +35,8 @@ struct GenArgs
 	int threads = 0;         // 0 = all hardware threads
 	// Test seam, never set by the CLI: the Nth (0-based) output file write fails as if the disk were full; -1 = never.
 	int failAfterWrites = -1;
+	// Test seam, never set by the CLI: 1 = one enumerated candidate is dropped from the accounting, so the coverage check fails.
+	int dropCandidateForTest = 0;
 };
 // Exit codes of RunGenerator and of vp64uiart.exe.
 enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOutput = 5 };
@@ -68,6 +79,65 @@ private:
 	struct Impl;
 	Impl* p_;
 };
+
+// atlasdb.cpp. The icon atlas and icon font tables (spec 5.2): from the database the game builds after loading mods, else from XML.
+struct Cell
+{
+	int x, y, w, h;
+};
+struct AtlasInfo
+{
+	std::string file;  // as the table names it (Filename)
+	int iconSize = 0, perRow = 0, perCol = 0;
+	std::string atlas;  // the Atlas name: rows of one atlas at other IconSize values are its other sizes
+};
+struct AtlasTables
+{
+	std::vector<AtlasInfo> atlases;       // table order
+	std::vector<std::string> fontFiles;   // IconFontTextureFile, table order (a base name: <file>.dds, <file>.ggxml)
+	std::string source;                   // "db" or "xml"
+};
+// SELECT Atlas, IconSize, Filename, IconsPerRow, IconsPerColumn FROM IconTextureAtlases and SELECT IconFontTextureFile FROM
+// IconFontTextures, read only. false with a message in err when the file cannot be opened or either query fails.
+bool ReadAtlasDb(const std::wstring& db, AtlasTables& out, std::string& err);
+// Every <IconTextureAtlases><Row> and <IconFontTextures><Row> of every .xml file of fs (every candidate, with keepShadowed), in
+// name order. Comments are skipped; a row without a Filename (or IconFontTextureFile) is skipped. source = "xml".
+void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, AtlasTables& out);
+
+// candidates.cpp. What gets generated (spec 5.2): coverage by enumeration.
+// Every subfolder of mods (sorted; none when mods is empty).
+std::vector<std::wstring> ModRoots(const std::wstring& mods);
+// Every candidate of every name of fs that ends in ext (lower case, e.g. ".xml"), in name order: its path relative to the install
+// or to its mod root ('/' separators; used for the FrontEnd rule) and its bytes. A candidate that cannot be read is skipped.
+void ForEachGameFile(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const char* ext,
+                     const std::function<void(const std::string& rel, const std::vector<uint8_t>& bytes)>& fn);
+// The discovery file system: keepShadowed, the Expansion2 UI skin, every mod root as an extra loose root. false with err on failure.
+bool OpenDiscovery(c5r::gamefs::GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err);
+struct Candidate
+{
+	std::string name;    // lower case, e.g. "foo.dds"
+	size_t candIndex;    // GameFiles::candidates(name)[candIndex]
+	std::string origin;  // that candidate's origin
+	bool tagged;         // a BC00n tile atlas: its <name>-index.dds is needed to load it
+	std::vector<Cell> cells;  // atlas grid cells or icon font glyph rectangles, in table order; empty: the whole image is one cell
+	std::string larger;  // the same atlas at the largest IconSize above this one ("" when none)
+	int largerSize;      // that IconSize (0 when none)
+};
+// Reason strings: "front end only", "loading screen", "font", "block-compressed", "8-bit", "1x1", "format <name>".
+struct Exclusion
+{
+	std::string name, origin, reason;
+};
+struct Enumeration
+{
+	std::vector<Candidate> todo;
+	std::vector<Exclusion> excluded;
+	size_t seen;  // every (name, candIndex) considered
+};
+// Names: every .dds entry of UITextures.fpk, Expansion1UITextures.fpk and Expansion2UITextures.fpk; every .dds token in the .xml and
+// .lua files of fs; every atlas Filename and icon font file of t; every .dds file under the mod roots. Lower case, -index.dds names
+// dropped, in name order; every candidate of every name is considered.
+Enumeration Enumerate(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const AtlasTables& t);
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.

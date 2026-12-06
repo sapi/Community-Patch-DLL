@@ -8,6 +8,8 @@
 #include "synth_install.h"
 #include "../../shell/composite/ui_art_format.h"
 #include "vp64_fonts.h"
+#include "c5r/gamefs/gamefiles.h"
+#include "../../deps/sqlite/sqlite3.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -347,6 +349,242 @@ void TestOutputWriter()
 	try { OutputWriter w(base + L"\\a", -1); } catch (const OutputError&) { threw = true; }
 	CHECK(threw && Exists(base + L"\\a\\files.txt"));
 }
+
+// ---- Enumerate ----
+struct Disc
+{
+	c5r::gamefs::GameFiles fs;
+	std::vector<std::wstring> roots;
+	bool ok = false;
+};
+void OpenDisc(Disc& d, const SynthInstall& si)
+{
+	d.roots = ModRoots(si.mods);
+	std::string err;
+	d.ok = OpenDiscovery(d.fs, si.root, d.roots, err);
+	if (!d.ok) printf("OpenDiscovery: %s\n", err.c_str());
+}
+const Candidate* FindTodo(const Enumeration& e, const std::string& name, size_t k = 0)
+{
+	for (size_t i = 0; i < e.todo.size(); ++i)
+		if (e.todo[i].name == name && k-- == 0) return &e.todo[i];
+	return NULL;
+}
+std::string ReasonOf(const Enumeration& e, const std::string& name)
+{
+	for (size_t i = 0; i < e.excluded.size(); ++i)
+		if (e.excluded[i].name == name) return e.excluded[i].reason;
+	return "(not excluded)";
+}
+std::vector<std::string> TodoNames(const Enumeration& e)
+{
+	std::vector<std::string> v;
+	for (size_t i = 0; i < e.todo.size(); ++i) v.push_back(e.todo[i].name);
+	return v;
+}
+
+void TestEnumerateSyntheticInstall()
+{
+	const SynthInstall si = MakeSynthInstall(g_scratch + L"\\enum ü\\install");
+	CHECK(si.ok);
+	Disc d;
+	OpenDisc(d, si);
+	CHECK(d.ok && d.roots.size() == 1);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	CHECK(t.source == "xml" && t.atlases.size() == 2 && t.fontFiles.size() == 1 && t.fontFiles[0] == "SynthIcons");
+	CHECK(t.atlases.size() == 2 && t.atlases[0].atlas == "SYNTH_ATLAS" && t.atlases[0].iconSize == 64 && t.atlases[0].file == "synthatlas64.dds" &&
+	      t.atlases[0].perRow == 2 && t.atlases[0].perCol == 1 && t.atlases[1].iconSize == 128);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const char* want[] = {"modtex.dds",   "plain_a.dds",  "plain_b.dds", "shared_fe.dds", "synthatlas128.dds",
+	                      "synthatlas64.dds", "synthicons.dds", "tagged16.dds", "tagged8.dds", "xp2tex.dds"};
+	const std::vector<std::string> names = TodoNames(e);
+	CHECK(names == std::vector<std::string>(want, want + sizeof want / sizeof want[0]));
+	CHECK(ReasonOf(e, "fe_only.dds") == "front end only");
+	CHECK(ReasonOf(e, "loading_x.dds") == "loading screen");
+	CHECK(ReasonOf(e, "dom_test.dds") == "loading screen");
+	CHECK(ReasonOf(e, "synthfont14.dds") == "font");
+	CHECK(ReasonOf(e, "dxt1.dds") == "block-compressed");
+	CHECK(ReasonOf(e, "a8.dds") == "8-bit");
+	CHECK(ReasonOf(e, "onepx.dds") == "1x1");
+	CHECK(ReasonOf(e, "r5g6b5.dds") == "format R5G6B5");
+	CHECK(e.excluded.size() == 8);
+	CHECK(e.seen == 18 && e.seen == e.todo.size() + e.excluded.size());
+	// not candidates: index textures, a pack that is no UI pack, a name with no file, an atlas only the database knows
+	CHECK(ReasonOf(e, "unlisted.dds") == "(not excluded)" && !FindTodo(e, "unlisted.dds"));
+	CHECK(!FindTodo(e, "tagged16-index.dds") && !FindTodo(e, "tagged8-index.dds") && ReasonOf(e, "tagged8-index.dds") == "(not excluded)");
+	CHECK(!FindTodo(e, "sqlonly.dds") && !FindTodo(e, "commented.dds"));
+	// tags, cells, the larger copy, origins
+	const Candidate* a64 = FindTodo(e, "synthatlas64.dds");
+	const Candidate* a128 = FindTodo(e, "synthatlas128.dds");
+	CHECK(a64 && a64->larger == "synthatlas128.dds" && a64->largerSize == 128 && a64->cells.size() == 2);
+	CHECK(a64 && a64->cells.size() == 2 && a64->cells[0].x == 0 && a64->cells[1].x == 64 && a64->cells[1].y == 0 && a64->cells[1].w == 64 &&
+	      a64->cells[1].h == 64);
+	CHECK(a128 && a128->larger.empty() && a128->largerSize == 0 && a128->cells.size() == 2 && a128->cells[1].x == 128);
+	const Candidate* ic = FindTodo(e, "synthicons.dds");
+	CHECK(ic && ic->cells.size() == 3);
+	CHECK(ic && ic->cells.size() == 3 && ic->cells[0].x == 0 && ic->cells[1].x == 8 && ic->cells[2].x == 16 && ic->cells[2].w == 8 &&
+	      ic->cells[2].h == 8 && ic->cells[2].y == 0);
+	const Candidate* t16 = FindTodo(e, "tagged16.dds");
+	const Candidate* t8 = FindTodo(e, "tagged8.dds");
+	const Candidate* pa = FindTodo(e, "plain_a.dds");
+	CHECK(t16 && t16->tagged && t8 && t8->tagged && pa && !pa->tagged && pa->cells.empty() && pa->larger.empty());
+	CHECK(pa && pa->origin == "Resource/DX9/UITextures.fpk:plain_a.dds" && pa->candIndex == 0);
+	const Candidate* x2 = FindTodo(e, "xp2tex.dds");
+	CHECK(x2 && x2->origin.find("Expansion2UITextures.fpk") != std::string::npos);
+	const Candidate* mt = FindTodo(e, "modtex.dds");
+	CHECK(mt && mt->origin.find("Synth Mod/Art/modtex.dds") != std::string::npos);
+}
+
+void TestShadowedCandidatesBothGenerated()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\shadow\\install");
+	CHECK(si.ok);
+	CHECK(MakeDirs(si.mods + L"\\Other Mod\\Art") && WriteFileBytes(si.mods + L"\\Other Mod\\Art\\Plain_A.dds", PlainDds(3, 2, 40)));
+	Disc d;
+	OpenDisc(d, si);
+	CHECK(d.ok && d.roots.size() == 2);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* c0 = FindTodo(e, "plain_a.dds", 0);
+	const Candidate* c1 = FindTodo(e, "plain_a.dds", 1);
+	CHECK(c0 && c1 && !FindTodo(e, "plain_a.dds", 2));
+	CHECK(c0 && c1 && c0->origin != c1->origin && c0->candIndex != c1->candIndex);
+	CHECK(c0 && c1 && (c0->origin.find("Other Mod/Art/Plain_A.dds") != std::string::npos ||
+	                   c1->origin.find("Other Mod/Art/Plain_A.dds") != std::string::npos));
+	CHECK(c0 && c1 && (c0->origin == "Resource/DX9/UITextures.fpk:plain_a.dds" || c1->origin == "Resource/DX9/UITextures.fpk:plain_a.dds"));
+	// the two candidates' bytes differ
+	std::vector<uint8_t> b0, b1;
+	CHECK(c0 && c1 && d.fs.readCandidate("plain_a.dds", c0->candIndex, b0).ok() && d.fs.readCandidate("plain_a.dds", c1->candIndex, b1).ok() &&
+	      b0 != b1);
+	CHECK(e.seen == 19 && e.seen == e.todo.size() + e.excluded.size());
+}
+
+void TestInactiveModDdsFound()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\inactive\\install");
+	CHECK(si.ok);
+	CHECK(MakeDirs(si.mods + L"\\Inactive Mod\\Art\\Deep") && WriteFileBytes(si.mods + L"\\Inactive Mod\\Art\\Deep\\Orphan.dds", PlainDds(4, 2, 41)));
+	Disc d;
+	OpenDisc(d, si);
+	CHECK(d.ok && d.roots.size() == 2);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* o = FindTodo(e, "orphan.dds");
+	CHECK(o && o->origin.find("Inactive Mod/Art/Deep/Orphan.dds") != std::string::npos && o->cells.empty());
+	// without the mods folder it is not a candidate at all
+	Disc bare;
+	std::string err;
+	CHECK(OpenDiscovery(bare.fs, si.root, std::vector<std::wstring>(), err));
+	const Enumeration e2 = Enumerate(bare.fs, std::vector<std::wstring>(), t);
+	CHECK(!FindTodo(e2, "orphan.dds") && !FindTodo(e2, "modtex.dds") && ReasonOf(e2, "synthfont14.dds") == "(not excluded)");
+	CHECK(ModRoots(L"").empty() && ModRoots(g_scratch + L"\\no such mods").empty());
+}
+
+bool Exec(sqlite3* db, const char* sql)
+{
+	return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+bool MakeDb(const std::wstring& path, bool withFonts)
+{
+	sqlite3* db = NULL;
+	if (sqlite3_open_v2(Utf8(path).c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK)
+	{
+		sqlite3_close(db);
+		return false;
+	}
+	bool ok = Exec(db, "CREATE TABLE IconTextureAtlases (Atlas text, IconSize integer, Filename text, IconsPerRow integer, IconsPerColumn integer)") &&
+	          Exec(db, "INSERT INTO IconTextureAtlases VALUES ('SYNTH_ATLAS', 64, 'synthatlas64.dds', 2, 1), "
+	                   "('SYNTH_ATLAS', 128, 'synthatlas128.dds', 2, 1), ('SQL_ONLY_ATLAS', 4, 'SqlOnly.dds', 2, 2)");
+	if (withFonts)
+		ok = ok && Exec(db, "CREATE TABLE IconFontTextures (IconFontTexture text, IconFontTextureFile text)") &&
+		     Exec(db, "INSERT INTO IconFontTextures VALUES ('ICON_FONT_TEXTURE_SYNTH', 'SynthIcons')");
+	return sqlite3_close(db) == SQLITE_OK && ok;
+}
+
+void TestAtlasDbAndFallback()
+{
+	const std::wstring base = g_scratch + L"\\atlasdb ü";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	const std::wstring dbPath = base + L"\\Civ5DebugDatabase ü.db";
+	CHECK(MakeDb(dbPath, true));
+	AtlasTables t;
+	std::string err;
+	CHECK(ReadAtlasDb(dbPath, t, err) && t.source == "db" && t.atlases.size() == 3 && t.fontFiles.size() == 1 && t.fontFiles[0] == "SynthIcons");
+	CHECK(t.atlases.size() == 3 && t.atlases[2].atlas == "SQL_ONLY_ATLAS" && t.atlases[2].file == "SqlOnly.dds" && t.atlases[2].iconSize == 4 &&
+	      t.atlases[2].perRow == 2 && t.atlases[2].perCol == 2);
+	Disc d;
+	OpenDisc(d, si);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	const Candidate* sq = FindTodo(e, "sqlonly.dds");
+	CHECK(sq && sq->cells.size() == 4 && sq->cells[3].x == 4 && sq->cells[3].y == 4 && sq->larger.empty());
+	CHECK(e.seen == 19 && e.seen == e.todo.size() + e.excluded.size());
+	AtlasTables x;
+	ReadAtlasXml(d.fs, d.roots, x);
+	CHECK(!FindTodo(Enumerate(d.fs, d.roots, x), "sqlonly.dds"));
+	// negatives: no file, not a database, a database without the tables
+	AtlasTables n;
+	CHECK(!ReadAtlasDb(base + L"\\missing.db", n, err) && !err.empty());
+	CHECK(WriteFileBytes(base + L"\\junk.db", Bytes(2048, 'j')));
+	CHECK(!ReadAtlasDb(base + L"\\junk.db", n, err) && !err.empty());
+	const std::wstring noFonts = base + L"\\nofonts.db";
+	CHECK(MakeDb(noFonts, false));
+	CHECK(!ReadAtlasDb(noFonts, n, err) && err.find("IconFontTextures") != std::string::npos);
+
+	// the run: with the database, then with --db missing (the XML fallback, said so)
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.db = dbPath;
+	a.sizes.push_back(150);
+	a.threads = 1;
+	a.out = base + L"\\out db";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("atlas tables: from the database") != std::string::npos && log.find("from XML") == std::string::npos);
+	CHECK(log.find("candidates: 19 seen, 11 to make, 8 excluded") != std::string::npos);
+	a.db = base + L"\\no such.db";
+	a.out = base + L"\\out xml";
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("atlas tables: from XML (no database)") != std::string::npos);
+	CHECK(log.find("candidates: 18 seen, 10 to make, 8 excluded") != std::string::npos);
+	CHECK(log.find("excluded, loading screen: 2") != std::string::npos && log.find("excluded, format R5G6B5: 1") != std::string::npos);
+	a.db.clear();
+	a.out = base + L"\\out nodb";
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("atlas tables: from XML (no database)") != std::string::npos);
+	// a database that cannot be read is malformed input
+	a.db = base + L"\\junk.db";
+	a.out = base + L"\\out junk";
+	CHECK(RunGenerator(a, log) == kExitBadInput && !Exists(a.out) && !Exists(a.out + L".partial") && log.find("error:") != std::string::npos);
+	// a mods folder that does not exist
+	a.db.clear();
+	a.mods = base + L"\\no mods";
+	a.out = base + L"\\out nomods";
+	CHECK(RunGenerator(a, log) == kExitMissing && !Exists(a.out));
+}
+
+void TestCoverageFails()
+{
+	const std::wstring base = g_scratch + L"\\coverage";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes.push_back(150);
+	a.threads = 1;
+	a.out = base + L"\\out";
+	a.dropCandidateForTest = 1;
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitBadInput);
+	CHECK(log.find("coverage: 1 candidates unaccounted") != std::string::npos);
+	CHECK(!Exists(a.out) && !Exists(a.out + L".partial"));
+	a.dropCandidateForTest = 0;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -367,6 +605,11 @@ int wmain(int argc, wchar_t** argv)
 	TestOutputWriter();
 	TestGeneratorWritesStores();
 	TestGeneratorFailures();
+	TestEnumerateSyntheticInstall();
+	TestShadowedCandidatesBothGenerated();
+	TestInactiveModDdsFound();
+	TestAtlasDbAndFallback();
+	TestCoverageFails();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

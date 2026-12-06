@@ -5,8 +5,9 @@
     python uiart/test_asan.py [--out DIR]
 
 MSVC cl (vcvarsall x64; LLVM 19's clang-cl ASan runtime crashes at start-up on this machine, render/README.md) compiles
-every uiart/src/*.cpp except main.cpp, uiart/tests/*.cpp, the fonts library sources it links (fonts/src/*.cpp except main.cpp)
-and the render/gamefs sources it compiles in (as render/CMakeLists.txt, with /wd4100 and UNICODE) with /fsanitize=address /Zi /Oy- /W4 /WX into
+every uiart/src/*.cpp except main.cpp, uiart/tests/*.cpp, the fonts library sources it links (fonts/src/*.cpp except main.cpp),
+the render/gamefs sources it compiles in (as render/CMakeLists.txt, with /wd4100 and UNICODE) and the bundled SQLite
+(deps/sqlite/sqlite3.c as C, /W0 and the defines of deps/sqlite/c5sqlite.cmake) with /fsanitize=address /Zi /Oy- /W4 /WX into
 <out>/test_uiart_asan.exe, and a canary (one byte written past a heap block) into <out>/asan_canary.exe. The canary must
 produce a heap-buffer-overflow report, else the run fails ("ASan not active"); then the tests run with the same
 arguments as ctest's. Both run under shell/tools/memcap.py (job memory cap, default 4096 MB). Default --out:
@@ -61,22 +62,24 @@ def main():
            '/I' + str(ROOT / 'render' / 'include')]
     (out / 'asan_canary.cpp').write_text(CANARY, encoding='ascii')
     nomain = lambda d: sorted(p for p in d.glob('*.cpp') if p.name != 'main.cpp')
-    # (name, sources, extra flags): each group has its own object folder (fpk.cpp and dds.cpp exist in fonts/ and in render/gamefs)
+    sqlite_flags = ['/nologo', '/W0', '/Zi', '/Oy-', '/fsanitize=address', '/DSQLITE_THREADSAFE=1', '/DSQLITE_OMIT_LOAD_EXTENSION=1']
+    # (name, sources, flags): each group has its own object folder (fpk.cpp and dds.cpp exist in fonts/ and in render/gamefs)
     groups = [
-        ('uiart', nomain(ROOT / 'uiart' / 'src') + sorted((ROOT / 'uiart' / 'tests').glob('*.cpp')), []),
-        ('fonts', nomain(ROOT / 'fonts' / 'src'), []),
+        ('uiart', nomain(ROOT / 'uiart' / 'src') + sorted((ROOT / 'uiart' / 'tests').glob('*.cpp')), common + inc),
+        ('fonts', nomain(ROOT / 'fonts' / 'src'), common + inc),
         ('render', [ROOT / 'render' / 'src' / 'common' / 'status.cpp'] + sorted((ROOT / 'render' / 'src' / 'gamefs').glob('*.cpp')),
-         ['/wd4100', '/DUNICODE', '/D_UNICODE']),
+         common + inc + ['/wd4100', '/DUNICODE', '/D_UNICODE']),
+        ('sqlite', [ROOT / 'deps' / 'sqlite' / 'sqlite3.c'], sqlite_flags),
     ]
     # CreateProcess searches the caller's PATH, not env's: find cl in the vcvars PATH
     cl = shutil.which('cl', path=env.get('PATH', env.get('Path', '')))
     if not cl:
         sys.exit('test_asan: cl.exe not found in the vcvarsall x64 PATH')
     objs = []
-    for name, srcs, extra in groups:
+    for name, srcs, flags in groups:
         odir = out / ('obj-' + name)
         odir.mkdir(exist_ok=True)
-        cmd = [cl, '/c'] + common + inc + extra + [str(x) for x in srcs] + ['/Fo' + str(odir) + '\\', '/Fd' + str(out / (name + '.pdb'))]
+        cmd = [cl, '/c'] + flags + [str(x) for x in srcs] + ['/Fo' + str(odir) + '\\', '/Fd' + str(out / (name + '.pdb'))]
         print('test_asan: compile', name, flush=True)
         cp = subprocess.run(cmd, cwd=str(out), env=env, capture_output=True, text=True, errors='replace')
         if cp.returncode:
