@@ -236,31 +236,40 @@ Status GameFiles::open(const std::wstring& installRoot, const Options& opt) {
 
     // Packages, ascending (Priority, folder name).
     WIN32_FIND_DATAW fd;
+    auto loadPackagesIn = [&](const std::wstring& folder) {
+        WIN32_FIND_DATAW pf;
+        HANDLE h2 = FindFirstFileW((folder + L"\\*.civ5pkg").c_str(), &pf);
+        if (h2 == INVALID_HANDLE_VALUE) return;
+        do {
+            std::wstring file = folder + L"\\" + pf.cFileName;
+            std::vector<uint8_t> bytes;
+            Civ5Pkg pkg;
+            Status st = readWholeFile(file, bytes);
+            if (st.ok()) st = parseCiv5Pkg(reinterpret_cast<const char*>(bytes.data()), bytes.size(), pkg);
+            if (!st.ok()) {
+                warnings_.push_back("package " + toUtf8(file) + ": " + st.str());
+                continue;
+            }
+            pkg.folder = folder;
+            pkg.file = file;
+            packages_.push_back(std::move(pkg));
+        } while (FindNextFileW(h2, &pf));
+        FindClose(h2);
+    };
     HANDLE h = FindFirstFileW((assets + L"\\DLC\\*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
-            std::wstring folder = assets + L"\\DLC\\" + fd.cFileName;
-            WIN32_FIND_DATAW pf;
-            HANDLE h2 = FindFirstFileW((folder + L"\\*.civ5pkg").c_str(), &pf);
-            if (h2 == INVALID_HANDLE_VALUE) continue;
-            do {
-                std::wstring file = folder + L"\\" + pf.cFileName;
-                std::vector<uint8_t> bytes;
-                Civ5Pkg pkg;
-                Status st = readWholeFile(file, bytes);
-                if (st.ok()) st = parseCiv5Pkg(reinterpret_cast<const char*>(bytes.data()), bytes.size(), pkg);
-                if (!st.ok()) {
-                    warnings_.push_back("package " + toUtf8(file) + ": " + st.str());
-                    continue;
-                }
-                pkg.folder = folder;
-                pkg.file = file;
-                packages_.push_back(std::move(pkg));
-            } while (FindNextFileW(h2, &pf));
-            FindClose(h2);
+            loadPackagesIn(assets + L"\\DLC\\" + fd.cFileName);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
+    }
+    for (const std::wstring& d : opt.extraPackageDirs) {
+        if (!isDir(d)) {
+            warnings_.push_back("extra package folder missing: " + toUtf8(d));
+            continue;
+        }
+        loadPackagesIn(d);
     }
     std::stable_sort(packages_.begin(), packages_.end(), [](const Civ5Pkg& a, const Civ5Pkg& b) {
         if (a.priority != b.priority) return a.priority < b.priority;
@@ -399,8 +408,12 @@ Status GameFiles::read(const std::string& name, std::vector<uint8_t>& out, std::
     const Ref* r = lookup(name);
     if (!r) return Status::fail(Err::NotFound, "gamefiles: no file named '" + name + "'");
     if (origin) *origin = originOf(*r);
-    if (r->archive >= 0) return archives_[static_cast<size_t>(r->archive)]->read(r->index, out);
-    return readWholeFile(loosePaths_[r->index], out);
+    return readRef(*r, out);
+}
+
+Status GameFiles::readRef(const Ref& r, std::vector<uint8_t>& out) const {
+    if (r.archive >= 0) return archives_[static_cast<size_t>(r.archive)]->read(r.index, out);
+    return readWholeFile(loosePaths_[r.index], out);
 }
 
 bool GameFiles::exists(const std::string& name) const { return lookup(name) != nullptr; }
@@ -424,29 +437,45 @@ uint64_t GameFiles::size(const std::string& name) const {
     return r ? r->size : 0;
 }
 
+std::vector<std::pair<const GameFiles::Layer*, GameFiles::Ref>> GameFiles::candidateRefs(const std::string& key) const {
+    std::vector<std::pair<const Layer*, Ref>> v;
+    for (const Layer& L : layers_) {
+        auto it = L.map.find(key);
+        if (it == L.map.end()) continue;
+        v.push_back(std::make_pair(&L, it->second));
+        auto sh = L.shadowed.find(key);
+        if (sh != L.shadowed.end()) {
+            for (const Ref& r : sh->second) v.push_back(std::make_pair(&L, r));
+        }
+    }
+    return v;
+}
+
 std::vector<GameFiles::Candidate> GameFiles::candidates(const std::string& name) const {
     std::vector<Candidate> v;
     std::string key = lowerAscii(name);
     const Ref* act = lookup(key);
-    for (const Layer& L : layers_) {
-        auto it = L.map.find(key);
-        if (it == L.map.end()) continue;
-        auto add = [&](const Ref& r) {
-            Candidate c;
-            c.origin = originOf(r);
-            c.layer = L.label;
-            c.fromPak = r.archive >= 0;
-            c.size = r.size;
-            c.active = act && act->archive == r.archive && act->index == r.index;
-            v.push_back(c);
-        };
-        add(it->second);
-        auto sh = L.shadowed.find(key);
-        if (sh != L.shadowed.end()) {
-            for (const Ref& r : sh->second) add(r);
-        }
+    for (const auto& lr : candidateRefs(key)) {
+        const Ref& r = lr.second;
+        Candidate c;
+        c.origin = originOf(r);
+        c.layer = lr.first->label;
+        c.fromPak = r.archive >= 0;
+        c.size = r.size;
+        c.active = act && act->archive == r.archive && act->index == r.index;
+        v.push_back(c);
     }
     return v;
+}
+
+Status GameFiles::readCandidate(const std::string& name, size_t i, std::vector<uint8_t>& out) const {
+    out.clear();
+    if (!opt_.keepShadowed)
+        return Status::fail(Err::Unsupported, "gamefiles: readCandidate needs Options::keepShadowed");
+    std::vector<std::pair<const Layer*, Ref>> refs = candidateRefs(lowerAscii(name));
+    if (i >= refs.size())
+        return Status::fail(Err::NotFound, "gamefiles: '" + name + "' has no candidate " + std::to_string(i));
+    return readRef(refs[i].second, out);
 }
 
 }} // namespace c5r::gamefs

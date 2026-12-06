@@ -38,6 +38,9 @@ public:
         bool includeDx9Low = false;
         // Loose folders searched recursively, e.g. mod folders (MODS/(2) Vox Populi). Earlier roots win.
         std::vector<std::wstring> extraLooseRoots;
+        // Package folders (each holds a *.Civ5Pkg) mounted as if they were in Assets/DLC: same (Priority, folder
+        // name) order, same mounting. For tools that stage their own package.
+        std::vector<std::wstring> extraPackageDirs;
         bool extraLooseFirst = true;        // [I] the EXE imports mod files into its file system above the DLC
         std::string skinSet = "Expansion2"; // UISkin set whose directories and packs are mounted (BNW game)
         std::string platform = "Common";    // UISkin platform
@@ -75,6 +78,8 @@ public:
     std::vector<Candidate> candidates(const std::string& name) const;  // needs keepShadowed; active one first
     const std::vector<std::string>& warnings() const { return warnings_; }
     const std::vector<std::wstring>& mountedPacks() const { return mountedPaths_; }
+    // Reads candidates(name)[i] (keepShadowed only: Unsupported otherwise; NotFound for a name or index with none).
+    Status readCandidate(const std::string& name, size_t i, std::vector<uint8_t>& out) const;
     const std::vector<Civ5Pkg>& packages() const { return packages_; }
 
     // The replace rule of the EXE (0x832F30), exposed for tests: does a registration with these flags replace an
@@ -99,6 +104,8 @@ private:
                    const std::vector<std::wstring>* excludeDirs = nullptr);
     std::string originOf(const Ref& r) const;
     const Ref* lookup(const std::string& name) const;
+    std::vector<std::pair<const Layer*, Ref>> candidateRefs(const std::string& key) const;  // candidates() order
+    Status readRef(const Ref& r, std::vector<uint8_t>& out) const;
 
     Options opt_;
     std::wstring root_;

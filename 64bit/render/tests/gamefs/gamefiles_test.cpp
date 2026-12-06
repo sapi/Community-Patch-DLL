@@ -44,7 +44,8 @@ std::string makeInstall() {
     // (DX9, flags 0) must win. "over.dds" is also in Resource/Overrides (flags 4 replaces a pack entry).
     writeFile(root + "/Resource/DX9/TerrainTextures.fpk",
               synth::fpk({{"both.dds", bytes("dx9")}, {"over.dds", bytes("pack")}, {"loose.dds", bytes("pack")},
-                          {"pkgpak.dds", bytes("base")}, {"pkgdir.dds", bytes("base")}}));
+                          {"pkgpak.dds", bytes("base")}, {"pkgdir.dds", bytes("base")}, {"a.dds", bytes("a-pack")},
+                          {"b.dds", bytes("b-pack")}}));
     writeFile(root + "/Resource/Common/TerrainModels.fpk",
               synth::fpk({{"both.dds", bytes("common")}, {"terraindef.csv", bytes("base-pack")}}));
     writeFile(root + "/Resource/Overrides/over.dds", bytes("overrides"));
@@ -103,6 +104,15 @@ std::string makeInstall() {
     // Extra loose roots: mod1 wins over mod2 and over everything else.
     writeFile(root + "/../c5r_gamefs_mod1/Art/both.dds", bytes("mod1"));
     writeFile(root + "/../c5r_gamefs_mod2/Art/both.dds", bytes("mod2"));
+    // Candidate reading: a.dds is in a base pack and in a mod root; b.dds is in a base pack (an extra package folder
+    // and an extra loose root are added by the tests that use them).
+    writeFile(root + "/../c5r_gamefs_mod3/a.dds", bytes("a-mod"));
+    writeFile(root + "/../c5r_gamefs_mod4/b.dds", bytes("b-mod"));
+    // An extra package folder (not under Assets/DLC): priority 50, b.dds in its Skin Directory.
+    writeText(root + "/../c5r_gamefs_extrapkg/X.Civ5Pkg",
+              "<Civ5Package><Priority>50</Priority><UISkin name=\"X\" set=\"Expansion2\" platform=\"Common\"><Skin>"
+              "<Directory>Art</Directory></Skin></UISkin></Civ5Package>");
+    writeFile(root + "/../c5r_gamefs_extrapkg/Art/b.dds", bytes("b-extrapkg"));
     return root;
 }
 } // namespace
@@ -338,4 +348,69 @@ C5R_TEST(negative_gamefiles_missing_install) {
     GameFiles gf;
     CHECK_ERR(gf.open(L"D:/c5-64bit-work/2900/test-out/no-such-install"), Err::Io);
     CHECK(!gf.exists("anything.dds"));
+}
+
+C5R_TEST(gamefiles_read_candidate_reads_each_registration) {
+    std::string root = makeInstall();
+    GameFiles gf;
+    GameFiles::Options o;
+    o.keepShadowed = true;
+    o.extraLooseRoots = {wide(root + "/../c5r_gamefs_mod3")};
+    CHECK_OK(gf.open(wide(root), o));
+    std::vector<GameFiles::Candidate> c = gf.candidates("a.dds");
+    CHECK_EQ(c.size(), size_t(2));
+    std::vector<uint8_t> b;
+    CHECK_OK(gf.readCandidate("a.dds", 0, b));
+    CHECK(text(b) == "a-mod" && c[0].active);
+    CHECK_OK(gf.readCandidate("A.DDS", 1, b));
+    CHECK(text(b) == "a-pack");
+    CHECK_ERR(gf.readCandidate("a.dds", 2, b), Err::NotFound);   // past the last candidate
+    CHECK(b.empty());
+    CHECK_ERR(gf.readCandidate("nothing.dds", 0, b), Err::NotFound);
+}
+
+C5R_TEST(negative_gamefiles_read_candidate_needs_keep_shadowed) {
+    std::string root = makeInstall();
+    GameFiles gf;
+    GameFiles::Options o;
+    o.extraLooseRoots = {wide(root + "/../c5r_gamefs_mod3")};
+    CHECK_OK(gf.open(wide(root), o));
+    std::vector<uint8_t> b{1, 2, 3};
+    Status st = gf.readCandidate("a.dds", 0, b);
+    CHECK(!st.ok());
+    CHECK(st.code == Err::Unsupported);           // a clear status of its own, not "no such name"
+    CHECK(b.empty());
+}
+
+C5R_TEST(gamefiles_extra_package_dirs_mount_like_dlc) {
+    std::string root = makeInstall();
+    GameFiles gf;
+    GameFiles::Options o;
+    o.extraPackageDirs = {wide(root + "/../c5r_gamefs_extrapkg")};
+    CHECK_OK(gf.open(wide(root), o));
+    std::vector<uint8_t> b;
+    CHECK_OK(gf.read("b.dds", b));
+    CHECK(text(b) == "b-extrapkg");               // the package's Skin Directory replaces the base pack
+    CHECK_EQ(gf.packages().size(), size_t(7));
+    // an extra loose root still wins over the package layer
+    o.extraLooseRoots = {wide(root + "/../c5r_gamefs_mod4")};
+    GameFiles g2;
+    CHECK_OK(g2.open(wide(root), o));
+    CHECK_OK(g2.read("b.dds", b));
+    CHECK(text(b) == "b-mod");
+}
+
+C5R_TEST(negative_gamefiles_extra_package_dirs_missing_or_empty) {
+    std::string root = makeInstall();
+    GameFiles gf;
+    GameFiles::Options o;
+    o.extraPackageDirs = {wide(root + "/../c5r_gamefs_no_such_pkg"), wide(root + "/../c5r_gamefs_mod3")};
+    CHECK_OK(gf.open(wide(root), o));
+    std::vector<uint8_t> b;
+    CHECK_OK(gf.read("b.dds", b));
+    CHECK(text(b) == "b-pack");                   // nothing mounted from a missing folder or one without a package
+    CHECK_EQ(gf.packages().size(), size_t(6));
+    bool warned = false;
+    for (const std::string& w : gf.warnings()) warned |= w.find("c5r_gamefs_no_such_pkg") != std::string::npos;
+    CHECK(warned);
 }
