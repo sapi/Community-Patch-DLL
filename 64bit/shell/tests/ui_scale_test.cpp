@@ -21,6 +21,8 @@
 //              and the EXE's bytes back after it, a viewport offset, no viewport, the identity, another shader, our own
 //              calls (ownFlag), WRITE_NO_OVERWRITE and sub-resources ignored, a register past the buffer, a buffer over
 //              1024 bytes, no layout, at most 8 buffers;
+//   contexts   one buffer written on two deferred contexts: each draw gets its own context's rectangle scaled and its own
+//              bytes back; the immediate context, which wrote nothing, is not scaled;
 //   mouse      UiMouseKindOf, UiMouseMapPoint, UiMouseOnFor, UiMouse_ImportSlot on synthetic images (by name, case, an
 //              ordinal entry, a descriptor without names, none); the hook through a scripted PeekMessageW: client and
 //              wheel messages mapped (lParam and pt), negative positions, a re-posted message (position not the cursor's)
@@ -576,6 +578,98 @@ static void TestDraw()
 }
 
 // =========================================================================================================================
+// contexts: one buffer written on two deferred contexts (recorded on this thread, run later in order). Each context's draw
+// gets its own write's rectangle scaled and its own bytes back after it; the immediate context, which wrote nothing, is not
+// scaled. A shadow kept per buffer only would hand context A the bytes context B wrote last.
+static void CtxWrite(ID3D11DeviceContext* c, ID3D11Buffer* cb, const float* f, UINT n)
+{
+	const D3D11_MAP type = D3D11_MAP_WRITE_DISCARD;
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (FAILED(c->Map(cb, 0, type, 0, &m))) { CHECK(!"deferred Map"); return; }
+	UiClip_Map(c, cb, 0, type, &m);
+	memcpy(m.pData, f, n);
+	UiClip_Unmap(c, cb, 0);
+	c->Unmap(cb, 0);
+}
+static ID3D11Buffer* Staging(UINT bytes)
+{
+	D3D11_BUFFER_DESC bd = { bytes, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0 };
+	ID3D11Buffer* b = nullptr;
+	g_dev->CreateBuffer(&bd, nullptr, &b);
+	return b;
+}
+static void ReadStaging(ID3D11Buffer* st, float* out, UINT n)
+{
+	D3D11_MAPPED_SUBRESOURCE m = {};
+	if (SUCCEEDED(g_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { memcpy(out, m.pData, n); g_ctx->Unmap(st, 0); }
+	else CHECK(!"staging Map");
+}
+
+static void TestContexts()
+{
+	UiClip_ResetForTest();
+	ID3D11PixelShader* ps6 = nullptr;
+	g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &ps6);
+	ID3D11DeviceContext *a = nullptr, *b = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &a)) && a);
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &b)) && b);
+	ID3D11Buffer* cb = Cb(512);
+	ID3D11Buffer* st[4] = { Staging(512), Staging(512), Staging(512), Staging(512) };
+	CHECK(ps6 && cb && st[0] && st[1] && st[2] && st[3]);
+	if (!ps6 || !a || !b || !cb || !st[0] || !st[1] || !st[2] || !st[3]) return;
+	void* objs[kUiClipN] = {};
+	objs[0] = ps6;   // 88345e21: register 6
+	UiClip_SetObjects(objs);
+	UiClip_SetLayout(1920, 1080, 3840, 2160);
+	float da[128], db[128], got[128];
+	for (int i = 0; i < 128; ++i) { da[i] = 1000.0f + i; db[i] = 2000.0f + i; }
+	da[24] = 100; da[25] = 500; da[26] = 50; da[27] = 300;
+	db[24] = 10; db[25] = 20; db[26] = 30; db[27] = 40;
+	const D3D11_VIEWPORT vp = { 0, 0, 3840, 2160, 0, 1 };
+	for (ID3D11DeviceContext* c : { a, b, g_ctx }) { c->PSSetShader(ps6, nullptr, 0); c->PSSetConstantBuffers(0, 1, &cb); c->RSSetViewports(1, &vp); }
+	UiClipSave sv = {};
+	CHECK(!UiClip_Pre(a, &sv) && UiClip_CbCount() == 1);   // the buffer becomes known
+	CtxWrite(a, cb, da, sizeof(da));
+	CtxWrite(b, cb, db, sizeof(db));   // B writes after A, before either draw
+	CHECK(!UiClip_Pre(g_ctx, &sv));     // the immediate context wrote nothing: no bytes of its own
+	CHECK(UiClip_Pre(a, &sv) && sv.cb == cb);
+	a->CopyResource(st[0], cb);         // what A's draw reads
+	UiClip_Post(a, &sv);
+	a->CopyResource(st[1], cb);         // what A's next draw reads
+	CHECK(UiClip_Pre(b, &sv) && sv.cb == cb);
+	b->CopyResource(st[2], cb);
+	UiClip_Post(b, &sv);
+	b->CopyResource(st[3], cb);
+	ID3D11CommandList *la = nullptr, *lb = nullptr;
+	CHECK(SUCCEEDED(a->FinishCommandList(FALSE, &la)) && la);
+	CHECK(SUCCEEDED(b->FinishCommandList(FALSE, &lb)) && lb);
+	if (la) { g_ctx->ExecuteCommandList(la, FALSE); la->Release(); }
+	ReadStaging(st[0], got, sizeof(got));
+	CHECK(got[24] == 200 && got[25] == 1000 && got[26] == 100 && got[27] == 600);   // A's rectangle x 2
+	bool rest = true;
+	for (int i = 0; i < 128; ++i) if ((i < 24 || i > 27) && got[i] != da[i]) rest = false;
+	CHECK(rest);
+	ReadStaging(st[1], got, sizeof(got));
+	CHECK(!memcmp(got, da, sizeof(da)));
+	if (lb) { g_ctx->ExecuteCommandList(lb, FALSE); lb->Release(); }
+	ReadStaging(st[2], got, sizeof(got));
+	CHECK(got[24] == 20 && got[25] == 40 && got[26] == 60 && got[27] == 80);        // B's rectangle x 2
+	rest = true;
+	for (int i = 0; i < 128; ++i) if ((i < 24 || i > 27) && got[i] != db[i]) rest = false;
+	CHECK(rest);
+	ReadStaging(st[3], got, sizeof(got));
+	CHECK(!memcmp(got, db, sizeof(db)));
+	CHECK(UiClip_TakeScaled() == 2);
+	ID3D11Buffer* none = nullptr;
+	g_ctx->PSSetConstantBuffers(0, 1, &none);
+	g_ctx->PSSetShader(nullptr, nullptr, 0);
+	for (ID3D11Buffer* s : st) s->Release();
+	cb->Release(); a->Release(); b->Release(); ps6->Release();
+	UiClip_ResetForTest();
+	printf("ui_scale_test: contexts: done\n");
+}
+
+// =========================================================================================================================
 static HWND g_wnd;
 static MSG g_next;
 static BOOL g_nextGot;
@@ -824,7 +918,7 @@ int wmain(int argc, wchar_t** argv)
 	TestState();
 	TestClipMath();
 	TestScan();
-	if (g_dev) { TestObjects(); TestDraw(); }
+	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); }
 	if (g_wnd) { TestMouse(); TestUnload(argv[1]); }
 	// the log's null case: no crash without a log
 	UiScaleEnv quiet = {};

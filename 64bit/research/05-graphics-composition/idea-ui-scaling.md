@@ -687,15 +687,63 @@ CONTRIBUTING.md 5 asks (a failing test for each fix, negative cases, an ASan run
   - upstream's own: `test_landmark_box`'s wiring check fails on upstream master too.
 - The full `shell/tests` suite under ASan (`build.cmd asan` of commit ccb9a39a5, run through `tools/memcap.py`, numpy
   and lupa installed): 608 passed, 67 failed, 37 errors, 11 skipped, and **no ASan report**. Every failure and error
-  is one the plain build also has, all of the kinds above (plus `test_landmark_box`'s golden-EXE check, which needs
-  local tables and golden copies). None is in `test_ui_scale.py` or `test_ui_scale_watch.py`.
+  is one the plain build also has, all of the kinds above. None is in `test_ui_scale.py` or `test_ui_scale_watch.py`.
+  Correction: `test_landmark_box`'s golden-EXE check does not fail for want of the local tables or golden copies (both
+  are on this PC, outside the repository): it fails at `from tools.harness import exe_build`, the harness module that
+  is not exported. With a local stand-in for that module (`golden_install` and `EXE_NAME` only, not committed) and
+  `C5_EXE_TABLES` set, it passes, and so does `test_exe_tables_shell_b`. Re-running the 23 files with failures that way
+  under ASan gave no ASan report; 11 files that had failed to collect now ran, and their failures name reader programs
+  that are not built (`C5_WATER_READER`, `C5_ICE_READER`, `C5_SHADOW_READER`, `C5_OVERLAY_READER`) or tool scripts
+  that are not exported (`bake_reader.py`, `bake_coverage.py`).
 - **A latent fix found while moving the scan:** a program whose blob is absent from the image has blob address 0, and the
   old match `blobVa[k] == v` took any `push 0` followed by a call and a store as that program's create site. That
   handle could name any pixel shader, which would then have its register 2, 3, 6 or 21 rewritten as a clip rectangle on
   every draw. It never fired: both builds hold all 33 blobs ("33 of 33 clip programs found" in every live log). A blob
   must now have been found before its address is matched.
-- Not tested: an exception while writing the layout or in a clip hook (each needs an object freed in the middle of a
-  call), and an import slot that is not writable or a Windows without LdrRegisterDllNotification. These are in the error
+- **A second opinion on the coverage (2026-12-06):** Codex (codex-cli 0.174, read-only sandbox) reviewed the tests of
+  this branch's UI scaling commits only. It named six material gaps; each held up against the code, and each now has a
+  test:
+  1. the composite's own clip path was never run: the unit program calls the helpers directly and the stand-in image
+     had no clip program. `test_host --fake-ui-clip` lays one into the fake image: a synthetic container (`DXBC`, the
+     size, zeros and five bytes chosen so that its FNV-1a is a table entry's; no shader code, nothing of the EXE), its
+     create site and handle in two sections, and the build's `uf_ps_obj` table, whose slot gets a probe shader once a
+     file appears. The probe writes the register it read into a float target, on the immediate context and on a
+     deferred one. `test_clip_draws_scaled_through_the_composites_own_hooks` checks: off until the object is there;
+     then scaled for the probe's draw only; another program on the buffer, and the buffer afterwards, as the host
+     wrote them; unscaled again when the map grid goes;
+  2. EUI's tech tree fix had no test: `test_eui_techtree_resize.py` runs the two production chunks of `TechTree.lua`
+     in lupa, with the real `UIScaleWatch.lua` and an engine stand-in that re-lays out after the event. It also checks
+     the XML stack;
+  3. the layout-write exception was not run: `--fake-ui-readonly` puts the UIManager on a read-only page. That gives
+     one exception line, the scale off, g_Viewport untouched, and the host running on;
+  4. the Strategic View was only a unit-test boolean: `--fake-strategic-on` keeps the scale and the mouse, and a
+     resize under NOT_MAP is scaled again;
+  5. the clip shadows across contexts: the unit program's `contexts` section writes one buffer on two deferred
+     contexts, and each draw gets its own context's bytes;
+  6. `ui_mouse_scale=1` on its own: `--fake-ui-layout` leaves a smaller layout, and the probe is mapped to it.
+
+  Each gap put back as a bug (12 bugs, a local script, not committed) makes its new test fail. The bugs:
+  - the clip never switched on;
+  - no restore in the Draw hook;
+  - no shadow from the Unmap hook;
+  - the exception not ending the scale;
+  - NOT_MAP not a game view;
+  - `ui_mouse_scale` ignored;
+  - shadows per buffer only;
+  - the XML ID gone;
+  - the row offsets swapped;
+  - the fit in the event itself;
+  - the frame handler never removed;
+  - the full refresh not laying the stack out.
+
+  Runs: the three UI test files 35 of 35 in the plain build (the unit program 775 checks). The full `shell/tests`
+  suite under ASan with the stand-in module and `C5_EXE_TABLES`: 764 passed, 177 failed, 28 errors, 11 skipped, no ASan
+  report. No failure is new against the earlier ASan runs, and none is in the UI scaling tests.
+
+  Judged not material by Codex and left: more mouse message kinds, more `UIScaleWatch.lua` cases, the import slot's
+  protection failure and a Windows without loader notifications, and the 8-shadow and 4-open-map limits.
+- Not tested: an exception in a clip hook (it needs an object freed in the middle of a draw), an import slot that is not
+  writable, a Windows without LdrRegisterDllNotification, and the shadow and open-map limits. These are in the error
   table of `shell/README.md`.
 
 ## 7b. Live run of the tested build (2026-12-06) [L: build 26577625, VP64 0.1b7, Windows 11, 5114x2120 windowed]

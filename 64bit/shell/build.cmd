@@ -82,6 +82,8 @@ call :fxc vs_4_0 VSHostUi || goto :fail
 call :fxc ps_4_0 PSHostUi || goto :fail
 call :fxc vs_4_0 VSGrid || goto :fail
 call :fxc ps_4_0 PSGrid || goto :fail
+call :fxc ps_4_0 PSClipProbe || goto :fail
+call :fxc ps_4_0 PSClipProbeOther || goto :fail
 rem ticket 0407: the fow-models resample pass (composite\fow_models_resample.hlsl), built in so that the composite never
 rem loads d3dcompiler_47 nor compiles on the EXE's render thread; /O1 is D3DCompile's default level, which 0394 measured
 call :fxcf vs_4_0 VS FowRsVS "%ROOT%composite\fow_models_resample.hlsl" || goto :fail

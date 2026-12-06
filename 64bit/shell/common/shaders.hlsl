@@ -206,3 +206,23 @@ float4 PSGrid(float4 pos : SV_Position) : SV_Target
 {
 	return g_lineColor;
 }
+
+// ---------------------------------------------------------------------------
+// test_host.exe --fake-ui-clip (UI scaling, shell/tests/test_ui_scale.py): the clip probes. Each writes the rectangle it
+// reads from register 6 (a clip program's register) into a float target, so that the stand-in can see what the draw
+// saw. PSClipProbe is given to the composite as a clip program's object; PSClipProbeOther is not (another program on the
+// same buffer: it must see the host's own bytes).
+cbuffer ClipProbeCB : register(b0)
+{
+	float4 g_clipProbe[8];
+};
+
+float4 PSClipProbe(FsOut i) : SV_Target
+{
+	return g_clipProbe[6];
+}
+
+float4 PSClipProbeOther(FsOut i) : SV_Target
+{
+	return float4(g_clipProbe[6].xyz, g_clipProbe[6].w + g_clipProbe[7].x);   // register 7's x is 0
+}
