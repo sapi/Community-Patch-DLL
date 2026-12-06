@@ -41,9 +41,9 @@ installer can make sharper copies of them for the interface sizes you choose.
 
 - It follows the interface sizes chosen in `VP64Options.ini`, section `[Interface]`: when `UIScaling=1`, it makes the
   images for every size whose key is 1 (`UIScale125`, `UIScale150`, `UIScale200`, `UIScale250`, `UIScale300`). With
-  `UIScaling=0`, or no size ticked, it makes none. When the file has no `[Interface]` section (this version of the
-  installer has no page for it yet), the step is skipped and the install log says `ui art: no interface sizes chosen,
-  step skipped`.
+  `UIScaling=0`, or no size ticked, it makes none. When the file has no `UIScaling` key in `[Interface]` (or no such
+  section, or no file: this version of the installer has no page for it yet), the step is skipped and the install log
+  says `ui art: no interface sizes chosen, step skipped`.
 - It works from your own copy of the game and your mods: the installer runs `vp64uiart.exe`, which reads the game's
   interface pictures and makes the larger ones on your computer. Nothing of the game is included in the installer. It
   takes a few minutes and needs several GB of free space in your temporary folder while it works; the installer's

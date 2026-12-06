@@ -54,6 +54,7 @@ class Ctx:
         self.runs = []
         self.dll_sha, self.retrain, self.summary_sha = dll_sha, retrain, summary_sha
         self.no_fonts_exe = False   # the fake build leaves out bin/vp64fonts.exe
+        self.no_uiart_exe = False   # the fake build leaves out bin/vp64uiart.exe
 
     def tool(self, name):
         return ['python', name]
@@ -88,6 +89,8 @@ class Ctx:
             (out / 'bin' / 'server.exe').write_bytes(b'MZ')
             if not self.no_fonts_exe:
                 (out / 'bin' / 'vp64fonts.exe').write_bytes(b'MZ')
+            if not self.no_uiart_exe:
+                (out / 'bin' / 'vp64uiart.exe').write_bytes(b'MZ')
             (out / 'proxy' / 'bin' / DLL).write_bytes(b'MZ')
         return SimpleNamespace(rc=0, log=self.tmp / f'{name}.log', seconds=1.0, tail=lambda n=10: '')
 
@@ -203,6 +206,21 @@ class PgoStage(unittest.TestCase):
         res, _ = self.build(c)
         self.assertEqual(res.status, 'failed')
         self.assertIn('vp64fonts.exe', res.what)
+        self.assertIn('missing', res.what)
+
+    def test_the_build_leaves_vp64uiart_exe_in_bin(self):
+        """The installer build (the art step) refuses an x64 layout without bin/vp64uiart.exe, so the build stage requires it."""
+        c = self.ctx(release_config=None)
+        res, rec = self.build(c)
+        self.assertIsNone(res)
+        self.assertTrue((Path(rec['out']) / 'bin' / 'vp64uiart.exe').is_file())
+
+    def test_a_build_without_vp64uiart_exe_fails(self):
+        c = self.ctx(release_config=None)
+        c.no_uiart_exe = True
+        res, _ = self.build(c)
+        self.assertEqual(res.status, 'failed')
+        self.assertIn('vp64uiart.exe', res.what)
         self.assertIn('missing', res.what)
 
     def test_an_unknown_configuration_is_a_stop(self):

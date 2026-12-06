@@ -208,9 +208,10 @@ begin
 end;
 
 // Renames the installer's own temporary file Tmp over Dest (MoveFileEx, replace existing, write through). As
-// P64DeleteOwn (ticket 5162), a refused rename is tried again P64DeleteRetries times, P64DeleteWaitMs apart, one log
-// line per retry: an antivirus scan of the file just written can refuse it for a moment (seen as "Access is denied" on
-// record.partial in the art step's whole-installer tests). Code = the last error when it still fails.
+// P64DeleteOwn (ticket 5162), a rename refused with ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32) is tried
+// again P64DeleteRetries times, P64DeleteWaitMs apart, one log line per retry: an antivirus scan of the file just
+// written can hold it for a moment (seen as "Access is denied" on record.partial in the art step's whole-installer
+// tests). Any other error returns at once. Code = the last error when it fails.
 function P64MoveOver(const Tmp, Dest: String; var Code: Integer): Boolean;
 var
   Tries: Integer;
@@ -221,7 +222,7 @@ begin
     Result := P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough);
     if Result then Break;
     Code := DLLGetLastError;
-    if Tries >= P64DeleteRetries then Break;
+    if ((Code <> 5) and (Code <> 32)) or (Tries >= P64DeleteRetries) then Break;
     Tries := Tries + 1;
     P64Log('cannot rename yet (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '), retry ' + IntToStr(Tries) +
       ' of ' + IntToStr(P64DeleteRetries) + ' in ' + IntToStr(P64DeleteWaitMs) + ' ms: ' + Tmp);
@@ -2801,6 +2802,10 @@ begin
       Rel := P64Field(Line, 0);
       StringChangeEx(Rel, '/', '\', True);
       Sha := Lowercase(P64Field(Line, 1));
+      // the generator writes ASCII names only: anything else would be placed under a name nobody checked
+      for k := 1 to Length(Line) do
+        if (Ord(Line[k]) > 126) or ((Ord(Line[k]) < 32) and (Line[k] <> #9)) then
+          RaiseException(P64UiArtListName + ': a line with a character that is not printable ASCII: ' + Line);
       if (Rel = '') or (Pos('..', Rel) > 0) or (Pos(':', Rel) > 0) or P64StartsText(Rel, '\') or
          not (P64StartsText(Rel, P64UiArtPkgName + '\') or P64StartsText(Rel, P64UiArtStoresName + '\')) or
          not P64IsHex64(Sha) then

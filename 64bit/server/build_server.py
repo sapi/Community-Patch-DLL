@@ -33,7 +33,8 @@ Steps:
    vp_exe_tables.gen.h from the local per-build tables (setting exe_tables) before any compile; every unit (render units
    too) has `exebuild/include` and `<out>/gen-exebuild` on its include path. Without the tables the build fails, naming
    the setting.
-3. `<out>/bin`: server.exe, civ5save.exe, vp64fonts.exe (fonts/, the installer's 2x font generator), CvGameCore_Expansion2.dll, lua51_x64.dll, CvGameDatabase_x64.dll,
+3. `<out>/bin`: server.exe, civ5save.exe, vp64fonts.exe (fonts/, the installer's 2x font generator), vp64uiart.exe
+   (uiart/, the installer's interface art generator), CvGameCore_Expansion2.dll, lua51_x64.dll, CvGameDatabase_x64.dll,
    CvLocalization_x64.dll and their PDBs, ready for
    `server/run_server.py --bin <out>/bin`.
 4. The x86 proxy (task 2302): `proxy/build_proxy.py --out <out>/proxy --src <src> --gen <out>/gen --config <config>`
@@ -324,6 +325,65 @@ def build_vp64fonts_tool(sdir, config, env, say):
     return exe
 
 
+def build_vp64uiart_tool(sdir, config, env, say):
+    """vp64uiart.exe (uiart/, the installer's interface art generator), as uiart/CMakeLists.txt builds it: every
+    uiart/src/*.cpp and the fonts library (fonts/src/*.cpp but main.cpp) at /W4 /WX /utf-8; render's game file system
+    (render/src/common/status.cpp, render/src/gamefs/{fpk,civ5pkg,gamefiles,dds}.cpp) with render's own warning set
+    (-Wno-unused-parameter) and UNICODE; SQLite as deps/sqlite/c5sqlite.cmake compiles it (sqlite3.c at /W0 with
+    C5_SQLITE_DEFINES, server/src/common/sqlite_api.cpp at /W4 /WX); linked with d3d11. Units compile in parallel. The
+    unit tests are built by CMake (test_uiart), not here."""
+    tdir = sdir / 'vp64uiart'
+    tdir.mkdir(parents=True, exist_ok=True)
+    udir, fdir, rdir = REPO / 'uiart', REPO / 'fonts', REPO / 'render'
+    base = ['-m64', '/c', '/nologo', '/MD', '/GS', '/EHsc', '/Zi', '/FS', '/std:c++14', '/utf-8', '/fp:precise',
+            '-fdiagnostics-absolute-paths', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_WIN32_WINNT=0x0601',
+            '/D_CRT_SECURE_NO_WARNINGS', f'/I{udir / "include"}', f'/I{rdir / "include"}', f'/I{fdir / "include"}']
+    base += x64build.repro_cl_args((REPO, 'VPREPO'), (sdir.parent, 'VPOUT'))   # issue 0115
+    base += ['/O2', '/DNDEBUG'] if config == 'release' else ['/Od']
+    own = ['/W4', '/WX']
+    gamefs = ['/W4', '/WX', '-Wno-unused-parameter', '/DUNICODE', '/D_UNICODE']
+    units = [(c, own) for c in sorted((udir / 'src').glob('*.cpp'))]
+    units += [(c, own) for c in sorted((fdir / 'src').glob('*.cpp')) if c.name != 'main.cpp']
+    units += [(rdir / 'src' / 'common' / 'status.cpp', gamefs)]
+    units += [(rdir / 'src' / 'gamefs' / n, gamefs) for n in ('fpk.cpp', 'civ5pkg.cpp', 'gamefiles.cpp', 'dds.cpp')]
+    units += [(REPO / 'deps' / 'sqlite' / 'sqlite3.c', ['/W0', '/DSQLITE_THREADSAFE=1', '/DSQLITE_OMIT_LOAD_EXTENSION=1']),
+              (HERE / 'src' / 'common' / 'sqlite_api.cpp', ['/W4', '/WX', '-Wno-unused-parameter'])]
+
+    def compile_one(unit):
+        src, extra = unit
+        # objects by folder and name: uiart/src/dds.cpp-like names repeat across fonts/ and render/
+        obj = tdir / f'{src.parent.parent.name}_{src.parent.name}_{src.stem}.obj'
+        cwd, rel = x64build.source_cwd(src, REPO)   # issue 0115: relative source name
+        cp = subprocess.run([str(x64build.CLANG_CL)] + base + extra + x64build.objname_args(obj, sdir.parent) +
+                            [f'/Fo{obj}', f'/Fd{tdir / "vc.pdb"}', rel],
+                            capture_output=True, text=True, errors='replace', env=env, cwd=cwd)
+        return src, obj, cp
+
+    objs = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(16, os.cpu_count() or 4))) as pool:
+        for src, obj, cp in pool.map(compile_one, units):
+            say(f'compile {src.name} (vp64uiart.exe): rc={cp.returncode}', echo=cp.returncode != 0)
+            if cp.stdout.strip() or cp.stderr.strip():
+                say((cp.stdout + cp.stderr).rstrip(), echo=cp.returncode != 0)
+            if cp.returncode != 0:
+                fail(f'vp64uiart.exe: {src.name} did not compile')
+            objs.append(obj)
+    exe = tdir / 'vp64uiart.exe'
+    lp = lambda q: x64build.link_path(q, tdir)   # issue 0115: the PDB records the paths the linker is given
+    cmd = [str(x64build.LLD_LINK), f'/OUT:{lp(exe)}', f'/PDB:{lp(exe.with_suffix(".pdb"))}', '/MACHINE:X64',
+           '/SUBSYSTEM:CONSOLE', '/DEBUG', '/DYNAMICBASE', '/NXCOMPAT'] + x64build.REPRO_LINK + [lp(o) for o in objs] + \
+        ['kernel32.lib', 'd3d11.lib']
+    started = time.time()
+    cp = subprocess.run(cmd, capture_output=True, text=True, errors='replace', env=env, cwd=str(tdir))
+    say(f'link vp64uiart.exe: rc={cp.returncode}')
+    if cp.stdout.strip() or cp.stderr.strip():
+        say((cp.stdout + cp.stderr).rstrip())
+    why = linkcheck.link_failure(cp.returncode, cp.stdout + cp.stderr, exe, started)
+    if why:
+        fail(f'vp64uiart.exe link: {why}')
+    return exe
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--src', type=Path, default=None, help='DLL fork source at the deps/dll.lock commit')
@@ -473,6 +533,7 @@ def main():
     zobjs = build_zlib(out, a.config, env, say, zsrc)
     tool = build_civ5save_tool(sdir, a.config, env, say, zsrc, zobjs)
     fonts_tool = build_vp64fonts_tool(sdir, a.config, env, say)
+    uiart_tool = build_vp64uiart_tool(sdir, a.config, env, say)
     c5render = build_c5render(out, say)   # issue 3301: the terrain renderer's static library (render/build.py, gated)
     args = ['-m64', '-msse3', '/c', '/MD', '/GS', '/EHsc', '/fp:precise', '/Zc:wchar_t', '/Zi', '/FS', '/std:c++14',
             '-fdiagnostics-absolute-paths', '/W3', '/WX']
@@ -577,7 +638,7 @@ def main():
 
     # 3. bin
     bin_ = out / ('bin-testdialog' if a.test_dialog else 'bin')
-    copied = copy_bin(bin_, exe, tool, dlldir, stubs, say, fonts_tool)
+    copied = copy_bin(bin_, exe, tool, dlldir, stubs, say, fonts_tool, uiart_tool)
     (bin_ / 'build.json').write_text(json.dumps({'src': str(a.src), 'config': a.config, 'deps': str(deps),
                                                  'deps_config': deps_config,   # ticket 0513: release-pgo's DLL
                                                  'test_dialog': bool(a.test_dialog), 'heap_type': a.heap_type,
@@ -632,12 +693,12 @@ def heap_manifest_link_lines(heap_type, sdir, lp, say=print):
     return ['/MANIFEST:EMBED', '/MANIFESTUAC:NO', f'"/MANIFESTINPUT:{lp(man)}"']
 
 
-def copy_bin(bin_, exe, tool, dlldir, stubs, say=print, fonts_tool=None):
+def copy_bin(bin_, exe, tool, dlldir, stubs, say=print, fonts_tool=None, uiart_tool=None):
     """Step 3 (one-off 9023, P10): the binaries the server runs with, into bin_. Every .exe and .dll is required (a
     missing one fails the build and nothing is copied); a missing .pdb removes the earlier build's copy. One line per
     file with SHA-256, size and timestamp; returns their records for build.json."""
     files = []
-    for f in [exe, tool] + ([fonts_tool] if fonts_tool else []) + [dlldir / 'CvGameCore_Expansion2.dll', stubs / 'lua51_x64.dll', stubs / 'CvGameDatabase_x64.dll',
+    for f in [exe, tool] + [t for t in (fonts_tool, uiart_tool) if t] + [dlldir / 'CvGameCore_Expansion2.dll', stubs / 'lua51_x64.dll', stubs / 'CvGameDatabase_x64.dll',
               stubs / 'CvLocalization_x64.dll']:
         files += [(f, True), (f.with_suffix('.pdb'), False)]
     try:

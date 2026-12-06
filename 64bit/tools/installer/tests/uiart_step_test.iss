@@ -11,6 +11,8 @@
 ; starts the record with one 'replaced' line (H1 'a'*64, H2 'b'*64), which the step must keep as it is ("entry|" lines
 ; then carry H2 as a fifth field).
 ; /GENLOG=<file> runs P64UiArtCopyLog on that file first (the lines land in the Setup log, /LOG=).
+; /MOVESRC=<file> /MOVEDST=<file> /RES=<file> only: writes MOVESRC and renames it over MOVEDST with P64MoveOver, then
+; writes "move|True|False" and "code|<error>" (the retries are lines in the Setup log); nothing else runs.
 ; InitializeSetup returns False, so that nothing else runs and nothing is installed.
 ; SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -55,6 +57,14 @@ begin
   Src := ExpandConstant('{param:SRC|}');
   Res := ExpandConstant('{param:RES|}');
   SetArrayLength(Out_, 0);
+  if ExpandConstant('{param:MOVEDST|}') <> '' then begin
+    SaveStringToFile(ExpandConstant('{param:MOVESRC|}'), 'moved', False);
+    Ok := P64MoveOver(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDST|}'), i);
+    if Ok then AddOut(Out_, 'move|True') else AddOut(Out_, 'move|False');
+    AddOut(Out_, 'code|' + IntToStr(i));
+    SaveStringsToUTF8File(Res, Out_, False);
+    Exit;
+  end;
   P64StepCount := 0;
   P64FaultAt := StrToIntDef(ExpandConstant('{param:FAULT|0}'), 0);   // N > 0: the N-th checkpoint of the step fails
   P64FaultKill := ExpandConstant('{param:KILL|0}') = '1';
