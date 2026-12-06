@@ -685,6 +685,10 @@ CONTRIBUTING.md 5 asks (a failing test for each fix, negative cases, an ASan run
   - environmental: other builds' outputs not set, unexported evidence and tools, the harness module, numpy and lupa
     not installed then;
   - upstream's own: `test_landmark_box`'s wiring check fails on upstream master too.
+- The full `shell/tests` suite under ASan (`build.cmd asan` of commit ccb9a39a5, run through `tools/memcap.py`, numpy
+  and lupa installed): 608 passed, 67 failed, 37 errors, 11 skipped, and **no ASan report**. Every failure and error
+  is one the plain build also has, all of the kinds above (plus `test_landmark_box`'s golden-EXE check, which needs
+  local tables and golden copies). None is in `test_ui_scale.py` or `test_ui_scale_watch.py`.
 - **A latent fix found while moving the scan:** a program whose blob is absent from the image has blob address 0, and the
   old match `blobVa[k] == v` took any `push 0` followed by a call and a store as that program's create site. That
   handle could name any pixel shader, which would then have its register 2, 3, 6 or 21 rewritten as a clip rectangle on
