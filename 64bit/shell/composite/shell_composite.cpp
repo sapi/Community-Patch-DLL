@@ -4458,7 +4458,8 @@ static int g_uiArtBuilt[_countof(UiArtFmt::kSizes)], g_uiArtNBuilt;   // their s
 static bool g_uiArtTicked, g_uiArtWasOff;   // the Present tick (render thread): art switched since the switch was last on; off since
 static volatile LONG g_uiArtFault;
 static inline bool UiArtWanted(const Config& c) { return c.mode != MODE_OFF && c.uiArt && g_uiArtStores > 0; }
-static inline bool UiArtLive() { return g_swOn[SW_UIART] && !g_uiArtFault && !t_inComposite; }
+static inline bool UiArtOn() { return g_swOn[SW_UIART] && !g_uiArtFault; }
+static inline bool UiArtLive() { return UiArtOn() && !t_inComposite; }
 static void UiArtFault(const char* where, DWORD code)
 {
 	if (InterlockedExchange(&g_uiArtFault, 1) == 0) Log("ui art: EXCEPTION 0x%08X in %s - ui art off for the session", code, where);
@@ -4479,7 +4480,8 @@ static void UiArtWrite(ID3D11Resource* r, const char* where)
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault(where, GetExceptionCode()); }
 }
 typedef void(STDMETHODCALLTYPE* PFN_PSSetSRV)(ID3D11DeviceContext*, UINT, UINT, ID3D11ShaderResourceView* const*);
-// The bind: the substitutes in force passed to the trampoline; on the immediate context (GetType: the shadows ui_art keeps
+// The bind: first UiArt_NoteBind (any context: a view of a texture never seen created is queued for the Present tick's check,
+// the design's 5.8 fix 1), then the substitutes in force passed to the trampoline; on the immediate context (GetType: the shadows ui_art keeps
 // for the rebind at a switch belong to the immediate context alone; a deferred context gets the substitution only). After
 // an exception in BeginBind the game's own views are bound and nothing is released (a reference may leak, once).
 static void UiArtPSSetSRV(PFN_PSSetSRV tr, ID3D11DeviceContext* c, UINT start, UINT n, ID3D11ShaderResourceView* const* in)
@@ -4487,7 +4489,7 @@ static void UiArtPSSetSRV(PFN_PSSetSRV tr, ID3D11DeviceContext* c, UINT start, U
 	UiArtBind b;
 	b.nHeld = 0;
 	bool sub = false, began = false;
-	__try { sub = UiArt_BeginBind(start, n, in, &b); began = true; }
+	__try { UiArt_NoteBind(start, n, in); sub = UiArt_BeginBind(start, n, in, &b); began = true; }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("PSSetShaderResources", GetExceptionCode()); sub = false; }
 	tr(c, start, n, sub ? b.views : in);
 	if (!began) return;
@@ -4533,7 +4535,8 @@ template <int V> static HRESULT STDMETHODCALLTYPE D_CreateTex2D(ID3D11Device* d,
 {
 	const PFN_UfCreateTex2D tr = (PFN_UfCreateTex2D)g_tr[H_CREATE_TEX2D][V];
 	const HRESULT hr = g_swOn[SW_MODELS] ? UnitFilter_CreateTexture2D(tr, d, td, sd, o) : tr(d, td, sd, o);
-	if (SUCCEEDED(hr) && o && *o && UiArtLive()) UiArtCreateTex2D(d, td, sd, *o);
+	// also our own creations (t_inComposite): UiArt_OnCreateTex2D only marks those, so a bind never queues them for a check
+	if (SUCCEEDED(hr) && o && *o && UiArtOn()) UiArtCreateTex2D(d, td, sd, *o);
 	return hr;
 }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT s, D3D11_MAP t, UINT f, D3D11_MAPPED_SUBRESOURCE* m)
@@ -6758,12 +6761,13 @@ static void UiArtPresentTick()
 	if (g_uiArtWasOff)
 	{
 		g_uiArtWasOff = false;
-		Log("ui art: on again: art for the interface textures created from now (the game's next load)");
+		Log("ui art: on again: art for the interface textures created from now, and for those not yet decided about at their next bind");
 	}
 	g_uiArtTicked = true;
 	const int pct = UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
-	t_inComposite = 1;   // the rebind's PSSetShaderResources and the art's creations pass every hook untouched
-	__try { UiArt_Tick(g_dev, g_ctx, pct); }
+	t_inComposite = 1;   // the check's and the rebind's D3D calls and the art's creations pass every hook untouched
+	// first the textures queued at a bind (made before this DLL loaded), at most kUiArtChecksPerFrame read back
+	__try { UiArt_CheckQueued(g_dev, g_ctx, kUiArtChecksPerFrame); UiArt_Tick(g_dev, g_ctx, pct); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the Present tick", GetExceptionCode()); }
 	t_inComposite = saved;
 	const bool g = g_camBlk.gridValid == 1;
@@ -6771,8 +6775,9 @@ static void UiArtPresentTick()
 	{
 		const UiArtCounts k = UiArt_Counts();
 		Log("ui art: game end: %ld textures recorded, %ld switches, %ld not in a store, %ld failed, %ld binds substituted, %ld dropped by a write, "
-		    "%ld loads stopped (out of memory or device removed); size in use %d %%", k.recorded, k.switched, k.notInStore, k.failed,
-		    k.substitutedBinds, k.droppedWritten, k.oom, UiArt_CurrentPct());
+		    "%ld loads stopped (out of memory or device removed); at first bind %ld checked, %ld recorded, %ld refused by description, "
+		    "%ld queue full; size in use %d %%", k.recorded, k.switched, k.notInStore, k.failed,
+		    k.substitutedBinds, k.droppedWritten, k.oom, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct());
 	}
 	grid = g;
 }

@@ -3,7 +3,8 @@
 // only; started by shell/tests/test_ui_art.py on the tests' hidden desktop.
 // Sections: format (sizes, hash and its parity vector, index and file header parsing, lookup, file names); then the art switch,
 // each on a synthetic store under <scratch>\<section>\<a non-ASCII folder, kStoreLeaf>: pick, record, notrecorded, reused, viewonly, held, bindargs, written,
-// rebind, shadow, otherdevice, damaged, thread, late.
+// rebind, shadow, otherdevice, damaged, thread, late, early (recognition at first bind: textures made before the switch loaded),
+// earlycap (the bind queue's cap).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -1107,6 +1108,302 @@ static void TestLateCreation()
 	printf("ui_art_test: late: done\n");
 }
 
+// ---- recognition at first bind (the design's 5.8 fix 1) ------------------------------------------------------------------
+// a texture made without the creation hook (the game made it before the DLL loaded), and a view of it made the same way
+static ID3D11Texture2D* CreateEarly(int seed, D3D11_TEXTURE2D_DESC td = Desc4())
+{
+	uint8_t px[64];
+	Pixels(px, seed);
+	const D3D11_SUBRESOURCE_DATA sd = { px, 16, 0 };
+	ID3D11Texture2D* t = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &t)) && t);
+	return t;
+}
+// hook: the view is made after the DLL loaded, so the creation hook sees it (UiArt_OnCreateSRV: a view of an unrecorded texture is
+// not recorded, but its address leaves the bind cache); without: made before, like the texture
+static ID3D11ShaderResourceView* ViewEarly(ID3D11Texture2D* t, bool hook = true)
+{
+	const D3D11_SHADER_RESOURCE_VIEW_DESC vd = ViewDesc();
+	ID3D11ShaderResourceView* v = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(t, &vd, &v)) && v);
+	if (v && hook) UiArt_OnCreateSRV(g_dev, t, &vd, v);
+	return v;
+}
+static void Note(ID3D11ShaderResourceView* v) { ID3D11ShaderResourceView* in[1] = { v }; UiArt_NoteBind(0, 1, in); }
+// the composite's PSSetShaderResources hook on context c: NoteBind, then the bind (the shadows on the immediate context only)
+static void GameBind(ID3D11DeviceContext* c, UINT slot, ID3D11ShaderResourceView* v)
+{
+	ID3D11ShaderResourceView* in[1] = { v };
+	UiArt_NoteBind(slot, 1, in);
+	UiArtBind b;
+	const bool s = UiArt_BeginBind(slot, 1, in, &b);
+	c->PSSetShaderResources(slot, 1, s ? b.views : in);
+	if (c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE) UiArt_AfterImmediateBind(slot, 1, in, s, &b);
+	UiArt_EndBind(&b);
+}
+static void Check() { UiArt_CheckQueued(g_dev, g_ctx, kUiArtChecksPerFrame); }
+
+// tells when the object it is attached to (SetPrivateDataInterface) is destroyed
+static const GUID kSentinelGuid = { 0x5c1f0a77, 0x2d4e, 0x4b8a, { 0x91, 0x6e, 0x0f, 0x3a, 0x52, 0xc8, 0x7d, 0x14 } };
+class Sentinel : public IUnknown
+{
+public:
+	explicit Sentinel(bool* gone) : m_ref(1), m_gone(gone) { *gone = false; }
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override
+	{
+		if (riid == __uuidof(IUnknown)) { *out = this; AddRef(); return S_OK; }
+		*out = nullptr;
+		return E_NOINTERFACE;
+	}
+	ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&m_ref); }
+	ULONG STDMETHODCALLTYPE Release() override
+	{
+		const LONG r = InterlockedDecrement(&m_ref);
+		if (!r) { *m_gone = true; delete this; }
+		return (ULONG)r;
+	}
+private:
+	volatile LONG m_ref;
+	bool* m_gone;
+};
+static void Watch(ID3D11DeviceChild* o, bool* gone)
+{
+	Sentinel* s = new Sentinel(gone);
+	o->SetPrivateDataInterface(kSentinelGuid, s);
+	s->Release();
+}
+
+static void TestEarly()
+{
+	// a texture and its view made before the switch's services and stores (UiArt_SetEnv / UiArt_LoadStores)
+	ID3D11Texture2D* t = CreateEarly(1);
+	ID3D11ShaderResourceView* v = ViewEarly(t, false);
+	ID3D11ShaderResourceView* v2 = ViewEarly(t, false);   // a second view, also made before
+	CHECK(Begin(StdRoot(L"early")) == 2);
+	CHECK(UiArt_QueueCountForTest() == 0);
+	Note(v);
+	CHECK(UiArt_QueueCountForTest() == 1 && UiArt_Counts().recorded == 0 && UiArt_Counts().checkedAtBind == 0);   // only queued
+	Note(v);
+	CHECK(UiArt_QueueCountForTest() == 1);   // deduplicated
+	Check();
+	UiArtCounts c = UiArt_Counts();
+	CHECK(UiArt_QueueCountForTest() == 0 && c.recorded == 1 && UiArt_ViewCountForTest() == 1 && c.checkedAtBind == 1 && c.recordedAtBind == 1);
+	CHECK(LogHas("ui art: bind check: 1 checked, 1 recorded"));
+	CHECK(SubWidth(v) == 0);   // no size in use yet
+	UiArt_Tick(g_dev, g_ctx, 200);
+	bool m = false;
+	CHECK(SubWidth(v, 200, &m) == 8 && m);   // the next bind substitutes
+	// the other view of the late-recorded texture: recorded when it is seen at a bind, substituted at that bind
+	CHECK(SubWidth(v2) == 0);
+	GameBind(g_ctx, 2, v2);
+	CHECK(UiArt_ViewCountForTest() == 2 && Slot(2) != v2 && Slot(2) && TexWidth(Slot(2)) == 8 && UiArt_QueueCountForTest() == 0);
+	HookBind(2, nullptr);
+	// the written-later rule from the recording on: dropped and marked (no bind queues it again, also through a new view)
+	UiArt_OnWrite(t);
+	CHECK(UiArt_Counts().droppedWritten == 1 && UiArt_Counts().recorded == 0 && SubWidth(v) == 0 && SubWidth(v2) == 0);
+	ID3D11ShaderResourceView* v3 = ViewEarly(t);
+	Note(v); Note(v3);
+	CHECK(UiArt_QueueCountForTest() == 0);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == 1);
+	Rel(v3); Rel(v2); Rel(v); Rel(t);
+
+	// a size already in use: the check loads the art at once and rebinds the slot that holds the original
+	ID3D11Texture2D* t4 = CreateEarly(1);
+	ID3D11ShaderResourceView* v4 = ViewEarly(t4);
+	GameBind(g_ctx, 3, v4);
+	CHECK(Slot(3) == v4 && UiArt_QueueCountForTest() == 1);
+	Check();
+	CHECK(Slot(3) != v4 && Slot(3) && TexWidth(Slot(3)) == 8);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	CHECK(Slot(3) == v4);   // the original comes back from the slot's own reference
+	HookBind(3, nullptr);
+
+	// a non-matching early texture is checked once
+	ID3D11Texture2D* t5 = CreateEarly(2);
+	ID3D11ShaderResourceView* v5 = ViewEarly(t5);
+	c = UiArt_Counts();
+	Note(v5);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1 && UiArt_Counts().notInStore == c.notInStore + 1 && UiArt_Counts().recordedAtBind == c.recordedAtBind);
+	ID3D11ShaderResourceView* v5b = ViewEarly(t5);
+	Note(v5); Note(v5b);
+	CHECK(UiArt_QueueCountForTest() == 0);   // a second bind queues nothing (the marker, also for a new view)
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1);
+
+	// negative: a DYNAMIC texture (seed 1's pixels) is never read back, and marked
+	D3D11_TEXTURE2D_DESC dd = Desc4();
+	dd.Usage = D3D11_USAGE_DYNAMIC; dd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	ID3D11Texture2D* t6 = CreateEarly(1, dd);
+	ID3D11ShaderResourceView* v6 = ViewEarly(t6);
+	c = UiArt_Counts();
+	Note(v6);
+	CHECK(UiArt_QueueCountForTest() == 1);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind && UiArt_Counts().refusedAtBind == c.refusedAtBind + 1 && UiArt_Counts().recorded == c.recorded);
+	Note(v6);
+	CHECK(UiArt_QueueCountForTest() == 0);
+	// negative: a 2-mip texture (seed 1's level 0) is refused by its description (1 mip, for now)
+	dd = Desc4(); dd.MipLevels = 2;
+	ID3D11Texture2D* t6m = nullptr;
+	{
+		uint8_t px[64], px1[16];
+		Pixels(px, 1);
+		memset(px1, 0, sizeof px1);
+		const D3D11_SUBRESOURCE_DATA sd[2] = { { px, 16, 0 }, { px1, 8, 0 } };
+		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&dd, sd, &t6m)) && t6m);
+	}
+	D3D11_SHADER_RESOURCE_VIEW_DESC vdm = ViewDesc();
+	ID3D11ShaderResourceView* v6m = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(t6m, &vdm, &v6m)) && v6m);
+	Note(v6m);
+	Check();
+	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind && UiArt_Counts().refusedAtBind == c.refusedAtBind + 2 && UiArt_QueueCountForTest() == 0);
+
+	// textures the hooks saw created are marked (or recorded): their binds queue nothing
+	ID3D11Texture2D* h1 = Create(2);   // in no store
+	D3D11_TEXTURE2D_DESC hd = Desc4(); hd.MipLevels = 2;
+	ID3D11Texture2D* h2 = Create(g_dev, hd, 1);   // not qualifying
+	t_own = 1;
+	ID3D11Texture2D* h3 = Create(1);   // the compositor's own
+	t_own = 0;
+	ID3D11Texture2D* h4 = Create(1);   // recorded
+	ID3D11ShaderResourceView* hv[4] = { ViewEarly(h1), nullptr, ViewEarly(h3), View(h4) };
+	{
+		D3D11_SHADER_RESOURCE_VIEW_DESC vd = ViewDesc();
+		CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(h2, &vd, &hv[1])));
+	}
+	UiArt_NoteBind(0, 4, hv);
+	CHECK(UiArt_QueueCountForTest() == 0);
+	// the art's own substitute bound by the game (after PSGetShaderResources, say): its texture is marked
+	UiArt_Tick(g_dev, g_ctx, 200);
+	{
+		UiArtBind b;
+		CHECK(UiArt_BeginBind(0, 1, &hv[3], &b));
+		Note(b.views[0]);
+		UiArt_EndBind(&b);
+	}
+	CHECK(UiArt_QueueCountForTest() == 0);
+	// arguments: refused as BeginBind refuses them; our own binds are not looked at
+	ID3D11Texture2D* t7 = CreateEarly(1);
+	ID3D11ShaderResourceView* e7 = ViewEarly(t7);
+	UiArt_NoteBind(0, 1, nullptr);
+	UiArt_NoteBind(128, 1, &e7);
+	UiArt_NoteBind(0xffffffffu, 2, &e7);
+	t_own = 1;
+	Note(e7);
+	t_own = 0;
+	CHECK(UiArt_QueueCountForTest() == 0);
+	ID3D11ShaderResourceView* nullv[2] = {};
+	UiArt_NoteBind(0, 2, nullv);
+	CHECK(UiArt_QueueCountForTest() == 0);
+
+	// negative: a deferred-context bind only queues (no readback, no record); the check on the render thread records it
+	ID3D11DeviceContext* dc = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &dc)) && dc);
+	c = UiArt_Counts();
+	if (dc)
+	{
+		GameBind(dc, 0, e7);
+		CHECK(UiArt_QueueCountForTest() == 1 && UiArt_Counts().recorded == c.recorded && UiArt_Counts().checkedAtBind == c.checkedAtBind);
+		Check();
+		CHECK(UiArt_Counts().recorded == c.recorded + 1 && UiArt_Counts().recordedAtBind == c.recordedAtBind + 1);
+		GameBind(dc, 0, e7);   // substituted on the deferred context now
+		ID3D11ShaderResourceView* s = nullptr;
+		dc->PSGetShaderResources(0, 1, &s);
+		CHECK(s && s != e7 && TexWidth(s) == 8);
+		Rel(s);
+		ID3D11CommandList* cl = nullptr;
+		dc->FinishCommandList(FALSE, &cl);
+		Rel(cl);
+		Rel(dc);
+	}
+	// from another thread
+	ID3D11Texture2D* t8 = CreateEarly(1);
+	ID3D11ShaderResourceView* v8 = ViewEarly(t8);
+	std::thread th([&] { Note(v8); });
+	th.join();
+	CHECK(UiArt_QueueCountForTest() == 1);
+	Check();
+	CHECK(SubWidth(v8) == 8);
+
+	// negative: a texture freed while queued: the queue's reference keeps it until the check, and the record goes with it
+	ID3D11Texture2D* t9 = CreateEarly(1);
+	ID3D11ShaderResourceView* v9 = ViewEarly(t9);
+	bool gone9 = false;
+	Watch(t9, &gone9);
+	Note(v9);
+	const LONG rec = UiArt_Counts().recorded;
+	const int views = UiArt_ViewCountForTest();
+	Rel(v9); Rel(t9);
+	g_ctx->Flush();
+	CHECK(!gone9 && UiArt_QueueCountForTest() == 1);
+	Check();
+	g_ctx->Flush();
+	CHECK(gone9 && UiArt_QueueCountForTest() == 0 && UiArt_Counts().recorded == rec && UiArt_ViewCountForTest() == views);
+	// ... and one freed while queued when the device goes, or the switch goes off: released, no leak
+	ID3D11Texture2D* t10 = CreateEarly(1);
+	ID3D11ShaderResourceView* v10 = ViewEarly(t10);
+	bool gone10 = false;
+	Watch(t10, &gone10);
+	Note(v10);
+	Rel(v10); Rel(t10);
+	CHECK(!gone10 && UiArt_QueueCountForTest() == 1);
+	UiArt_SwitchOff(g_dev, g_ctx);
+	g_ctx->Flush();
+	CHECK(gone10 && UiArt_QueueCountForTest() == 0);
+	ID3D11Texture2D* t11 = CreateEarly(1);
+	ID3D11ShaderResourceView* v11 = ViewEarly(t11);
+	bool gone11 = false;
+	Watch(t11, &gone11);
+	Note(v11);
+	Rel(v11); Rel(t11);
+	UiArt_ReleaseDevice();
+	g_ctx->Flush();
+	CHECK(gone11 && UiArt_QueueCountForTest() == 0);
+	// the switch on again: a texture recorded before (released with every record) is checked again at its next bind
+	Note(v8);
+	CHECK(UiArt_QueueCountForTest() == 1);
+	Check();
+	UiArt_Tick(g_dev, g_ctx, 150);
+	CHECK(SubWidth(v8) == 6);
+
+	Rel(v8); Rel(t8); Rel(e7); Rel(t7);
+	for (ID3D11ShaderResourceView* x : hv) Rel(x);
+	Rel(h1); Rel(h2); Rel(h3); Rel(h4);
+	Rel(v6m); Rel(t6m); Rel(v6); Rel(t6); Rel(v5b); Rel(v5); Rel(t5); Rel(v4); Rel(t4);
+	g_ctx->Flush();
+	printf("ui_art_test: early: done\n");
+}
+
+// 300 distinct early textures bound every frame: the queue never grows past its cap, and none is lost
+static void TestEarlyCap()
+{
+	CHECK(Begin(StdRoot(L"earlycap")) == 2);
+	const int N = 300;
+	std::vector<ID3D11Texture2D*> ts;
+	std::vector<ID3D11ShaderResourceView*> vs;
+	for (int i = 0; i < N; ++i) { ts.push_back(CreateEarly(1000 + i)); vs.push_back(ViewEarly(ts.back())); }
+	int maxQueue = 0, frames = 0;
+	for (; frames < 200; ++frames)
+	{
+		for (int i = 0; i < N; ++i) Note(vs[i]);
+		maxQueue = (std::max)(maxQueue, UiArt_QueueCountForTest());
+		if (!UiArt_QueueCountForTest()) break;
+		Check();
+	}
+	const UiArtCounts c = UiArt_Counts();
+	CHECK(maxQueue == kUiArtQueueCap && c.queueFull > 0);
+	CHECK(c.checkedAtBind == N && frames >= N / kUiArtChecksPerFrame && frames < 200);
+	// seeds 1000 + i with i = 25, 281 have seed 1's pixels (the pattern repeats every 256 seeds): those two are recorded
+	CHECK(c.recordedAtBind == 2 && c.recorded == 2 && c.notInStore == N - 2);
+	for (int i = 0; i < N; ++i) Note(vs[i]);
+	CHECK(UiArt_QueueCountForTest() == 0);
+	for (int i = 0; i < N; ++i) { Rel(vs[i]); Rel(ts[i]); }
+	printf("ui_art_test: earlycap: done\n");
+}
+
 static void TestArtSwitch(const char* scratch)
 {
 	wchar_t w[MAX_PATH];
@@ -1132,6 +1429,8 @@ static void TestArtSwitch(const char* scratch)
 	TestMippedRecordNotLoaded();
 	TestSecondThread();
 	TestLateCreation();
+	TestEarly();
+	TestEarlyCap();
 	UiArt_ResetForTest();
 	UiArtEnv quiet;
 	quiet.log = nullptr; quiet.ownFlag = nullptr; quiet.listMisses = false;

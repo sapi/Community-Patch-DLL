@@ -8,7 +8,9 @@ art switch (shell/composite/ui_art.cpp).
   substitution at 150 and 200 with the bytes read back, every texture that must not be recorded, a reused address, a view
   freed alone, a bind held across a switch on another thread, the bind's arguments, a write dropping a texture, the rebind at
   a switch (the original put back only from the slot's own reference), the switch turned off and on again with a write in
-  between, another device, damaged and missing stores, a second thread and a creation while a size is in use.
+  between, another device, damaged and missing stores, a second thread and a creation while a size is in use; textures made before the switch loaded,
+  recognised at their first bind (queued, read back on the render thread, recorded or marked once; DYNAMIC never read back,
+  freed while queued, a deferred-context bind, the written-later rule, the queue's cap of 256 with 300 textures).
 - the wiring in shell_composite.dll (test_host.exe on the hidden desktop, copied beside the run's DLL when a store is wanted,
   since the store root is <folder of the EXE>\\VP64\\ui-art): no store leaves the switch and its hooks off; a store (an
   index without records) turns its hooks on, PSSetShaderResources on every context variant; ui_art=0 keeps them off with a
@@ -28,7 +30,7 @@ import shellrun
 
 MIN_UNIT_CHECKS = 200   # 2026-12-06: a lower bound
 SECTIONS = ("format", "pick", "record", "notrecorded", "reused", "viewonly", "held", "bindargs", "written", "rebind",
-            "shadow", "switchoff", "otherdevice", "damaged", "thread", "late")
+            "shadow", "switchoff", "otherdevice", "damaged", "thread", "late", "early", "earlycap")
 
 
 def run_unit(built, tmp_path, hidden_desktop, *args):
