@@ -694,6 +694,39 @@ CONTRIBUTING.md 5 asks (a failing test for each fix, negative cases, an ASan run
   call), and an import slot that is not writable or a Windows without LdrRegisterDllNotification. These are in the error
   table of `shell/README.md`.
 
+## 7b. Live run of the tested build (2026-12-06) [L: build 26577625, VP64 0.1b7, Windows 11, 5114x2120 windowed]
+
+The setup:
+- The build of 7a's commit, with `ui_scale=200`, `UIScaleWatch.lua` and the EUI tech-tree fix installed over a clean
+  VP64 0.1b7, then put back by SHA-256.
+- Driven unattended: launch, load, posted keys, real clicks (SendInput, so the cursor moves and the messages carry its
+  position), and the composite's own frame dumps. The driver was rebuilt from `../06-tooling-and-workflows/` and is
+  kept outside this repository.
+- The save: William_0091 (turn 91), with CP, VP and EUI.
+
+| Check | Result |
+|---|---|
+| load | `layout 2557x1060 written (... camera OK)`; UIScaleWatch fired one ScreenResize; 33 of 33 clip blobs, 29 with a create site, 29 objects; the PeekMessageW hook on top of the proxy's thunk; clip draws scaled |
+| window resize from outside (SetWindowPos, also with WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE posted) | the game does not run its video-mode function: no ResizeBuffers, the layout untouched, the 5114x2120 frame squeezed into 2560x1440. **The same with `ui_scale=0`** (the UI then still reports 5114x2120), so this is the game's own behaviour (as `insertion-point-and-frame-structure.md` already said: "the game stretches") |
+| Alt+Enter (real input) | nothing happens |
+| Options > Video Options in game | "Video options may not be changed while in game." |
+| Strategic View (F10) | camera NOT_MAP, the scale kept, the UI correct |
+| F1-F9 (Civilopedia, economic, military, diplomacy, social policies, tech tree, notification log, victory progress, demographics), the game menu, Game / Interface options | drawn correctly at 2x, clipping right |
+| leader screen (Dido, from the diplomacy overview) | the 3D scene fills the height (pillarboxed at 16:9 as the scenes are), dialog and buttons correct |
+| real clicks (menu items, tabs, Cancel, Exit, Yes) | each landed on its control; `27 messages mapped, 74 left as they were (last 30 s)` (the 74: the EXE's own re-posted moves) |
+| a real double-click | passed through the hook; the log does not count double-clicks apart |
+| Exit to Main Menu | `layout 5114x2120 full size back (the map grid is gone: the game ended)`, clip and mouse off; then the pre-existing crash at the proxy's unload (CvGameCore_Expansion2.dll unloaded, offset 0x101E79, as in the control runs of 2026-12-05 without this feature) |
+
+So a window resize, a full-screen toggle or a resolution change cannot happen while a game is on screen. The video-mode
+function then runs only in the front end, where nothing is scaled. The "written again" path is there for an EXE write
+that this run could not cause (7a tests it on the stand-in).
+
+Not run:
+- a second game in the same process, blocked by that crash;
+- `ReloadUI`, because the game has no in-game language option, so only a tool or a mod can call it;
+- the non-EUI tech tree, because EUI is installed in the game's own `Assets/DLC/UI_bc1`, so a run without it needs
+  the install changed.
+
 ## 8. Next steps (2026-12-05)
 
 On a Windows machine with the game: a claimed pool instance or a test copy where there is one. *Stages 1 and 2 ran
@@ -708,9 +741,9 @@ on a contributor's own Steam install, with their consent, without changing any g
    `ui_clip_scale` scales it for all 11 clip programs. The tech tree, Civilopedia, city screen, policies and economic
    overview draw correctly at 2x. The mouse is mapped in the same build (`ui_mouse_scale`, 6d), so s = 2 can be used.
    ~~The layout write and ScreenResize in the compositor~~ done (6d: `ui_scale`, with `UIScaleWatch.lua` for the
-   re-layout and the end of a game by the map grid; tested in 7a). Next, live: a window resize and a windowed/full-screen
-   toggle while scaled (the stand-in shows the rewrite, 7a), a second game after Exit to Main Menu, then the leader screen,
-   the Strategic View and the remaining EUI panels.
+   re-layout and the end of a game by the map grid; tested in 7a). Live (7b): the leader screen, the Strategic View
+   and the overviews pass; a resize or mode change cannot happen in game. Still open: a second game after Exit to Main
+   Menu (blocked by the proxy's exit crash) and the non-EUI tech tree.
 3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
    trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
    (6d): stable icon-stack layout and a scroll-bar fit after ScreenResize.** Next: survey the other Lua-built screens
