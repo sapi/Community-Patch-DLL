@@ -25,6 +25,13 @@ void RequireImage(const Rgba& img, const char* who)
 	if (img.w <= 0 || img.h <= 0 || img.px.size() != (size_t)img.w * img.h * 4) throw std::invalid_argument(std::string(who) + ": bad image");
 }
 
+// The source pixel (of n) that holds the centre of target texel o (of outN): floor((o + 0.5) * n / outN). OutEdge is its inverse,
+// so a texel belongs to the output cell that holds its centre.
+inline int CentreOf(int o, int outN, int n)
+{
+	return std::min((int)(((int64_t)2 * o + 1) * n / ((int64_t)2 * outN)), n - 1);
+}
+
 // A cell clipped to w x h; false when nothing of it is left.
 bool Clip(const Cell& c, int w, int h, Cell& out)
 {
@@ -62,10 +69,10 @@ Rgba Area(const Rgba& img, const std::vector<Cell>& cells, int cellW, int cellH,
 	const double sx = (double)img.w / outW, sy = (double)img.h / outH;
 	for (int oy = 0; oy < outH; ++oy)
 	{
-		const int cy = std::min((int)floor((oy + 0.5) * cellH / outH), cellH - 1);
+		const int cy = CentreOf(oy, outH, cellH);
 		for (int ox = 0; ox < outW; ++ox)
 		{
-			const int cx = std::min((int)floor((ox + 0.5) * cellW / outW), cellW - 1);
+			const int cx = CentreOf(ox, outW, cellW);
 			double x0 = ox * sx, x1 = (ox + 1) * sx, y0 = oy * sy, y1 = (oy + 1) * sy;
 			const int k = own.empty() ? -1 : own[(size_t)cy * cellW + cx];
 			if (k >= 0)
@@ -183,9 +190,11 @@ void BicubicRect(const Rgba& src, const Cell& L, Rgba& out, const Cell& O, const
 
 int OutEdge(int x, int n, int pct)
 {
+	const int64_t outN = UiArtFmt::OutSize((uint32_t)n, pct);
 	if (x <= 0) return 0;
-	if (x >= n) return (int)UiArtFmt::OutSize((uint32_t)n, pct);
-	return (int)(((int64_t)2 * x * pct + 99) / 200);  // ceil(x * pct / 100 - 0.5): the first texel whose centre is at or past x
+	if (x >= n) return (int)outN;
+	// ceil(x * outN / n - 0.5) = ceil((2 x outN - n) / 2n): the first texel o whose centre (o + 0.5) * n / outN is at or past x
+	return (int)(((int64_t)2 * x * outN + n - 1) / ((int64_t)2 * n));
 }
 
 std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h)

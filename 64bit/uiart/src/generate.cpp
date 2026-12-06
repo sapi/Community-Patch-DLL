@@ -46,52 +46,6 @@ std::string Fmt(const char* f, double a)
 	return b;
 }
 
-std::string Lower(std::string s)
-{
-	for (size_t i = 0; i < s.size(); ++i)
-		if (s[i] >= 'A' && s[i] <= 'Z') s[i] = (char)(s[i] - 'A' + 'a');
-	return s;
-}
-
-// Candidate cand of name as the game draws it. A tile-tagged file takes the -index.dds beside it (the index candidate from the same
-// pack or folder), else the active index. Reads go through lock (the file system is not thread safe).
-bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err)
-{
-	std::vector<uint8_t> b, ib;
-	bool haveIndex = false;
-	{
-		std::lock_guard<std::mutex> g(lock);
-		const c5r::Status st = fs.readCandidate(name, cand, b);
-		if (!st.ok()) return err = st.str(), false;
-		if (Vp64Fonts::BlockTag(b) > 0 && name.size() > 4)
-		{
-			const std::string idx = name.substr(0, name.size() - 4) + "-index.dds";
-			const std::vector<c5r::gamefs::GameFiles::Candidate> cs = fs.candidates(name), is = fs.candidates(idx);
-			size_t pick = 0;
-			if (cand < cs.size())
-			{
-				const std::string o = Lower(cs[cand].origin);
-				if (o.size() >= name.size() && o.compare(o.size() - name.size(), name.size(), name) == 0)
-				{
-					const std::string want = o.substr(0, o.size() - name.size()) + idx;
-					for (size_t i = 0; i < is.size(); ++i)
-						if (Lower(is[i].origin) == want) pick = i;
-				}
-			}
-			haveIndex = !is.empty() && fs.readCandidate(idx, pick, ib).ok();
-		}
-	}
-	return LoadUiTexture(b, haveIndex ? &ib : NULL, img, err);
-}
-
-// What one texture's making came to at each size (index order of the sizes).
-struct Outcome
-{
-	std::vector<std::string> how;  // the Made how when made, else the exclusion reason
-	std::vector<char> made;
-	std::vector<std::string> notes;  // log lines
-};
-
 // Memory of the textures in flight: a texture waits until its estimate fits the budget, or until nothing else is in flight.
 class MemGate
 {
@@ -135,8 +89,6 @@ struct GateHold
 	GateHold(const GateHold&) = delete;
 	GateHold& operator=(const GateHold&) = delete;
 };
-
-const int kMaxSide = 16384;  // D3D11
 
 int KOf(int pct)
 {
@@ -301,8 +253,6 @@ int Run(const GenArgs& a, std::string& log)
 
 	// 5. each texture at each size, written as it is made; the textures worked at once stay within the memory budget
 	const double t5 = Now();
-	std::vector<int> order = a.sizes;  // by K, so one K x image serves every size of its K
-	std::stable_sort(order.begin(), order.end(), [](int x, int y) { return KOf(x) < KOf(y); });
 	std::vector<size_t> cost(kept.size());
 	size_t largest = 0;
 	for (size_t i = 0; i < kept.size(); ++i)
@@ -328,7 +278,7 @@ int Run(const GenArgs& a, std::string& log)
 	const int effective = std::max(1, std::min(threads, (int)kept.size()));
 	Line(log, "threads: " + std::to_string(effective) + " (asked " + std::to_string(a.threads) + ", hardware " + std::to_string(hw) +
 	              "); largest texture estimate " + Mb(largest) + " MB");
-	std::vector<Outcome> outcomes(kept.size());
+	std::vector<TextureResult> outcomes(kept.size());
 	MemGate gate(budget);
 	int maxInFlight = 0;
 	try
@@ -336,77 +286,9 @@ int Run(const GenArgs& a, std::string& log)
 		OutputWriter w(a.out, a.failAfterWrites);
 		StoreWriter store(w, a.sizes);
 		Vp64Fonts::ParallelRun((int)kept.size(), effective, [&](int i) {
-			const Candidate& c = en.todo[kept[(size_t)i]];
-			const Key& key = keys[kept[(size_t)i]];
-			Outcome& oc = outcomes[(size_t)i];
-			oc.how.assign(a.sizes.size(), std::string());
-			oc.made.assign(a.sizes.size(), 0);
+			const size_t t = kept[(size_t)i];
 			GateHold hold(gate, cost[(size_t)i]);
-			Rgba src;
-			std::string err;
-			if (!LoadCandidate(files, fsLock, c.name, c.candIndex, src, err) || src.w != key.w || src.h != key.h)
-				throw Fail(kExitBadInput, c.origin + ": changed while the generator ran (" + err + ")");
-			// the game's larger copy, when it has this atlas's layout at largerSize
-			Rgba larger;
-			std::vector<Cell> largerCells;
-			bool haveLarger = false;
-			if (!c.larger.empty() && c.largerSize > 0 && !c.cells.empty() && c.cells[0].w > 0)
-			{
-				const int s = c.cells[0].w, L = c.largerSize;
-				std::string lerr;
-				if (!LoadCandidate(files, fsLock, c.larger, 0, larger, lerr))
-					oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: " + lerr);
-				else if ((int64_t)larger.w * s != (int64_t)src.w * L || (int64_t)larger.h * s != (int64_t)src.h * L)
-					oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: " + std::to_string(larger.w) + "x" +
-					                   std::to_string(larger.h) + " is not " + std::to_string(L) + "/" + std::to_string(s) + " of " +
-					                   std::to_string(src.w) + "x" + std::to_string(src.h));
-				else
-				{
-					haveLarger = true;
-					for (size_t k = 0; k < c.cells.size(); ++k)
-						largerCells.push_back(Cell{(int)((int64_t)c.cells[k].x * L / s), (int)((int64_t)c.cells[k].y * L / s),
-						                           (int)((int64_t)c.cells[k].w * L / s), (int)((int64_t)c.cells[k].h * L / s)});
-				}
-				if (!haveLarger) larger = Rgba();
-			}
-			Rgba kx;
-			int kxK = 0;
-			for (size_t o = 0; o < order.size(); ++o)
-			{
-				const int pct = order[o];
-				const size_t si = (size_t)(std::find(a.sizes.begin(), a.sizes.end(), pct) - a.sizes.begin());
-				const int K = KOf(pct);
-				if (K != kxK) kx = Rgba(), kxK = 0;
-				if ((int64_t)UiArtFmt::OutSize((uint32_t)src.w, pct) > kMaxSide || (int64_t)UiArtFmt::OutSize((uint32_t)src.h, pct) > kMaxSide)
-				{
-					oc.how[si] = "too large for D3D11";
-					continue;
-				}
-				const bool fromLarger =
-				    haveLarger && (int64_t)larger.w * 100 >= (int64_t)pct * src.w && (int64_t)larger.h * 100 >= (int64_t)pct * src.h;
-				if (!fromLarger && kxK == 0)
-				{
-					kx = UpscaleCells(src, c.cells, K);
-					kxK = K;
-				}
-				Made m;
-				if (!MakeSize(src, c.cells, haveLarger ? &larger : NULL, haveLarger ? &largerCells : NULL, pct, fromLarger ? NULL : &kx, m))
-				{
-					oc.how[si] = m.how + " at " + std::to_string(pct);
-					continue;
-				}
-				UiArtFmt::IndexRecord r;
-				memset(&r, 0, sizeof r);
-				r.hash = key.hash;
-				r.w = (uint32_t)src.w;
-				r.h = (uint32_t)src.h;
-				r.format = kStoreFormat;
-				r.outW = (uint32_t)m.outW;
-				r.outH = (uint32_t)m.outH;
-				store.Add(pct, r, m.bytes);
-				oc.how[si] = m.how;
-				oc.made[si] = 1;
-			}
+			MakeTexture(files, fsLock, en.todo[t], keys[t].w, keys[t].h, keys[t].hash, a.sizes, store, outcomes[(size_t)i]);
 		});
 		maxInFlight = gate.MaxInFlight();
 		store.Finish();
@@ -416,7 +298,7 @@ int Run(const GenArgs& a, std::string& log)
 		size_t made = 0;
 		for (size_t i = 0; i < kept.size(); ++i)
 		{
-			const Outcome& oc = outcomes[i];
+			const TextureResult& oc = outcomes[i];
 			for (size_t n = 0; n < oc.notes.size(); ++n) Line(log, oc.notes[n]);
 			bool any = false;
 			for (size_t si = 0; si < a.sizes.size(); ++si)

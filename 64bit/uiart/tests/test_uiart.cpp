@@ -1110,7 +1110,8 @@ void TestUpscalePeakBytes()
 
 void TestPinnedOutputs()
 {
-	// the outputs of the first version of the upscale (a3fefc1bb), pinned bit for bit: later memory work must not change them
+	// the outputs of the upscale, pinned bit for bit: later memory work must not change them (first pinned at a3fefc1bb; re-pinned
+	// when colour <= alpha became a bound in Constrain, Task 8 fix round 1)
 	struct Case
 	{
 		const char* name;
@@ -1123,13 +1124,13 @@ void TestPinnedOutputs()
 	Rgba discPm = SoftDisc(24);
 	Premultiply(discPm);
 	const Case cases[] = {
-	    {"disc K2", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 2), 0xfbe69851a4f178a2ULL},
-	    {"disc K3", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 3), 0xbc03e0fe3176a0feULL},
-	    {"hard K3", UpscaleCells(HardEdges(64), std::vector<Cell>(), 3), 0x95c14f3600e435feULL},
-	    {"hard cells K2", UpscaleCells(HardEdges(64), two, 2), 0xe61f5367c9302fbbULL},
-	    {"noise tiled K2", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 2), 0x6bb2f3ccf2c40ee4ULL},
-	    {"noise tiled K3", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 3), 0x578e61f367cfbf1eULL},
-	    {"disc rounds only K3", Constrain(UpscaleK(discPm, 3), discPm, 3, 80, false), 0x17135aba9004f036ULL},
+	    {"disc K2", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 2), 0xf39ab5f2a090f8b5ULL},
+	    {"disc K3", UpscaleCells(SoftDisc(24), std::vector<Cell>(), 3), 0x1880df912bf4aefeULL},
+	    {"hard K3", UpscaleCells(HardEdges(64), std::vector<Cell>(), 3), 0x312296324006faffULL},
+	    {"hard cells K2", UpscaleCells(HardEdges(64), two, 2), 0xb0aa9e6f3e8a86d4ULL},
+	    {"noise tiled K2", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 2), 0x73c2f91c458eb25aULL},
+	    {"noise tiled K3", UpscaleCells(Noise(300, 40, 7), std::vector<Cell>(), 3), 0xad1a150d18184f9dULL},
+	    {"disc rounds only K3", Constrain(UpscaleK(discPm, 3), discPm, 3, 80, false), 0xd498ecb2d1f4ac68ULL},
 	};
 	for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
 	{
@@ -1539,6 +1540,136 @@ void TestTooLargeForD3D11()
 	CHECK(RunGenerator(a, log) == kExitOk && log.find("excluded, too large for D3D11: 1") != std::string::npos);
 }
 
+
+void TestColourWithinAlpha()
+{
+	// a dark opaque body with a light, semi-transparent, anti-aliased rim over transparency, in several hues
+	Rgba img = MakeImg(32, 32);
+	const double c = 15.5;
+	for (int y = 0; y < 32; ++y)
+		for (int x = 0; x < 32; ++x)
+		{
+			const double d = sqrt((x - c) * (x - c) + (y - c) * (y - c));
+			const double body = std::min(std::max(8.0 - d, 0.0), 1.0), rim = std::min(std::max(12.5 - d, 0.0), 1.0);
+			const double a = 255.0 * (body + (1 - body) * 0.45 * rim);
+			const double hue = atan2(y - c, x - c);
+			// body: dark blue-grey; rim: light gold to pale cyan around the circle
+			const double rR = 250, rG = 200 + 40 * sin(hue), rB = 90 + 150 * (0.5 + 0.5 * cos(hue));
+			const double wB = a > 0 ? 255.0 * body / a : 0;
+			SetPx(img, x, y, (float)floor(wB * 30 + (1 - wB) * rR + 0.5), (float)floor(wB * 35 + (1 - wB) * rG + 0.5),
+			      (float)floor(wB * 60 + (1 - wB) * rB + 0.5), (float)floor(a + 0.5));
+		}
+	Rgba pm = img;
+	Premultiply(pm);
+	for (int K = 2; K <= 3; ++K)
+	{
+		const Rgba out = UpscaleCells(img, std::vector<Cell>(), K);
+		double over = 0;
+		for (size_t i = 0; i < out.px.size(); i += 4)
+			for (int ch = 0; ch < 3; ++ch) over = std::max(over, (double)out.px[i + (size_t)ch] - out.px[i + 3]);
+		CHECK(over <= 1e-4);
+		CHECK(MaxAbsDiff(BoxDown(out, K), pm) <= 1e-3);
+		// negative: the estimate before Constrain does break colour <= alpha here, so the check is not vacuous
+		const Rgba est = UpscaleK(pm, K);
+		double estOver = 0;
+		for (size_t i = 0; i < est.px.size(); i += 4)
+			for (int ch = 0; ch < 3; ++ch) estOver = std::max(estOver, (double)est.px[i + (size_t)ch] - est.px[i + 3]);
+		CHECK(estOver > 0.5);
+	}
+	// and so the 2x and 3x images pass the shrink-back check on their bytes
+	Made m;
+	CHECK(MakeSize(img, std::vector<Cell>(), NULL, NULL, 200, NULL, m, 1.0) && m.how == "upscale");
+	CHECK(MakeSize(img, std::vector<Cell>(), NULL, NULL, 300, NULL, m, 1.0) && m.how == "upscale");
+}
+
+void TestThreeCellsAt125()
+{
+	// three 45 px cells at 125: 135 -> 169 wide. The output cell edges and the area filter's centre mapping agree: texel 112's centre
+	// (112.5 * 135 / 169 = 89.87) is in the middle cell, and OutEdge(90) = 113 (pct / 100 would give 112); texel 56 (centre 45.13)
+	// starts the middle cell
+	const float col[3][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}};
+	Rgba s = MakeImg(135, 3);
+	std::vector<Cell> cells;
+	for (int k = 0; k < 3; ++k)
+	{
+		cells.push_back(Cell{45 * k, 0, 45, 3});
+		for (int y = 0; y < 3; ++y)
+			for (int x = 45 * k; x < 45 * (k + 1); ++x) SetPx(s, x, y, col[k][0], col[k][1], col[k][2], 255);
+	}
+	const std::vector<Cell> oc = OutCells(cells, 125, 135, 3);
+	CHECK(oc.size() == 3 && oc[0].x == 0 && oc[0].w == 56 && oc[1].x == 56 && oc[1].w == 57 && oc[2].x == 113 && oc[2].w == 56);
+	CHECK(OutEdge(90, 135, 125) == 113 && OutEdge(45, 135, 125) == 56 && OutEdge(135, 135, 125) == 169);
+	const Rgba kx = UpscaleCells(s, cells, 2);
+	const Rgba o = AreaDownCells(kx, cells, 2, 169, 4);
+	bool agree = true;
+	for (int x = 0; x < 169; ++x)
+	{
+		const int k = x < oc[1].x ? 0 : (x < oc[2].x ? 1 : 2);
+		const float* p = Px(o, x, 1);
+		for (int ch = 0; ch < 3; ++ch) agree = agree && fabs(p[ch] - col[k][ch]) < 1e-3;
+	}
+	CHECK(agree);
+	CHECK(fabs(Px(o, 112, 0)[1] - 255) < 1e-3 && fabs(Px(o, 113, 0)[2] - 255) < 1e-3);
+}
+
+void TestLargerBesideCandidate()
+{
+	const std::wstring base = g_scratch + L"\\larger beside";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a mod's own synthatlas64.dds (no 128 px file beside it) shadows the pack's, which has synthatlas128.dds beside it
+	const Rgba modArt = Smooth(128, 64, 8);
+	CHECK(MakeDirs(si.mods + L"\\Atlas Mod\\Art") && WriteFileBytes(si.mods + L"\\Atlas Mod\\Art\\synthatlas64.dds", WriteUntaggedA8R8G8B8(modArt)));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 2;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("at 200: made, game larger: 1\n") != std::string::npos);
+	CHECK(log.find("larger copy synthatlas128.dds of ") != std::string::npos && log.find("not used: none beside it") != std::string::npos);
+	Rgba pack64, pack128;
+	std::string err;
+	CHECK(LoadUiTexture(PlainDds(128, 64, 10), NULL, pack64, err) && LoadUiTexture(PlainDds(256, 128, 11), NULL, pack128, err));
+	std::vector<Cell> cells;
+	cells.push_back(Cell{0, 0, 64, 64});
+	cells.push_back(Cell{64, 0, 64, 64});
+	Made up;
+	CHECK(MakeSize(modArt, cells, NULL, NULL, 200, NULL, up) && up.how == "upscale");
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	const Bytes* pp = PayloadOf(s, UploadHash(pack64), 128, 64);
+	const Bytes* pm = PayloadOf(s, UploadHash(modArt), 128, 64);
+	CHECK(pp && *pp == UploadBytes(pack128));  // the pack's variant: its own larger copy, "game larger"
+	CHECK(pm && *pm == up.bytes);             // the mod's variant: the upscale, not the pack's larger art
+}
+
+void TestNotLoadable()
+{
+	const std::wstring base = g_scratch + L"\\not loadable";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a tile-tagged mod texture without its -index.dds
+	CHECK(MakeDirs(si.mods + L"\\Tag Mod\\Art") &&
+	      WriteFileBytes(si.mods + L"\\Tag Mod\\Art\\orphantag.dds", MakeDds(4, 4, 32, "BC002", Bytes(64, 77))));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 1;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
+	CHECK(log.find("excluded, not loadable (texture: tile-tagged (BC2) but its index texture is missing): 1\n") != std::string::npos);
+	// noise art (PlainDds) is made at 200 now that colour <= alpha holds through the upscale
+	Store s;
+	Rgba pb;
+	std::string err;
+	CHECK(ReadStore(a.out, 200, s) && LoadUiTexture(PlainDds(4, 4, 2), NULL, pb, err) && PayloadOf(s, UploadHash(pb), 4, 4) != NULL);
+	CHECK(log.find("check failed at 200") == std::string::npos);
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -1582,6 +1713,10 @@ int wmain(int argc, wchar_t** argv)
 	TestDuplicateKeys();
 	TestMemoryBudget();
 	TestTooLargeForD3D11();
+	TestColourWithinAlpha();
+	TestThreeCellsAt125();
+	TestLargerBesideCandidate();
+	TestNotLoadable();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

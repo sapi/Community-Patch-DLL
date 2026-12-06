@@ -168,6 +168,8 @@ Rgba LinUp(const Rgba& img, int K);
 // X = clamp(X + LinUp(pmSrc - BoxDown(X, K), K), lo, hi). exactFinish: then each K x K block still off its source pixel by more
 // than 1e-4 gets the exact projection x_j = clamp(x_j + lambda, lo_j, hi_j) with lambda making the block's mean the source value
 // (the rounds alone can stall at K = 3 where hard edges meet), so every block's mean is within 1e-4 of its source pixel.
+// Colour never exceeds alpha: each colour channel's upper bound at a pixel is min(hi, that pixel's alpha) (alpha is clamped first,
+// in the first clamp and every round; the finish solves alpha first, then colour against it, saturating if a block cannot be met).
 // The estimate is taken by value and worked on in place: pass a temporary (or std::move) to avoid a copy.
 Rgba Constrain(Rgba estimate, const Rgba& pmSrc, int K, int rounds = 80, bool exactFinish = true);
 // Premultiplies straight, runs Constrain(UpscaleK(cell)) on each cell separately (each edge-clamped on its own; empty cells: the
@@ -181,8 +183,9 @@ size_t UpscalePeakBytes(int cellW, int cellH, int K);
 
 // resize.cpp. Per-cell resampling (spec 5.3 steps 1 and 3): a target texel takes only the cell that holds its centre (cells in table
 // order, the later one wins; none: the whole image), so nothing is blended across cells.
-// A cell edge at x (of an image n wide) at pct: ceil(x * pct / 100 - 0.5), the first texel whose centre is at or past x, so adjacent
-// cells stay adjacent and a texel belongs to the cell that holds its centre; 0 stays 0 and n maps to UiArtFmt::OutSize(n, pct).
+// A cell edge at x (of an image n wide) at pct: ceil(x * outN / n - 0.5) with outN = UiArtFmt::OutSize(n, pct), the first texel whose
+// centre (o + 0.5) * n / outN is at or past x (the same centre mapping as the resamplers), so adjacent cells stay adjacent and a
+// texel belongs to the cell that holds its centre; 0 stays 0 and n maps to outN.
 int OutEdge(int x, int n, int pct);
 // cells (clipped to w x h) at pct, edge by edge with OutEdge; a cell clipped away becomes 0 x 0. Same length and order as cells.
 std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h);
@@ -208,9 +211,10 @@ struct Made
 //   BicubicDownCells to the target. It is authored art, so it is not checked against src.
 // - Otherwise UpscaleCells at K = ceil(pct / 100) (kxCache: that result, shared between sizes with the same K; null: made here; any
 //   other size: std::invalid_argument), then AreaDownCells to the target when pct is not whole. The check, of the synthesis: the
-//   K x image's bytes (unpremultiplied per K x cell, as a whole k ships them), premultiplied and shrunk back by AreaDownCells at K,
-//   against src premultiplied must be within checkTol in every channel, else false with how "check failed". A fractional output is
-//   the area filter of that checked image and is not checked again (shrinking it back cannot return an edge inside a texel).
+//   K x image's bytes (unpremultiplied per K x cell, as a whole k ships them), premultiplied again (pmK) and shrunk back by
+//   AreaDownCells at K, against src premultiplied must be within checkTol in every channel, else false with how "check failed". A
+//   fractional output is AreaDownCells of that same pmK and is not checked again (shrinking it back cannot return an edge inside a
+//   texel).
 // - The made image is unpremultiplied with the output cells (OutCells) before UploadBytes.
 // - No gain: false with how "no gain" when the bytes are within 2 of NearestBytes in every premultiplied channel and alpha.
 // The caller excludes a false at that size with the reason "<how> at <pct>".
@@ -240,6 +244,22 @@ private:
 };
 // The stored image format: DXGI_FORMAT_R8G8B8A8_TYPELESS.
 const uint32_t kStoreFormat = 27;
+
+// produce.cpp. Candidate cand of name as the game draws it (reads go through lock: the file system is not thread safe). A tile-tagged
+// file takes the -index.dds beside it (same pack or folder), else the active index.
+bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err);
+// What one texture's making came to at each size (parallel to the sizes given).
+struct TextureResult
+{
+	std::vector<std::string> how;  // the Made how when made, else the exclusion reason ("<how> at <pct>", "too large for D3D11")
+	std::vector<char> made;
+	std::vector<std::string> notes;  // log lines
+};
+// Candidate c (w x h, hash: its upload hash) at every size, each made image added to store at once. The game's larger copy is the
+// candidate of c.larger beside c (same pack or folder); none there, or not c's layout at largerSize: the upscale. Sizes run grouped
+// by K, sharing one K x image. std::runtime_error when c no longer loads at w x h; StoreWriter's errors pass through.
+void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
+                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& out);
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.

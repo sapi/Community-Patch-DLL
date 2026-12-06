@@ -324,69 +324,139 @@ void PairRanges(const Rgba& P, std::vector<float>& lo, std::vector<float>& hi)
 		}
 }
 
+// A premultiplied colour's upper bound at a pixel whose alpha is a: the neighbourhood's hi, but never above a (never below lo, which
+// is at most the neighbourhood's smallest alpha, since the source has colour <= alpha).
+inline float ColourHi(float l, float u, float a)
+{
+	return std::max(l, std::min(u, a));
+}
+
 // floor(a / b) for b > 0
 inline long long FloorDiv(long long a, long long b)
 {
 	return a >= 0 ? a / b : -((-a + b - 1) / b);
 }
 
-// The exact finish of Constrain: each K x K block of X (W wide), per channel, moved to the nearest values whose mean is P's pixel
-// while staying in [lo, hi]: x_j = clamp(x_j + lambda, lo_j, hi_j), lambda solved exactly (the sum is piecewise linear and
-// non-decreasing in lambda). Blocks already within 1e-4 are left. The back-projection alone can stall for K = 3 where hard edges
-// meet: neighbouring blocks' corrections pull against each other through the shared bilinear weights.
+// The lambda of one channel of one block: clamp(xv_j + lambda, lv_j, hv_j) sums to target (the sum is piecewise linear and
+// non-decreasing in lambda); the largest breakpoint when even that falls short (the block saturates), the smallest when even that
+// is over.
+double SolveLambda(const double* xv, const double* lv, const double* hv, int n, double target)
+{
+	double bp[18];
+	for (int j = 0; j < n; ++j)
+	{
+		bp[2 * j] = lv[j] - xv[j];
+		bp[2 * j + 1] = hv[j] - xv[j];
+	}
+	std::sort(bp, bp + 2 * n);
+	auto total = [&](double lam) {
+		double s = 0;
+		for (int j = 0; j < n; ++j) s += std::min(std::max(xv[j] + lam, lv[j]), hv[j]);
+		return s;
+	};
+	double lam = bp[2 * n - 1], prevB = bp[0], prevS = total(bp[0]);
+	if (prevS >= target)
+		lam = bp[0];
+	else
+		for (int k = 1; k < 2 * n; ++k)
+		{
+			const double s = total(bp[k]);
+			if (s >= target)
+			{
+				lam = s > prevS ? prevB + (target - prevS) * (bp[k] - prevB) / (s - prevS) : bp[k];
+				break;
+			}
+			prevB = bp[k];
+			prevS = s;
+		}
+	return lam;
+}
+
+// The exact finish of Constrain: each K x K block of X (W wide) moved to the nearest values whose mean is P's pixel while staying
+// in [lo, hi], per channel: x_j = clamp(x_j + lambda, lo_j, hi_j), lambda solved exactly. Blocks already within 1e-4 (and in range)
+// are left. The back-projection alone can stall for K = 3 where hard edges meet: neighbouring blocks' corrections pull against each
+// other through the shared bilinear weights. Alpha is solved first; each colour's upper bound is then min(hi, alpha) per pixel.
+// Where alpha's projection leaves too little room for a colour's mean (alpha gathered in a few pixels), the block's alpha and its
+// colours' starting values move toward the replicated source pixel (which meets every constraint) by the smallest fraction t
+// (bisection) that gives every colour room, and the colours are solved again.
 void ProjectBlocks(float* X, const std::vector<float>& lo, const std::vector<float>& hi, const Axis& ax, const Axis& ay,
                    const float* P, int w, int h, int K)
 {
 	const int W = w * K, n = K * K;
-	double xv[9], lv[9], hv[9], bp[18];
+	double xv[4][9], lv[4][9], uv[4][9], hv[9], out[4][9];
+	size_t at[9];
 	for (int y = 0; y < h; ++y)
 		for (int x = 0; x < w; ++x)
-			for (int c = 0; c < 4; ++c)
+		{
+			double target[4];
+			for (int j = 0; j < n; ++j)
 			{
-				double sum = 0;
-				for (int j = 0; j < n; ++j)
+				const int Y = y * K + j / K, Xc = x * K + j % K;
+				const size_t r = ((size_t)ay.p[Y] * (w + 1) + ax.p[Xc]) * 4;
+				at[j] = ((size_t)Y * W + Xc) * 4;
+				for (int c = 0; c < 4; ++c)
 				{
-					const int Y = y * K + j / K, Xc = x * K + j % K;
-					const size_t r = ((size_t)ay.p[Y] * (w + 1) + ax.p[Xc]) * 4 + c;
-					xv[j] = X[((size_t)Y * W + Xc) * 4 + c];
-					lv[j] = lo[r];
-					hv[j] = hi[r];
-					sum += xv[j];
-				}
-				const double target = (double)P[((size_t)y * w + x) * 4 + c] * n;
-				if (fabs(sum - target) <= 1e-4 * n) continue;
-				for (int j = 0; j < n; ++j)
-				{
-					bp[2 * j] = lv[j] - xv[j];
-					bp[2 * j + 1] = hv[j] - xv[j];
-				}
-				std::sort(bp, bp + 2 * n);
-				auto total = [&](double lam) {
-					double s = 0;
-					for (int j = 0; j < n; ++j) s += std::min(std::max(xv[j] + lam, lv[j]), hv[j]);
-					return s;
-				};
-				double lam = bp[2 * n - 1], prevB = bp[0], prevS = total(bp[0]);
-				if (prevS >= target)
-					lam = bp[0];
-				else
-					for (int k = 1; k < 2 * n; ++k)
-					{
-						const double s = total(bp[k]);
-						if (s >= target)
-						{
-							lam = s > prevS ? prevB + (target - prevS) * (bp[k] - prevB) / (s - prevS) : bp[k];
-							break;
-						}
-						prevB = bp[k];
-						prevS = s;
-					}
-				for (int j = 0; j < n; ++j)
-				{
-					const size_t o = ((size_t)(y * K + j / K) * W + x * K + j % K) * 4 + c;
-					X[o] = (float)std::min(std::max(xv[j] + lam, lv[j]), hv[j]);
+					xv[c][j] = out[c][j] = X[at[j] + c];
+					lv[c][j] = lo[r + c];
+					uv[c][j] = hi[r + c];
 				}
 			}
+			for (int c = 0; c < 4; ++c) target[c] = (double)P[((size_t)y * w + x) * 4 + c] * n;
+			// alpha
+			{
+				double sum = 0;
+				for (int j = 0; j < n; ++j) sum += xv[3][j];
+				if (fabs(sum - target[3]) > 1e-4 * n)
+				{
+					const double lam = SolveLambda(xv[3], lv[3], uv[3], n, target[3]);
+					for (int j = 0; j < n; ++j) out[3][j] = std::min(std::max(xv[3][j] + lam, lv[3][j]), uv[3][j]);
+				}
+			}
+			// the colours against it; room: the largest sum each can reach under alpha
+			auto room = [&](const double* a, int c) {
+				double s = 0;
+				for (int j = 0; j < n; ++j) s += ColourHi((float)lv[c][j], (float)uv[c][j], (float)a[j]);
+				return s;
+			};
+			bool short_ = false;
+			for (int c = 0; c < 3; ++c) short_ = short_ || room(out[3], c) < target[c] - 1e-4 * n;
+			double start[3][9];
+			for (int c = 0; c < 3; ++c)
+				for (int j = 0; j < n; ++j) start[c][j] = xv[c][j];
+			if (short_)
+			{
+				double alo = 0, ahi = 1, a[9];
+				for (int it = 0; it < 40; ++it)
+				{
+					const double t = 0.5 * (alo + ahi);
+					for (int j = 0; j < n; ++j) a[j] = (1 - t) * out[3][j] + t * target[3] / n;
+					bool ok = true;
+					for (int c = 0; c < 3; ++c) ok = ok && room(a, c) >= target[c] - 1e-4 * n;
+					(ok ? ahi : alo) = t;
+				}
+				for (int j = 0; j < n; ++j)
+				{
+					out[3][j] = (1 - ahi) * out[3][j] + ahi * target[3] / n;
+					for (int c = 0; c < 3; ++c) start[c][j] = (1 - ahi) * xv[c][j] + ahi * target[c] / n;
+				}
+			}
+			for (int c = 0; c < 3; ++c)
+			{
+				double sum = 0;
+				bool inside = !short_;
+				for (int j = 0; j < n; ++j)
+				{
+					hv[j] = ColourHi((float)lv[c][j], (float)uv[c][j], (float)out[3][j]);
+					inside = inside && start[c][j] <= hv[j];
+					sum += start[c][j];
+				}
+				if (inside && fabs(sum - target[c]) <= 1e-4 * n) continue;
+				const double lam = SolveLambda(start[c], lv[c], hv, n, target[c]);
+				for (int j = 0; j < n; ++j) out[c][j] = std::min(std::max(start[c][j] + lam, lv[c][j]), hv[j]);
+			}
+			for (int j = 0; j < n; ++j)
+				for (int c = 0; c < 4; ++c) X[at[j] + c] = (float)out[c][j];
+		}
 }
 
 size_t ImgBytes(int w, int h)
@@ -610,11 +680,12 @@ Rgba Constrain(Rgba X, const Rgba& pmSrc, int K, int rounds, bool exactFinish)
 		const float* l = &lo[ay.p[Y] * rw];
 		const float* u = &hi[ay.p[Y] * rw];
 		for (int Xc = 0; Xc < W; ++Xc)
-			for (int c = 0; c < 4; ++c)
-			{
-				const size_t r = (size_t)ax.p[Xc] * 4 + c;
-				d[Xc * 4 + c] = std::min(std::max(d[Xc * 4 + c], l[r]), u[r]);
-			}
+		{
+			const size_t r = (size_t)ax.p[Xc] * 4;
+			float* q = &d[Xc * 4];
+			q[3] = std::min(std::max(q[3], l[r + 3]), u[r + 3]);
+			for (int c = 0; c < 3; ++c) q[c] = std::min(std::max(q[c], l[r + c]), ColourHi(l[r + c], u[r + c], q[3]));
+		}
 	}
 	// the residual at source size, and two of its rows upsampled horizontally (rows move monotonically with Y)
 	std::vector<float> R((size_t)w * h * 4), rows((size_t)2 * W * 4);
@@ -654,12 +725,13 @@ Rgba Constrain(Rgba X, const Rgba& pmSrc, int K, int rounds, bool exactFinish)
 			const float* l = &lo[ay.p[Y] * rw];
 			const float* u = &hi[ay.p[Y] * rw];
 			for (int Xc = 0; Xc < W; ++Xc)
-				for (int c = 0; c < 4; ++c)
-				{
-					const int i = Xc * 4 + c;
-					const size_t r = (size_t)ax.p[Xc] * 4 + c;
-					d[i] = std::min(std::max(d[i] + (1 - f) * t0[i] + f * t1[i], l[r]), u[r]);
-				}
+			{
+				const int i = Xc * 4;
+				const size_t r = (size_t)ax.p[Xc] * 4;
+				d[i + 3] = std::min(std::max(d[i + 3] + (1 - f) * t0[i + 3] + f * t1[i + 3], l[r + 3]), u[r + 3]);
+				for (int c = 0; c < 3; ++c)
+					d[i + c] = std::min(std::max(d[i + c] + (1 - f) * t0[i + c] + f * t1[i + c], l[r + c]), ColourHi(l[r + c], u[r + c], d[i + 3]));
+			}
 		}
 	}
 	if (exactFinish) ProjectBlocks(&X.px[0], lo, hi, ax, ay, &pmSrc.px[0], w, h, K);

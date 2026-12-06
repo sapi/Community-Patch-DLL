@@ -1,9 +1,12 @@
-// produce.cpp - one texture at one size: the game's larger art, else the constrained upscale; the shrink-back check and the no-gain test.
+// produce.cpp - one texture at one size (the game's larger art, else the constrained upscale; the check and the no-gain test), and one
+// texture at every size into the stores.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Spec 5.3: order (steps 1-2), the check (step 4), un-premultiply (step 5).
 #include "vp64_uiart.h"
 #include "../../shell/composite/ui_art_format.h"
+#include "c5r/gamefs/gamefiles.h"
+#include "vp64_fonts.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,25 +109,30 @@ bool MakeSize(const Rgba& src, const std::vector<Cell>& cells, const Rgba* large
 		for (size_t i = 0; i < kCells.size(); ++i) kCells[i] = Cell{cells[i].x * K, cells[i].y * K, cells[i].w * K, cells[i].h * K};
 		std::vector<uint8_t> kBytes;
 		{
-			Rgba ks = *kx;
+			Rgba ks;
+			if (kx == &own)
+				ks = std::move(own);
+			else
+				ks = *kx;
+			kx = NULL;
 			Unpremultiply(ks, kCells);
 			kBytes = UploadBytes(ks);
 		}
+		// pmK, that image premultiplied again, is what the check verifies, and the source of a fractional output
+		Rgba pmK = FromBytes(kBytes, w * K, h * K);
+		Premultiply(pmK);
 		if (out.outW == w * K && out.outH == h * K)
-			out.bytes = kBytes;
+			out.bytes = std::move(kBytes);
 		else
 		{
-			Rgba made = AreaDownCells(*kx, cells, K, out.outW, out.outH);
+			kBytes = std::vector<uint8_t>();
+			Rgba made = AreaDownCells(pmK, cells, K, out.outW, out.outH);
 			Unpremultiply(made, outCells);
 			out.bytes = UploadBytes(made);
 		}
-		own = Rgba();
-		// 4. the check of the synthesis: the K x bytes, premultiplied and shrunk back to 1x (AreaDownCells at K, a box per cell), against
-		// the source. A fractional output is the area filter of that checked image (it invents nothing and cannot overshoot); shrinking
-		// it back cannot return a hard edge that falls inside a texel, so it is not checked again.
-		Rgba pmK = FromBytes(kBytes, w * K, h * K);
-		kBytes = std::vector<uint8_t>();
-		Premultiply(pmK);
+		// 4. the check of the synthesis: pmK shrunk back to 1x (AreaDownCells at K, a box per cell) against the source. A fractional
+		// output is the area filter of that checked image (it invents nothing and cannot overshoot); shrinking it back cannot return a
+		// hard edge that falls inside a texel, so it is not checked again.
 		const Rgba back = AreaDownCells(pmK, cells, K, w, h);
 		pmK = Rgba();
 		Rgba pmSrc = FromBytes(srcBytes, w, h);
@@ -143,5 +151,132 @@ bool MakeSize(const Rgba& src, const std::vector<Cell>& cells, const Rgba* large
 		return false;
 	}
 	return true;
+}
+
+namespace
+{
+std::string Lower(std::string s)
+{
+	for (size_t i = 0; i < s.size(); ++i)
+		if (s[i] >= 'A' && s[i] <= 'Z') s[i] = (char)(s[i] - 'A' + 'a');
+	return s;
+}
+
+// The candidate of other that sits beside candidate cand of name (same pack or folder: the same origin with the file name
+// replaced), or -1.
+int Beside(const c5r::gamefs::GameFiles& fs, const std::string& name, size_t cand, const std::string& other)
+{
+	const std::vector<c5r::gamefs::GameFiles::Candidate> cs = fs.candidates(name), os = fs.candidates(other);
+	if (cand >= cs.size()) return -1;
+	const std::string o = Lower(cs[cand].origin);
+	if (o.size() < name.size() || o.compare(o.size() - name.size(), name.size(), name) != 0) return -1;
+	const std::string want = o.substr(0, o.size() - name.size()) + other;
+	int pick = -1;
+	for (size_t i = 0; i < os.size(); ++i)
+		if (Lower(os[i].origin) == want) pick = (int)i;
+	return pick;
+}
+
+const int kMaxSide = 16384;  // D3D11
+}  // namespace
+
+bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err)
+{
+	std::vector<uint8_t> b, ib;
+	bool haveIndex = false;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		const c5r::Status st = fs.readCandidate(name, cand, b);
+		if (!st.ok()) return err = st.str(), false;
+		if (Vp64Fonts::BlockTag(b) > 0 && name.size() > 4)
+		{
+			const std::string idx = name.substr(0, name.size() - 4) + "-index.dds";
+			const int beside = Beside(fs, name, cand, idx);
+			haveIndex = !fs.candidates(idx).empty() && fs.readCandidate(idx, beside >= 0 ? (size_t)beside : 0, ib).ok();
+		}
+	}
+	return LoadUiTexture(b, haveIndex ? &ib : NULL, img, err);
+}
+
+void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
+                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& oc)
+{
+	oc.how.assign(sizes.size(), std::string());
+	oc.made.assign(sizes.size(), 0);
+	oc.notes.clear();
+	Rgba src;
+	std::string err;
+	if (!LoadCandidate(fs, lock, c.name, c.candIndex, src, err) || src.w != w || src.h != h)
+		throw std::runtime_error(c.origin + ": changed while the generator ran (" + err + ")");
+	// the game's larger copy beside this candidate (same pack or folder), when it has this atlas's layout at largerSize
+	Rgba larger;
+	std::vector<Cell> largerCells;
+	bool haveLarger = false;
+	if (!c.larger.empty() && c.largerSize > 0 && !c.cells.empty() && c.cells[0].w > 0)
+	{
+		const int s = c.cells[0].w, L = c.largerSize;
+		int beside;
+		{
+			std::lock_guard<std::mutex> g(lock);
+			beside = Beside(fs, c.name, c.candIndex, c.larger);
+		}
+		std::string lerr;
+		if (beside < 0)
+			oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: none beside it");
+		else if (!LoadCandidate(fs, lock, c.larger, (size_t)beside, larger, lerr))
+			oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: " + lerr);
+		else if ((int64_t)larger.w * s != (int64_t)src.w * L || (int64_t)larger.h * s != (int64_t)src.h * L)
+			oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: " + std::to_string(larger.w) + "x" +
+			                   std::to_string(larger.h) + " is not " + std::to_string(L) + "/" + std::to_string(s) + " of " +
+			                   std::to_string(src.w) + "x" + std::to_string(src.h));
+		else
+		{
+			haveLarger = true;
+			for (size_t k = 0; k < c.cells.size(); ++k)
+				largerCells.push_back(Cell{(int)((int64_t)c.cells[k].x * L / s), (int)((int64_t)c.cells[k].y * L / s),
+				                           (int)((int64_t)c.cells[k].w * L / s), (int)((int64_t)c.cells[k].h * L / s)});
+		}
+		if (!haveLarger) larger = Rgba();
+	}
+	// by K, so one K x image serves every size of its K
+	std::vector<int> order = sizes;
+	std::stable_sort(order.begin(), order.end(), [](int x, int y) { return (x + 99) / 100 < (y + 99) / 100; });
+	Rgba kx;
+	int kxK = 0;
+	for (size_t o = 0; o < order.size(); ++o)
+	{
+		const int pct = order[o];
+		const size_t si = (size_t)(std::find(sizes.begin(), sizes.end(), pct) - sizes.begin());
+		const int K = (pct + 99) / 100;
+		if (K != kxK) kx = Rgba(), kxK = 0;
+		if ((int64_t)UiArtFmt::OutSize((uint32_t)w, pct) > kMaxSide || (int64_t)UiArtFmt::OutSize((uint32_t)h, pct) > kMaxSide)
+		{
+			oc.how[si] = "too large for D3D11";
+			continue;
+		}
+		const bool fromLarger = haveLarger && (int64_t)larger.w * 100 >= (int64_t)pct * w && (int64_t)larger.h * 100 >= (int64_t)pct * h;
+		if (!fromLarger && kxK == 0)
+		{
+			kx = UpscaleCells(src, c.cells, K);
+			kxK = K;
+		}
+		Made m;
+		if (!MakeSize(src, c.cells, haveLarger ? &larger : NULL, haveLarger ? &largerCells : NULL, pct, fromLarger ? NULL : &kx, m))
+		{
+			oc.how[si] = m.how + " at " + std::to_string(pct);
+			continue;
+		}
+		UiArtFmt::IndexRecord r;
+		memset(&r, 0, sizeof r);
+		r.hash = hash;
+		r.w = (uint32_t)w;
+		r.h = (uint32_t)h;
+		r.format = kStoreFormat;
+		r.outW = (uint32_t)m.outW;
+		r.outH = (uint32_t)m.outH;
+		store.Add(pct, r, m.bytes);
+		oc.how[si] = m.how;
+		oc.made[si] = 1;
+	}
 }
 }  // namespace Vp64UiArt
