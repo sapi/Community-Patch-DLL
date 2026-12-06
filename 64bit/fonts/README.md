@@ -1,7 +1,7 @@
-# fonts/ - vp64fonts: the interface fonts at 2x (x64 tree only)
+# fonts/ - vp64fonts: the interface fonts at 2x and 4x (x64 tree only)
 
-`vp64fonts.exe` rebuilds the six Tw Cen MT interface fonts of Civilization V at twice their resolution, from the player's
-own install and without any font file. The VP64 installer runs it as an optional step and places the result as a package
+`vp64fonts.exe` rebuilds the six Tw Cen MT interface fonts of Civilization V at twice their resolution (or four and twice
+with `--scale 4`), from the player's own install and without any font file. The VP64 installer runs it as an optional step and places the result as a package
 folder that the game loads. Design and measurements: `research/05-graphics-composition/ui-fonts-2x.md`.
 
 ## What it does
@@ -13,10 +13,12 @@ folder that the game loads. Design and measurements: `research/05-graphics-compo
 3. Rebuilds the outlines of the glyphs from the 24 pt bitmaps (`Outline`, with the shared top and bottom of capitals and
    digits), fits scale and a shift per glyph to each font's own 1x Base layer (`FitFont`), fits the Shadow, Soft and
    Stroke formulas to the game's 1x layers (`FitEffects`), and draws the 2x Base and the three effect layers from it.
+   With `--scale 4` it also draws them at 4x from the same fit and effect parameters (both fits run once).
    The fit runs at every install; nothing is cached or saved between runs.
 4. Refuses a fit whose median per-glyph rmse is above 30 (exit 4): the glyphs are not the shapes the program expects.
 5. Writes every texture as an A8 DDS: the game file's own header with 2x size and two levels, level 0 the 2x layer,
-   level 1 the game's own 1x texture byte for byte.
+   level 1 the game's own 1x texture byte for byte. With `--scale 4`: 4x size and three levels, level 0 the 4x layer,
+   level 1 the 2x layer (byte for byte what `--scale 2` writes as its level 0), level 2 the game's 1x texture.
 
 ## Output
 
@@ -26,6 +28,16 @@ folder that the game loads. Design and measurements: `research/05-graphics-compo
 <out>\VP64_HiDPI_Fonts\Fonts\<src>                 the textures the six .ggxml name
 ```
 
+The names and layout are the same at both scales; the `.Civ5Pkg` files are identical.
+
+### The 4x chain
+
+The game's sampler picks the mip level by itself as the UI scale changes (1x samples the game's own 1x level, 2x the 2x
+level). For the UI scales 2.5x and 3x the glyphs need a level above 2x, and mip levels must halve, so `--scale 4` gives
+4x + 2x + 1x (each texture four times the bytes of its 2x level on top). The 4x level is the 2x recipe at K = 4: the Base
+from the fitted outline with 4 x 4 samples per texture pixel and the capitals' band snapped to a whole 4x pixel; Shadow
+offset 4 px, Soft sigma x 4, Stroke r x 4 (done in tiles, `StrokeTiled`, which gives `Stroke`'s pixels in bounded memory).
+
 It is written into `<out>.partial` and renamed to `<out>` at the end, so `<out>` holds all of it or does not exist.
 On any non-zero exit `<out>` and `<out>.partial` hold nothing this program wrote. An existing `<out>` or `<out>.partial`
 is refused (exit 5) and left alone; the parent of `<out>` must exist.
@@ -33,8 +45,11 @@ is refused (exit 5) and left alone; the parent of `<out>` must exist.
 ## Command line
 
 ```
-vp64fonts.exe --game <install folder> --out <new folder> [--threads N] [--log <file>]
+vp64fonts.exe --game <install folder> --out <new folder> [--scale 2|4] [--threads N] [--log <file>]
 ```
+
+`--scale` is 2 (the default) or 4; anything else is a usage error (exit 2). `--scale 2` writes exactly what the program
+wrote before the option existed. A 4x run fails where a 2x run fails, with the same exit code.
 
 `--log <file>` also writes the whole text of the run (the same lines that go to stdout, or to stderr on a failure, ending in the
 `error: ...` reason) to that file, UTF-8, when the run ends, success or failure. The installer uses it, because it starts the
@@ -43,7 +58,7 @@ of the player's install). A log that cannot be written does not change the exit 
 
 `--threads` defaults to all hardware threads (0). The result does not depend on it. The program prints, per font, the
 fit (median and 90th percentile rmse, scale), the fitted effect parameters (`shadowOp softSigma softGain strokeR`) and the
-times, then the total.
+times (with `--scale 4` also the 4x render), then the total.
 
 | Exit | Meaning |
 |---|---|
@@ -58,7 +73,7 @@ times, then the total.
 | Path | What |
 |---|---|
 | `include/vp64_fonts.h` | All types and entry points |
-| `src/fpk.cpp`, `src/dds.cpp` | The pack index; DDS read (plain and block-tagged), A8 write with a mip level |
+| `src/fpk.cpp`, `src/dds.cpp` | The pack index; DDS read (plain and block-tagged), A8 write with mip levels |
 | `src/imageops.cpp` | Cubic zoom, Gaussian, distance transform, bilinear sampling, box average, shift |
 | `src/ggxml.cpp` | The `.ggxml` subset the fonts use |
 | `src/outline.cpp`, `src/fit.cpp`, `src/effects.cpp` | Outlines, the registration fit, the effect formulas and their fit |
@@ -78,8 +93,10 @@ python fonts/test_asan.py
 The tests use a synthetic install made by `tests/synth_font.cpp` (drawn shapes, no game data); the end-to-end tests run
 the whole generator on it, with the failure cases: missing pack or font, a texture of another size, a glyph outside its
 texture, a blank Base, no scorable glyph, a fit that is too bad, an existing output, an output that cannot be written
-(also with a test-only fault seam in `GenArgs::failAfterWrites`, which the program never sets). The full suite takes
-about two minutes, most of it one single-threaded full run that must equal the all-threads run byte for byte.
+(also with a test-only fault seam in `GenArgs::failAfterWrites`, which the program never sets). The `--scale 2` output
+of the synthetic install is pinned (its `files.txt`, which holds every file's SHA-256); a `--scale 4` run must hold that
+output as its levels 1 and 2, and fails where a 2x run fails. The full suite takes about two minutes, most of it one
+single-threaded full run that must equal the all-threads run byte for byte.
 
 ## What it never does
 

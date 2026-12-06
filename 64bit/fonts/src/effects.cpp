@@ -3,6 +3,7 @@
 #include "vp64_fonts.h"
 #include <math.h>
 #include <algorithm>
+#include <thread>
 
 namespace Vp64Fonts
 {
@@ -58,6 +59,32 @@ Image Stroke(const Image& cov, double r)
 	const Image down = BoxDown(mask, U);
 	for (int y = 0; y < crop.h; ++y)
 		for (int x = 0; x < crop.w; ++x) out.at(x0 + x, y0 + y) = down.at(x, y);
+	return out;
+}
+Image StrokeTiled(const Image& cov, double r, int threads)
+{
+	Image out(cov.w, cov.h);
+	if (cov.w <= 0 || cov.h <= 0) return out;
+	const int kTile = 128, kMaxThreads = 8;  // a tile's work holds about 60 MB at r 10
+	// ceil(r) + 1 reaches all the ink a pixel can see; 24 more px put the prefilter's tail (0.268^24 ~ 2e-14) below float precision
+	const int m = (int)ceil(std::max(r, 0.0)) + 25;
+	const int tx = (cov.w + kTile - 1) / kTile, ty = (cov.h + kTile - 1) / kTile;
+	int T = threads > 0 ? threads : (int)std::thread::hardware_concurrency();
+	T = std::max(1, std::min(T, kMaxThreads));
+	ParallelRun(tx * ty, T, [&](int t) {
+		const int x0 = (t % tx) * kTile, y0 = (t / tx) * kTile;
+		const int x1 = std::min(cov.w, x0 + kTile), y1 = std::min(cov.h, y0 + kTile);
+		const int cx0 = std::max(0, x0 - m), cy0 = std::max(0, y0 - m);
+		const int cx1 = std::min(cov.w, x1 + m), cy1 = std::min(cov.h, y1 + m);
+		Image crop(cx1 - cx0, cy1 - cy0);
+		bool any = false;
+		for (int y = 0; y < crop.h; ++y)
+			for (int x = 0; x < crop.w; ++x) any = (crop.at(x, y) = cov.at(cx0 + x, cy0 + y)) != 0.0f || any;
+		if (!any) return;  // no ink within reach: the tile stays 0
+		const Image s = Stroke(crop, r);
+		for (int y = y0; y < y1; ++y)
+			for (int x = x0; x < x1; ++x) out.at(x, y) = s.at(x - cx0, y - cy0);  // each task writes only its own tile
+	});
 	return out;
 }
 namespace

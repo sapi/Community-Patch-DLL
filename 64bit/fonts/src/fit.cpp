@@ -77,7 +77,7 @@ struct Target
 // mean squared difference of the 2x cell box-averaged to 1x vs the game's 1x cell
 double CellErr(const Target& t, size_t i, double sx, double sy, double dx, double dy)
 {
-	const Image d = BoxDown(t.o->Cell(t.g[i], sx, sy, dx, dy), kK);
+	const Image d = BoxDown(t.o->Cell(t.g[i], sx, sy, dx, dy, kK), kK);
 	const Image& o = t.cell[i];
 	double s = 0;
 	const size_t n = std::min(d.px.size(), o.px.size());
@@ -204,17 +204,18 @@ FitResult FitFont(const Outline& outline, const Font& target, const Image& base1
 	return res;
 }
 
-Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& fit)
+Image RenderBase(const Outline& outline, const Font& target, const FitResult& fit, int K)
 {
-	Image full(target.texW * kK, target.texH * kK);
+	if (K < 1) return Image();
+	Image full(target.texW * K, target.texH * K);
 	for (size_t i = 0; i < target.glyphs.size(); ++i)
 	{
 		const Glyph& g = target.glyphs[i];
 		if (g.width == 0) continue;
 		std::map<int, std::pair<double, double> >::const_iterator s = fit.shift.find(g.ch);
 		const double dx = s == fit.shift.end() ? 0.0 : s->second.first, dy = s == fit.shift.end() ? 0.0 : s->second.second;
-		const Image c = outline.Cell(g, fit.sx, fit.sy, dx, dy);
-		const int y0 = kK * (g.v - kM), x0 = kK * (g.u - kM);
+		const Image c = outline.Cell(g, fit.sx, fit.sy, dx, dy, K);
+		const int y0 = K * (g.v - kM), x0 = K * (g.u - kM);
 		for (int y = 0; y < c.h; ++y)
 		{
 			if (y0 + y < 0 || y0 + y >= full.h) continue;
@@ -227,5 +228,10 @@ Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& 
 		}
 	}
 	return full;
+}
+
+Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& fit)
+{
+	return RenderBase(outline, target, fit, kK);
 }
 }  // namespace Vp64Fonts

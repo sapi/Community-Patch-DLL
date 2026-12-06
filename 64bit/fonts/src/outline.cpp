@@ -14,7 +14,6 @@ const int kU = 12;          // upsample factor
 const double kSigma = 0.35;  // smoothing, source px
 const float kT = 128.0f;     // threshold
 const int kM = 4;           // target cell margin (1x px)
-const int kK = 2;           // texture px per 1x px of the cells
 const int kSS = 4;          // supersampling per texture px
 const double kOver = 0.02;  // how far past the band a band glyph may reach, as a fraction of the band height
 const char kFlat[] = "12457EFHILTZ";
@@ -164,14 +163,15 @@ void Outline::Sample(const Glyph& g, const double* xs, int nx, const double* ys,
 	}
 }
 
-Image Outline::Cell(const Glyph& g, double sx, double sy, double dx, double dy) const
+Image Outline::Cell(const Glyph& g, double sx, double sy, double dx, double dy, int K) const
 {
-	const int H = kK * (g.height + 2 * kM), W = kK * (g.width + 2 * kM);
+	if (K < 1) return Image();
+	const int H = K * (g.height + 2 * kM), W = K * (g.width + 2 * kM);
 	std::vector<double> xs((size_t)W * kSS), ys((size_t)H * kSS);
-	for (size_t i = 0; i < xs.size(); ++i) xs[i] = ((double)i + 0.5) / (kK * kSS) - kM;
-	for (size_t j = 0; j < ys.size(); ++j) ys[j] = ((double)j + 0.5) / (kK * kSS) - kM;
+	for (size_t i = 0; i < xs.size(); ++i) xs[i] = ((double)i + 0.5) / (K * kSS) - kM;
+	for (size_t j = 0; j < ys.size(); ++j) ys[j] = ((double)j + 0.5) / (K * kSS) - kM;
 	Image big(W * kSS, H * kSS);
-	if (!big.px.empty()) Sample(g, &xs[0], W * kSS, &ys[0], H * kSS, sx, sy, dx, dy, (double)kK, &big.px[0]);
+	if (!big.px.empty()) Sample(g, &xs[0], W * kSS, &ys[0], H * kSS, sx, sy, dx, dy, (double)K, &big.px[0]);
 	return BoxDown(big, kSS);
 }
 }  // namespace Vp64Fonts
