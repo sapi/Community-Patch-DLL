@@ -139,6 +139,36 @@ struct Enumeration
 // dropped, in name order; every candidate of every name is considered.
 Enumeration Enumerate(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const AtlasTables& t);
 
+// upscale.cpp. The constrained upscale at a whole factor K (spec 5.3 step 2). Premultiplied images are in 0..255 units
+// (colour = straight colour * alpha / 255). K is 2 or 3; any other K throws std::invalid_argument, as does a size mismatch.
+// Colour *= alpha / 255.
+void Premultiply(Rgba& img);
+// Premultiplied to straight. Where alpha > 0.5, colour = colour * 255 / alpha, clamped to 0..255. Where alpha <= 0.5, the colour
+// is copied from the nearest pixel with alpha > 0.5 within the same cell (Euclidean; ties: the earlier pixel in scan order); it
+// never crosses into another cell, and a cell without such a pixel is left as it is. Alpha is unchanged. cells are in img's own
+// coordinates, clipped to it; overlaps: the later cell wins; empty: the whole image is one cell. Pixels outside every cell are
+// only divided (alpha > 0.5) or left.
+void Unpremultiply(Rgba& img, const std::vector<Cell>& cells);
+// Centre-aligned 2x by directional cubic convolution (two lattice passes give a 1/4-px lattice), edge-padded by 4. Needs w, h >= 1.
+Rgba Dcci2x(const Rgba& pm);
+// The initial K x estimate: K = 2 is Dcci2x; K = 3 samples the same 1/4-px lattice bilinearly at the output pixel centres.
+// Large images are processed in overlapping tiles; the result equals the untiled one.
+Rgba UpscaleK(const Rgba& pm, int K);
+// Mean of K x K blocks: (w*K, h*K) -> (w, h).
+Rgba BoxDown(const Rgba& img, int K);
+// Centre-aligned linear interpolation by K with edge clamp: output j samples source (j + 0.5) / K - 0.5.
+Rgba LinUp(const Rgba& img, int K);
+// Clamps estimate (pmSrc's size times K) to each pixel's source neighbourhood range (per channel min and max of the source pixels
+// floor(t) and floor(t) + 1 on each axis, t = (j + 0.5) / K - 0.5, edge clamped), then rounds times
+// X = clamp(X + LinUp(pmSrc - BoxDown(X, K), K), lo, hi). exactFinish: then each K x K block still off its source pixel by more
+// than 1e-4 gets the exact projection x_j = clamp(x_j + lambda, lo_j, hi_j) with lambda making the block's mean the source value
+// (the rounds alone can stall at K = 3 where hard edges meet), so BoxDown(result) equals pmSrc to float precision.
+Rgba Constrain(const Rgba& estimate, const Rgba& pmSrc, int K, int rounds = 80, bool exactFinish = true);
+// Premultiplies straight, runs Constrain(UpscaleK(cell)) on each cell separately (each edge-clamped on its own; empty cells: the
+// whole image) and writes it back at K x; pixels outside every cell are nearest-replicated; overlaps: the later cell wins.
+// The result is premultiplied, (w*K, h*K).
+Rgba UpscaleCells(const Rgba& straight, const std::vector<Cell>& cells, int K);
+
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
 int RunGenerator(const GenArgs& a, std::string& log);

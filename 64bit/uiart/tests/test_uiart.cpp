@@ -1,4 +1,5 @@
-// test_uiart.cpp - unit tests of vp64uiart (arguments, texture loading, the output contract, the hash shared with the compositor).
+// test_uiart.cpp - unit tests of vp64uiart (arguments, texture loading, the output contract, the hash shared with the compositor,
+// the constrained upscale).
 // Synthetic data only: nothing here is derived from the game. Built by uiart/CMakeLists.txt (x64 tree); run by ctest and under
 // AddressSanitizer by uiart/test_asan.py.
 //
@@ -11,8 +12,10 @@
 #include "c5r/gamefs/gamefiles.h"
 #include "../../deps/sqlite/sqlite3.h"
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
 #include <map>
 #include <sstream>
 
@@ -585,6 +588,405 @@ void TestCoverageFails()
 	a.dropCandidateForTest = 0;
 	CHECK(RunGenerator(a, log) == kExitOk && log.find("unaccounted") == std::string::npos);
 }
+
+// ---- the constrained upscale (synthetic images) ----
+Rgba MakeImg(int w, int h)
+{
+	Rgba r;
+	r.w = w;
+	r.h = h;
+	r.px.assign((size_t)w * h * 4, 0.0f);
+	return r;
+}
+float* Px(Rgba& r, int x, int y)
+{
+	return &r.px[((size_t)y * r.w + x) * 4];
+}
+const float* Px(const Rgba& r, int x, int y)
+{
+	return &r.px[((size_t)y * r.w + x) * 4];
+}
+void SetPx(Rgba& r, int x, int y, float R, float G, float B, float A)
+{
+	float* p = Px(r, x, y);
+	p[0] = R;
+	p[1] = G;
+	p[2] = B;
+	p[3] = A;
+}
+// floor((2j + 1 - K) / (2K)), the source pixel left of output j's centre (independent of upscale.cpp)
+int SrcFloor(int j, int K)
+{
+	const int n = 2 * j + 1 - K, d = 2 * K;
+	return n >= 0 ? n / d : -((-n + d - 1) / d);
+}
+// Largest distance of out's values outside the per-channel range of each output pixel's 2x2 source neighbourhood (0 inside).
+double OutsideNeighbourhood(const Rgba& out, const Rgba& src, int K)
+{
+	double worst = 0;
+	for (int y = 0; y < out.h; ++y)
+		for (int x = 0; x < out.w; ++x)
+		{
+			const int fy = SrcFloor(y, K), fx = SrcFloor(x, K);
+			for (int c = 0; c < 4; ++c)
+			{
+				float lo = 1e30f, hi = -1e30f;
+				for (int dy = 0; dy < 2; ++dy)
+					for (int dx = 0; dx < 2; ++dx)
+					{
+						const int sy = std::min(std::max(fy + dy, 0), src.h - 1), sx = std::min(std::max(fx + dx, 0), src.w - 1);
+						const float v = Px(src, sx, sy)[c];
+						lo = std::min(lo, v);
+						hi = std::max(hi, v);
+					}
+				const float v = Px(out, x, y)[c];
+				worst = std::max(worst, (double)std::max(lo - v, v - hi));
+			}
+		}
+	return worst;
+}
+double MaxAbsDiff(const Rgba& a, const Rgba& b)
+{
+	if (a.w != b.w || a.h != b.h) return 1e30;
+	double m = 0;
+	for (size_t i = 0; i < a.px.size(); ++i) m = std::max(m, (double)fabsf(a.px[i] - b.px[i]));
+	return m;
+}
+Rgba Crop(const Rgba& s, int x0, int y0, int w, int h)
+{
+	Rgba r = MakeImg(w, h);
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			for (int c = 0; c < 4; ++c) Px(r, x, y)[c] = Px(s, x0 + x, y0 + y)[c];
+	return r;
+}
+Rgba Noise(int w, int h, unsigned seed)
+{
+	Rgba r = MakeImg(w, h);
+	unsigned s = seed;
+	for (size_t i = 0; i < r.px.size(); ++i)
+	{
+		s = s * 1664525u + 1013904223u;
+		r.px[i] = (float)((s >> 8) % 25501u) / 100.0f;
+	}
+	return r;
+}
+
+void TestLinearRampExact()
+{
+	// a horizontal ramp 0..255 over 16 px (opaque): the 2x output is the exact centre-aligned linear ramp away from the edges,
+	// where the edge padding (replication) bends it
+	Rgba ramp = MakeImg(16, 8);
+	for (int y = 0; y < 8; ++y)
+		for (int x = 0; x < 16; ++x)
+		{
+			const float v = 255.0f * x / 15.0f;
+			SetPx(ramp, x, y, v, v, v, 255.0f);
+		}
+	const Rgba out = Dcci2x(ramp);
+	CHECK(out.w == 32 && out.h == 16);
+	if (out.w != 32 || out.h != 16) return;
+	double worst = 0;
+	for (int y = 0; y < 16; ++y)
+		for (int x = 6; x < 26; ++x)
+		{
+			const double want = 255.0 * ((x + 0.5) / 2 - 0.5) / 15.0;
+			for (int c = 0; c < 3; ++c) worst = std::max(worst, fabs(Px(out, x, y)[c] - want));
+			worst = std::max(worst, fabs(Px(out, x, y)[3] - 255.0));
+		}
+	CHECK(worst <= 1e-3);
+	// negative: the same check catches a ramp that is not linear (a bent copy)
+	Rgba bent = out;
+	Px(bent, 12, 3)[0] += 0.01f;
+	double w2 = 0;
+	for (int x = 6; x < 26; ++x) w2 = std::max(w2, fabs(Px(bent, x, 3)[0] - 255.0 * ((x + 0.5) / 2 - 0.5) / 15.0));
+	CHECK(w2 > 1e-3);
+	// and the upscale entry point is the same for K = 2
+	CHECK(MaxAbsDiff(UpscaleK(ramp, 2), out) == 0.0);
+}
+
+Rgba SoftDisc(int n)
+{
+	Rgba img = MakeImg(n, n);
+	const double c = (n - 1) / 2.0, r0 = n * 0.32;
+	for (int y = 0; y < n; ++y)
+		for (int x = 0; x < n; ++x)
+		{
+			const double d = sqrt((x - c) * (x - c) + (y - c) * (y - c));
+			const double a = std::min(std::max((r0 + 1.5 - d) / 3.0, 0.0), 1.0) * 255.0;
+			SetPx(img, x, y, (float)(200 - 4 * x), (float)(60 + 5 * y), 40.0f, (float)a);
+		}
+	return img;
+}
+
+void TestConstrainShrinksBack()
+{
+	Rgba pm = SoftDisc(24);
+	Premultiply(pm);
+	for (int K = 2; K <= 3; ++K)
+	{
+		const Rgba est = UpscaleK(pm, K);
+		CHECK(est.w == 24 * K && est.h == 24 * K);
+		const Rgba out = Constrain(est, pm, K);
+		CHECK(out.w == 24 * K && out.h == 24 * K);
+		if (out.w != 24 * K || out.h != 24 * K) continue;
+		CHECK(MaxAbsDiff(BoxDown(out, K), pm) <= 0.1);
+		CHECK(OutsideNeighbourhood(out, pm, K) <= 1e-3);
+		// negative: the unconstrained estimate does not shrink back that well, so the check is not vacuous
+		CHECK(MaxAbsDiff(BoxDown(est, K), pm) > 0.1);
+		// nor does the clamp alone (no rounds, no exact finish)
+		CHECK(MaxAbsDiff(BoxDown(Constrain(est, pm, K, 0, false), K), pm) > 0.1);
+	}
+	// where the rounds converge, the exact finish changes next to nothing
+	{
+		const Rgba est = UpscaleK(pm, 2);
+		CHECK(MaxAbsDiff(Constrain(est, pm, 2), Constrain(est, pm, 2, 80, false)) <= 0.01);
+	}
+	// hard edges in alpha (a checkerboard of opaque squares and a sawtooth): at K = 3 the rounds alone stall well short, the
+	// exact finish shrinks back exactly and stays in range
+	Rgba hard = MakeImg(64, 64);
+	for (int y = 0; y < 64; ++y)
+		for (int x = 0; x < 64; ++x)
+			SetPx(hard, x, y, (float)(127.5 + 127.5 * sin(x * 0.4) * cos(y * 0.3)), 0, 0,
+			      ((x / 8 + y / 8) & 1) ? 255.0f : (float)((x * 13) % 256));
+	Premultiply(hard);
+	{
+		const Rgba est = UpscaleK(hard, 3);
+		const Rgba stalled = Constrain(est, hard, 3, 80, false);
+		CHECK(MaxAbsDiff(BoxDown(stalled, 3), hard) > 1.0);
+		const Rgba out = Constrain(est, hard, 3);
+		CHECK(MaxAbsDiff(BoxDown(out, 3), hard) <= 0.01);
+		CHECK(OutsideNeighbourhood(out, hard, 3) <= 1e-3);
+	}
+	// BoxDown and LinUp of a known image
+	Rgba a = MakeImg(2, 1);
+	SetPx(a, 0, 0, 0, 0, 0, 0);
+	SetPx(a, 1, 0, 100, 100, 100, 100);
+	const Rgba up = LinUp(a, 2);
+	CHECK(up.w == 4 && up.h == 2 && Px(up, 0, 0)[0] == 0.0f && Px(up, 1, 0)[0] == 25.0f && Px(up, 2, 0)[0] == 75.0f &&
+	      Px(up, 3, 1)[0] == 100.0f);
+	const Rgba dn = BoxDown(up, 2);
+	CHECK(dn.w == 2 && dn.h == 1 && Px(dn, 0, 0)[0] == 12.5f && Px(dn, 1, 0)[0] == 87.5f);
+	// bad K and a size mismatch are refused
+	bool threw = false;
+	try
+	{
+		UpscaleK(pm, 4);
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+	threw = false;
+	try
+	{
+		Constrain(MakeImg(10, 10), pm, 2);
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+}
+
+void TestNoHaloOnHardEdge()
+{
+	Rgba step = MakeImg(16, 12);
+	for (int y = 0; y < 12; ++y)
+		for (int x = 0; x < 16; ++x)
+		{
+			const float v = x < 7 ? 0.0f : 255.0f;
+			SetPx(step, x, y, v, v, v, 255.0f);
+		}
+	// negative: the bare cubic estimate rings on this edge
+	float lo = 1e30f, hi = -1e30f;
+	const Rgba raw = Dcci2x(step);
+	for (size_t i = 0; i < raw.px.size(); ++i)
+	{
+		lo = std::min(lo, raw.px[i]);
+		hi = std::max(hi, raw.px[i]);
+	}
+	CHECK(lo < 0.0f || hi > 255.0f);
+	for (int K = 2; K <= 3; ++K)
+	{
+		const Rgba out = UpscaleCells(step, std::vector<Cell>(), K);
+		CHECK(out.w == 16 * K && out.h == 12 * K);
+		if (out.w != 16 * K) continue;
+		lo = 1e30f;
+		hi = -1e30f;
+		for (size_t i = 0; i < out.px.size(); ++i)
+		{
+			lo = std::min(lo, out.px[i]);
+			hi = std::max(hi, out.px[i]);
+		}
+		CHECK(lo >= 0.0f && hi <= 255.0f);
+		CHECK(OutsideNeighbourhood(out, step, K) <= 1e-3);
+		// columns entirely in the flat areas stay exactly flat
+		CHECK(Px(out, 0, 5)[0] == 0.0f && Px(out, 16 * K - 1, 5)[0] == 255.0f);
+	}
+}
+
+void TestCellsDoNotBleed()
+{
+	Rgba img = MakeImg(16, 8);
+	for (int y = 0; y < 8; ++y)
+		for (int x = 0; x < 16; ++x)
+			if (x < 8)
+				SetPx(img, x, y, (float)(250 - 15 * x), 0, 0, 255);  // red, darkening towards the blue cell
+			else
+				SetPx(img, x, y, 0, 0, 255, 255);
+	std::vector<Cell> cells;
+	cells.push_back(Cell{0, 0, 8, 8});
+	cells.push_back(Cell{8, 0, 8, 8});
+	for (int K = 2; K <= 3; ++K)
+	{
+		const Rgba out = UpscaleCells(img, cells, K);
+		CHECK(out.w == 16 * K && out.h == 8 * K);
+		if (out.w != 16 * K) continue;
+		float blueInRed = 0, redInBlue = 0;
+		for (int y = 0; y < out.h; ++y)
+			for (int x = 0; x < out.w; ++x)
+				if (x < 8 * K)
+					blueInRed = std::max(blueInRed, Px(out, x, y)[2]);
+				else
+					redInBlue = std::max(redInBlue, Px(out, x, y)[0]);
+		CHECK(blueInRed == 0.0f && redInBlue == 0.0f);
+		// the red cell's output is exactly that of the red cell on its own: nothing of the blue cell reaches it
+		const Rgba alone = UpscaleCells(Crop(img, 0, 0, 8, 8), std::vector<Cell>(), K);
+		CHECK(MaxAbsDiff(Crop(out, 0, 0, 8 * K, 8 * K), alone) == 0.0);
+		// negative: as one cell, the blue neighbour does reach it (its border pixels may then go below the red cell's own range)
+		const Rgba one = UpscaleCells(img, std::vector<Cell>(), K);
+		CHECK(MaxAbsDiff(Crop(one, 0, 0, 8 * K, 8 * K), alone) > 0.5);
+	}
+	// pixels outside every cell are nearest-replicated
+	std::vector<Cell> left(1, Cell{0, 0, 8, 8});
+	const Rgba part = UpscaleCells(img, left, 2);
+	CHECK(Px(part, 20, 3)[2] == 255.0f && Px(part, 20, 3)[0] == 0.0f && Px(part, 17, 15)[3] == 255.0f);
+}
+
+void TestTilesMatchWhole()
+{
+	// UpscaleK works in tiles on large images: the result equals the untiled 2x, and for K = 3 a crop's interior agrees with the
+	// same region of the whole image (the dependence on far pixels is nil)
+	const Rgba big = Noise(300, 40, 7);
+	CHECK(MaxAbsDiff(UpscaleK(big, 2), Dcci2x(big)) == 0.0);
+	const Rgba whole3 = UpscaleK(big, 3);
+	const Rgba crop = Crop(big, 130, 0, 60, 40);
+	const Rgba part3 = UpscaleK(crop, 3);
+	double worst = 0;
+	for (int y = 0; y < 40 * 3; ++y)
+		for (int x = 12 * 3; x < 48 * 3; ++x)
+			for (int c = 0; c < 4; ++c) worst = std::max(worst, (double)fabsf(Px(part3, x, y)[c] - Px(whole3, 130 * 3 + x, y)[c]));
+	CHECK(worst == 0.0);
+	// negative: near the crop's own edge it does differ (the crop is edge-padded, the whole image is not)
+	double edge = 0;
+	for (int y = 0; y < 40 * 3; ++y) edge = std::max(edge, (double)fabsf(Px(part3, 0, y)[0] - Px(whole3, 130 * 3, y)[0]));
+	CHECK(edge > 0.0);
+}
+
+// brute force reference of Unpremultiply's fill
+void UnpremultiplyRef(Rgba& img, const std::vector<Cell>& cellsIn)
+{
+	const Rgba src = img;
+	for (int y = 0; y < img.h; ++y)
+		for (int x = 0; x < img.w; ++x)
+		{
+			const float a = Px(src, x, y)[3];
+			if (a > 0.5f)
+				for (int c = 0; c < 3; ++c) Px(img, x, y)[c] = std::min(std::max(Px(src, x, y)[c] * 255.0f / a, 0.0f), 255.0f);
+		}
+	std::vector<Cell> cells = cellsIn;
+	if (cells.empty()) cells.push_back(Cell{0, 0, img.w, img.h});
+	for (size_t k = 0; k < cells.size(); ++k)
+	{
+		const Cell& cl = cells[k];
+		for (int y = cl.y; y < cl.y + cl.h; ++y)
+			for (int x = cl.x; x < cl.x + cl.w; ++x)
+			{
+				if (Px(src, x, y)[3] > 0.5f) continue;
+				long long best = -1;
+				int bx = 0, by = 0;
+				for (int v = cl.y; v < cl.y + cl.h; ++v)
+					for (int u = cl.x; u < cl.x + cl.w; ++u)
+					{
+						if (Px(src, u, v)[3] <= 0.5f) continue;
+						const long long d = (long long)(u - x) * (u - x) + (long long)(v - y) * (v - y);
+						if (best < 0 || d < best)
+						{
+							best = d;
+							bx = u;
+							by = v;
+						}
+					}
+				if (best >= 0)
+					for (int c = 0; c < 3; ++c) Px(img, x, y)[c] = Px(img, bx, by)[c];
+			}
+	}
+}
+
+void TestUnpremultiplyFill()
+{
+	// a transparent pixel next to opaque green gets green, alpha 0; a half-transparent pixel is divided
+	Rgba img = MakeImg(3, 1);
+	SetPx(img, 0, 0, 0, 255, 0, 255);
+	SetPx(img, 1, 0, 0, 0, 0, 0);
+	SetPx(img, 2, 0, 0, 64, 32, 128);
+	Unpremultiply(img, std::vector<Cell>());
+	const float* p = Px(img, 1, 0);
+	CHECK(p[0] == 0.0f && p[1] == 255.0f && p[2] == 0.0f && p[3] == 0.0f);
+	p = Px(img, 2, 0);
+	CHECK(fabsf(p[1] - 127.5f) < 1e-3f && fabsf(p[2] - 63.75f) < 1e-3f && p[3] == 128.0f);
+	// it never crosses into another cell: the transparent pixel at x = 4 is next to green (cell 0) but takes red from its own cell
+	Rgba two = MakeImg(8, 1);
+	SetPx(two, 3, 0, 0, 255, 0, 255);
+	SetPx(two, 7, 0, 255, 0, 0, 255);
+	std::vector<Cell> cells;
+	cells.push_back(Cell{0, 0, 4, 1});
+	cells.push_back(Cell{4, 0, 4, 1});
+	Unpremultiply(two, cells);
+	CHECK(Px(two, 4, 0)[0] == 255.0f && Px(two, 4, 0)[1] == 0.0f && Px(two, 0, 0)[1] == 255.0f);
+	// negative: as one cell, the same pixel takes green
+	Rgba one = MakeImg(8, 1);
+	SetPx(one, 3, 0, 0, 255, 0, 255);
+	SetPx(one, 7, 0, 255, 0, 0, 255);
+	Unpremultiply(one, std::vector<Cell>());
+	CHECK(Px(one, 4, 0)[1] == 255.0f && Px(one, 4, 0)[0] == 0.0f);
+	// ties go to the earlier pixel in scan order: above (red) before left (blue) and right (white)
+	Rgba tie = MakeImg(3, 3);
+	SetPx(tie, 1, 0, 255, 0, 0, 255);
+	SetPx(tie, 0, 1, 0, 0, 255, 255);
+	SetPx(tie, 2, 1, 255, 255, 255, 255);
+	Unpremultiply(tie, std::vector<Cell>());
+	CHECK(Px(tie, 1, 1)[0] == 255.0f && Px(tie, 1, 1)[1] == 0.0f && Px(tie, 1, 1)[2] == 0.0f);
+	// a cell with no visible pixel is left as it is
+	Rgba empty = MakeImg(2, 2);
+	SetPx(empty, 1, 1, 7, 8, 9, 0.25f);
+	Unpremultiply(empty, std::vector<Cell>());
+	CHECK(Px(empty, 1, 1)[0] == 7.0f && Px(empty, 1, 1)[2] == 9.0f && Px(empty, 1, 1)[3] == 0.25f);
+	// sparse random images against a brute force search, with overlapping cells and pixels outside every cell
+	for (unsigned seed = 1; seed <= 6; ++seed)
+	{
+		Rgba r = Noise(37, 23, seed);
+		unsigned s = seed * 77u;
+		for (size_t i = 3; i < r.px.size(); i += 4)
+		{
+			s = s * 1664525u + 1013904223u;
+			r.px[i] = ((s >> 10) % 100u) < 4u ? r.px[i] : ((s >> 10) % 2u ? 0.5f : 0.0f);
+		}
+		std::vector<Cell> cs;
+		if (seed % 2 == 0)
+		{
+			cs.push_back(Cell{0, 0, 20, 23});
+			cs.push_back(Cell{15, 2, 22, 15});
+			cs.push_back(Cell{3, 18, 30, 3});
+		}
+		Rgba a = r, b = r;
+		Unpremultiply(a, cs);
+		UnpremultiplyRef(b, cs);
+		CHECK(MaxAbsDiff(a, b) == 0.0);
+	}
+}
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -610,6 +1012,12 @@ int wmain(int argc, wchar_t** argv)
 	TestInactiveModDdsFound();
 	TestAtlasDbAndFallback();
 	TestCoverageFails();
+	TestLinearRampExact();
+	TestConstrainShrinksBack();
+	TestNoHaloOnHardEdge();
+	TestCellsDoNotBleed();
+	TestTilesMatchWhole();
+	TestUnpremultiplyFill();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

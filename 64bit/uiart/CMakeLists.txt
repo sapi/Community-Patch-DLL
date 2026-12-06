@@ -8,7 +8,8 @@ set(VP64UIART_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/args.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/output.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/generate.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/candidates.cpp
-                      ${CMAKE_CURRENT_SOURCE_DIR}/src/atlasdb.cpp)
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/atlasdb.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/upscale.cpp)
 # The game file system of render/, compiled in with render's own warning set (render/CMakeLists.txt: /wd4100 under cl,
 # -Wno-unused-parameter under clang-cl) and its UNICODE definitions.
 set(VP64UIART_GAMEFS ${C5R_ROOT}/src/common/status.cpp
