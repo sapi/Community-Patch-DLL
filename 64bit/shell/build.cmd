@@ -147,7 +147,7 @@ rem issue 3304: the ring source of issue 3302 (shell\frame\ring_source.cpp, used
 rem ticket 0778: /PDBALTPATH:%%_PDB%% (as REPRO_LINK in tools\x64-dll\build.py) so the shipped DLL's debug directory names
 rem only shell_composite.pdb, not the build folder's absolute path; %% doubled because this is a batch file
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%common" /I "%ROOT%frame" %MHDEF% /LD ^
-   "%ROOT%composite\shell_composite.cpp" "%ROOT%composite\bake_tap.cpp" "%ROOT%composite\water_tap.cpp" "%ROOT%composite\overlay_tap.cpp" "%ROOT%composite\decal_tap.cpp" "%ROOT%composite\shadow_tap.cpp" "%ROOT%composite\ice_tap.cpp" "%ROOT%composite\forest_tap.cpp" "%ROOT%composite\cut_tap.cpp" "%ROOT%composite\fow_models.cpp" "%ROOT%composite\unit_filter.cpp" "%ROOT%composite\farm_guard.cpp" "%ROOT%composite\landmark_box.cpp" "%ROOT%composite\minimap_copy.cpp" "%ROOT%composite\vtable_index.c" "%ROOT%frame\ring_source.cpp" ^
+   "%ROOT%composite\shell_composite.cpp" "%ROOT%composite\bake_tap.cpp" "%ROOT%composite\water_tap.cpp" "%ROOT%composite\overlay_tap.cpp" "%ROOT%composite\decal_tap.cpp" "%ROOT%composite\shadow_tap.cpp" "%ROOT%composite\ice_tap.cpp" "%ROOT%composite\forest_tap.cpp" "%ROOT%composite\cut_tap.cpp" "%ROOT%composite\fow_models.cpp" "%ROOT%composite\unit_filter.cpp" "%ROOT%composite\farm_guard.cpp" "%ROOT%composite\landmark_box.cpp" "%ROOT%composite\minimap_copy.cpp" "%ROOT%composite\ui_scale.cpp" "%ROOT%composite\vtable_index.c" "%ROOT%frame\ring_source.cpp" ^
    /Fo"%OBJ86%\\" /Fd"%OBJ86%\\" /Fe"%BIN%\shell_composite.dll" /link /DEBUG /OPT:REF /PDBALTPATH:%%_PDB%% %SAFESEH% %MHLIB% || exit /b 1
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%common" "%ROOT%standin\test_host.cpp" ^
    /Fo"%OBJ86%\\" /Fd"%OBJ86%\\" /Fe"%BIN%\test_host.exe" /link /DEBUG /OPT:REF /SUBSYSTEM:WINDOWS user32.lib shell32.lib || exit /b 1
@@ -184,6 +184,14 @@ cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /DFARM_GU
 rem ticket 0792: landmark_box_test.exe, the unit test of composite\landmark_box.cpp (shell\tests\test_landmark_box.py; test program only)
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%ROOT%common" /I "%ROOT%composite" "%ROOT%tests\landmark_box_test.cpp" ^
    "%ROOT%composite\landmark_box.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\landmark_box_test.pdb" /Fe"%BIN%\landmark_box_test.exe" /link /DEBUG || exit /b 1
+rem UI scaling (idea-ui-scaling.md): ui_scale_test.exe, the unit test of composite\ui_scale.cpp on a WARP device and one hidden
+rem window, and ui_peek_peer.dll, the stand-in for the proxy's PeekMessageW thunk it unloads (shell\tests\test_ui_scale.py; test
+rem programs only)
+if not exist "%OBJ86%\uipeer" mkdir "%OBJ86%\uipeer"
+cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /LD "%ROOT%tests\ui_peek_peer.cpp" ^
+   /Fo"%OBJ86%\uipeer\\" /Fd"%OBJ86%\uipeer\ui_peek_peer.pdb" /Fe"%BIN%\ui_peek_peer.dll" /link /DEBUG user32.lib || exit /b 1
+cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%composite" "%ROOT%tests\ui_scale_test.cpp" ^
+   "%ROOT%composite\ui_scale.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\ui_scale_test.pdb" /Fe"%BIN%\ui_scale_test.exe" /link /DEBUG user32.lib d3d11.lib || exit /b 1
 rem ticket 5200: minimap_copy_host.exe, the unit test of composite\minimap_copy.cpp on a WARP device (shell\tests\test_minimap_copy.py; test program only)
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%ROOT%common" /I "%ROOT%composite" "%ROOT%tests\minimap_copy_host.cpp" ^
    "%ROOT%composite\minimap_copy.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\minimap_copy_host.pdb" /Fe"%BIN%\minimap_copy_host.exe" /link /DEBUG d3d11.lib dxgi.lib || exit /b 1

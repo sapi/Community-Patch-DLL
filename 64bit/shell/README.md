@@ -98,6 +98,8 @@ block's offsets against the server). `tests/test_camera_offline.py` (3007): the 
 ground-truth cameras of `D:/c5-64bit-work/i2-ground-truth` against the EXE's own hex outlines (pixel error; skipped
 without the ground truth). `tools/measure_tagged.py`: CPU per frame and missed / misplaced insertions,
 tagged vs exec (waits for the quiet-machine lock). `tests/test_errors.py` (3013): the negative tests of the table below.
+
+`tests/test_ui_scale.py` (UI scaling, idea-ui-scaling.md): `ui_scale_test.exe` (the logic of `composite/ui_scale.cpp` on synthetic images, a WARP device and one hidden window; `ui_peek_peer.dll` stands in for the proxy's PeekMessageW thunk and is unloaded under the hook) and the composite on `test_host --fake-exe --fake-ui --fake-peek` (the layout write, its end with the map grid, a resize, the mouse probes, the game DLL unload, the refusals). `tests/test_ui_scale_watch.py`: the Community Patch add-in `UIScaleWatch.lua` in Lua 5.1 (lupa).
 `tests/test_verification_defects.py` (one-off 9035, 2026-11-13): the negative tests of the defects found by the
 verification 9031 (bugs 3014-3018), also in the table below ("verification_defects").
 
@@ -294,6 +296,35 @@ that exist only for these tests: test_host `--fake-exe-bad`, `--fake-cam-bad`, `
 | swap chain without ID3D11Device (D3D10/12), device without ID3D11Device1 | ignored / warning | **not tested**: the stand-in is D3D11 only; pre-Windows 8 runtime |
 | no Present 10 s after the hooks (unhooked path) | a plain "no Present seen yet" line at 10 s; WARNING 10 s after a swap chain was created through the hooked factory, or at 120 s (issue 3018 V9, 2026-11-13: the WARNING at 10 s came at every game launch, the DLL loads 16-30 s before the first Present) | **not tested**: needs a host presenting through another DXGI implementation (live: overlays) |
 | more than 128 lists a frame, 128 contexts, 4 implementations per method | frame list full / untagged / not hooked | **not tested**: the stand-in records at most 11 lists on 7 contexts |
+
+**UI scaling** (ini `ui_scale`, `ui_clip_scale`, `ui_mouse_scale`; experimental, all 0 in the shipped ini; `composite/ui_scale.cpp`, research/05-graphics-composition/idea-ui-scaling.md)
+
+| Path | Behaviour | Test |
+|---|---|---|
+| the three keys 0 (shipped) | nothing hooked, nothing written, no `ui ...` line | ui_scale `test_shipped_defaults_leave_ui_scaling_off` |
+| `ui_scale` above 400, negative or not a number | 400 / 0 / 0 (off), the value used logged | ui_scale `test_ui_scale_value_clamped[4 cases]` |
+| the camera read OFF, REFUSED or EXCEPTION | `ui scale: off: the camera read is ...`, nothing written | ui_scale `test_off_paths_on_the_real_host_image` |
+| client 768 high or less; no UIManager (unknown build, null, unreadable) | nothing written | ui_scale `test_a_client_768_high_or_less_is_not_scaled`, `test_off_paths_on_the_real_host_image` (unknown build); a null or unreadable UIManager: **not tested** (the composite's `SafeReadPtr`) |
+| a game view before the map camera (NOT_MAP first), the camera OK in the front end without a map grid | not scaled | ui_scale_test `state` |
+| the EXE writes the client size again (window resize, mode change) | written again | ui_scale `test_scale_written_rewritten_after_resize_and_ended_with_the_grid` (the host's F3), ui_scale_test `state` |
+| the map grid goes (a game ends; before: the main menu came back at 2x) | the full size back; scaled again with the next grid | ui_scale `test_scale_written_rewritten_after_resize_and_ended_with_the_grid`, ui_scale_test `state` |
+| the EXE wrote a size of its own, or another UIManager, when the game ends | left as the EXE wrote it | ui_scale_test `state` |
+| the game DLL is unloaded (Exit to Main Menu) | the full size back; no scale until the grid has gone and come back | ui_scale `test_mouse_hook_survives_the_game_dll_unload`, ui_scale_test `state` |
+| an exception writing the layout | `ui scale: EXCEPTION ... - scale off`, `ui_scale` 0 for the process | **not tested**: needs a UIManager freed between the read and the write |
+| no clip program in the image (unknown build, a fake image) | `ui clip scale: off: ...` once, retried every 2 s | ui_scale `test_clip_alone_on_a_fake_image`, `test_off_paths_on_the_real_host_image` |
+| a clip program's create site: no call within 16 bytes, the store more than 0x30 bytes on, a store outside the image, a blob in an executable or unreadable section, a size field past its section, an FNV mismatch, a second site | no handle (a second site may give it) | ui_scale_test `scan` |
+| a store between push and call (the previous program's; before: taken as this program's handle) | skipped: the first store after the call | ui_scale_test `scan` |
+| a `push 0` site while a program's blob is absent (before: the program got that site's handle, any pixel shader; latent: every blob is found on both builds) | never matched | ui_scale_test `scan` |
+| a handle >= 1024, a null object, an object that is not an ID3D11PixelShader | no object | ui_scale_test `objects` |
+| a clip draw before the EXE's bytes for its buffer were seen; a register past the buffer; a buffer over 1024 bytes; no layout; the identity | drawn as the EXE set it | ui_scale_test `draw` |
+| WRITE_NO_OVERWRITE, READ, a sub-resource other than 0, our own Map/Unmap | not taken as the EXE's bytes | ui_scale_test `draw` |
+| more than 8 clip constant buffers, more than 8 shadows or 4 open maps on a thread | the rest not scaled | ui_scale_test `draw` (8 buffers) |
+| an exception in a clip hook (a buffer or shader freed under it) | caught, the draw as the EXE set it | **not tested**: needs a D3D object freed during a draw |
+| the EXE's PeekMessageW import not found or not writable; no LdrRegisterDllNotification | `ui mouse scale: off: ...` once, nothing hooked | ui_scale `test_scale_written_rewritten_after_resize_and_ended_with_the_grid` (a fake image without imports), ui_scale_test `mouse` (Install's refusals); not writable and no notification: **not tested** (every supported Windows has both) |
+| a mouse message re-posted with its own position (not where the cursor was; before: halved twice, hover flicker) | left as it was, counted, the first 8 logged | ui_scale `test_mouse_probes_mapped_and_the_repost_left_alone`, ui_scale_test `mouse` |
+| another window, a non-mouse message, nothing read, no layout, off | passed through | ui_scale_test `mouse` |
+| the module the hook calls is unloaded (the proxy at Exit to Main Menu; before: a crash in its unloaded thunk) | the hook calls user32's PeekMessageW from then on, logged | ui_scale `test_mouse_hook_survives_the_game_dll_unload`, ui_scale_test `unload` |
+| the layout changes without a ScreenResize | UIScaleWatch.lua fires one after 10 frames; none when the engine fires its own | `tests/test_ui_scale_watch.py` |
 
 **shell_server.exe**
 

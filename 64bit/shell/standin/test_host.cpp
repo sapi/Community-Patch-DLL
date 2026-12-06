@@ -79,6 +79,24 @@
 //                              not the FCamera vtable; unmapped-app: g_Civ5App = 0x10, the read faults; views0 / views9:
 //                              g_NumViews out of range; wrap: a wrap view that is not a +-period copy; grid-not-ready)
 //   --format rgb10a2           (issue 3013) a back-buffer format the .shot dump does not support
+// UI scaling (research/05-graphics-composition/idea-ui-scaling.md, shell/tests/test_ui_scale.py; with --fake-exe):
+//   --fake-ui                  a UIManager at the build's uid_uimanager, its layout size (+0x644/+0x648), UI projection (+0x5F4)
+//                              and g_Viewport's W/H written from the client size as the EXE's video-mode function does (at
+//                              start and at every WM_SIZE; the camera writer then leaves g_Viewport's W/H alone); every change
+//                              the composite makes is logged ("fake EXE: UIManager layout ...")
+//   --fake-grid-off-on PATH    while PATH exists the map grid is not ready (a game ended: the main menu); when it is gone,
+//                              ready again (the next game's map); looked for every 5 ms
+//   --fake-peek                the fake image imports USER32.dll!PeekMessageW (an import directory in its header page) and the
+//                              message loop calls through that slot, as the EXE's does; the slot starts as a thunk in this
+//                              program (as the proxy's FixSmoothWheel thunk sits there in the game). Every 200 ms two mouse
+//                              probes are posted: WM_MOUSEMOVE wParam 0xC5C5 at the client centre, whose pt the thunk sets to
+//                              that position (input as Windows makes it), and wParam 0xC5C6 at a quarter, whose pt it sets
+//                              37, 41 pixels off (a re-post); the window logs each probe position it receives when it changes
+//                              ("mouse probe: ...")
+//   --fake-peek-peer PATH      the slot starts as PATH's PeerPeek instead (shell/tests/ui_peek_peer.dll, the same probe rule;
+//                              copied as CvGameCore_Expansion2.dll it stands in for the game DLL), loaded before the composite
+//   --fake-peek-unload-on PATH once PATH exists that module is unloaded (FreeLibrary), as the EXE unloads the game DLL when
+//                              it goes back to the main menu; the loop goes on calling through the slot
 // Issue 3304 (lockstep; with --fake-exe):
 //   --fake-uv                  a fake UpdateViews: the fake image gets the bytes the composite's UpdateViews hook checks
 //                              (ls_loop - 12 .. ls_ret + 1 of the build table: push esi; xor esi,esi; lea ecx,
@@ -259,12 +277,42 @@ static void ResizeWindowClient(UINT w, UINT h)
 	Log("window client resized to %ux%u", w, h);
 }
 
+// UI scaling (--fake-peek): the two mouse probes and the thunk's rule for their pt: the first's is its own position (input
+// as Windows makes it), the second's 37, 41 pixels off it (a re-post: its position is not where the cursor was)
+static const WPARAM kProbeCursor = 0xC5C5, kProbeRepost = 0xC5C6;
+static void ProbeCursor(LPMSG m)
+{
+	if (m->message != WM_MOUSEMOVE || (m->wParam != kProbeCursor && m->wParam != kProbeRepost)) return;
+	POINT p = { (short)LOWORD(m->lParam), (short)HIWORD(m->lParam) };
+	ClientToScreen(m->hwnd, &p);
+	if (m->wParam == kProbeRepost) { p.x += 37; p.y += 41; }
+	m->pt = p;
+}
+static BOOL WINAPI HostPeek(LPMSG m, HWND h, UINT lo, UINT hi, UINT rm)
+{
+	const BOOL got = PeekMessageW(m, h, lo, hi, rm);
+	if (got && m) ProbeCursor(m);
+	return got;
+}
+
+static void FakeUiVideoModeAtSize(UINT w, UINT h);   // --fake-ui, below
+
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
 	switch (m)
 	{
+	case WM_MOUSEMOVE:
+		if (wp == kProbeCursor || wp == kProbeRepost)
+		{
+			static LPARAM last[2] = { -1, -1 };
+			const int i = wp == kProbeCursor ? 0 : 1;
+			if (lp != last[i]) { last[i] = lp; Log("mouse probe: %s at %d,%d", i ? "repost" : "cursor", (short)LOWORD(lp), (short)HIWORD(lp)); }
+			return 0;
+		}
+		break;
 	case WM_SIZE:
 		if (wp == SIZE_MINIMIZED) { Log("WM_SIZE minimized"); return 0; }
+		if (h == g_hwnd) FakeUiVideoModeAtSize(LOWORD(lp), HIWORD(lp));   // UI scaling: --fake-ui (nothing otherwise)
 		if (g_sc && !O.bbW && h == g_hwnd)   // not for the --extra-chains windows
 		{
 			UINT w = LOWORD(lp), hh = HIWORD(lp);
@@ -689,6 +737,11 @@ struct FakeOpts
 	double depthDumpAt = 3.0;       // --depth-dump-at
 	wchar_t depthDumpOn[MAX_PATH] = L"";   // --depth-dump-on (0494)
 	wchar_t strategicOn[MAX_PATH] = L"";   // --fake-strategic-on (0880)
+	bool ui = false;                // UI scaling: --fake-ui
+	wchar_t gridOffOn[MAX_PATH] = L"";    // --fake-grid-off-on
+	bool peek = false;              // --fake-peek
+	wchar_t peekPeer[MAX_PATH] = L"";     // --fake-peek-peer
+	wchar_t peekUnloadOn[MAX_PATH] = L"";  // --fake-peek-unload-on
 } FO;
 // --fake-strategic-on PATH (ticket 0880): while PATH exists, the strategic view (GVS+0x758 = 2, no fake UpdateViews); when
 // it is gone again, the map (view mode 1, UpdateViews as before). Looked for every 5 ms by the main thread.
@@ -768,7 +821,7 @@ static void FakeCamWrite(double el)
 	if (FO.camBad == CB_VIEWS9) n = 9;
 	FW<uint32_t>((uintptr_t)FA(VPCAM_VA_NUMVIEWS), (uint32_t)n);
 	uint32_t vp[4] = { 0, 0, g_bbW, g_bbH }; float vz[2] = { 0, 1 };
-	memcpy(FA(VPCAM_VA_VIEWPORT), vp, 16); memcpy(FA(VPCAM_VA_VIEWPORT) + 16, vz, 8);
+	memcpy(FA(VPCAM_VA_VIEWPORT), vp, FO.ui ? 8 : 16); memcpy(FA(VPCAM_VA_VIEWPORT) + 16, vz, 8);   // --fake-ui: W/H are the video mode's
 }
 
 static DWORD WINAPI FakeWriter(LPVOID)
@@ -887,6 +940,124 @@ static bool FakeUvInit()
 		(uint32_t)(uintptr_t)s, (uint32_t)(uintptr_t)FA(kUvLea), (uint32_t)(uintptr_t)FA(kUvRet), (uint32_t)(uintptr_t)t, iat, dxName, inv, FO.uvEvery,
 		FO.uvWorkUs, FO.moveAfterUv ? ", view 0 moved after it" : "");
 	return true;
+}
+
+// ---- UI scaling (--fake-ui, --fake-grid-*, --fake-peek*) --------------------------------------------------------------
+static uint8_t* g_fakeUi;
+static void** volatile g_fakePeekSlot;
+static HMODULE g_fakePeer;
+typedef BOOL (WINAPI* PFN_HostPeek)(LPMSG, HWND, UINT, UINT, UINT);
+
+// The EXE's video-mode function: the client size into the UIManager's layout and projection (Ortho(0, W, H, 0, 0, 1)) and
+// into g_Viewport's W/H.
+static void FakeUiVideoMode(UINT w, UINT h)
+{
+	if (!g_fakeUi || !w || !h) return;
+	*(int32_t*)(g_fakeUi + 0x644) = (int32_t)w;
+	*(int32_t*)(g_fakeUi + 0x648) = (int32_t)h;
+	float* m = (float*)(g_fakeUi + 0x5F4);
+	memset(m, 0, 64);
+	m[0] = 2.0f / (float)w; m[5] = -2.0f / (float)h; m[10] = -1.0f; m[12] = -1.0f; m[13] = 1.0f; m[14] = 0.0f; m[15] = 1.0f;
+	uint32_t* vp = (uint32_t*)FA(VPCAM_VA_VIEWPORT);
+	vp[2] = w; vp[3] = h;
+	Log("fake EXE: video mode: UIManager layout %ux%u (the client size)", w, h);
+}
+
+static void FakeUiVideoModeAtSize(UINT w, UINT h) { FakeUiVideoMode(w, h); }
+
+static bool FakeUiInit(HWND hw)
+{
+	const uint32_t slot = VpExeVa(FO.exeBuild, VPX_uid_uimanager);
+	if (!slot || !FakeCommit(slot, 4)) { Log("fake EXE: --fake-ui: uid_uimanager not carried or not committed (%u)", GetLastError()); return false; }
+	g_fakeUi = (uint8_t*)_aligned_malloc(0x800, 16);
+	memset(g_fakeUi, 0, 0x800);
+	*(uint32_t*)FA(slot) = (uint32_t)(uintptr_t)g_fakeUi;
+	RECT rc = {}; GetClientRect(hw, &rc);
+	Log("fake EXE: UIManager at %p (uid_uimanager 0x%08X)", g_fakeUi, (uint32_t)(uintptr_t)FA(slot));
+	FakeUiVideoMode((UINT)rc.right, (UINT)rc.bottom);
+	return true;
+}
+
+// Once per frame: what the UIManager and g_Viewport hold, logged when it changed (the composite's writes)
+static void FakeUiReport(double el)
+{
+	if (!g_fakeUi) return;
+	static int32_t lw = -1, lh = -1; static uint32_t vw, vh; static float m0, m5;
+	const int32_t w = *(int32_t*)(g_fakeUi + 0x644), h = *(int32_t*)(g_fakeUi + 0x648);
+	const float* m = (const float*)(g_fakeUi + 0x5F4);
+	const uint32_t* vp = (const uint32_t*)FA(VPCAM_VA_VIEWPORT);
+	if (w == lw && h == lh && vp[2] == vw && vp[3] == vh && m[0] == m0 && m[5] == m5) return;
+	lw = w; lh = h; vw = vp[2]; vh = vp[3]; m0 = m[0]; m5 = m[5];
+	Log("fake EXE: UIManager layout %dx%d ortho %.9g %.9g %.9g %.9g %.9g %.9g %.9g g_Viewport %ux%u at %.3f s", w, h, m[0], m[5], m[10],
+		m[12], m[13], m[14], m[15], vp[2], vp[3], el);
+}
+
+// The fake image's import of USER32.dll!PeekMessageW (header page, past the header) and the slot's first value
+static bool FakePeekInit()
+{
+	uint8_t* b = g_fakeBase;
+	const uint32_t e = *(uint32_t*)(b + 0x3C);
+	IMAGE_DATA_DIRECTORY* dir = (IMAGE_DATA_DIRECTORY*)(b + e + 24 + 96) + IMAGE_DIRECTORY_ENTRY_IMPORT;
+	IMAGE_IMPORT_DESCRIPTOR* id = (IMAGE_IMPORT_DESCRIPTOR*)(b + 0x400);
+	memset(b + 0x400, 0, 0x200);
+	id[0].OriginalFirstThunk = 0x480; id[0].FirstThunk = 0x4A0; id[0].Name = 0x4C0;
+	*(uint32_t*)(b + 0x480) = 0x500;
+	memcpy(b + 0x4C0, "USER32.dll", 11);
+	memcpy(b + 0x502, "PeekMessageW", 13);
+	dir->VirtualAddress = 0x400; dir->Size = 2 * sizeof(IMAGE_IMPORT_DESCRIPTOR);
+	void* fn = (void*)HostPeek;
+	if (FO.peekPeer[0])
+	{
+		g_fakePeer = LoadLibraryW(FO.peekPeer);
+		fn = g_fakePeer ? (void*)GetProcAddress(g_fakePeer, "PeerPeek") : nullptr;
+		if (!fn) { Log("fake EXE: --fake-peek-peer %ls: no PeerPeek (module %p, error %u)", FO.peekPeer, g_fakePeer, GetLastError()); return false; }
+	}
+	g_fakePeekSlot = (void**)(b + 0x4A0);
+	*g_fakePeekSlot = fn;
+	Log("fake EXE: import USER32.dll!PeekMessageW, slot 0x%08X = %p (%ls); the message loop calls through it",
+		(uint32_t)(uintptr_t)g_fakePeekSlot, fn, FO.peekPeer[0] ? FO.peekPeer : L"the host's thunk");
+	return true;
+}
+
+static BOOL HostLoopPeek(MSG* m)
+{
+	if (g_fakePeekSlot) return ((PFN_HostPeek)*(void* volatile*)g_fakePeekSlot)(m, nullptr, 0, 0, PM_REMOVE);
+	return PeekMessageW(m, nullptr, 0, 0, PM_REMOVE);
+}
+
+// Once per frame: the grid switches, the module's unload, the probes
+static void FakeUiFrame(double el)
+{
+	static bool off, unloaded;
+	static double nextProbe = 0.5, nextLook = 0;
+	const bool look = el >= nextLook;
+	if (look) nextLook = el + 0.005;
+	if (FO.gridOffOn[0] && look)
+	{
+		const bool want = GetFileAttributesW(FO.gridOffOn) != INVALID_FILE_ATTRIBUTES;
+		if (want != off)
+		{
+			off = want;
+			FA(VPCAM_VA_GRID)[VPCAM_GRID_READY] = off ? 0 : 1;
+			Log("fake EXE: map grid %s at %.3f s (--fake-grid-off-on)", off ? "not ready (the game ended)" : "ready again (the next game)", el);
+		}
+	}
+	if (FO.peekUnloadOn[0] && look && !unloaded && g_fakePeer && GetFileAttributesW(FO.peekUnloadOn) != INVALID_FILE_ATTRIBUTES)
+	{
+		unloaded = true;
+		const BOOL ok = FreeLibrary(g_fakePeer);
+		Log("fake EXE: %ls unloaded at %.3f s (FreeLibrary %d; still loaded: %d); the loop goes on through the slot", FO.peekPeer, el, ok,
+			GetModuleHandleW(wcsrchr(FO.peekPeer, L'\\') ? wcsrchr(FO.peekPeer, L'\\') + 1 : FO.peekPeer) != nullptr);
+		g_fakePeer = nullptr;
+	}
+	if (FO.peek && el >= nextProbe)
+	{
+		nextProbe = el + 0.2;
+		RECT rc = {}; GetClientRect(g_hwnd, &rc);
+		PostMessageW(g_hwnd, WM_MOUSEMOVE, kProbeCursor, MAKELPARAM(rc.right / 2, rc.bottom / 2));
+		PostMessageW(g_hwnd, WM_MOUSEMOVE, kProbeRepost, MAKELPARAM(rc.right / 4, rc.bottom / 4));
+	}
+	FakeUiReport(el);
 }
 
 // --fake-uv-thread: the fake UpdateViews runs on another thread (the main thread waits for it): the composite must refuse
@@ -1015,6 +1186,9 @@ static int ParseArgs()
 		else if (!wcscmp(a, L"--depth-dump-at")) FO.depthDumpAt = _wtof(v);
 		else if (!wcscmp(a, L"--depth-dump-on")) wcsncpy_s(FO.depthDumpOn, v, _TRUNCATE);
 		else if (!wcscmp(a, L"--fake-strategic-on")) wcsncpy_s(FO.strategicOn, v, _TRUNCATE);
+		else if (!wcscmp(a, L"--fake-grid-off-on")) wcsncpy_s(FO.gridOffOn, v, _TRUNCATE);
+		else if (!wcscmp(a, L"--fake-peek-peer")) wcsncpy_s(FO.peekPeer, v, _TRUNCATE);
+		else if (!wcscmp(a, L"--fake-peek-unload-on")) wcsncpy_s(FO.peekUnloadOn, v, _TRUNCATE);
 		else if (!wcscmp(a, L"--fake-exe-bad"))
 		{
 			FO.bad = !wcscmp(v, L"tds") ? 1 : !wcscmp(v, L"sig") ? 2 : !wcscmp(v, L"mz") ? 3 : !wcscmp(v, L"pe") ? 4 : !wcscmp(v, L"soi") ? 5 : -1;
@@ -1045,6 +1219,8 @@ static int ParseArgs()
 			else if (!wcscmp(a, L"--game")) O.game = true;
 			else if (!wcscmp(a, L"--fake-exe")) FO.on = true;
 			else if (!wcscmp(a, L"--fake-uv")) FO.uv = true;
+			else if (!wcscmp(a, L"--fake-ui")) FO.ui = true;
+			else if (!wcscmp(a, L"--fake-peek")) FO.peek = true;
 			else if (!wcscmp(a, L"--fake-cam-move-after-uv")) FO.moveAfterUv = true;
 			else if (!wcscmp(a, L"--fake-uv-thread")) FO.uvThread = true;
 			else if (!wcscmp(a, L"--fatal-sink")) O.fatalSink = true;
@@ -1214,12 +1390,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 
 	if (FO.on && !FakeExeInit()) return 1;
 	if (FO.uv && (!FO.on || !FakeUvInit())) { Log("--fake-uv needs --fake-exe and the build's d3dx9_4x.dll"); return 1; }
+	if ((FO.peek || FO.peekPeer[0] || FO.ui) && !FO.on) { Log("--fake-ui and --fake-peek need --fake-exe"); return 1; }
+	if (FO.peekPeer[0] && !FO.peek) { Log("--fake-peek-peer needs --fake-peek"); return 1; }
+	if (FO.peek && !FakePeekInit()) return 1;
 	if (O.load == 0) LoadCompositeDll("before device creation");
 
 	WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = inst; wc.lpszClassName = L"VPShellTestHost";
 	wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
 	RegisterClassW(&wc);
 	g_hwnd = CreateHostWindow(inst);
+	if (FO.ui && !FakeUiInit(g_hwnd)) return 1;
 
 	D3D_FEATURE_LEVEL fl;
 	HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_dev, &fl, &g_ctx);
@@ -1268,10 +1448,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	while (!g_quit)
 	{
 		MSG msg;
-		while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { if (msg.message == WM_QUIT) g_quit = true; TranslateMessage(&msg); DispatchMessageW(&msg); }
+		while (HostLoopPeek(&msg)) { if (msg.message == WM_QUIT) g_quit = true; TranslateMessage(&msg); DispatchMessageW(&msg); }
 		if (g_quit) break;
 		int64_t now = Qpc();
 		double el = QpcToMs(now - start) / 1000.0;
+		if (FO.on && (FO.ui || FO.peek || FO.gridOffOn[0])) FakeUiFrame(el);   // UI scaling (nothing otherwise)
 		if (O.seconds > 0 && el > O.seconds) break;
 		if (O.load == 1 && frame == O.loadFrames) LoadCompositeDll("after device creation (frame N)");
 		FakeHookerFrame(el);   // ticket 0877: --fake-hooker-retake / --fake-hooker-restore (nothing otherwise)

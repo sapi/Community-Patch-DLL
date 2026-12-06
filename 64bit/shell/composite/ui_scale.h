@@ -1,0 +1,138 @@
+// ui_scale.h - UI scaling for large resolutions (ini keys ui_scale, ui_clip_scale, ui_mouse_scale of [composite];
+// experimental): research/05-graphics-composition/idea-ui-scaling.md. Written 2026-12-06 for this repository
+// (GPL-3.0-or-later); the logic moved here from shell_composite.cpp unchanged, so that shell/tests/ui_scale_test.cpp can
+// test it without the game. Behaviour only (D83): nothing of the EXE is copied; the clip programs are known by size and
+// FNV-1a of their bytes, the EXE's objects by the composite's build table.
+//
+// Three parts, each driven from the composite's Present tick (UiClipTick) and its D3D11 context hooks:
+//   - the layout write (ui_scale): the UIManager's layout size (+0x644/+0x648), its UI projection (+0x5F4) and the EXE's
+//     g_Viewport W/H set to client / s while a game is on screen, the full size written back when it goes (UiScale*);
+//   - the clip shaders (ui_clip_scale): each UI pixel shader that discards outside a rectangle of its constant buffer 0
+//     gets that rectangle mapped from layout pixels to the render-target pixels of its draw's viewport, for its own
+//     draws only (UiClip*);
+//   - the mouse (ui_mouse_scale): the EXE's PeekMessageW import hooked, mouse messages Windows made for the game window
+//     mapped from client to layout pixels (UiMouse*).
+// The composite keeps the parts that need its own state (the build table, the camera read, the log, SEH guards).
+#pragma once
+#include <windows.h>
+#include <d3d11.h>
+#include <stdint.h>
+
+// ---- the composite's services ---------------------------------------------------------------------------------------------
+struct UiScaleEnv
+{
+	void (*log)(const char* fmt, ...);   // one line of the composite's log (may be null: nothing logged)
+	int* (*ownFlag)();                   // the calling thread's "our own D3D call" flag (t_inComposite), or null
+};
+void UiScale_SetEnv(const UiScaleEnv& env);
+
+// ---- the layout write (ui_scale) ------------------------------------------------------------------------------------------
+#define UISCALE_UI_LAYOUT_W 0x644u   // UIManager: the UI's layout width, height (+4)
+#define UISCALE_UI_ORTHO 0x5F4u      // UIManager: the UI projection, D3DXMatrixOrthoOffCenterRH(0, W, H, 0, zn, zf)
+#define UISCALE_MIN_LAYOUT_H 768     // the game's screens assume at least 768 layout pixels of height
+// The layout for a client of cw x ch at pct percent (> 100): *nw x *nh, rounded; s capped so *nh stays >= 768. Returns
+// the scale used (below pct / 100 when capped).
+double UiScaleLayout(int32_t cw, int32_t ch, int pct, int32_t* nw, int32_t* nh);
+// The UI projection for a layout of w x h; m22 (m[10]) and m32 (m[14]) depend only on zn, zf and are kept.
+void UiScaleOrtho(float m[16], int32_t w, int32_t h);
+// The data write: the UIManager's layout size and projection, and g_Viewport's Width, Height (vp[2], vp[3]; may be null).
+void UiScaleWrite(void* ui, uint32_t* viewport, int32_t w, int32_t h);
+
+// The end of a game: the camera's status is no guide (it stays OK in the front end), and the EXE unloads the game DLL only
+// once the main menu is up, so a game is taken to be on while the camera block's map grid is valid. A game DLL unload
+// also ends it, and the next scale then waits for the grid to go and come back (a new load).
+struct UiScaleState
+{
+	bool active;        // our size is written (the game view was there)
+	void* ui;           // the UIManager it was written to
+	LONG seenUnloads;   // the game DLL unload count last seen
+	bool waitNewGame;   // the game DLL was unloaded: the next scale needs the grid to go first
+};
+// Every tick, first: whether a game view is there. camView: the camera status is one of a game view (OK, NOT_MAP,
+// INCONSISTENT, TORN); grid: the map grid is valid; unloads: UiMouse_GameUnloads().
+bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
+enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_FULL_BACK, UISA_LEFT };
+struct UiScaleIn
+{
+	bool view;              // UiScaleView's answer
+	bool camOk;             // the camera status is OK (the map is drawn: the in-game UI and its add-in exist)
+	bool grid;              // as for UiScaleView (only for the reason)
+	void* ui;               // the UIManager now
+	int32_t w, h;           // the layout it holds
+	int32_t cw, ch;         // the client size
+	int32_t nw, nh;         // the layout for the scale (UiScaleLayout)
+};
+// What to write this tick (the caller writes: WRITE and WRITE_AGAIN nw x nh, FULL_BACK cw x ch, LEFT nothing). *why names
+// the end for FULL_BACK and LEFT. Updates s->active and s->ui.
+UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
+
+// ---- the clip shaders (ui_clip_scale) -------------------------------------------------------------------------------------
+struct UiClipShader { uint32_t fnv, size; UINT reg; };
+enum { kUiClipN = 33, kUiClipCbMax = 8, kUiClipShadowMax = 8, kUiClipShadowBytes = 1024 };
+extern const UiClipShader kUiClip[kUiClipN];
+uint32_t UiClipFnv(const uint8_t* b, uint32_t n);
+// Every table blob in the image's readable non-executable sections (a DXBC container of that size and FNV-1a), then its
+// create site in the executable ones: the `push <blob>`, the call after it (within 16 bytes), and the first
+// `mov [handle], ax` (66 A3) after that call (within 0x30 bytes of the push; a store before the call is the previous
+// program's). handles[k] = the 16-bit handle's address inside the image (0: not found; non-zero entries are kept).
+// Returns the number of programs with a handle; *blobsFound the blobs.
+int UiClipScan(uintptr_t base, const UiClipShader* table, int n, uintptr_t* handles, int* blobsFound);
+// Each handle's object from the EXE's PS object table (4 bytes per handle, handles below 1024), kept only when it answers
+// QueryInterface for ID3D11PixelShader. Returns the number found.
+int UiClipObjects(uintptr_t psTable, const uintptr_t* handles, int n, void** objs);
+// The clip factor of the Present tick: back buffer / layout when the layout is smaller in one axis and not larger in the
+// other; false (1, 1) otherwise.
+bool UiClipFactor(UINT bw, UINT bh, int32_t w, int32_t h, float* sx, float* sy);
+// One draw's transform from layout pixels to its viewport's render-target pixels: xf = { x origin, x factor, y origin,
+// y factor } = { TopLeftX, Width / lw, TopLeftY, Height / lh }; no viewport (nvp 0, or a size <= 0) is the back buffer at
+// (0, 0). False when there is nothing to scale (no layout, or the identity).
+bool UiClipViewXf(UINT nvp, const D3D11_VIEWPORT& vp, UINT bbW, UINT bbH, LONG lw, LONG lh, float xf[4]);
+// left, right, top, bottom = origin + value x factor
+void UiClipScaleRect(float ltrb[4], const float xf[4]);
+
+// The draw-time state (any thread; the shadows are per thread): the programs' objects, the layout and back buffer the tick
+// read.
+void UiClip_SetObjects(void* const* objs);   // kUiClipN entries (null: not found)
+void UiClip_SetLayout(LONG lw, LONG lh, UINT bbW, UINT bbH);
+LONG UiClip_CbCount();
+LONG UiClip_TakeScaled();    // clip draws scaled since the last call
+// The context hooks. Pre before a draw: true when this draw's rectangle was uploaded scaled (then Post after the draw puts
+// the EXE's bytes back). Map after a successful Map, Unmap before the real Unmap (the EXE's bytes are copied there).
+struct UiClipSave { ID3D11Buffer* cb; const uint8_t* orig; UINT n; };
+bool UiClip_Pre(ID3D11DeviceContext* c, UiClipSave* s);
+void UiClip_Post(ID3D11DeviceContext* c, const UiClipSave* s);
+void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
+void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
+// For the tests: forget the buffers, objects and this thread's shadows and map records.
+void UiClip_ResetForTest();
+
+// ---- the mouse (ui_mouse_scale) -------------------------------------------------------------------------------------------
+enum UiMouseKind { UIMK_NONE, UIMK_CLIENT, UIMK_SCREEN };
+// Which mouse messages carry a position: client coordinates (WM_MOUSEMOVE .. WM_MBUTTONDBLCLK, the X buttons, hover) or
+// screen coordinates (the two wheels).
+UiMouseKind UiMouseKindOf(UINT msg);
+// p (relative to origin) from a client of cw x ch to a layout of lw x lh, per axis, truncated toward zero.
+void UiMouseMapPoint(POINT* p, POINT origin, LONG lw, LONG lh, LONG cw, LONG ch);
+// Whether the mapping is on: a layout smaller than the client in one axis and not larger in the other.
+bool UiMouseOnFor(int32_t lw, int32_t lh, LONG cw, LONG ch);
+// The image's import slot for USER32.dll!PeekMessageW (by name; a hook already in the slot is chained), or null.
+void** UiMouse_ImportSlot(uintptr_t base);
+// Hooks the slot: registers the loader notification first (so a module the hook calls can never unload under it), then
+// swaps the slot to UiMouse_Peek, chaining to what it held. False with why (nothing written) when it cannot.
+bool UiMouse_Install(void** slot, char* why, size_t whyN);
+// What the hook calls (the slot's old value, or user32's after that module was unloaded); null before Install.
+void* UiMouse_Orig();
+// The hook (in the slot after Install).
+BOOL WINAPI UiMouse_Peek(LPMSG m, HWND hw, UINT lo, UINT hi, UINT rm);
+// The loader notification (exposed for the tests): reason 2 = unloaded.
+struct UiLdrUnicodeString { USHORT Length, MaximumLength; PWSTR Buffer; };
+struct UiLdrNotification { ULONG Flags; const UiLdrUnicodeString* FullDllName; const UiLdrUnicodeString* BaseDllName; void* DllBase; ULONG SizeOfImage; };
+void CALLBACK UiMouse_OnDll(ULONG reason, const UiLdrNotification* d, void* ctx);
+// The tick's state for the hook: the game window, the layout, on.
+void UiMouse_Set(HWND target, LONG lw, LONG lh, bool on);
+LONG UiMouse_GameUnloads();        // unloads of CvGameCore_Expansion2.dll seen (the EXE unloads it when a game ends)
+bool UiMouse_TakeRechained();      // the module the hook called was unloaded since the last call
+LONG UiMouse_TakeScaled();         // messages mapped since the last call
+LONG UiMouse_TakeSkipped();        // messages left as they were since the last call
+// For the tests: the hook's state back to before Install (the loader notification stays registered).
+void UiMouse_ResetForTest();

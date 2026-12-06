@@ -67,6 +67,7 @@
 #include "shell_exe.h"       // UI scaling (ui_clip_scale): the UI clip shaders' create sites in the build table
 #include "farm_guard.h"      // ticket 0527: the farm builder guard (the builder's listener word; the free-list check after each call)
 #include "landmark_box.h"    // ticket 0792: the EXE's landmark cull box under the patch (the views listener's node word)
+#include "ui_scale.h"         // UI scaling (ui_scale, ui_clip_scale, ui_mouse_scale; idea-ui-scaling.md): the logic, tested offline
 #include "minimap_copy.h"    // ticket 5200 (epic 0377, R2): the minimap texture probe (minimap_probe, TEST ONLY)
 #include "vp_frame.h"        // issue 3304: the publish block, lockstep
 #include "frame_source.h"    // issue 3304: the hand-over behind vpframe::FrameSource (v3 here, ring in shell/frame)
@@ -4345,7 +4346,6 @@ static void Do_Exec(PFN_ExecCL tr, ID3D11DeviceContext* c, ID3D11CommandList* cl
 static inline bool UiClipWanted() { return g_cfg.uiClipScale || g_cfg.uiScalePct > 100; }
 static inline bool UiMouseWanted() { return g_cfg.uiMouseScale || g_cfg.uiScalePct > 100; }
 static volatile LONG g_uiClipOn;   // 1 while ui_clip_scale is set, the layout is smaller than the back buffer and a clip shader is known
-struct UiClipSave { ID3D11Buffer* cb; const uint8_t* orig; UINT n; };
 static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s);
 static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
@@ -6289,101 +6289,20 @@ static void OnExecAfter(FrameList* f, const Tags& t)
 	if (!g_cfg.anchor.empty && Matches(g_cfg.anchor, t)) g_anchorSeen = true;
 }
 
-// ---- UI scaling: the UI clip shaders' rectangles (ui_clip_scale; research/05-graphics-composition/idea-ui-scaling.md 6d) ----
-// The UI is laid out at W/s x H/s (UIManager +0x644/+0x648, the patch's data write) and drawn at 2x by the EXE's own
-// projection. Controls that clip (scroll panels, the unit list, the text inside them) draw with UI pixel shaders that
-// discard every pixel whose SV_Position lies outside a rectangle in their constant buffer 0 (left, right, top, bottom):
-// register 6 for PS 88345e21 (the textured quads), 21 for PS 01864711, 3 for PS d911101e (the clipped text), and so on
-// (RenderDoc captures, 6d; kUiClip lists every program of the EXE with that four-discard shape, three compiles each).
-// The EXE writes that rectangle in layout pixels while SV_Position is in render-target pixels of the UI pass's viewport
-// (the EXE's stored target size, not necessarily the back buffer), so at s = 2 a full-screen panel keeps only the
-// top-left quarter. This maps the rectangle from layout pixels to that viewport (read at each clip draw: its origin
-// plus layout x viewport / layout) for the clip shaders' own draws only: each clip draw gets the EXE's last bytes for that buffer back with the rectangle scaled, and the next
-// draw sees the EXE's bytes again (UiClipPre / UiClipPost), so other shaders sharing that buffer keep their data.
-// The programs are found by content, not address: each blob in the EXE's data by size and FNV-1a, its create site by
-// the `push <blob>` that passes it, the 16-bit handle by the first `mov [handle], ax` (66 A3) after that site's call
-// (a store between push and call is the previous program's), and the object through the EXE's PS object table
-// (uf_ps_obj), confirmed with QueryInterface.
-struct UiClipShader { uint32_t fnv, size; UINT reg; };
-static const UiClipShader kUiClip[] = {
-	{ 0x88345e21u, 1560u, 6u }, { 0x99fb1368u, 1536u, 6u }, { 0x28adbac4u, 1532u, 6u },
-	{ 0xa0d6b4e7u, 1652u, 6u }, { 0x59278836u, 1628u, 6u }, { 0x22cd70e8u, 1624u, 6u },
-	{ 0x29d944e1u, 2596u, 6u }, { 0x70647a1eu, 2548u, 6u }, { 0x7b042a76u, 2544u, 6u },
-	{ 0x1f213e91u, 544u, 6u },  { 0xef944ce6u, 544u, 6u },  { 0x3fc2c57fu, 540u, 6u },
-	{ 0x01864711u, 784u, 21u }, { 0x09fa0850u, 768u, 21u }, { 0xdedf868eu, 764u, 21u },
-	{ 0xd911101eu, 2568u, 3u }, { 0x79f6565cu, 2520u, 3u }, { 0x16772a18u, 2516u, 3u },
-	{ 0xb20d012bu, 1556u, 3u }, { 0x58627078u, 1532u, 3u }, { 0x892dd411u, 1528u, 3u },
-	{ 0x32a5a5beu, 736u, 3u },  { 0x467ffd5fu, 728u, 3u },  { 0x5d03fbbdu, 724u, 3u },
-	{ 0xa99393a1u, 2520u, 2u }, { 0x89ff58d2u, 2472u, 2u }, { 0xbb22dbe7u, 2468u, 2u },
-	{ 0x45c661adu, 1496u, 2u }, { 0xf790e98fu, 1472u, 2u }, { 0xc23e4a61u, 1468u, 2u },
-	{ 0x4458ac86u, 648u, 2u },  { 0xfa138decu, 648u, 2u },  { 0x41e5e40bu, 644u, 2u },
-};
-enum { kUiClipN = sizeof(kUiClip) / sizeof(kUiClip[0]), kUiClipCbMax = 8 };
-static uintptr_t g_uiClipHandle[kUiClipN];        // the address of each program's 16-bit handle (0: no create site found)
-static void* volatile g_uiClipPs[kUiClipN];       // its ID3D11PixelShader* (no reference held: the EXE keeps them alive)
-static void* volatile g_uiClipCb[kUiClipCbMax];   // the constant buffers the clip shaders have drawn with (no reference held)
-static volatile LONG g_uiClipCbN;
-static volatile LONG g_uiClipLw, g_uiClipLh;   // the layout size the tick last read (the rectangle's units)
-static volatile LONG g_uiClipScaled;   // clip draws scaled (30 s log line)
-struct UiClipMapRec { void* c; void* r; void* p; };
-static __declspec(thread) UiClipMapRec t_uiClipMap[4];
-static __declspec(thread) int t_uiClipMapN;
+// ---- UI scaling (ui_scale, ui_clip_scale, ui_mouse_scale; research/05-graphics-composition/idea-ui-scaling.md) ----
+// The logic is in ui_scale.cpp (tested offline by shell/tests/ui_scale_test.cpp): the layout write, the clip shaders'
+// rectangles and the mouse hook. Here: the EXE's objects from the build table, the camera's view of a game, the Present
+// tick, the log lines and the SEH guards around every read of the EXE or its D3D objects.
+static uintptr_t g_uiClipHandle[kUiClipN];   // the address of each clip program's 16-bit handle (0: no create site found)
 
-static uint32_t UiClipFnv(const uint8_t* b, uint32_t n) { uint32_t h = 2166136261u; for (uint32_t i = 0; i < n; ++i) { h ^= b[i]; h *= 16777619u; } return h; }
-
-// Once per process: every kUiClip blob in the image's non-executable sections, then its create site and handle
-// address in the executable ones. Returns the number of programs with a handle address.
-static int UiClipScan(uintptr_t base, int* blobsFound)
+static int* UiOwnFlag() { return &t_inComposite; }
+static void UiScaleEnvOnce()
 {
-	const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
-	const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-	const int nsec = nt->FileHeader.NumberOfSections;
-	const uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
-	uint32_t blobVa[kUiClipN] = {};
-	int blobs = 0, handles = 0;
-	for (int s = 0; s < nsec; ++s)
-	{
-		if ((sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE) || !(sec[s].Characteristics & IMAGE_SCN_MEM_READ)) continue;
-		const uint8_t* p = (const uint8_t*)(base + sec[s].VirtualAddress);
-		const size_t n = sec[s].Misc.VirtualSize;
-		for (size_t i = 0; i + 32 <= n; ++i)
-		{
-			if (*(const uint32_t*)(p + i) != 0x43425844u) continue;   // "DXBC"
-			const uint32_t size = *(const uint32_t*)(p + i + 24);
-			if (size < 32 || size > n - i) continue;
-			for (int k = 0; k < kUiClipN; ++k)
-				if (!blobVa[k] && kUiClip[k].size == size && UiClipFnv(p + i, size) == kUiClip[k].fnv)
-				{ blobVa[k] = (uint32_t)(uintptr_t)(p + i); ++blobs; break; }
-		}
-	}
-	for (int s = 0; s < nsec; ++s)
-	{
-		if (!(sec[s].Characteristics & IMAGE_SCN_MEM_EXECUTE)) continue;
-		const uint8_t* p = (const uint8_t*)(base + sec[s].VirtualAddress);
-		const size_t n = sec[s].Misc.VirtualSize;
-		for (size_t i = 0; i + 0x40 <= n; ++i)
-		{
-			if (p[i] != 0x68) continue;   // push imm32
-			const uint32_t v = *(const uint32_t*)(p + i + 1);
-			for (int k = 0; k < kUiClipN; ++k)
-				if (blobVa[k] == v && !g_uiClipHandle[k])
-				{
-					size_t call = 5;   // the create call; a store between push and call is the previous program's
-					while (call < 0x10 && p[i + call] != 0xE8) ++call;
-					if (call == 0x10) break;
-					for (size_t j = call + 5; j < 0x30; ++j)
-						if (p[i + j] == 0x66 && p[i + j + 1] == 0xA3)
-						{
-							const uint32_t h = *(const uint32_t*)(p + i + j + 2);
-							if (h >= base && h + 2 <= end) { g_uiClipHandle[k] = h; ++handles; }
-							break;
-						}
-					break;
-				}
-		}
-	}
-	*blobsFound = blobs;
-	return handles;
+	static bool done;
+	if (done) return;
+	done = true;
+	UiScaleEnv e = { Log, UiOwnFlag };
+	UiScale_SetEnv(e);
 }
 
 // Reads every found program's object. False with why when the build or the scan gives nothing to scale.
@@ -6396,133 +6315,16 @@ static bool UiClipResolve(int* objects, char* why, size_t whyN)
 	if (build < 0) return false;
 	if (scanned < 0)
 	{
-		scanned = UiClipScan(base, &blobs);
+		scanned = UiClipScan(base, kUiClip, kUiClipN, g_uiClipHandle, &blobs);
 		Log("ui clip scale: %d of %d clip programs found in the EXE, %d with a create site", blobs, (int)kUiClipN, scanned);
 	}
 	if (!scanned) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program's create site found (%d blobs)", blobs); return false; }
-	const uintptr_t table = ShellExeAddr(build, VPX_uf_ps_obj, base);
-	int found = 0;
-	for (int k = 0; k < kUiClipN; ++k)
-	{
-		void* obj = nullptr;
-		if (g_uiClipHandle[k])
-		{
-			const uint32_t h = *(const uint16_t*)g_uiClipHandle[k];
-			if (h < 1024) obj = *(void* const*)(table + 4 * h);
-			void* q = nullptr;
-			if (obj && SUCCEEDED(((IUnknown*)obj)->QueryInterface(__uuidof(ID3D11PixelShader), &q)) && q) ((IUnknown*)q)->Release();
-			else obj = nullptr;
-		}
-		g_uiClipPs[k] = obj;
-		if (obj) ++found;
-	}
+	void* objs[kUiClipN];
+	const int found = UiClipObjects(ShellExeAddr(build, VPX_uf_ps_obj, base), g_uiClipHandle, kUiClipN, objs);
+	UiClip_SetObjects(objs);
 	*objects = found;
 	if (!found) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program has an object yet (%d create sites)", scanned); return false; }
 	return true;
-}
-
-// ---- UI scaling: the mouse (ui_mouse_scale; research/05-graphics-composition/idea-ui-scaling.md 6b) ----
-// With the layout at W/s x H/s the EXE hit-tests the UI, places tooltips and picks hexes in layout pixels, but the
-// window's mouse messages carry real client pixels. Stage 2 (6b) showed that posting those messages with their
-// coordinates divided by s makes all of that right, with no change to picking or anchors. Mapping them in the window
-// procedure is not enough: the EXE's message loop reads the queued MSG itself (PeekMessageW) before DispatchMessage,
-// so a subclass left two positions alternating (hover flicker, path and drag jumps). This hooks the EXE's own
-// PeekMessageW import instead: each mouse message it takes for the game window has lParam (client coordinates; screen
-// coordinates for the wheel) and pt (screen) mapped by layout / client per axis, so the loop and the window procedure
-// see the same layout position. Windows' own hit-testing and the cursor image are left alone.
-// The slot is shared: the proxy's FixSmoothWheel (ticket 0755) puts its thunk there first, so this hook calls that thunk.
-// The EXE unloads the proxy at every return to the main menu, and the proxy gives the slot back only while it holds its
-// own thunk, so this hook would go on calling an unloaded image. A loader notification (LdrRegisterDllNotification)
-// therefore switches the hook to user32's PeekMessageW when the module it calls is unloaded; the next proxy then
-// installs on top of this hook and chains to it.
-typedef BOOL (WINAPI* PFN_PeekMessageW)(LPMSG, HWND, UINT, UINT, UINT);
-static PFN_PeekMessageW volatile g_uiMouseOrig;
-static volatile LONG g_uiMouseRechained;   // the module the hook called was unloaded (logged at the next tick)
-static volatile LONG g_uiGameUnloads;      // unloads of the game DLL (the proxy): the EXE unloads it when a game ends
-static volatile LONG g_uiMouseOn, g_uiMouseLw, g_uiMouseLh;
-static volatile LONG g_uiMouseScaled, g_uiMouseSkipped;   // messages mapped / left as they were (30 s log line)
-static volatile LONG g_uiMouseSkipLogged;
-
-static void UiMouseMap(HWND hw, LONG lw, LONG lh, const RECT& rc, POINT* p, bool screen)
-{
-	POINT o = { 0, 0 };
-	if (screen) { ClientToScreen(hw, &o); p->x -= o.x; p->y -= o.y; }
-	p->x = (LONG)((LONGLONG)p->x * lw / rc.right);
-	p->y = (LONG)((LONGLONG)p->y * lh / rc.bottom);
-	if (screen) { p->x += o.x; p->y += o.y; }
-}
-
-static BOOL WINAPI UiMousePeek(LPMSG m, HWND hw, UINT lo, UINT hi, UINT rm)
-{
-	const BOOL got = g_uiMouseOrig(m, hw, lo, hi, rm);
-	if (!got || !m || !g_uiMouseOn || m->hwnd != g_targetHwnd) return got;
-	const UINT msg = m->message;
-	const bool client = (msg >= WM_MOUSEFIRST && msg <= WM_MBUTTONDBLCLK) || (msg >= WM_XBUTTONDOWN && msg <= WM_XBUTTONDBLCLK)
-	                    || msg == WM_MOUSEHOVER;   // WM_MOUSEMOVE .. WM_MBUTTONDBLCLK, the X buttons, hover
-	const bool screen = msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL;
-	if (!client && !screen) return got;
-	RECT rc;
-	const LONG lw = g_uiMouseLw, lh = g_uiMouseLh;
-	if (lw <= 0 || lh <= 0 || !GetClientRect(m->hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return got;
-	POINT p = { (short)LOWORD(m->lParam), (short)HIWORD(m->lParam) };
-	// Only input as Windows made it: its lParam is where pt (the cursor, screen) was. A message whose position does not
-	// match pt was posted by someone with coordinates of their own (the EXE re-posts mouse messages it has already
-	// read, in layout pixels): mapping it again would halve it twice.
-	POINT c = m->pt;
-	if (!screen) ScreenToClient(m->hwnd, &c);
-	if (c.x != p.x || c.y != p.y)
-	{
-		InterlockedIncrement(&g_uiMouseSkipped);
-		if (InterlockedIncrement(&g_uiMouseSkipLogged) <= 8)
-			Log("ui mouse scale: message 0x%04X left as it was: position %ld,%ld, cursor %ld,%ld (%s)", msg, p.x, p.y, c.x, c.y, screen ? "screen" : "client");
-		return got;
-	}
-	UiMouseMap(m->hwnd, lw, lh, rc, &p, screen);
-	m->lParam = MAKELPARAM((WORD)(short)p.x, (WORD)(short)p.y);
-	UiMouseMap(m->hwnd, lw, lh, rc, &m->pt, true);
-	InterlockedIncrement(&g_uiMouseScaled);
-	return got;
-}
-
-struct UiLdrUnicodeString { USHORT Length, MaximumLength; PWSTR Buffer; };
-struct UiLdrNotification { ULONG Flags; const UiLdrUnicodeString* FullDllName; const UiLdrUnicodeString* BaseDllName; void* DllBase; ULONG SizeOfImage; };
-typedef void (CALLBACK* PFN_UiLdrNotify)(ULONG reason, const UiLdrNotification* data, void* ctx);
-typedef LONG (NTAPI* PFN_LdrRegisterDllNotification)(ULONG flags, PFN_UiLdrNotify fn, void* ctx, void** cookie);
-
-// Under the loader lock, on the unloading thread: if the hook calls into the image being unloaded, it calls user32
-// from now on. Nothing else is done here (no log, no allocation).
-static void CALLBACK UiMouseOnDll(ULONG reason, const UiLdrNotification* d, void*)
-{
-	if (reason != 2 || !d) return;   // LDR_DLL_NOTIFICATION_REASON_UNLOADED
-	static const wchar_t kGame[] = L"CvGameCore_Expansion2.dll";
-	if (d->BaseDllName && d->BaseDllName->Buffer && d->BaseDllName->Length == (sizeof(kGame) - sizeof(wchar_t)) &&
-	    !_wcsnicmp(d->BaseDllName->Buffer, kGame, d->BaseDllName->Length / sizeof(wchar_t)))
-		InterlockedIncrement(&g_uiGameUnloads);
-	const uintptr_t o = (uintptr_t)g_uiMouseOrig, b = (uintptr_t)d->DllBase;
-	if (o >= b && o < b + d->SizeOfImage)
-	{
-		InterlockedExchangePointer((void* volatile*)&g_uiMouseOrig, (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PeekMessageW"));
-		InterlockedIncrement(&g_uiMouseRechained);
-	}
-}
-
-// The EXE's import slot for user32!PeekMessageW (found by name, so a hook already in the slot is chained), or null.
-static void** UiMouseImportSlot(uintptr_t base)
-{
-	const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
-	const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-	if (!dir.VirtualAddress) return nullptr;
-	for (const IMAGE_IMPORT_DESCRIPTOR* id = (const IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); id->Name; ++id)
-	{
-		if (_stricmp((const char*)(base + id->Name), "USER32.dll") || !id->OriginalFirstThunk) continue;
-		const IMAGE_THUNK_DATA32* names = (const IMAGE_THUNK_DATA32*)(base + id->OriginalFirstThunk);
-		void** slots = (void**)(base + id->FirstThunk);
-		for (int i = 0; names[i].u1.AddressOfData; ++i)
-			if (!(names[i].u1.Ordinal & IMAGE_ORDINAL_FLAG32) &&
-			    !strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(base + names[i].u1.AddressOfData))->Name, "PeekMessageW"))
-				return &slots[i];
-	}
-	return nullptr;
 }
 
 // From the Present tick with the layout it read (0 when unknown).
@@ -6532,134 +6334,84 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 	static bool loggedFail;
 	static LONG loggedOn = -1;
 	static HWND hw;
-	if (!g_uiMouseOrig && !loggedFail)
+	if (!UiMouse_Orig() && !loggedFail)
 	{
 		void** slot = nullptr;
-		__try { slot = g_exeBase ? UiMouseImportSlot(g_exeBase) : nullptr; }
+		__try { slot = g_exeBase ? UiMouse_ImportSlot(g_exeBase) : nullptr; }
 		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); slot = nullptr; }
-		DWORD old = 0;
-		if (!slot || !*slot || !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
-		{ Log("ui mouse scale: off: the EXE's PeekMessageW import %s", slot ? "is not writable" : "was not found"); loggedFail = true; return; }
-		PFN_LdrRegisterDllNotification reg = (PFN_LdrRegisterDllNotification)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification");
-		static void* cookie;
-		if (!reg || reg(0, UiMouseOnDll, nullptr, &cookie) < 0)
-		{
-			VirtualProtect(slot, sizeof(void*), old, &old);
-			Log("ui mouse scale: off: no loader notification (LdrRegisterDllNotification), so a module the hook calls could unload under it");
-			loggedFail = true; return;
-		}
-		g_uiMouseOrig = (PFN_PeekMessageW)*slot;
-		InterlockedExchangePointer(slot, (void*)UiMousePeek);
-		VirtualProtect(slot, sizeof(void*), old, &old);
+		char why[256] = "";
+		if (!UiMouse_Install(slot, why, sizeof(why))) { Log("ui mouse scale: off: %s", why); loggedFail = true; return; }
 		HMODULE om = nullptr;
 		wchar_t on[MAX_PATH] = L"?";
-		if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)g_uiMouseOrig, &om))
+		if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)UiMouse_Orig(), &om))
 			GetModuleFileNameW(om, on, MAX_PATH);
 		const wchar_t* base = wcsrchr(on, L'\\');
-		Log("ui mouse scale: the EXE's PeekMessageW import hooked (it held %p, in %ls)", (void*)g_uiMouseOrig, base ? base + 1 : on);
+		Log("ui mouse scale: the EXE's PeekMessageW import hooked (it held %p, in %ls)", UiMouse_Orig(), base ? base + 1 : on);
 	}
-	if (!g_uiMouseOrig) return;
-	if (g_uiMouseRechained) { InterlockedExchange(&g_uiMouseRechained, 0); Log("ui mouse scale: the module the hook called was unloaded: it calls user32's PeekMessageW now (%p)", (void*)g_uiMouseOrig); }
+	if (!UiMouse_Orig()) return;
+	if (UiMouse_TakeRechained()) Log("ui mouse scale: the module the hook called was unloaded: it calls user32's PeekMessageW now (%p)", UiMouse_Orig());
 	if (!hw) hw = g_targetHwnd;
 	RECT rc = {};
 	if (hw) GetClientRect(hw, &rc);
-	const bool on = w > 0 && h > 0 && rc.right > 0 && rc.bottom > 0 && w <= rc.right && h <= rc.bottom && (w < rc.right || h < rc.bottom);
-	g_uiMouseLw = w; g_uiMouseLh = h;
-	InterlockedExchange(&g_uiMouseOn, on ? 1 : 0);
+	const bool on = UiMouseOnFor(w, h, rc.right, rc.bottom);
+	UiMouse_Set(g_targetHwnd, w, h, on);
 	if ((LONG)on != loggedOn)
 	{
 		Log("ui mouse scale: %s (layout %dx%d, client %ldx%ld)", on ? "on" : "off", w, h, rc.right, rc.bottom);
 		loggedOn = on;
 	}
-	if (now - lastLog >= 30000 && (g_uiMouseScaled || g_uiMouseSkipped))
+	if (now - lastLog >= 30000)
 	{
-		const LONG sk = InterlockedExchange(&g_uiMouseSkipped, 0);
-		Log("ui mouse scale: %ld messages mapped, %ld left as they were (last 30 s)", InterlockedExchange(&g_uiMouseScaled, 0), sk);
-		lastLog = now;
+		const LONG sc = UiMouse_TakeScaled(), sk = UiMouse_TakeSkipped();
+		if (sc || sk) { Log("ui mouse scale: %ld messages mapped, %ld left as they were (last 30 s)", sc, sk); lastLog = now; }
 	}
 }
 
-// ---- UI scaling: the layout write (ui_scale; research/05-graphics-composition/idea-ui-scaling.md 6, 6a) ----
-// Stage 0 and 1 (6, 6a): the UIManager's +0x644/+0x648 is the one screen size for UI layout, the UI projection
-// (+0x5F4, D3DXMatrixOrthoOffCenterRH(0, W, H, 0, zn, zf)), world anchors (g_Viewport) and the cursor's NDC; writing
-// W/s x H/s there and re-laying out (ScreenResize) draws the UI s times larger, sharp. Only the EXE's video-mode function
-// writes those fields (from the client rectangle, also at every window resize or mode change), so this writes them
-// again whenever they hold the full client size while a game is on screen, and writes the full size back when the game
-// view goes away (front end, loading). It writes data only; the re-layout is fired by the mod's in-game UI add-in
-// UIScaleWatch.lua (Community Patch), which fires ScreenResize when the screen size has changed without one, since
-// the compositor has no Lua. s is capped so the layout stays at least 768 high (the game's screens assume that; 6d).
-// The end of a game: the camera's status is no guide (it stays VPCAM_OK in the front end), and the EXE unloads the game
-// DLL (the proxy) only once the main menu is up, so the game is taken to be on while the camera block's map grid is
-// valid (gridValid, as the cut tap's NO_GRID): it goes as the game ends, while frames are still presented, and the full
-// size goes back then. A game DLL unload (UiMouseOnDll) also ends it, and the next scale then waits for the grid to have
-// gone and come back (a new load).
-static bool g_uiScaleActive;   // our size is written (the game view was there)
-static void* g_uiScaleUi;      // the UIManager it was written to
-
-static void UiScaleWrite(void* ui, int32_t w, int32_t h)
-{
-	*(int32_t*)((char*)ui + 0x644) = w;
-	*(int32_t*)((char*)ui + 0x648) = h;
-	float* m = (float*)((char*)ui + 0x5F4);   // m22 = 1/(zn-zf) and m32 = zn/(zn-zf) do not depend on the size: kept
-	const float m22 = m[10], m32 = m[14];
-	float n[16] = {};
-	n[0] = 2.0f / (float)w; n[5] = -2.0f / (float)h; n[10] = m22; n[12] = -1.0f; n[13] = 1.0f; n[14] = m32; n[15] = 1.0f;
-	memcpy(m, n, sizeof(n));
-	uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);   // D3DVIEWPORT9 {X, Y, Width, Height, MinZ, MaxZ}
-	vp[2] = (uint32_t)w; vp[3] = (uint32_t)h;
-}
-
-// From the Present tick with the layout it just read; *w, *h become what is there after any write.
+// The layout write (ui_scale): from the Present tick with the layout it just read; *w, *h become what is there after any
+// write. A game is on while the camera block's map grid is valid and the camera shows a game view (UiScaleView); the first
+// write waits for the map camera (VPCAM_OK). s is capped so the layout stays at least 768 high.
+static UiScaleState g_uiScale;
 static void UiScaleApply(int32_t* w, int32_t* h)
 {
 	static uint32_t loggedSt = 0xFFFFFFFFu;
-	static LONG seenUnloads;
-	static bool waitNewGame;   // the game DLL was unloaded: the next scale needs the camera to leave VPCAM_OK first
 	const uint32_t st = g_camLastStatus;
-	const LONG unloads = g_uiGameUnloads;
 	const bool grid = g_camBlk.gridValid == 1;   // a map is loaded (the last camera read's grid)
-	bool view = grid && (st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN);   // a game view is there
-	if (unloads != seenUnloads) { seenUnloads = unloads; waitNewGame = true; view = false; }
-	else if (waitNewGame && !grid) waitNewGame = false;   // the old map is gone: the next valid grid is a new load
-	if (waitNewGame) view = false;
+	const bool camView = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;
+	const bool view = UiScaleView(&g_uiScale, camView, grid, UiMouse_GameUnloads());
 	if (st == VPCAM_OFF || st == VPCAM_REFUSED || st == VPCAM_EXCEPTION)
 	{
 		if (st != loggedSt) { Log("ui scale: off: the camera read is %s, so a game on screen cannot be told", VPCamStatusName(st)); loggedSt = st; }
 		return;
 	}
 	RECT rc = {};
-	if (!g_targetHwnd || !GetClientRect(g_targetHwnd, &rc) || rc.right <= 0 || rc.bottom <= 768) return;
+	if (!g_targetHwnd || !GetClientRect(g_targetHwnd, &rc) || rc.right <= 0 || rc.bottom <= UISCALE_MIN_LAYOUT_H) return;
 	const int32_t cw = rc.right, ch = rc.bottom;
-	double s = g_cfg.uiScalePct / 100.0;
-	if (ch / s < 768.0) s = ch / 768.0;
-	const int32_t nw = (int32_t)(cw / s + 0.5), nh = (int32_t)(ch / s + 0.5);
+	int32_t nw = 0, nh = 0;
+	const double s = UiScaleLayout(cw, ch, g_cfg.uiScalePct, &nw, &nh);
 	void* ui = nullptr;
 	const int build = VPCamBuild();
 	const uintptr_t slot = build == kVpExeBuildUnknown ? 0 : VpExeAddr(build, VPX_uid_uimanager, g_exeBase);
 	if (!slot || !SafeReadPtr((const void*)slot, &ui) || !ui) return;
 	const char* what = nullptr;
+	char buf[128];
 	__try
 	{
-		// Start on the map camera (VPCAM_OK: the map is drawn, so the in-game UI and its add-in exist); keep through the
-		// Strategic View; back to full size once the view is gone.
-		if (!g_uiScaleActive && view && st == VPCAM_OK && *w == cw && *h == ch) { UiScaleWrite(ui, nw, nh); g_uiScaleActive = true; g_uiScaleUi = ui; what = "written"; }
-		else if (g_uiScaleActive && view && *w == cw && *h == ch) { UiScaleWrite(ui, nw, nh); g_uiScaleUi = ui; what = "written again (the EXE wrote the client size)"; }
-		else if (g_uiScaleActive && !view)
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh };
+		const char* why = nullptr;
+		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
+		switch (UiScaleDecide(&g_uiScale, in, &why))
 		{
-			// Only into the object scaled, and only while it still holds this size (the EXE may have written its own)
-			const bool ours = ui == g_uiScaleUi && *w == nw && *h == nh;
-			if (ours) UiScaleWrite(ui, cw, ch);
-			const char* why = waitNewGame ? "the game DLL was unloaded" : !grid ? "the map grid is gone: the game ended" : "no game view";
-			static char buf[128];
-			_snprintf_s(buf, _TRUNCATE, "%s (%s)", ours ? "full size back" : "left as the EXE wrote it", why);
-			what = buf;
-			g_uiScaleActive = false; g_uiScaleUi = nullptr;
+		case UISA_WRITE: UiScaleWrite(ui, vp, nw, nh); what = "written"; break;
+		case UISA_WRITE_AGAIN: UiScaleWrite(ui, vp, nw, nh); what = "written again (the EXE wrote the client size)"; break;
+		case UISA_FULL_BACK: UiScaleWrite(ui, vp, cw, ch); _snprintf_s(buf, _TRUNCATE, "full size back (%s)", why); what = buf; break;
+		case UISA_LEFT: _snprintf_s(buf, _TRUNCATE, "left as the EXE wrote it (%s)", why); what = buf; break;
+		default: break;
 		}
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); Log("ui scale: EXCEPTION 0x%08X writing the layout - scale off", GetExceptionCode()); g_cfg.uiScalePct = 0; return; }
 	if (what)
 	{
-		__try { *w = *(const int32_t*)((const char*)ui + 0x644); *h = *(const int32_t*)((const char*)ui + 0x648); }
+		__try { *w = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W); *h = *(const int32_t*)((const char*)ui + UISCALE_UI_LAYOUT_W + 4); }
 		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); *w = *h = 0; }
 		Log("ui scale: layout %dx%d %s (client %dx%d, scale %.3f%s, camera %s)", *w, *h, what, cw, ch, s,
 		    s * 100.0 + 0.5 < g_cfg.uiScalePct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
@@ -6672,6 +6424,7 @@ static void UiClipTick()
 	static bool resolved, loggedFail;
 	static int loggedObjects;
 	static float loggedSx = 1.0f, loggedSy = 1.0f;
+	UiScaleEnvOnce();
 	const DWORD now = GetTickCount();
 	if (UiClipWanted() && (!resolved || now - lastResolve >= 2000))
 	{
@@ -6693,159 +6446,51 @@ static void UiClipTick()
 		const int build = VPCamBuild();
 		const uintptr_t slot = build == kVpExeBuildUnknown ? 0 : VpExeAddr(build, VPX_uid_uimanager, g_exeBase);
 		void* ui = nullptr; void* a = nullptr; void* b = nullptr;
-		if (slot && SafeReadPtr((const void*)slot, &ui) && ui && SafeReadPtr((const char*)ui + 0x644, &a) && SafeReadPtr((const char*)ui + 0x648, &b))
+		if (slot && SafeReadPtr((const void*)slot, &ui) && ui && SafeReadPtr((const char*)ui + UISCALE_UI_LAYOUT_W, &a) && SafeReadPtr((const char*)ui + UISCALE_UI_LAYOUT_W + 4, &b))
 		{ w = (int32_t)(intptr_t)a; h = (int32_t)(intptr_t)b; }
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
 	if (g_cfg.uiScalePct > 100) UiScaleApply(&w, &h);
-	if (bw && bh && w > 0 && h > 0 && (UINT)w <= bw && (UINT)h <= bh && ((UINT)w < bw || (UINT)h < bh))
-	{ sx = (float)bw / (float)w; sy = (float)bh / (float)h; }
-	g_uiClipLw = w; g_uiClipLh = h;
+	UiClipFactor(bw, bh, w, h, &sx, &sy);
+	UiClip_SetLayout(w, h, bw, bh);
 	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);
 	if (sx != loggedSx || sy != loggedSy)
 	{
 		Log("ui clip scale: layout %dx%d, back buffer %ux%u: factor %.4f x %.4f%s", w, h, bw, bh, sx, sy, sx == 1.0f && sy == 1.0f ? " (off)" : "");
 		loggedSx = sx; loggedSy = sy;
 	}
-	if (now - lastLog >= 30000 && g_uiClipScaled)
+	if (now - lastLog >= 30000)
 	{
-		Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", InterlockedExchange(&g_uiClipScaled, 0), g_uiClipCbN);
-		lastLog = now;
+		const LONG n = UiClip_TakeScaled();
+		if (n) { Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", n, UiClip_CbCount()); lastLog = now; }
 	}
 	if (UiMouseWanted()) UiMouseTick(w, h, now);
 }
 
-static bool UiClipIsCb(void* r)
-{
-	const LONG n = g_uiClipCbN;
-	for (LONG i = 0; i < n; ++i) if (g_uiClipCb[i] == r) return true;
-	return false;
-}
-
-// The last bytes the EXE wrote to each clip shader's constant buffer, per context (copied at its Unmap): a clip draw
-// gets them back with the rectangle scaled (WRITE_DISCARD, the buffer is the EXE's own dynamic buffer), and the draw
-// after it sees the EXE's bytes again, so other shaders on that buffer (the text's) never see the change, whatever
-// order the EXE writes and binds in.
-struct UiClipShadow { void* c; void* r; UINT n; uint8_t d[1024]; };
-static __declspec(thread) UiClipShadow t_uiShadow[8];
-static __declspec(thread) int t_uiShadowN;
-
-static UiClipShadow* UiClipShadowOf(void* c, void* r, bool make)
-{
-	for (int i = 0; i < t_uiShadowN; ++i) if (t_uiShadow[i].c == c && t_uiShadow[i].r == r) return &t_uiShadow[i];
-	if (!make || t_uiShadowN == 8) return nullptr;
-	UiClipShadow* e = &t_uiShadow[t_uiShadowN++]; e->c = c; e->r = r; e->n = 0;
-	return e;
-}
-
-// xf (scaleReg >= 0): x origin, x factor, y origin, y factor, layout pixels to the viewport's render-target pixels
-static bool UiClipUpload(ID3D11DeviceContext* c, ID3D11Buffer* cb, const uint8_t* d, UINT n, int scaleReg, const float* xf)
-{
-	const int saved = t_inComposite; t_inComposite = 1;
-	D3D11_MAPPED_SUBRESOURCE m = {};
-	const bool ok = SUCCEEDED(c->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) && m.pData;
-	if (ok)
-	{
-		memcpy(m.pData, d, n);
-		if (scaleReg >= 0)
-		{
-			float* f = (float*)m.pData + scaleReg * 4;   // left, right, top, bottom
-			f[0] = xf[0] + f[0] * xf[1]; f[1] = xf[0] + f[1] * xf[1]; f[2] = xf[2] + f[2] * xf[3]; f[3] = xf[2] + f[3] * xf[3];
-		}
-		c->Unmap(cb, 0);
-	}
-	t_inComposite = saved;
-	return ok;
-}
-
-static bool UiClipPreInner(ID3D11DeviceContext* c, UiClipSave* s)
-{
-	ID3D11PixelShader* ps = nullptr;
-	c->PSGetShader(&ps, nullptr, nullptr);
-	if (!ps) return false;
-	int which = -1;
-	for (int k = 0; k < kUiClipN; ++k) if (ps == g_uiClipPs[k]) { which = k; break; }
-	ps->Release();
-	if (which < 0) return false;
-	ID3D11Buffer* cb = nullptr;
-	c->PSGetConstantBuffers(0, 1, &cb);
-	if (!cb) return false;
-	cb->Release();   // the EXE keeps it bound and alive across this draw
-	if (!UiClipIsCb(cb))
-	{
-		const LONG i = g_uiClipCbN;   // draw threads only add; a lost race costs one buffer's first frame
-		if (i < kUiClipCbMax) { g_uiClipCb[i] = cb; InterlockedExchange(&g_uiClipCbN, i + 1); }
-		Log("ui clip scale: PS %08x draws with constant buffer %p", kUiClip[which].fnv, (void*)cb);
-	}
-	// The frame SV_Position is in: this draw's viewport (the UI pass's target size; the back buffer when none is set)
-	D3D11_VIEWPORT vp = {};
-	UINT nvp = 1;
-	c->RSGetViewports(&nvp, &vp);
-	if (!nvp || vp.Width <= 0.0f || vp.Height <= 0.0f) { vp.TopLeftX = vp.TopLeftY = 0.0f; vp.Width = (float)g_bbW; vp.Height = (float)g_bbH; }
-	const LONG lw = g_uiClipLw, lh = g_uiClipLh;
-	if (lw <= 0 || lh <= 0) return false;
-	const float xf[4] = { vp.TopLeftX, vp.Width / (float)lw, vp.TopLeftY, vp.Height / (float)lh };
-	if (xf[0] == 0.0f && xf[2] == 0.0f && xf[1] == 1.0f && xf[3] == 1.0f) return false;   // already in the right frame
-	{
-		static volatile LONG loggedVpW = -1, loggedVpH = -1;
-		const LONG vw = (LONG)vp.Width, vh = (LONG)vp.Height;
-		if (vw != loggedVpW || vh != loggedVpH)
-		{
-			loggedVpW = vw; loggedVpH = vh;
-			Log("ui clip scale: UI viewport %ldx%ld at (%.0f, %.0f), back buffer %ux%u, layout %ldx%ld: factor %.4f x %.4f%s", vw, vh,
-			    vp.TopLeftX, vp.TopLeftY, g_bbW, g_bbH, lw, lh, xf[1], xf[3], (UINT)vw != g_bbW || (UINT)vh != g_bbH ? " (viewport is not the back buffer)" : "");
-		}
-	}
-	const UINT reg = kUiClip[which].reg;
-	const UiClipShadow* sh = UiClipShadowOf(c, cb, false);
-	if (!sh || sh->n < (reg + 1) * 16) return false;   // its bytes not seen yet (the first frame)
-	if (!UiClipUpload(c, cb, sh->d, sh->n, (int)reg, xf)) return false;
-	s->cb = cb; s->orig = sh->d; s->n = sh->n;
-	InterlockedIncrement(&g_uiClipScaled);
-	return true;
-}
-
+// The context hooks' guards (the EXE's buffers and shaders may be freed under a hook)
 static bool UiClipPre(ID3D11DeviceContext* c, UiClipSave* s)
 {
 	if (t_inComposite) return false;
-	__try { return UiClipPreInner(c, s); }
+	__try { return UiClip_Pre(c, s); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); return false; }
 }
 
 static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s)
 {
-	__try { UiClipUpload(c, s->cb, s->orig, s->n, -1, nullptr); }
+	__try { UiClip_Post(c, s); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m)
 {
-	if (t_inComposite || sub || !r || !m || !m->pData || (t != D3D11_MAP_WRITE_DISCARD && t != D3D11_MAP_WRITE)) return;
-	if (!UiClipIsCb(r)) return;
-	int i = 0; for (; i < t_uiClipMapN; ++i) if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r) break;
-	if (i == t_uiClipMapN) { if (t_uiClipMapN == 4) return; ++t_uiClipMapN; }
-	t_uiClipMap[i].c = c; t_uiClipMap[i].r = r; t_uiClipMap[i].p = m->pData;
+	__try { UiClip_Map(c, r, sub, t, m); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
 static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub)
 {
-	if (t_inComposite || sub) return;
-	for (int i = 0; i < t_uiClipMapN; ++i)
-		if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r)
-		{
-			const UiClipMapRec m = t_uiClipMap[i];
-			t_uiClipMap[i] = t_uiClipMap[--t_uiClipMapN];
-			__try
-			{
-				D3D11_BUFFER_DESC bd; ((ID3D11Buffer*)r)->GetDesc(&bd);
-				UiClipShadow* sh = UiClipShadowOf(c, r, true);
-				if (!sh) return;
-				sh->n = bd.ByteWidth <= sizeof(sh->d) ? bd.ByteWidth : 0;
-				if (sh->n) memcpy(sh->d, m.p, sh->n);
-			}
-			__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
-			return;
-		}
+	__try { UiClip_Unmap(c, r, sub); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
 // ---- context detours ----

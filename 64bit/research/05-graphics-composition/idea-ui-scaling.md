@@ -639,6 +639,61 @@ and UI together (`../04-memory-investigation/ownership-and-ceiling.md` 7). There
 measured by summing the stored size and format of every object in the UIManager's texture cache in a live game, or by
 summing the UI `.dds` files of the install.*
 
+## 7a. Tests (2026-12-06) [C: this repository's tests; no game run]
+
+The UI scaling logic moved out of `shell_composite.cpp` into `shell/composite/ui_scale.cpp` / `ui_scale.h` unchanged,
+except for one fix below, so that it can be tested without the game. The composite keeps the parts that need its own
+state: the build table, the camera's view of a game, the Present tick, the log and the SEH guards. Tests, as
+CONTRIBUTING.md 5 asks (a failing test for each fix, negative cases, an ASan run):
+
+- `shell/tests/ui_scale_test.cpp` (a unit program; `test_ui_scale.py` starts it on the hidden desktop). It covers:
+  - the layout and its 768-high cap, the projection and the data write;
+  - the scale's state over game sequences: the first write on the map camera, kept through the Strategic View, written
+    again after the EXE's own write, the full size back when the map grid goes, a game DLL unload and the wait for a new
+    load, the front end never scaled;
+  - the clip factor and each draw's viewport transform;
+  - the clip scan on a synthetic PE image with test blobs (no EXE bytes);
+  - the programs' objects;
+  - the per-draw constant buffer on a WARP device;
+  - the mouse mapping through a scripted PeekMessageW;
+  - the hook chained to a real DLL (`ui_peek_peer.dll`), then that DLL unloaded.
+- `test_host.exe` gained `--fake-ui` (a UIManager written as the EXE's video mode writes it), `--fake-grid-off-on`
+  (the end of a game), and `--fake-peek` / `--fake-peek-peer` / `--fake-peek-unload-on` (the fake image's own
+  PeekMessageW import, with a stand-in for the proxy's thunk in it, unloaded on request). `test_ui_scale.py` runs the
+  composite with them:
+  - 1920x1080 at 200 % gives 1365x768, with the projection and g_Viewport;
+  - a window resize gives 1600x900, then 1365x768 "written again";
+  - the grid going brings the full size back, and the next grid scales again;
+  - the mouse probe at the client centre arrives at 682,384 and stays there, while the re-posted probe is left alone;
+  - the game DLL stand-in unloaded: the hook goes to user32, the host runs on to a normal exit, and the scale waits for
+    a new load;
+  - the refusals and the shipped defaults (all off).
+- `shell/tests/test_ui_scale_watch.py`: `UIScaleWatch.lua` in Lua 5.1 (lupa), plus its modinfo and civ5proj entries.
+- **Each fixed bug put back makes the unit test fail** (a local mutation script, not committed). The bugs put back:
+  - no rechain (it crashes, as at Exit to Main Menu);
+  - no lParam == pt filter;
+  - the handle searched from the push;
+  - the `push 0` match;
+  - the scale kept without a grid;
+  - an unload not ending the scale;
+  - no viewport origin;
+  - no restore after the draw;
+  - no 768 cap.
+- Runs: `test_ui_scale.py` 16 of 16 in the plain build (three runs in a row, 15 tests then) and under ASan (no report).
+  `test_ui_scale_watch.py` 8 of 8; three bugs put into the Lua file are caught too. The full `shell/tests` suite on the
+  branch before this change: 483 passed. Every failure was either environmental or upstream's own:
+  - environmental: other builds' outputs not set, unexported evidence and tools, the harness module, numpy and lupa
+    not installed then;
+  - upstream's own: `test_landmark_box`'s wiring check fails on upstream master too.
+- **A latent fix found while moving the scan:** a program whose blob is absent from the image has blob address 0, and the
+  old match `blobVa[k] == v` took any `push 0` followed by a call and a store as that program's create site. That
+  handle could name any pixel shader, which would then have its register 2, 3, 6 or 21 rewritten as a clip rectangle on
+  every draw. It never fired: both builds hold all 33 blobs ("33 of 33 clip programs found" in every live log). A blob
+  must now have been found before its address is matched.
+- Not tested: an exception while writing the layout or in a clip hook (each needs an object freed in the middle of a
+  call), and an import slot that is not writable or a Windows without LdrRegisterDllNotification. These are in the error
+  table of `shell/README.md`.
+
 ## 8. Next steps (2026-12-05)
 
 On a Windows machine with the game: a claimed pool instance or a test copy where there is one. *Stages 1 and 2 ran
@@ -652,8 +707,10 @@ on a contributor's own Steam install, with their consent, without changing any g
    **Cause found and fixed (6d):** the clip is a pixel-shader test against a rectangle in layout pixels, and
    `ui_clip_scale` scales it for all 11 clip programs. The tech tree, Civilopedia, city screen, policies and economic
    overview draw correctly at 2x. The mouse is mapped in the same build (`ui_mouse_scale`, 6d), so s = 2 can be used.
-   **Next: the layout write and ScreenResize in the compositor** (now done by local tools), re-applied after each
-   video-mode change; then the leader screen and the remaining EUI panels.
+   ~~The layout write and ScreenResize in the compositor~~ done (6d: `ui_scale`, with `UIScaleWatch.lua` for the
+   re-layout and the end of a game by the map grid; tested in 7a). Next, live: a window resize and a windowed/full-screen
+   toggle while scaled (the stand-in shows the rewrite, 7a), a second game after Exit to Main Menu, then the leader screen,
+   the Strategic View and the remaining EUI panels.
 3a. **ScreenResize side effect (6d):** the event itself misplaced icons in the tech tree until a reload. A narrower
    trigger does not help (the tree must be re-laid out too); `ReloadUI` crashed the game. **Fixed in EUI's tech tree
    (6d): stable icon-stack layout and a scroll-bar fit after ScreenResize.** Next: survey the other Lua-built screens
