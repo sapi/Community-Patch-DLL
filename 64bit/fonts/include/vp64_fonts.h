@@ -202,6 +202,12 @@ enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOu
 // then renames it to <out> (so <out> holds all of it or nothing). Returns the exit code; log gets one text line per stage and font
 // (UTF-8, newline-ended), and an "error: ..." line on failure. On a non-zero return nothing the run wrote remains.
 int RunGenerator(const GenArgs& a, std::string& log);
+// Renames the folder (or file) from to to (MoveFileEx, no replace). A refused rename is tried again up to tries times,
+// waitMs apart, with one line per retry in log ("cannot rename yet (error N: text), retry i of tries in waitMs ms"):
+// an antivirus scan of a file just written holds it for a moment, and Windows refuses to rename a folder while a file
+// in it is open without FILE_SHARE_DELETE. false after the last try, lastErr the last GetLastError.
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
+                     unsigned long& lastErr);
 // vp64fonts.exe --game <dir> --out <dir> [--scale 2|4] [--threads N] [--log <file>]: false with a message in err on anything else (unknown or
 // repeated option, missing value, a scale other than 2 or 4, a thread count that is not a whole number >= 0, extra arguments, an empty
 // folder name).

@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -70,7 +71,7 @@ def compile_step_exe(out: Path) -> Path:
 
 
 def run_step_exe(tc: unittest.TestCase, exe: Path, root: Path, mg: Path, game: Path, src: Path, remove=False, fault=0,
-                 kill=False, genlog=None):
+                 kill=False, genlog=None, spoil=0, spoil_all=False):
     """Runs the compiled step test; returns its result lines (entry -> list of (kind, path, sha)) and the Setup log."""
     res, log = root / 'result.txt', root / 'setup.log'
     if res.exists():
@@ -85,6 +86,10 @@ def run_step_exe(tc: unittest.TestCase, exe: Path, root: Path, mg: Path, game: P
         cmd.append('/KILL=1')
     if genlog:
         cmd.append('/GENLOG=' + str(genlog))
+    if spoil:
+        cmd.append('/SPOIL=%d' % spoil)
+    if spoil_all:
+        cmd.append('/SPOILALL=1')
     subprocess.run(cmd, capture_output=True, timeout=300)
     tc.assertTrue(res.is_file(), 'no result file; log: ' + (log.read_text(encoding='utf-8-sig', errors='replace')[-2000:]
                                                              if log.is_file() else '(none)'))
@@ -343,8 +348,53 @@ class PlaceFontsTests(unittest.TestCase):
             (game / 'Assets' / 'DLC' / rel).write_bytes(data)
         return types.SimpleNamespace(root=root, mg=mg, game=game, src=src, dlc=game / 'Assets' / 'DLC')
 
-    def run_step(self, c, remove=False, fault=0, kill=False, genlog=None):
-        return run_step_exe(self, self.exe, c.root, c.mg, c.game, c.src, remove, fault, kill, genlog)
+    def run_step(self, c, remove=False, fault=0, kill=False, genlog=None, spoil=0, spoil_all=False):
+        return run_step_exe(self, self.exe, c.root, c.mg, c.game, c.src, remove, fault, kill, genlog, spoil, spoil_all)
+
+    def test_rename_waits_for_a_held_destination(self):
+        # P64MoveRetry: an antivirus scan (here: this process) holds the destination open without delete sharing, so
+        # MoveFileEx(replace) is refused; it is tried again, one log line per try, and lands once the hold ends
+        self.__class__.n += 1
+        root = self.tmp / ('move%d' % self.n)
+        root.mkdir()
+        src, dest, res, log = root / 'new é.dds', root / 'held é.dds', root / 'result.txt', root / 'setup.log'
+        src.write_bytes(b'new bytes')
+        dest.write_bytes(b'old bytes')
+        held = open(dest, 'rb')        # Python opens with read/write sharing only: no FILE_SHARE_DELETE
+        releaser = threading.Timer(0.8, held.close)
+        releaser.start()
+        try:
+            subprocess.run([str(self.exe), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MOVESRC=' + str(src),
+                            '/MOVEDEST=' + str(dest), '/RES=' + str(res), '/LOG=' + str(log)], capture_output=True,
+                           timeout=120)
+        finally:
+            releaser.join()
+            held.close()
+        d = dict(ln.split('|', 1) for ln in res.read_text(encoding='utf-8-sig').splitlines() if '|' in ln)
+        text = log.read_text(encoding='utf-8-sig', errors='replace')
+        self.assertEqual(d['move'], 'True', text[-2000:])
+        self.assertEqual(dest.read_bytes(), b'new bytes')
+        self.assertFalse(src.exists())
+        self.assertIn('cannot rename yet (error 5', text)
+        self.assertIn('retry 1 of 40 in 250 ms', text)
+
+    def test_a_file_changed_after_placing_is_placed_again(self):
+        # the check after placing: the 2nd file changed (as a scanner would) is found by its SHA-256 and placed again
+        c = self.case()
+        r = self.run_step(c, spoil=2)
+        self.assertEqual(r['result'], 'True', r)
+        for rel, data in self.FILES.items():
+            self.assertEqual((c.dlc / rel).read_bytes(), data, rel)
+        self.assertEqual(len(re.findall(r'is not the file placed \(SHA-256 [0-9a-f]{64}\), placing it again', r['log'])), 1)
+        self.assertEqual(len([k for k, _p, _h in r['entry'] if k == 'added']), len(self.FILES))
+
+    def test_a_file_that_stays_wrong_fails_and_takes_everything_back(self):
+        c = self.case()
+        r = self.run_step(c, spoil=2, spoil_all=True)
+        self.assertEqual(r['result'], 'False', r)
+        self.assertIn('is still not the file placed after placing it again', r['err'])
+        self.assertFalse((c.dlc / FONTS_DIR).exists())
+        self.assertEqual(r['entry'], [], 'nothing recorded')
 
     def tree(self, p: Path):
         return sorted(str(q.relative_to(p)) for q in p.rglob('*')) if p.is_dir() else []

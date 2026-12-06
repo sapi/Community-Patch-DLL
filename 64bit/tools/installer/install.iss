@@ -33,6 +33,10 @@ const
   // waiting this long before each try: about 2 s in all
   P64DeleteRetries = 20;
   P64DeleteWaitMs = 100;
+  // the same for P64PlaceFile's rename of the checked copy over its destination (an antivirus scan of the copy just
+  // written, or of the file it replaces): this many more tries, this long apart, about 10 s in all
+  P64MoveRetries = 40;
+  P64MoveWaitMs = 250;
   // ticket 0574: the release's option set in the payload (configuration i3), lines "Section<TAB>Key<TAB>Value"
   P64OptionsSetName = 'VP64\release-options.txt';
   P64OptionsFileName = 'VP64Options.ini';
@@ -75,6 +79,10 @@ type
 var
   P64FaultAt: Integer;     // tests only (tools/installer/tests/p64test.iss): N > 0 makes the N-th install step fail
   P64FaultKill: Boolean;   // tests only (fonts_step_test.iss): the fonts step's failure leaves everything as it is, like a killed process
+  // tests only (fonts_step_test.iss): N > 0 changes the N-th placed fonts file after the placing (as a scanner that
+  // quarantines or rewrites it would), before the check; P64FaultSpoilAll does it before the second check too
+  P64FaultSpoil: Integer;
+  P64FaultSpoilAll: Boolean;
   P64StepCount: Integer;
   P64Head: TP64Head;
   P64Steps: TP64Entries;   // the journal of the install in progress
@@ -207,11 +215,31 @@ begin
   if Result then P64Log('deleted ' + FileName) else P64Log('cannot delete ' + FileName);
 end;
 
+// MoveFileEx(Src, Dest, Flags), tried again P64MoveRetries times, P64MoveWaitMs apart, with one log line per retry
+// (an antivirus scan may hold a file just written for a moment). False after the last try; Code its error.
+function P64MoveRetry(const Src, Dest: String; Flags: Cardinal; var Code: Integer): Boolean;
+var
+  Tries: Integer;
+begin
+  Tries := 0;
+  repeat
+    Result := P64MoveFileEx(Src, Dest, Flags);
+    if Result then Exit;
+    Code := DLLGetLastError;
+    if Tries >= P64MoveRetries then Exit;
+    Tries := Tries + 1;
+    P64Log('cannot rename yet (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '), retry ' + IntToStr(Tries) +
+      ' of ' + IntToStr(P64MoveRetries) + ' in ' + IntToStr(P64MoveWaitMs) + ' ms: ' + Src + ' -> ' + Dest);
+    Sleep(P64MoveWaitMs);
+  until False;
+end;
+
 // Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (MoveFileEx,
-// replace existing, write through). Dest is never left half written.
+// replace existing, write through; P64MoveRetry). Dest is never left half written.
 function P64PlaceFile(const Src, Dest, WantSha: String; var Err: String): Boolean;
 var
   Tmp, H: String;
+  Code: Integer;
 begin
   Result := False;
   Tmp := Dest + P64TmpSuffix;
@@ -229,8 +257,8 @@ begin
     Err := 'the copy ' + Tmp + ' has SHA-256 ' + H + ', expected ' + WantSha;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;
@@ -288,7 +316,7 @@ function P64PlaceIniModeOff(const Src, Dest: String; var Err: String): Boolean;
 var
   S, Outp: AnsiString;
   Line: String;
-  i, Start: Integer;
+  i, Start, Code: Integer;
   Tmp: String;
   Done: Boolean;
 begin
@@ -326,8 +354,8 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;
@@ -2587,7 +2615,7 @@ var
   E, Full, Added: TP64Entries;
   L, Rels, Shas: TArrayOfString;
   Dlc, Target, Rel, Sha, Line, Dest, E2: String;
-  i, k: Integer;
+  i, k, Pass, Bad: Integer;
   Recorded: Boolean;
 begin
   Result := False;
@@ -2659,6 +2687,24 @@ begin
       P64FontsMakeDirs(ExtractFileDir(Dest));
       if not P64PlaceFile(AddBackslash(Src) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
       P64Checkpoint('fonts ' + Dest);   // tests only: P64FaultAt makes the N-th step fail
+    end;
+    // the check: every placed file read back by its SHA-256 (a scanner may quarantine or change a file after it was
+    // placed); one that is missing or changed is placed once more, and if it is still not right the step fails
+    for Pass := 1 to 2 do begin
+      if (P64FaultSpoil > 0) and (P64FaultSpoil <= GetArrayLength(Rels)) and ((Pass = 1) or P64FaultSpoilAll) then
+        SaveStringToFile(AddBackslash(Dlc) + Rels[P64FaultSpoil - 1], 'spoilt (tests only)', False);
+      Bad := 0;
+      for i := 0 to GetArrayLength(Rels) - 1 do begin
+        Dest := AddBackslash(Dlc) + Rels[i];
+        if FileExists(Dest) then Sha := P64Sha(Dest) else Sha := '(missing)';
+        if Sha = Shas[i] then continue;
+        Bad := Bad + 1;
+        if Pass = 2 then
+          RaiseException(Dest + ' is still not the file placed after placing it again (SHA-256 ' + Sha + ')');
+        P64Log('fonts: ' + Dest + ' is not the file placed (SHA-256 ' + Sha + '), placing it again');
+        if not P64PlaceFile(AddBackslash(Src) + Rels[i], Dest, Shas[i], E2) then RaiseException(E2);
+      end;
+      if Bad = 0 then Break;
     end;
     P64FontsSummary := IntToStr(GetArrayLength(Rels)) + ' files placed in ' + Target;
     P64Log('fonts: ' + P64FontsSummary + ', recorded');

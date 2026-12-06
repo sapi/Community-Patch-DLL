@@ -38,6 +38,14 @@ var
   Ok: Boolean;
 begin
   Result := False;
+  // /MOVESRC, /MOVEDEST: only P64MoveRetry (replace, write through), then exit
+  if ExpandConstant('{param:MOVESRC|}') <> '' then begin
+    if P64MoveRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDEST|}'), P64MoveReplace or P64MoveWriteThrough, n) then
+      SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|True', 'code|0'], False)
+    else
+      SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|False', 'code|' + IntToStr(n)], False);
+    Exit;
+  end;
   // /SCALEINI: only P64FontsScale (the fonts step's scale from the UI size keys), with the defaults of /SCALEDEFS
   if ExpandConstant('{param:SCALEINI|}') <> '' then begin
     Keys := ['UIScaling', 'UIScale125', 'UIScale150', 'UIScale200', 'UIScale250', 'UIScale300'];
@@ -62,6 +70,8 @@ begin
   P64StepCount := 0;
   P64FaultAt := StrToIntDef(ExpandConstant('{param:FAULT|0}'), 0);   // N > 0: the N-th checkpoint of the step fails
   P64FaultKill := ExpandConstant('{param:KILL|0}') = '1';
+  P64FaultSpoil := StrToIntDef(ExpandConstant('{param:SPOIL|0}'), 0);   // N > 0: the N-th placed file changed before the check
+  P64FaultSpoilAll := ExpandConstant('{param:SPOILALL|0}') = '1';
   if ExpandConstant('{param:GENLOG|}') <> '' then P64FontsCopyLog(ExpandConstant('{param:GENLOG|}'));
   ForceDirectories(P64InstallDir(MG));
   P64Head.MyGames := MG;

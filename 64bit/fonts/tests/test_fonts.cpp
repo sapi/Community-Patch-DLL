@@ -2332,6 +2332,41 @@ void TestGeneratorLeavesNothingOnOutputError()
 	}
 }
 
+// The final rename of <out>.partial: an antivirus scan of a file just written holds it for a moment, and Windows refuses
+// to rename a folder while a file in it is open without FILE_SHARE_DELETE. RenameWithRetry tries again, logging each try.
+void TestRenameRetriesWhileAFileIsHeld()
+{
+	const std::wstring root = g_scratch + L"\\rename";
+	CHECK(MakeDirs(root + L"\\held"));
+	const std::wstring inner = root + L"\\held\\a.dds";
+	CHECK(WriteFile(inner, Bytes(64, 7)));
+	std::string log;
+	DWORD err = 0;
+	// free: one try, nothing logged
+	CHECK(RenameWithRetry(root + L"\\held", root + L"\\free", 5, 10, log, err));
+	CHECK(Exists(root + L"\\free\\a.dds") && log.empty());
+	CHECK(MoveFileExW((root + L"\\free").c_str(), (root + L"\\held").c_str(), 0) != 0);
+	// held for about 300 ms (as a scan does), then let go: the rename lands after a few retries, each logged
+	HANDLE h = CreateFileW(inner.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	CHECK(h != INVALID_HANDLE_VALUE);
+	CHECK(!MoveFileExW((root + L"\\held").c_str(), (root + L"\\out").c_str(), 0));   // the hold really blocks it
+	std::thread release([h] { Sleep(300); CloseHandle(h); });
+	log.clear();
+	const bool ok = RenameWithRetry(root + L"\\held", root + L"\\out", 40, 50, log, err);
+	release.join();
+	CHECK(ok);
+	CHECK(Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\held"));
+	CHECK(Contains(log, "retry 1 of 40") && Contains(log, "cannot rename yet"));
+	// held for longer than all the tries: false, the folder where it was, the last error given, every try logged
+	h = CreateFileW((root + L"\\out\\a.dds").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	CHECK(h != INVALID_HANDLE_VALUE);
+	log.clear();
+	err = 0;
+	CHECK(!RenameWithRetry(root + L"\\out", root + L"\\never", 3, 10, log, err));
+	CloseHandle(h);
+	CHECK(err != 0 && Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\never"));
+	CHECK(Contains(log, "retry 3 of 3") && !Contains(log, "retry 4"));
+}
 
 }  // namespace
 
@@ -2420,6 +2455,7 @@ int wmain(int argc, wchar_t** argv)
 	TestGeneratorRefusesFontWithNoScorableGlyph();
 	TestGeneratorRefusesExistingOut();
 	TestGeneratorLeavesNothingOnOutputError();
+	TestRenameRetriesWhileAFileIsHeld();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

@@ -14,6 +14,8 @@ namespace Vp64Fonts
 {
 namespace
 {
+// the final rename (RenameWithRetry): 40 more tries, 250 ms apart
+const int kRenameTries = 40, kRenameWaitMs = 250;
 const char* kPackageName = "VP64_HiDPI_Fonts";
 const int kPoints[] = {14, 16, 18, 20, 22, 24};
 const int kSourcePt = 24;
@@ -388,7 +390,10 @@ int Run(const GenArgs& a, std::string& log)
 		w.File("files.txt", std::vector<uint8_t>(ft.begin(), ft.end()), false);
 
 		// 5. all of it or nothing
-		if (!MoveFileExW(partial.c_str(), out.c_str(), 0)) throw Fail(kExitOutput, "cannot rename <out>.partial to the output folder");
+		// (an antivirus scan of the files just written can hold them for a few seconds: about 10 s of retries)
+		DWORD renameErr = 0;
+		if (!RenameWithRetry(partial, out, kRenameTries, kRenameWaitMs, log, renameErr))
+			throw Fail(kExitOutput, "cannot rename <out>.partial to the output folder (error " + std::to_string(renameErr) + ")");
 	}
 	catch (...)
 	{
@@ -421,6 +426,24 @@ static int RunGeneratorCore(const GenArgs& a, std::string& log)
 	{
 		Line(log, std::string("error: ") + e.what());
 		return kExitBadInput;
+	}
+}
+
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
+                     unsigned long& lastErr)
+{
+	for (int i = 0;; ++i)
+	{
+		if (MoveFileExW(from.c_str(), to.c_str(), 0)) return true;
+		lastErr = GetLastError();
+		if (i >= tries) return false;
+		char msg[512] = {};
+		FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, lastErr, 0, msg, sizeof msg, nullptr);
+		std::string text = msg;
+		while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+		Line(log, "cannot rename yet (error " + std::to_string(lastErr) + ": " + text + "), retry " + std::to_string(i + 1) + " of " +
+		              std::to_string(tries) + " in " + std::to_string(waitMs) + " ms");
+		Sleep((DWORD)waitMs);
 	}
 }
 

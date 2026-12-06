@@ -40,7 +40,9 @@ level). For the UI scales 2.5x and 3x the glyphs need a level above 2x, and mip 
 from the fitted outline with 4 x 4 samples per texture pixel and the capitals' band snapped to a whole 4x pixel; Shadow
 offset 4 px, Soft sigma x 4, Stroke r x 4 (done in tiles, `StrokeTiled`, which gives `Stroke`'s pixels in bounded memory).
 
-It is written into `<out>.partial` and renamed to `<out>` at the end, so `<out>` holds all of it or does not exist.
+It is written into `<out>.partial` and renamed to `<out>` at the end, so `<out>` holds all of it or does not exist. A
+refused rename (an antivirus scan holding a file just written: Windows refuses to rename a folder while a file in it is
+open) is tried again 40 times, 250 ms apart, each try a `cannot rename yet` line in the log (`RenameWithRetry`).
 On any non-zero exit `<out>` and `<out>.partial` hold nothing this program wrote. An existing `<out>` or `<out>.partial`
 is refused (exit 5) and left alone; the parent of `<out>` must exist.
 
