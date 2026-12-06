@@ -64,14 +64,20 @@ struct Original
 {
 	uint32_t format = 27;  // R8G8B8A8_TYPELESS (32-bit art, also a tagged atlas's untagged copy), or BC1/BC2/BC3_TYPELESS (70, 73, 76)
 	uint64_t hash = 0;     // UiArtFmt::HashRows of the upload bytes (27), or UiArtFmt::HashBlocks of level 0's blocks
+	uint32_t mips = 1;     // the levels the game uploads: the DDS header's mip count (0 counts as 1); 1 for a tagged atlas (its copy has one)
 };
 // texload.cpp. The texture as the game draws it, from a DDS file's bytes and, for a tile atlas, its -index.dds bytes (null when
 // there is none). Untagged 32-bit A8R8G8B8 maps to R,G,B,A. A "BC00n" tagged atlas is rebuilt through its 16-bit or 8-bit index.
-// A DXT1, DXT3 or DXT5 file is level 0 decoded by DecodeBc (its other levels are ignored); its block data must fit the file.
+// A DXT1, DXT3 or DXT5 file is decoded by DecodeBc; its block data must fit the file.
+// An untagged file with a header mip count above 1 has that many levels (each floor(previous / 2), at least 1), tightly packed after
+// level 0; their data must fit the file and the count must not exceed UiArtFmt::ChainLevels (else "texture: mip data is shorter than
+// its header says" or "texture: more mip levels than the chain has"). A tagged atlas is read as one level.
 // Anything else (other compressed or DX10 formats, other bit depths, a tagged atlas without an index, a bad tile number, a tagged
 // block-compressed file, block data shorter than the header says) is false, with the format or the reason in err.
-// orig (optional) gets the format and the key.
-bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig = NULL);
+// orig (optional) gets the format, the key and the mip count. lower (optional) gets levels 1 .. mips - 1 (decoded for BC art), largest
+// first; empty for a one-level texture.
+bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig = NULL,
+                   std::vector<Rgba>* lower = NULL);
 // R,G,B,A bytes of the image, each value rounded half to even and clamped to 0..255.
 std::vector<uint8_t> UploadBytes(const Rgba& img);
 // A plain DDS: 128-byte header, B,G,R,A bytes, no mips, no tile tag.
@@ -152,7 +158,7 @@ struct Candidate
 };
 // Reason strings: "front end only", "loading screen", "font", "8-bit", "1x1", "format <name>" (also every block-compressed format
 // but DXT1, DXT3 and DXT5: "format BC4", "format BC7", "format BC1 (DX10)", ...), "format tagged BC" (a tile-tagged DXT file),
-// "block-compressed with mips" (a DXT1/DXT3/DXT5 file with more than one level: not yet made).
+// (a DXT1/DXT3/DXT5 file with mip levels is made, as 32-bit art with mips is).
 struct Exclusion
 {
 	std::string name, origin, reason;
@@ -225,8 +231,12 @@ size_t UpscalePeakBytes(int cellW, int cellH, int K);
 // centre (o + 0.5) * n / outN is at or past x (the same centre mapping as the resamplers), so adjacent cells stay adjacent and a
 // texel belongs to the cell that holds its centre; 0 stays 0 and n maps to outN.
 int OutEdge(int x, int n, int pct);
+// The same edge mapping to any output length: ceil(x * outN / n - 0.5), 0 for x <= 0, outN for x >= n.
+int EdgeTo(int x, int n, int outN);
 // cells (clipped to w x h) at pct, edge by edge with OutEdge; a cell clipped away becomes 0 x 0. Same length and order as cells.
 std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h);
+// cells (clipped to w x h) mapped to an image of outW x outH, edge by edge with EdgeTo (OutCells is this with OutSize of each side).
+std::vector<Cell> CellsTo(const std::vector<Cell>& cells, int w, int h, int outW, int outH);
 // pm is K x an image of (pm.w / K, pm.h / K) whose cells are srcCells (1x coordinates). Target texel j covers source
 // [j * Kw / outW, (j + 1) * Kw / outW) in K x coordinates (Kw = pm.w), clamped to the K-scaled bounds of the cell that holds the
 // texel's centre, weighted by exact overlap (both axes). Throws std::invalid_argument when pm is not a whole K x.
@@ -239,9 +249,10 @@ Rgba BicubicDownCells(const Rgba& pmLarge, const std::vector<Cell>& largeCells, 
 // produce.cpp. One texture at one size (spec 5.3).
 struct Made
 {
-	std::vector<uint8_t> bytes;  // R,G,B,A, outW x outH (UploadBytes of the made image)
+	std::vector<uint8_t> bytes;  // R,G,B,A, outW x outH (UploadBytes of the made image); from MakeChain every level, largest first
 	int outW = 0, outH = 0;
-	std::string how;  // "game larger", "upscale", "check failed" or "no gain"
+	std::string how;  // "game larger", "upscale", "check failed" or "no gain"; from MakeChain level 0's method ("game" too)
+	std::vector<std::string> levelHow;  // MakeChain: each level's method, "game", "game larger", "upscale" or "area"
 };
 // src: the straight 1x image; cells: its cells (empty: one cell); larger, largerCells: the game's larger copy of the atlas (straight)
 // and its cells, or null. The target is UiArtFmt::OutSize of each side.
@@ -254,10 +265,39 @@ struct Made
 //   fractional output is AreaDownCells of that same pmK and is not checked again (shrinking it back cannot return an edge inside a
 //   texel).
 // - The made image is unpremultiplied with the output cells (OutCells) before UploadBytes.
+// - largerRemainder: the larger copy's layout has a remainder under one cell (spec 5.3 step 6): output pixels outside every output cell
+//   are then the nearest source pixel (as the upscale replicates them), not the bicubic of the whole larger image.
 // - No gain: false with how "no gain" when the bytes are within 2 of NearestBytes in every premultiplied channel and alpha.
 // The caller excludes a false at that size with the reason "<how> at <pct>".
 bool MakeSize(const Rgba& src, const std::vector<Cell>& cells, const Rgba* larger, const std::vector<Cell>* largerCells, int pct,
-              const Rgba* kxCache, Made& out, double checkTol = 1.0);
+              const Rgba* kxCache, Made& out, double checkTol = 1.0, bool largerRemainder = false);
+// The game's own images of one texture (straight): the original's levels and the game's larger copy with its levels.
+struct Art
+{
+	Rgba src;                  // the original's level 0
+	std::vector<Cell> cells;   // its cells (empty: one cell)
+	std::vector<Rgba> lower;   // the original's levels 1 .. mips - 1 (LoadUiTexture's lower); empty: a one-level original
+	bool haveLarger = false;   // the game's larger copy, laid out as src at a larger cell size
+	Rgba larger;
+	std::vector<Cell> largerCells;  // its cells, in its own coordinates (same count as cells)
+	std::vector<Rgba> largerLower;  // its levels 1 ..
+	bool largerRemainder = false;   // MakeSize's
+};
+// The K x images (UpscaleCells(src, cells, K)) by K, made when first needed and kept for later calls on the same Art.
+struct KxImages
+{
+	Rgba byK[4];
+};
+// Art a at pct (spec 5.8 fix 3). A one-level original: MakeSize (its larger copy used when a.haveLarger), one level. A mipped original:
+// the full chain of (outW, outH) to 1x1 (each level floor(previous / 2), at least 1); level (w', h') is
+//   1. an image of the game of exactly that size, unchanged: one of the original's levels ("game"), else the larger copy or one of its
+//      levels ("game larger");
+//   2. else, when w' >= src.w and h' >= src.h: made as any size is (MakeSize's rules at that size: the larger copy when it is at least
+//      that size, else the upscale at the smallest K of 2 and 3 that covers it, area-downscaled, with the check);
+//   3. else, the area downscale per cell (AreaDownCells at K = 1, cells mapped by CellsTo) of the smallest game image (by pixel count,
+//      originals first) at least that size on both sides ("area"); none (a side larger than the original's): as 2.
+// The no-gain test applies to level 0 only; a failed check at any level fails the size (how "check failed"). kx may be null.
+bool MakeChain(const Art& a, int pct, KxImages* kx, Made& out, double checkTol = 1.0);
 // Nearest replication of w x h R,G,B,A bytes to outW x outH: target j takes source floor((j + 0.5) * w / outW).
 std::vector<uint8_t> NearestBytes(const std::vector<uint8_t>& bytes, int w, int h, int outW, int outH);
 
@@ -269,8 +309,8 @@ public:
 	StoreWriter(OutputWriter& w, const std::vector<int>& sizes);
 	// Writes ui-art/<pct>/<FileName(hash, w, h)> (FileHeader, codec 0, then bytes) at once and keeps only the record. Thread safe.
 	// std::invalid_argument for a size not given, a format that is not UiArtFmt::IsArtFormat, a mip count of 0 or above the chain,
-	// a block-compressed original (70, 73, 76) with more than one mip (not yet), bytes not the level sum (outW * outH * 4 for one
-	// level), or outW / outH not OutSize of w / h.
+	// bytes not the level sum (outW * outH * 4 for one level; the full chain of outW x outH when mips > 1), or outW / outH not
+	// OutSize of w / h.
 	void Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector<uint8_t>& bytes);
 	// Writes each size's index.bin, records sorted by (hash, w, h, format); std::logic_error on a repeated key.
 	void Finish();
@@ -287,20 +327,23 @@ const uint32_t kStoreFormat = 27;
 
 // produce.cpp. Candidate cand of name as the game draws it (reads go through lock: the file system is not thread safe). A tile-tagged
 // file takes the -index.dds beside it (same pack or folder), else the active index.
-// orig (optional): as LoadUiTexture's.
+// orig, lower (optional): as LoadUiTexture's.
 bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err,
-                   Original* orig = NULL);
+                   Original* orig = NULL, std::vector<Rgba>* lower = NULL);
 // What one texture's making came to at each size (parallel to the sizes given).
 struct TextureResult
 {
 	std::vector<std::string> how;  // the Made how when made, else the exclusion reason ("<how> at <pct>", "too large for D3D11")
 	std::vector<char> made;
+	std::vector<std::vector<std::string> > levels;  // when made: each level's method (Made::levelHow); else empty
+	uint32_t mips = 1;                              // the original's mip count (the records')
 	std::vector<std::string> notes;  // log lines
 };
-// Candidate c (w x h, hash and format: its Original) at every size, each made image added to store at once with that key. The game's
-// larger copy is the candidate of c.larger beside c (same pack or folder; decoded too when block-compressed); none there, or not c's
-// layout at largerSize: the upscale. Sizes run grouped by K, sharing one K x image. std::runtime_error when c no longer loads at
-// w x h; StoreWriter's errors pass through.
+// Candidate c (w x h, hash and format: its Original) at every size by MakeChain, each made image added to store at once with that key
+// and the original's mip count. The game's larger copy is the candidate of c.larger beside c (same pack or folder; decoded too when
+// block-compressed), used when it has c's layout at largerSize: exactly (larger = src * largerSize / s), or the table's grid with a
+// remainder under one cell on each side of both images (the remainder is outside every cell); else the upscale. Sizes run grouped by
+// K, sharing the K x images. std::runtime_error when c no longer loads at w x h; StoreWriter's errors pass through.
 void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
                  const std::vector<int>& sizes, StoreWriter& store, TextureResult& out, uint32_t format = kStoreFormat);
 

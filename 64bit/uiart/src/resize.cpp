@@ -190,14 +190,23 @@ void BicubicRect(const Rgba& src, const Cell& L, Rgba& out, const Cell& O, const
 
 int OutEdge(int x, int n, int pct)
 {
-	const int64_t outN = UiArtFmt::OutSize((uint32_t)n, pct);
+	return EdgeTo(x, n, (int)UiArtFmt::OutSize((uint32_t)n, pct));
+}
+
+std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h)
+{
+	return CellsTo(cells, w, h, (int)UiArtFmt::OutSize((uint32_t)w, pct), (int)UiArtFmt::OutSize((uint32_t)h, pct));
+}
+
+int EdgeTo(int x, int n, int outN)
+{
 	if (x <= 0) return 0;
-	if (x >= n) return (int)outN;
+	if (x >= n) return outN;
 	// ceil(x * outN / n - 0.5) = ceil((2 x outN - n) / 2n): the first texel o whose centre (o + 0.5) * n / outN is at or past x
 	return (int)(((int64_t)2 * x * outN + n - 1) / ((int64_t)2 * n));
 }
 
-std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h)
+std::vector<Cell> CellsTo(const std::vector<Cell>& cells, int w, int h, int outW, int outH)
 {
 	std::vector<Cell> out;
 	out.reserve(cells.size());
@@ -209,8 +218,8 @@ std::vector<Cell> OutCells(const std::vector<Cell>& cells, int pct, int w, int h
 			out.push_back(Cell{0, 0, 0, 0});
 			continue;
 		}
-		const int x0 = OutEdge(c.x, w, pct), x1 = OutEdge(c.x + c.w, w, pct);
-		const int y0 = OutEdge(c.y, h, pct), y1 = OutEdge(c.y + c.h, h, pct);
+		const int x0 = EdgeTo(c.x, w, outW), x1 = EdgeTo(c.x + c.w, w, outW);
+		const int y0 = EdgeTo(c.y, h, outH), y1 = EdgeTo(c.y + c.h, h, outH);
 		out.push_back(Cell{x0, y0, x1 - x0, y1 - y0});
 	}
 	return out;

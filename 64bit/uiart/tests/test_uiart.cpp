@@ -390,7 +390,8 @@ void TestStoreFormat2()
 		sw.Add(pct, mp, Bytes(chain, 2));
 		// negatives: a record the writer cannot store, or bytes that disagree with it
 		sw.Add(pct, V2Rec(4, 16, 16, 76, 1, pct), Bytes(one, 3));         // a BC3 original, stored as 32-bit art
-		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 76, 5, pct), chain));  // a mipped BC original: not yet (Task 16)
+		sw.Add(pct, V2Rec(5, 16, 16, 76, 5, pct), Bytes(chain, 5));     // a mipped BC3 original: the chain, as for 32-bit art
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 76, 5, pct), one));    // level 0 only for a mipped BC record
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 28, 1, pct), one));    // not an original's format
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 71, 1, pct), one));
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 0, pct), one));
@@ -402,13 +403,16 @@ void TestStoreFormat2()
 		w.Commit();
 	}
 	Bytes idx, fa, fb;
-	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\index.bin", idx) && idx.size() == 32 + 3 * 32 && idx[8] == 2);
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\index.bin", idx) && idx.size() == 32 + 4 * 32 && idx[8] == 2);
 	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000001_16x16.uia", fa) && fa.size() == 32 + one && fa[8] == 2);
 	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000002_16x16.uia", fb) && fb.size() == 32 + chain);
 	const IndexRecord* recs = NULL;
 	IndexHeader ih;
-	CHECK(ParseIndex(idx.data(), idx.size(), &ih, &recs, &why) && ih.count == 3 && recs[0].mips == 1 && recs[1].mips == 5 && recs[0].format == 27 &&
-	      recs[2].format == 76 && recs[2].mips == 1);
+	CHECK(ParseIndex(idx.data(), idx.size(), &ih, &recs, &why) && ih.count == 4 && recs[0].mips == 1 && recs[1].mips == 5 && recs[0].format == 27 &&
+	      recs[2].format == 76 && recs[2].mips == 1 && recs[3].format == 76 && recs[3].mips == 5);
+	Bytes fc;
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000005_16x16.uia", fc) && fc.size() == 32 + chain &&
+	      ParseFileHeader(fc.data(), fc.size(), recs[3], &fh, &why) && fh.levels == 6 && fh.format == 27);
 	CHECK(ParseFileHeader(fa.data(), fa.size(), recs[0], &fh, &why) && fh.levels == 1);
 	CHECK(ParseFileHeader(fb.data(), fb.size(), recs[1], &fh, &why) && fh.levels == 6);
 }
@@ -1527,7 +1531,9 @@ bool ReadStore(const std::wstring& out, int pct, Store& s)
 		if (!ReadAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f)) return false;
 		UiArtFmt::FileHeader fh;
 		if (!UiArtFmt::ParseFileHeader(f.data(), f.size(), s.recs[i], &fh, &why)) return false;
-		if (!UiArtFmt::IsArtFormat(s.recs[i].format) || s.recs[i].mips != 1 || fh.levels != 1 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
+		// a mipped record's file holds the output's whole chain (ParseFileHeader checks the level count against the record)
+		if (!UiArtFmt::IsArtFormat(s.recs[i].format) || fh.levels != (s.recs[i].mips > 1 ? UiArtFmt::ChainLevels(fh.outW, fh.outH) : 1u) ||
+		    fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
 			return false;
 		s.payload.push_back(Bytes(f.begin() + sizeof fh, f.end()));
 	}
@@ -2311,9 +2317,9 @@ void TestEnumerateBc()
 	CHECK(ReasonOf(e, "bc1dx10.dds") == "format BC1 (DX10)");
 	CHECK(ReasonOf(e, "bc3dx10.dds") == "format BC3 (DX10)");
 	CHECK(ReasonOf(e, "tagbc.dds") == "format tagged BC");
-	CHECK(ReasonOf(e, "mipbc.dds") == "block-compressed with mips");
+	CHECK(FindTodo(e, "mipbc.dds") != NULL);  // a mipped DXT file is made (spec 5.8 fix 3)
 	CHECK(ReasonOf(e, "onebc.dds") == "1x1");
-	for (size_t i = 0; i < e.excluded.size(); ++i) CHECK(e.excluded[i].reason != "block-compressed");
+	for (size_t i = 0; i < e.excluded.size(); ++i) CHECK(e.excluded[i].reason != "block-compressed" && e.excluded[i].reason != "block-compressed with mips");
 }
 
 // Smooth BC3 blocks of a w x h atlas (multiples of 4): endpoints drift across blocks, indices make gradients inside them.
@@ -2398,6 +2404,317 @@ void TestGeneratorBc()
 	}
 }
 
+// ---- mipped art (spec 5.8 fix 3) and the larger copy's remainder rule ----
+// A D3D chain of count levels from w x h: Smooth pictures of distinct seeds (each level its own picture, as authored levels are).
+std::vector<Rgba> SmoothChain(int w, int h, int count, int seed)
+{
+	std::vector<Rgba> v;
+	for (int l = 0; l < count; ++l) v.push_back(Smooth(std::max(w >> l, 1), std::max(h >> l, 1), seed + 7 * l));
+	return v;
+}
+// A 32-bit DDS carrying levels (largest first, tightly packed), header mip count mips (-1: the number of levels).
+Bytes MipDds(const std::vector<Rgba>& levels, int mips = -1)
+{
+	Bytes d = WriteUntaggedA8R8G8B8(levels[0]);
+	for (size_t l = 1; l < levels.size(); ++l)
+	{
+		const Bytes b = WriteUntaggedA8R8G8B8(levels[l]);
+		d.insert(d.end(), b.begin() + 128, b.end());
+	}
+	const uint32_t m = mips < 0 ? (uint32_t)levels.size() : (uint32_t)mips;
+	for (int i = 0; i < 4; ++i) d[28 + (size_t)i] = (uint8_t)(m >> (8 * i));
+	return d;
+}
+// The levels of a chain's bytes (w x h to 1x1), or an empty list when the size is not the chain's.
+std::vector<Bytes> SplitLevels(const Bytes& b, int w, int h)
+{
+	std::vector<Bytes> v;
+	size_t at = 0;
+	for (uint32_t l = 0; l < UiArtFmt::ChainLevels((uint32_t)w, (uint32_t)h); ++l)
+	{
+		const size_t n = (size_t)UiArtFmt::LevelBytes((uint32_t)w, (uint32_t)h, l);
+		if (at + n > b.size()) return std::vector<Bytes>();
+		v.push_back(Bytes(b.begin() + (ptrdiff_t)at, b.begin() + (ptrdiff_t)(at + n)));
+		at += n;
+	}
+	if (at != b.size()) return std::vector<Bytes>();
+	return v;
+}
+// The area level the rules expect: g premultiplied, area-downscaled per cell at K 1 (gCells in g's coordinates) to w x h, unpremultiplied
+// with outCells.
+Bytes AreaLevel(const Rgba& g, const std::vector<Cell>& gCells, int w, int h, const std::vector<Cell>& outCells)
+{
+	Rgba pm = g;
+	Premultiply(pm);
+	Rgba o = AreaDownCells(pm, gCells, 1, w, h);
+	Unpremultiply(o, outCells);
+	return UploadBytes(o);
+}
+bool AllOf(const std::vector<std::string>& v, size_t from, const char* what)
+{
+	for (size_t i = from; i < v.size(); ++i)
+		if (v[i] != what) return false;
+	return from < v.size();
+}
+
+void TestLoadMips()
+{
+	const std::vector<Rgba> ch = SmoothChain(64, 64, 7, 40);
+	Rgba img;
+	std::string err;
+	Original o;
+	std::vector<Rgba> lower;
+	CHECK(LoadUiTexture(MipDds(ch), NULL, img, err, &o, &lower) && o.mips == 7 && lower.size() == 6 && o.format == 27);
+	bool same = img.w == 64 && UploadBytes(img) == UploadBytes(ch[0]) && lower.size() == 6;
+	for (size_t l = 1; same && l < ch.size(); ++l)
+		same = lower[l - 1].w == ch[l].w && lower[l - 1].h == ch[l].h && UploadBytes(lower[l - 1]) == UploadBytes(ch[l]);
+	CHECK(same && o.hash == UploadHash(ch[0]));
+	// a partial chain (3 of 7 levels) and a thin one (16 x 4: 8x2, 4x1, 2x1, 1x1 below it)
+	CHECK(LoadUiTexture(MipDds(std::vector<Rgba>(ch.begin(), ch.begin() + 3)), NULL, img, err, &o, &lower) && o.mips == 3 && lower.size() == 2);
+	const std::vector<Rgba> thin = SmoothChain(16, 4, 5, 3);
+	CHECK(LoadUiTexture(MipDds(thin), NULL, img, err, &o, &lower) && o.mips == 5 && lower.size() == 4 && lower[1].w == 4 && lower[1].h == 1 &&
+	      lower[3].w == 1 && lower[3].h == 1 && UploadBytes(lower[2]) == UploadBytes(thin[3]));
+	// one level: a header count of 0 or 1
+	CHECK(LoadUiTexture(MipDds(std::vector<Rgba>(1, ch[0]), 0), NULL, img, err, &o, &lower) && o.mips == 1 && lower.empty());
+	CHECK(LoadUiTexture(MipDds(std::vector<Rgba>(1, ch[0]), 1), NULL, img, err, &o, &lower) && o.mips == 1 && lower.empty());
+	// negatives: a mip count that disagrees with the file size (one byte short; level 0 only under a count of 7); more levels than the chain
+	Bytes cut = MipDds(ch);
+	cut.resize(cut.size() - 1);
+	CHECK(!LoadUiTexture(cut, NULL, img, err) && err == "texture: mip data is shorter than its header says");
+	CHECK(!LoadUiTexture(MipDds(std::vector<Rgba>(1, ch[0]), 7), NULL, img, err) && err == "texture: mip data is shorter than its header says");
+	Bytes extra = MipDds(ch, 8);
+	extra.resize(extra.size() + 64, 0);
+	CHECK(!LoadUiTexture(extra, NULL, img, err) && err == "texture: more mip levels than the chain has");
+	// BC3 with mips: 16 x 16, 5 levels, each decoded
+	const Bytes b0 = SmoothBc3(16, 16, 1), b1 = SmoothBc3(8, 8, 2), b2 = SmoothBc3(4, 4, 3), b3 = SmoothBc3(4, 4, 4), b4 = SmoothBc3(4, 4, 5);
+	Bytes blocks = b0;
+	for (const Bytes* b : {&b1, &b2, &b3, &b4}) blocks.insert(blocks.end(), b->begin(), b->end());
+	CHECK(LoadUiTexture(BcDds(16, 16, "DXT5", blocks, 5), NULL, img, err, &o, &lower) && o.mips == 5 && o.format == 76 && lower.size() == 4 &&
+	      o.hash == UiArtFmt::HashBlocks(b0.data(), 4 * 16, 16, 16, 16));
+	std::vector<uint8_t> dec;
+	CHECK(lower.size() == 4 && DecodeBc(76, b1.data(), 8, 8, dec) && lower[0].w == 8 && UploadBytes(lower[0]) == dec);
+	CHECK(lower.size() == 4 && DecodeBc(76, b3.data(), 2, 2, dec) && lower[2].w == 2 && UploadBytes(lower[2]) == dec);
+	CHECK(lower.size() == 4 && DecodeBc(76, b4.data(), 1, 1, dec) && lower[3].w == 1 && UploadBytes(lower[3]) == dec);
+	Bytes bcut = blocks;
+	bcut.pop_back();
+	CHECK(!LoadUiTexture(BcDds(16, 16, "DXT5", bcut, 5), NULL, img, err) && err == "texture: mip data is shorter than its header says");
+	CHECK(!LoadUiTexture(BcDds(16, 16, "DXT5", blocks, 6), NULL, img, err) && err == "texture: more mip levels than the chain has");
+}
+
+void TestMipChain()
+{
+	const std::vector<Rgba> ch = SmoothChain(64, 64, 7, 50);
+	Art a;
+	a.src = ch[0];
+	a.lower.assign(ch.begin() + 1, ch.end());
+	const std::vector<Cell> none;
+	// at 200: 128 upscaled; 64 is the original's level 0, 32 its level 1, ..., 1 its 1x1, unchanged
+	Made m, top;
+	CHECK(MakeChain(a, 200, NULL, m) && MakeSize(a.src, none, NULL, NULL, 200, NULL, top));
+	std::vector<Bytes> lv = SplitLevels(m.bytes, 128, 128);
+	CHECK(m.outW == 128 && m.outH == 128 && lv.size() == 8 && m.levelHow.size() == 8);
+	CHECK(lv.size() == 8 && lv[0] == top.bytes && m.how == "upscale" && m.levelHow[0] == "upscale");
+	CHECK(lv.size() == 8 && lv[1] == UploadBytes(ch[0]) && lv[2] == UploadBytes(ch[1]) && lv[7] == UploadBytes(ch[6]) && AllOf(m.levelHow, 1, "game"));
+	// at 150: 96 upscaled and checked; 48 area-downscaled from the original's level 0 (64), 24 from its level 1 (32), 1 its 1x1
+	Made m15, top15;
+	CHECK(MakeChain(a, 150, NULL, m15) && MakeSize(a.src, none, NULL, NULL, 150, NULL, top15));
+	lv = SplitLevels(m15.bytes, 96, 96);
+	CHECK(lv.size() == 7 && m15.levelHow.size() == 7);
+	CHECK(lv.size() == 7 && lv[0] == top15.bytes && m15.levelHow[0] == "upscale");
+	CHECK(lv.size() == 7 && lv[1] == AreaLevel(ch[0], none, 48, 48, none) && m15.levelHow[1] == "area");
+	CHECK(lv.size() == 7 && lv[2] == AreaLevel(ch[1], none, 24, 24, none) && lv[2] != AreaLevel(ch[0], none, 24, 24, none) && m15.levelHow[2] == "area");
+	CHECK(lv.size() == 7 && lv[5] == AreaLevel(ch[4], none, 3, 3, none) && lv[6] == UploadBytes(ch[6]) && m15.levelHow[6] == "game");
+	// the check applies to the synthesised top: no tolerance fails the size
+	Made bad;
+	CHECK(!MakeChain(a, 150, NULL, bad, 0.0) && bad.how == "check failed");
+	// at 300: 192 (K 3); 96 made as at 150 (K 2, the fractional path), with the check; 48 as at 150; both K x images kept
+	KxImages kx;
+	Made m30;
+	CHECK(MakeChain(a, 300, &kx, m30));
+	lv = SplitLevels(m30.bytes, 192, 192);
+	CHECK(lv.size() == 8 && lv[1] == top15.bytes && m30.levelHow[1] == "upscale" && lv[2] == AreaLevel(ch[0], none, 48, 48, none) &&
+	      m30.levelHow[2] == "area");
+	CHECK(kx.byK[2].w == 128 && kx.byK[3].w == 192);
+	// the K x images given are used as they are: the same bytes again
+	Made m30b;
+	CHECK(MakeChain(a, 300, &kx, m30b) && m30b.bytes == m30.bytes && m30b.levelHow == m30.levelHow);
+	// a partial chain (64, 32, 16): below its last level, from that level
+	Art p = a;
+	p.lower.resize(2);
+	Made mp;
+	CHECK(MakeChain(p, 200, NULL, mp));
+	lv = SplitLevels(mp.bytes, 128, 128);
+	CHECK(lv.size() == 8 && lv[3] == UploadBytes(ch[2]) && mp.levelHow[3] == "game" && lv[4] == AreaLevel(ch[2], none, 8, 8, none) &&
+	      mp.levelHow[4] == "area" && lv[7] == AreaLevel(ch[2], none, 1, 1, none));
+	// a one-level original keeps one level: MakeSize's
+	Art one;
+	one.src = ch[0];
+	Made m1;
+	CHECK(MakeChain(one, 150, NULL, m1) && m1.bytes == top15.bytes && m1.levelHow.size() == 1 && m1.levelHow[0] == "upscale");
+
+	// a mipped atlas (2 x 1 cells of 64) with the game's larger copy at 128
+	Art at;
+	const std::vector<Rgba> ach = SmoothChain(128, 64, 8, 60);
+	at.src = ach[0];
+	at.lower.assign(ach.begin() + 1, ach.end());
+	at.cells = {Cell{0, 0, 64, 64}, Cell{64, 0, 64, 64}};
+	at.haveLarger = true;
+	at.larger = Smooth(256, 128, 61);
+	at.largerCells = {Cell{0, 0, 128, 128}, Cell{128, 0, 128, 128}};
+	Made ml;
+	CHECK(MakeChain(at, 200, NULL, ml));
+	lv = SplitLevels(ml.bytes, 256, 128);
+	CHECK(lv.size() == 9 && lv[0] == UploadBytes(at.larger) && ml.levelHow[0] == "game larger" && ml.how == "game larger");
+	CHECK(lv.size() == 9 && lv[1] == UploadBytes(ach[0]) && AllOf(ml.levelHow, 1, "game"));
+	// at 150: the top from the larger copy (bicubic per cell); 96 x 48 from the original's level 0 per cell
+	Made ml15, top15l;
+	CHECK(MakeChain(at, 150, NULL, ml15) && MakeSize(at.src, at.cells, &at.larger, &at.largerCells, 150, NULL, top15l));
+	lv = SplitLevels(ml15.bytes, 192, 96);
+	CHECK(lv.size() == 8 && lv[0] == top15l.bytes && ml15.levelHow[0] == "game larger");
+	CHECK(lv.size() == 8 && lv[1] == AreaLevel(ach[0], at.cells, 96, 48, CellsTo(at.cells, 128, 64, 96, 48)) && ml15.levelHow[1] == "area");
+	// a 4x larger copy with its own levels: at 200 the top is its level 1 (exactly 128 x 64), unchanged
+	Art a4;
+	const std::vector<Rgba> sch = SmoothChain(64, 32, 7, 70);
+	a4.src = sch[0];
+	a4.lower.assign(sch.begin() + 1, sch.end());
+	a4.cells = {Cell{0, 0, 32, 32}, Cell{32, 0, 32, 32}};
+	a4.haveLarger = true;
+	const std::vector<Rgba> lch = SmoothChain(256, 128, 2, 80);
+	a4.larger = lch[0];
+	a4.largerLower.assign(lch.begin() + 1, lch.end());
+	a4.largerCells = {Cell{0, 0, 128, 128}, Cell{128, 0, 128, 128}};
+	Made m4;
+	CHECK(MakeChain(a4, 200, NULL, m4));
+	lv = SplitLevels(m4.bytes, 128, 64);
+	CHECK(lv.size() == 8 && lv[0] == UploadBytes(lch[1]) && m4.levelHow[0] == "game larger" && lv[1] == UploadBytes(sch[0]) && m4.levelHow[1] == "game");
+	// negative: the same without the larger copy's levels is the bicubic of its level 0 (not the same bytes)
+	Art a4n = a4;
+	a4n.largerLower.clear();
+	Made m4n;
+	CHECK(MakeChain(a4n, 200, NULL, m4n) && SplitLevels(m4n.bytes, 128, 64).size() == 8 && SplitLevels(m4n.bytes, 128, 64)[0] != UploadBytes(lch[1]) &&
+	      m4n.levelHow[0] == "game larger");
+}
+
+void TestLargerRemainder()
+{
+	const std::wstring base = g_scratch + L"\\larger remainder";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// REM: 16 px cells, 2 x 1, at 32 x 17 (one row more than the grid) with its 32 px copy at 64 x 32 (the grid exactly) and the
+	// same with a 1-pixel remainder on the larger copy too (64 x 33); WHOLE: 32 x 32 at 16 px, 2 x 1 (a whole cell more): rejected
+	const std::wstring dir = si.mods + L"\\Rem Mod\\";
+	Rgba r16 = Smooth(32, 17, 90);
+	for (int x = 0; x < 32; ++x) SetPx(r16, x, 16, (float)(x * 7), 20, 200, 255);  // the remainder row: opaque, its own colours
+	const Rgba r32 = Smooth(64, 32, 91), t16 = Smooth(32, 17, 92), t32 = Smooth(64, 33, 93), w16 = Smooth(32, 32, 94), w32 = Smooth(64, 32, 95);
+	std::string xml = "<GameData><IconTextureAtlases>";
+	const char* rows[6][3] = {{"REM", "16", "rem16.dds"}, {"REM", "32", "rem32.dds"}, {"TWO", "16", "two16.dds"},
+	                          {"TWO", "32", "two32.dds"}, {"WHOLE", "16", "whole16.dds"}, {"WHOLE", "32", "whole32.dds"}};
+	for (int i = 0; i < 6; ++i)
+		xml += std::string("<Row><Atlas>") + rows[i][0] + "</Atlas><IconSize>" + rows[i][1] + "</IconSize><Filename>" + rows[i][2] +
+		       "</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>";
+	xml += "</IconTextureAtlases></GameData>\n";
+	CHECK(MakeDirs(dir + L"Art") && WriteFileBytes(dir + L"Atlases.xml", Bytes(xml.begin(), xml.end())) &&
+	      WriteFileBytes(dir + L"Art\\rem16.dds", WriteUntaggedA8R8G8B8(r16)) && WriteFileBytes(dir + L"Art\\rem32.dds", WriteUntaggedA8R8G8B8(r32)) &&
+	      WriteFileBytes(dir + L"Art\\two16.dds", WriteUntaggedA8R8G8B8(t16)) && WriteFileBytes(dir + L"Art\\two32.dds", WriteUntaggedA8R8G8B8(t32)) &&
+	      WriteFileBytes(dir + L"Art\\whole16.dds", WriteUntaggedA8R8G8B8(w16)) && WriteFileBytes(dir + L"Art\\whole32.dds", WriteUntaggedA8R8G8B8(w32)));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 2;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("larger copy rem32.dds") == std::string::npos && log.find("larger copy two32.dds") == std::string::npos);
+	CHECK(log.find("larger copy whole32.dds of ") != std::string::npos && log.find("not used: 64x32 is not 32/16 of 32x32") != std::string::npos);
+	const std::vector<Cell> c16 = {Cell{0, 0, 16, 16}, Cell{16, 0, 16, 16}}, c32 = {Cell{0, 0, 32, 32}, Cell{32, 0, 32, 32}};
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	Made mr, mt, mw;
+	CHECK(MakeSize(r16, c16, &r32, &c32, 200, NULL, mr, 1.0, true) && mr.how == "game larger" && mr.outW == 64 && mr.outH == 34);
+	const Bytes* pr = PayloadOf(s, UploadHash(r16), 32, 17);
+	CHECK(pr && *pr == mr.bytes);
+	// the remainder rows (32 and 33 of 34) are outside every cell: the nearest source row (16), not the larger copy's bottom
+	const Bytes nearB = NearestBytes(UploadBytes(r16), 32, 17, 64, 34);
+	CHECK(pr && pr->size() == nearB.size() && std::equal(nearB.begin() + 64 * 32 * 4, nearB.end(), pr->begin() + 64 * 32 * 4));
+	Made mrNo;
+	CHECK(MakeSize(r16, c16, &r32, &c32, 200, NULL, mrNo) && mrNo.bytes != mr.bytes);  // the whole-image bicubic there differs
+	CHECK(MakeSize(t16, c16, &t32, &c32, 200, NULL, mt, 1.0, true) && mt.how == "game larger");
+	const Bytes* pt = PayloadOf(s, UploadHash(t16), 32, 17);
+	CHECK(pt && *pt == mt.bytes);
+	// the whole-cell remainder: the upscale
+	CHECK(MakeSize(w16, c16, NULL, NULL, 200, NULL, mw) && mw.how == "upscale");
+	const Bytes* pw = PayloadOf(s, UploadHash(w16), 32, 32);
+	CHECK(pw && *pw == mw.bytes);
+}
+
+void TestGeneratorMips()
+{
+	const std::wstring base = g_scratch + L"\\gen mips";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a 32-bit 64 x 64 frame with its full chain, a DXT5 16 x 16 with 5 levels, a 32-bit file whose mip data is cut short
+	const std::wstring dir = si.mods + L"\\Mip Mod\\Art\\";
+	const std::vector<Rgba> ch = SmoothChain(64, 64, 7, 100);
+	Bytes blocks = SmoothBc3(16, 16, 6);
+	for (int l = 0; l < 4; ++l)
+	{
+		const Bytes b = SmoothBc3(l == 0 ? 8 : 4, l == 0 ? 8 : 4, 7 + l);
+		blocks.insert(blocks.end(), b.begin(), b.end());
+	}
+	const Bytes bcFile = BcDds(16, 16, "DXT5", blocks, 5);
+	Bytes cut = MipDds(SmoothChain(32, 32, 6, 110));
+	cut.resize(cut.size() - 4);
+	CHECK(MakeDirs(dir) && WriteFileBytes(dir + L"mipframe.dds", MipDds(ch)) && WriteFileBytes(dir + L"mipbc.dds", bcFile) &&
+	      WriteFileBytes(dir + L"cutmip.dds", cut));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {150, 200};
+	std::string logs[2];
+	Bytes ft[2];
+	const int threads[2] = {1, 3};
+	for (int k = 0; k < 2; ++k)
+	{
+		a.threads = threads[k];
+		a.out = base + L"\\out " + std::to_wstring(threads[k]);
+		CHECK(RunGenerator(a, logs[k]) == kExitOk);
+		CHECK(ReadAll(a.out + L"\\files.txt", ft[k]) && !ft[k].empty());
+	}
+	CHECK(ft[0] == ft[1] && StableLog(logs[0]) == StableLog(logs[1]));
+	const std::string& log = logs[0];
+	CHECK(log.find("unaccounted") == std::string::npos && log.find("error") == std::string::npos);
+	CHECK(log.find("excluded, not loadable (texture: mip data is shorter than its header says): 1\n") != std::string::npos);
+	CHECK(log.find("  at 200: mipped made: 2, levels: area 0, game ") != std::string::npos);
+	CHECK(log.find("  at 150: mipped made: 2, levels: area ") != std::string::npos);
+	// the expected chains, from the loaded levels
+	Art fa, ba;
+	std::string err;
+	Original fo, bo;
+	CHECK(LoadUiTexture(MipDds(ch), NULL, fa.src, err, &fo, &fa.lower) && LoadUiTexture(bcFile, NULL, ba.src, err, &bo, &ba.lower));
+	const int pcts[2] = {150, 200};
+	for (int k = 0; k < 2; ++k)
+	{
+		Store s;
+		CHECK(ReadStore(base + L"\\out 1", pcts[k], s));
+		const UiArtFmt::IndexRecord* rf = NULL;
+		const UiArtFmt::IndexRecord* rb = NULL;
+		for (size_t i = 0; i < s.recs.size(); ++i)
+		{
+			if (s.recs[i].hash == fo.hash && s.recs[i].w == 64 && s.recs[i].h == 64) rf = &s.recs[i];
+			if (s.recs[i].hash == bo.hash && s.recs[i].w == 16 && s.recs[i].h == 16) rb = &s.recs[i];
+		}
+		CHECK(rf && rf->format == 27 && rf->mips == 7);
+		CHECK(rb && rb->format == 76 && rb->mips == 5);
+		Made mf, mb;
+		CHECK(MakeChain(fa, pcts[k], NULL, mf) && MakeChain(ba, pcts[k], NULL, mb));
+		const Bytes* pf = PayloadOf(s, fo.hash, 64, 64);
+		const Bytes* pb = PayloadOf(s, bo.hash, 16, 16);
+		CHECK(pf && *pf == mf.bytes && SplitLevels(*pf, mf.outW, mf.outH).size() == UiArtFmt::ChainLevels((uint32_t)mf.outW, (uint32_t)mf.outH));
+		CHECK(pb && *pb == mb.bytes && SplitLevels(*pb, mb.outW, mb.outH).size() == UiArtFmt::ChainLevels((uint32_t)mb.outW, (uint32_t)mb.outH));
+	}
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -2458,6 +2775,10 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadBc();
 	TestEnumerateBc();
 	TestGeneratorBc();
+	TestLoadMips();
+	TestMipChain();
+	TestLargerRemainder();
+	TestGeneratorMips();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

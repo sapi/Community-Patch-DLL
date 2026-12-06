@@ -1,10 +1,12 @@
-// texload.cpp - the game's interface textures as RGBA floats: plain 32-bit surfaces, tile-tagged atlases (spec 5.6) and DXT1/3/5 (5.8 fix 2).
+// texload.cpp - the game's interface textures as RGBA floats: plain 32-bit surfaces, tile-tagged atlases (spec 5.6), DXT1/3/5 (5.8 fix 2),
+// and every mip level (5.8 fix 3).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_uiart.h"
 #include "vp64_fonts.h"
 #include "../../shell/composite/ui_art_format.h"
 #include <math.h>
 #include <string.h>
+#include <iterator>
 
 namespace Vp64UiArt
 {
@@ -76,8 +78,39 @@ uint32_t DxtFormat(const std::vector<uint8_t>& b)
 	return 0;
 }
 
-// Level 0 of a DXT1/DXT3/DXT5 file (format: DxtFormat), decoded; orig gets the format and the hash of its blocks.
-bool LoadBc(const std::vector<uint8_t>& b, uint32_t format, Rgba& out, std::string& err, Original* orig)
+// The header's mip count (0 counts as 1, as DirectXTex reads it; DDSD_MIPMAPCOUNT is not required).
+uint32_t MipCount(const std::vector<uint8_t>& b)
+{
+	const uint32_t m = U32(b, 28);
+	return m ? m : 1;
+}
+
+// The size of level l of w x h (each level floor(previous / 2), at least 1).
+uint32_t Dim(uint32_t n, uint32_t l)
+{
+	const uint32_t v = l < 32 ? n >> l : 0;
+	return v ? v : 1;
+}
+
+// mips levels of w x h, levelBytes(lw, lh) each, must fit after the header; false with err otherwise.
+template <class F>
+bool ChainFits(const std::vector<uint8_t>& b, uint32_t w, uint32_t h, uint32_t mips, F levelBytes, std::string& err)
+{
+	if (mips > UiArtFmt::ChainLevels(w, h)) return err = "texture: more mip levels than the chain has", false;
+	uint64_t need = 0;
+	for (uint32_t l = 0; l < mips; ++l) need += levelBytes(Dim(w, l), Dim(h, l));
+	if (need > b.size() - kHeader) return err = "texture: mip data is shorter than its header says", false;
+	return true;
+}
+
+uint64_t BcLevelBytes(uint32_t w, uint32_t h, uint32_t blockBytes)
+{
+	return (uint64_t)((w + 3) / 4) * ((h + 3) / 4) * blockBytes;
+}
+
+// Level 0 of a DXT1/DXT3/DXT5 file (format: DxtFormat), decoded, and its other levels into lower; orig gets the format, the hash of
+// level 0's blocks and the mip count.
+bool LoadBc(const std::vector<uint8_t>& b, uint32_t format, Rgba& out, std::string& err, Original* orig, std::vector<Rgba>* lower)
 {
 	if (b[0] != 'D' || b[1] != 'D' || b[2] != 'S' || b[3] != ' ') return err = "texture: not a DDS file", false;
 	if (Vp64Fonts::BlockTag(b) != 0) return err = "texture: a tile-tagged block-compressed file is not supported", false;
@@ -87,17 +120,29 @@ bool LoadBc(const std::vector<uint8_t>& b, uint32_t format, Rgba& out, std::stri
 	const uint32_t blockBytes = format == 70 ? 8 : 16;
 	const uint64_t rowBytes = (uint64_t)((w + 3) / 4) * blockBytes, need = rowBytes * ((h + 3) / 4);
 	if (need > b.size() - kHeader) return err = "texture: block data is shorter than its header says", false;
-	std::vector<uint8_t> rgba;
-	if (!DecodeBc(format, &b[kHeader], w, h, rgba)) return err = "texture: block data cannot be decoded", false;
-	Rgba r;
-	r.w = (int)w;
-	r.h = (int)h;
-	r.px.assign(rgba.begin(), rgba.end());  // already R,G,B,A, as 32-bit art after the EXE's swap
-	out = std::move(r);
+	const uint32_t mips = MipCount(b);
+	if (mips > 1 && !ChainFits(b, w, h, mips, [&](uint32_t lw, uint32_t lh) { return BcLevelBytes(lw, lh, blockBytes); }, err)) return false;
+	size_t at = kHeader;
+	std::vector<Rgba> levels;
+	for (uint32_t l = 0; l < mips && (l == 0 || lower); ++l)
+	{
+		const uint32_t lw = Dim(w, l), lh = Dim(h, l);
+		std::vector<uint8_t> rgba;
+		if (!DecodeBc(format, &b[at], lw, lh, rgba)) return err = "texture: block data cannot be decoded", false;
+		Rgba r;
+		r.w = (int)lw;
+		r.h = (int)lh;
+		r.px.assign(rgba.begin(), rgba.end());  // already R,G,B,A, as 32-bit art after the EXE's swap
+		levels.push_back(std::move(r));
+		at += (size_t)BcLevelBytes(lw, lh, blockBytes);
+	}
+	out = std::move(levels[0]);
+	if (lower) lower->assign(std::make_move_iterator(levels.begin() + 1), std::make_move_iterator(levels.end()));
 	if (orig)
 	{
 		orig->format = format;
 		orig->hash = UiArtFmt::HashBlocks(&b[kHeader], (uint32_t)rowBytes, w, h, blockBytes);
+		orig->mips = mips;
 	}
 	return true;
 }
@@ -120,12 +165,14 @@ uint8_t Q(float v)
 }
 }  // namespace
 
-bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig)
+bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig,
+                   std::vector<Rgba>* lower)
 {
 	err.clear();
+	if (lower) lower->clear();
 	if (orig) *orig = Original();
 	const uint32_t bc = DxtFormat(dds);
-	if (bc) return LoadBc(dds, bc, out, err, orig);
+	if (bc) return LoadBc(dds, bc, out, err, orig, lower);
 	Surface a;
 	if (!Header(dds, "texture", a, err)) return false;
 	if (!IsA8R8G8B8(dds, a))
@@ -135,13 +182,25 @@ bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* 
 	const int n = Vp64Fonts::BlockTag(dds);
 	if (n == 0)
 	{
-		Rgba r;
-		r.w = (int)a.w;
-		r.h = (int)a.h;
-		r.px.resize((size_t)a.w * a.h * 4);
-		for (size_t i = 0; i < (size_t)a.w * a.h; ++i) Pixel(dds, kHeader + i * 4, &r.px[i * 4]);
-		out = r;
+		const uint32_t mips = MipCount(dds);
+		if (mips > 1 && !ChainFits(dds, a.w, a.h, mips, [](uint32_t lw, uint32_t lh) { return (uint64_t)lw * lh * 4; }, err)) return false;
+		size_t at = kHeader;
+		std::vector<Rgba> levels;
+		for (uint32_t l = 0; l < mips && (l == 0 || lower); ++l)
+		{
+			const uint32_t lw = Dim(a.w, l), lh = Dim(a.h, l);
+			Rgba r;
+			r.w = (int)lw;
+			r.h = (int)lh;
+			r.px.resize((size_t)lw * lh * 4);
+			for (size_t i = 0; i < (size_t)lw * lh; ++i) Pixel(dds, at + i * 4, &r.px[i * 4]);
+			levels.push_back(std::move(r));
+			at += (size_t)lw * lh * 4;
+		}
+		out = std::move(levels[0]);
+		if (lower) lower->assign(std::make_move_iterator(levels.begin() + 1), std::make_move_iterator(levels.end()));
 		Hash32(out, orig);
+		if (orig) orig->mips = mips;
 		return true;
 	}
 	if (!index) return err = "texture: tile-tagged (BC" + std::to_string(n) + ") but its index texture is missing", false;

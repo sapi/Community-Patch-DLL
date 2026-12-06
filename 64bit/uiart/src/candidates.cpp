@@ -217,7 +217,6 @@ std::string FormatReason(const std::vector<uint8_t>& d, bool& tagged)
 			if (Vp64Fonts::BlockTag(d) != 0) return "format tagged BC";
 			if (w == 0 || h == 0) return "format unreadable (no size)";
 			if (w == 1 && h == 1) return "1x1";
-			if (U32(d, 28) > 1) return "block-compressed with mips";  // the header's mip count (0 or 1: one level); not made yet
 			return std::string();
 		}
 		if (cc == "ATI1" || cc == "BC4U" || cc == "BC4S") return "format BC4";
