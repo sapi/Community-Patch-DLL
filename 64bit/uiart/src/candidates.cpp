@@ -211,14 +211,26 @@ std::string FormatReason(const std::vector<uint8_t>& d, bool& tagged)
 	{
 		std::string cc;
 		for (size_t i = 0; i < 4; ++i) cc.push_back((char)d[84 + i]);
-		static const char* const kBlock[] = {"DXT1", "DXT2", "DXT3", "DXT4", "DXT5", "ATI1", "ATI2", "BC4U", "BC4S", "BC5U", "BC5S"};
-		for (size_t i = 0; i < sizeof kBlock / sizeof kBlock[0]; ++i)
-			if (cc == kBlock[i]) return "block-compressed";
+		// DXT1, DXT3 and DXT5 are decoded and made as 32-bit art (spec 5.8 fix 2); every other block-compressed format is excluded
+		if (cc == "DXT1" || cc == "DXT3" || cc == "DXT5")
+		{
+			if (Vp64Fonts::BlockTag(d) != 0) return "format tagged BC";
+			if (w == 0 || h == 0) return "format unreadable (no size)";
+			if (w == 1 && h == 1) return "1x1";
+			if (U32(d, 28) > 1) return "block-compressed with mips";  // the header's mip count (0 or 1: one level); not made yet
+			return std::string();
+		}
+		if (cc == "ATI1" || cc == "BC4U" || cc == "BC4S") return "format BC4";
+		if (cc == "ATI2" || cc == "BC5U" || cc == "BC5S") return "format BC5";
 		if (cc == "DX10")
 		{
 			if (d.size() < 148) return "format unreadable (short DX10 header)";
 			const uint32_t f = U32(d, 128);
-			if ((f >= 70 && f <= 84) || (f >= 94 && f <= 99)) return "block-compressed";
+			if (f >= 70 && f <= 78) return "format BC" + std::to_string((f - 70) / 3 + 1) + " (DX10)";
+			if (f >= 79 && f <= 81) return "format BC4";
+			if (f >= 82 && f <= 84) return "format BC5";
+			if (f >= 94 && f <= 96) return "format BC6H";
+			if (f >= 97 && f <= 99) return "format BC7";
 			return "format DXGI " + std::to_string(f);
 		}
 		bool printable = true;

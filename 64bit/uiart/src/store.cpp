@@ -17,8 +17,9 @@ void StoreWriter::Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector
 {
 	const size_t k = (size_t)(std::find(sizes_.begin(), sizes_.end(), pct) - sizes_.begin());
 	if (k == sizes_.size()) throw std::invalid_argument("StoreWriter: a size not being written");
-	// 32-bit art only: the original's format is a 32-bit one and the file holds the whole chain when it has mips
-	if (r.format != 27 || r.mips < 1 || r.mips > UiArtFmt::ChainLevels(r.w, r.h))
+	// the original is 32-bit or BC1/BC2/BC3 art (the stored image is always 32-bit); the file holds the whole chain when it has mips.
+	// A mipped block-compressed original is not made yet (Task 16).
+	if (!UiArtFmt::IsArtFormat(r.format) || r.mips < 1 || r.mips > UiArtFmt::ChainLevels(r.w, r.h) || (r.format != kStoreFormat && r.mips != 1))
 		throw std::invalid_argument("StoreWriter: a record this writer cannot store");
 	const uint32_t levels = r.mips > 1 ? UiArtFmt::ChainLevels(r.outW, r.outH) : 1;
 	uint64_t want = 0;

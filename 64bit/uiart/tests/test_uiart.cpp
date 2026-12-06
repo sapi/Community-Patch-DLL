@@ -246,7 +246,7 @@ void TestLoadTiled()
 	CHECK(!LoadUiTexture(TiledAtlas("BC002"), NULL, img, err) && err.find("index") != std::string::npos);  // tagged, no index
 	Bytes i4 = MakeDds(2, 2, 32, "", Bytes(16, 0));
 	CHECK(!LoadUiTexture(TiledAtlas("BC002"), &i4, img, err) && !err.empty());                              // a 32-bit index
-	CHECK(!LoadUiTexture(MakeDxt5(8, 8), NULL, img, err) && err.find("DXT5") != std::string::npos);
+	CHECK(LoadUiTexture(MakeDxt5(8, 8), NULL, img, err) && img.w == 8 && img.h == 8);  // block-compressed art is decoded
 	CHECK(!LoadUiTexture(Bytes(10, 0), NULL, img, err) && !err.empty());
 	Bytes bad = MakeDds(3, 2, 32, "", Bytes(24, 0));
 	bad.resize(100);
@@ -389,7 +389,10 @@ void TestStoreFormat2()
 		sw.Add(pct, plain, Bytes(one, 1));
 		sw.Add(pct, mp, Bytes(chain, 2));
 		// negatives: a record the writer cannot store, or bytes that disagree with it
-		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 76, 1, pct), one));    // not 32-bit art yet
+		sw.Add(pct, V2Rec(4, 16, 16, 76, 1, pct), Bytes(one, 3));         // a BC3 original, stored as 32-bit art
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 76, 5, pct), chain));  // a mipped BC original: not yet (Task 16)
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 28, 1, pct), one));    // not an original's format
+		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 71, 1, pct), one));
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 0, pct), one));
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 6, pct), chain));
 		CHECK(V2Throws(sw, pct, V2Rec(3, 16, 16, 27, 5, pct), one));    // level 0 only for a mipped record
@@ -399,12 +402,13 @@ void TestStoreFormat2()
 		w.Commit();
 	}
 	Bytes idx, fa, fb;
-	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\index.bin", idx) && idx.size() == 32 + 2 * 32 && idx[8] == 2);
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\index.bin", idx) && idx.size() == 32 + 3 * 32 && idx[8] == 2);
 	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000001_16x16.uia", fa) && fa.size() == 32 + one && fa[8] == 2);
 	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000002_16x16.uia", fb) && fb.size() == 32 + chain);
 	const IndexRecord* recs = NULL;
 	IndexHeader ih;
-	CHECK(ParseIndex(idx.data(), idx.size(), &ih, &recs, &why) && ih.count == 2 && recs[0].mips == 1 && recs[1].mips == 5 && recs[0].format == 27);
+	CHECK(ParseIndex(idx.data(), idx.size(), &ih, &recs, &why) && ih.count == 3 && recs[0].mips == 1 && recs[1].mips == 5 && recs[0].format == 27 &&
+	      recs[2].format == 76 && recs[2].mips == 1);
 	CHECK(ParseFileHeader(fa.data(), fa.size(), recs[0], &fh, &why) && fh.levels == 1);
 	CHECK(ParseFileHeader(fb.data(), fb.size(), recs[1], &fh, &why) && fh.levels == 6);
 }
@@ -599,7 +603,7 @@ void TestEnumerateSyntheticInstall()
 	CHECK(t.atlases.size() == 2 && t.atlases[0].atlas == "SYNTH_ATLAS" && t.atlases[0].iconSize == 64 && t.atlases[0].file == "synthatlas64.dds" &&
 	      t.atlases[0].perRow == 2 && t.atlases[0].perCol == 1 && t.atlases[1].iconSize == 128);
 	const Enumeration e = Enumerate(d.fs, d.roots, t);
-	const char* want[] = {"modtex.dds",   "plain_a.dds",  "plain_b.dds", "shared_fe.dds", "synthatlas128.dds",
+	const char* want[] = {"dxt1.dds", "modtex.dds",   "plain_a.dds",  "plain_b.dds", "shared_fe.dds", "synthatlas128.dds",
 	                      "synthatlas64.dds", "synthicons.dds", "tagged16.dds", "tagged8.dds", "xp2tex.dds"};
 	const std::vector<std::string> names = TodoNames(e);
 	CHECK(names == std::vector<std::string>(want, want + sizeof want / sizeof want[0]));
@@ -607,11 +611,10 @@ void TestEnumerateSyntheticInstall()
 	CHECK(ReasonOf(e, "loading_x.dds") == "loading screen");
 	CHECK(ReasonOf(e, "dom_test.dds") == "loading screen");
 	CHECK(ReasonOf(e, "synthfont14.dds") == "font");
-	CHECK(ReasonOf(e, "dxt1.dds") == "block-compressed");
 	CHECK(ReasonOf(e, "a8.dds") == "8-bit");
 	CHECK(ReasonOf(e, "onepx.dds") == "1x1");
 	CHECK(ReasonOf(e, "r5g6b5.dds") == "format R5G6B5");
-	CHECK(e.excluded.size() == 8);
+	CHECK(e.excluded.size() == 7);
 	CHECK(e.seen == 18 && e.seen == e.todo.size() + e.excluded.size());
 	// not candidates: index textures, a pack that is no UI pack, a name with no file, an atlas only the database knows
 	CHECK(ReasonOf(e, "unlisted.dds") == "(not excluded)" && !FindTodo(e, "unlisted.dds"));
@@ -748,12 +751,12 @@ void TestAtlasDbAndFallback()
 	std::string log;
 	CHECK(RunGenerator(a, log) == kExitOk);
 	CHECK(log.find("atlas tables: from the database") != std::string::npos && log.find("from XML") == std::string::npos);
-	CHECK(log.find("candidates: 19 seen, 11 to make, 8 excluded") != std::string::npos);
+	CHECK(log.find("candidates: 19 seen, 12 to make, 7 excluded") != std::string::npos);
 	a.db = base + L"\\no such.db";
 	a.out = base + L"\\out xml";
 	CHECK(RunGenerator(a, log) == kExitOk);
 	CHECK(log.find("atlas tables: from XML (no database)") != std::string::npos);
-	CHECK(log.find("candidates: 18 seen, 10 to make, 8 excluded") != std::string::npos);
+	CHECK(log.find("candidates: 18 seen, 11 to make, 7 excluded") != std::string::npos);
 	CHECK(log.find("excluded, loading screen: 2") != std::string::npos && log.find("excluded, format R5G6B5: 1") != std::string::npos);
 	a.db.clear();
 	a.out = base + L"\\out nodb";
@@ -1524,7 +1527,7 @@ bool ReadStore(const std::wstring& out, int pct, Store& s)
 		if (!ReadAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f)) return false;
 		UiArtFmt::FileHeader fh;
 		if (!UiArtFmt::ParseFileHeader(f.data(), f.size(), s.recs[i], &fh, &why)) return false;
-		if (s.recs[i].format != 27 || s.recs[i].mips != 1 || fh.levels != 1 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
+		if (!UiArtFmt::IsArtFormat(s.recs[i].format) || s.recs[i].mips != 1 || fh.levels != 1 || fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
 			return false;
 		s.payload.push_back(Bytes(f.begin() + sizeof fh, f.end()));
 	}
@@ -2118,6 +2121,283 @@ void TestPackageEdgeCases()
 	CHECK(threw);
 }
 
+// ---- block-compressed art (spec 5.8 fix 2): the decoder, the load and its key, the candidates, the generator ----
+void Put16(Bytes& o, uint16_t v)
+{
+	o.push_back((uint8_t)v);
+	o.push_back((uint8_t)(v >> 8));
+}
+// A BC1 colour block: endpoints and 2-bit indices (pixel p = 4 y + x at bits 2p).
+void Bc1Block(Bytes& o, uint16_t c0, uint16_t c1, uint32_t idx)
+{
+	Put16(o, c0);
+	Put16(o, c1);
+	for (int i = 0; i < 4; ++i) o.push_back((uint8_t)(idx >> (8 * i)));
+}
+// A BC3 alpha block: endpoints and 3-bit indices (pixel p at bits 3p of 48).
+void Bc3AlphaBlock(Bytes& o, uint8_t a0, uint8_t a1, const int idx[16])
+{
+	o.push_back(a0);
+	o.push_back(a1);
+	uint64_t bits = 0;
+	for (int p = 0; p < 16; ++p) bits |= (uint64_t)(idx[p] & 7) << (3 * p);
+	for (int i = 0; i < 6; ++i) o.push_back((uint8_t)(bits >> (8 * i)));
+}
+// A FourCC DDS (cc "DXT1", "DXT3", "DXT5", ...) carrying blocks; mips: the header's mip count.
+Bytes BcDds(int w, int h, const char* cc, const Bytes& blocks, uint32_t mips = 1)
+{
+	Bytes d = MakeFourCC(w, h, cc);
+	d.resize(128);
+	d.insert(d.end(), blocks.begin(), blocks.end());
+	for (int i = 0; i < 4; ++i) d[28 + (size_t)i] = (uint8_t)(mips >> (8 * i));
+	return d;
+}
+// A DX10 DDS of the given DXGI format with zero data.
+Bytes Dx10Dds(int w, int h, uint32_t dxgi)
+{
+	Bytes d = MakeFourCC(w, h, "DX10");
+	Bytes ext;
+	const uint32_t f[5] = {dxgi, 3, 0, 1, 0};
+	for (int i = 0; i < 5; ++i)
+		for (int k = 0; k < 4; ++k) ext.push_back((uint8_t)(f[i] >> (8 * k)));
+	d.insert(d.begin() + 128, ext.begin(), ext.end());
+	return d;
+}
+bool PxIs(const std::vector<uint8_t>& o, int w, int x, int y, int r, int g, int b, int a)
+{
+	const size_t i = ((size_t)y * w + x) * 4;
+	return o.size() >= i + 4 && o[i] == r && o[i + 1] == g && o[i + 2] == b && o[i + 3] == a;
+}
+
+void TestDecodeBc()
+{
+	std::vector<uint8_t> o;
+	Bytes b;
+	// BC1, four colours (c0 > c1): red and blue, row 0 takes indices 0, 1, 2, 3; thirds rounded to nearest
+	Bc1Block(b, 0xF800, 0x001F, 0xE4);
+	CHECK(DecodeBc(71, b.data(), 4, 4, o) && o.size() == 64);
+	CHECK(PxIs(o, 4, 0, 0, 255, 0, 0, 255) && PxIs(o, 4, 1, 0, 0, 0, 255, 255) && PxIs(o, 4, 2, 0, 170, 0, 85, 255) &&
+	      PxIs(o, 4, 3, 0, 85, 0, 170, 255) && PxIs(o, 4, 0, 3, 255, 0, 0, 255));
+	// 5- and 6-bit expansion (bits replicated): 0x8410 is (132, 130, 132), 0x0841 is (8, 8, 8)
+	b.clear();
+	Bc1Block(b, 0x8410, 0x0841, 0xE4);
+	CHECK(DecodeBc(70, b.data(), 4, 4, o) && PxIs(o, 4, 0, 0, 132, 130, 132, 255) && PxIs(o, 4, 1, 0, 8, 8, 8, 255) &&
+	      PxIs(o, 4, 2, 0, 91, 89, 91, 255) && PxIs(o, 4, 3, 0, 49, 49, 49, 255));
+	// BC1, three colours and transparent black (c0 < c1): the half way point rounds up
+	b.clear();
+	Bc1Block(b, 0x001F, 0xF800, 0xE4);
+	CHECK(DecodeBc(72, b.data(), 4, 4, o) && PxIs(o, 4, 0, 0, 0, 0, 255, 255) && PxIs(o, 4, 1, 0, 255, 0, 0, 255) &&
+	      PxIs(o, 4, 2, 0, 128, 0, 128, 255) && PxIs(o, 4, 3, 0, 0, 0, 0, 0));
+	// c0 == c1 is the three-colour mode too
+	b.clear();
+	Bc1Block(b, 0x07E0, 0x07E0, 0xFF);
+	CHECK(DecodeBc(71, b.data(), 4, 4, o) && PxIs(o, 4, 3, 0, 0, 0, 0, 0) && PxIs(o, 4, 0, 1, 0, 255, 0, 255));
+	// BC2: explicit 4-bit alpha (pixel i: i * 17); its colours are always four (c0 < c1 here, index 3 is a colour)
+	b.clear();
+	for (int i = 0; i < 8; ++i) b.push_back((uint8_t)((2 * i) | ((2 * i + 1) << 4)));
+	Bc1Block(b, 0x001F, 0xF800, 0xFFFFFFFFu);
+	CHECK(DecodeBc(74, b.data(), 4, 4, o) && o.size() == 64);
+	bool bc2 = o.size() == 64;
+	for (int p = 0; bc2 && p < 16; ++p) bc2 = PxIs(o, 4, p % 4, p / 4, 170, 0, 85, p * 17);
+	CHECK(bc2);
+	// BC3, eight alpha steps (a0 > a1): pixel p takes index p % 8
+	const int idx8[16] = {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7};
+	b.clear();
+	Bc3AlphaBlock(b, 200, 10, idx8);
+	Bc1Block(b, 0xFFFF, 0xFFFF, 0);
+	const int want8[8] = {200, 10, 173, 146, 119, 91, 64, 37};
+	bool bc3 = DecodeBc(77, b.data(), 4, 4, o) && o.size() == 64;
+	for (int p = 0; bc3 && p < 16; ++p) bc3 = PxIs(o, 4, p % 4, p / 4, 255, 255, 255, want8[p % 8]);
+	CHECK(bc3);
+	// BC3, six alpha steps (a0 <= a1) with 0 and 255
+	b.clear();
+	Bc3AlphaBlock(b, 10, 200, idx8);
+	Bc1Block(b, 0xFFFF, 0xFFFF, 0);
+	const int want6[8] = {10, 200, 48, 86, 124, 162, 0, 255};
+	bc3 = DecodeBc(76, b.data(), 4, 4, o) && o.size() == 64;
+	for (int p = 0; bc3 && p < 16; ++p) bc3 = PxIs(o, 4, p % 4, p / 4, 255, 255, 255, want6[p % 8]);
+	CHECK(bc3);
+	// BC3's colour block ignores the three-colour mode (c0 < c1, index 3 is a colour)
+	b.clear();
+	Bc3AlphaBlock(b, 255, 255, idx8);
+	Bc1Block(b, 0x001F, 0xF800, 0xFFFFFFFFu);
+	CHECK(DecodeBc(78, b.data(), 4, 4, o) && PxIs(o, 4, 0, 0, 170, 0, 85, 255));
+	// negatives: not BC1-BC3, an empty surface
+	CHECK(!DecodeBc(98, b.data(), 4, 4, o));
+	CHECK(!DecodeBc(27, b.data(), 4, 4, o));
+	CHECK(!DecodeBc(76, b.data(), 0, 4, o) && !DecodeBc(76, b.data(), 4, 0, o));
+}
+
+void TestDecodeBcPartialBlocks()
+{
+	// 6 x 6 BC1: 2 x 2 blocks, each one colour; the right and bottom blocks are cut to 2 px
+	Bytes b;
+	const uint16_t c[4] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+	for (int k = 0; k < 4; ++k) Bc1Block(b, c[k], 0, 0);
+	std::vector<uint8_t> o;
+	CHECK(DecodeBc(71, b.data(), 6, 6, o) && o.size() == 6 * 6 * 4);
+	const int rgb[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}};
+	bool ok = o.size() == 144;
+	for (int y = 0; ok && y < 6; ++y)
+		for (int x = 0; ok && x < 6; ++x)
+		{
+			const int k = (y / 4) * 2 + x / 4;
+			ok = PxIs(o, 6, x, y, rgb[k][0], rgb[k][1], rgb[k][2], 255);
+		}
+	CHECK(ok);
+}
+
+void TestLoadBc()
+{
+	Bytes blk;
+	for (int i = 0; i < 64; ++i) blk.push_back((uint8_t)(i * 37 + 11));
+	// DXT5 8 x 8: the decoded image, the format and the key over level 0's blocks
+	Rgba img;
+	std::string err;
+	Original o;
+	CHECK(LoadUiTexture(BcDds(8, 8, "DXT5", blk), NULL, img, err, &o));
+	std::vector<uint8_t> dec;
+	CHECK(DecodeBc(76, blk.data(), 8, 8, dec));
+	CHECK(img.w == 8 && img.h == 8 && UploadBytes(img) == dec);
+	CHECK(o.format == 76 && o.hash == UiArtFmt::HashBlocks(blk.data(), 32, 8, 8, 16));
+	// a mipped file: level 0 only (its other levels are not hashed)
+	Bytes mipped = blk;
+	mipped.resize(64 + 16 + 16 + 16, 0x5A);
+	Original om;
+	CHECK(LoadUiTexture(BcDds(8, 8, "DXT5", mipped, 4), NULL, img, err, &om) && om.format == 76 && om.hash == o.hash);
+	// DXT1 6 x 6 (partial blocks) and DXT3 4 x 4
+	Bytes b1(blk.begin(), blk.begin() + 32), b2(blk.begin(), blk.begin() + 16);
+	CHECK(LoadUiTexture(BcDds(6, 6, "DXT1", b1), NULL, img, err, &o) && img.w == 6 && img.h == 6 && o.format == 70 &&
+	      o.hash == UiArtFmt::HashBlocks(b1.data(), 16, 6, 6, 8));
+	CHECK(DecodeBc(70, b1.data(), 6, 6, dec) && UploadBytes(img) == dec);
+	CHECK(LoadUiTexture(BcDds(4, 4, "DXT3", b2), NULL, img, err, &o) && o.format == 73 && o.hash == UiArtFmt::HashBlocks(b2.data(), 16, 4, 4, 16));
+	CHECK(DecodeBc(73, b2.data(), 4, 4, dec) && UploadBytes(img) == dec);
+	// 32-bit art: format 27 and the hash of its upload bytes
+	CHECK(LoadUiTexture(PlainDds(5, 3, 4), NULL, img, err, &o) && o.format == 27 && o.hash == UploadHash(img));
+	// negatives: a block payload one byte short, a DX10 header, a tagged BC file
+	Bytes shortBlk(blk.begin(), blk.end() - 1);
+	CHECK(!LoadUiTexture(BcDds(8, 8, "DXT5", shortBlk), NULL, img, err) && err.find("shorter") != std::string::npos);
+	CHECK(!LoadUiTexture(Dx10Dds(4, 4, 98), NULL, img, err) && !err.empty());
+	Bytes tagged = BcDds(8, 8, "DXT5", blk);
+	memcpy(&tagged[0x74], "BC002", 5);
+	CHECK(!LoadUiTexture(tagged, NULL, img, err) && !err.empty());
+}
+
+void TestEnumerateBc()
+{
+	const SynthInstall si = MakeSynthInstall(g_scratch + L"\\enum bc\\install");
+	CHECK(si.ok);
+	const std::wstring art = si.mods + L"\\BC Mod\\Art\\";
+	Bytes blk(64, 0x33), mipped(64 + 16 + 16 + 16, 0x33);
+	Bytes tagged = BcDds(8, 8, "DXT5", blk);
+	memcpy(&tagged[0x74], "BC002", 5);
+	CHECK(MakeDirs(si.mods + L"\\BC Mod\\Art") && WriteFileBytes(art + L"bc7.dds", Dx10Dds(4, 4, 98)) &&
+	      WriteFileBytes(art + L"bc1dx10.dds", Dx10Dds(4, 4, 71)) && WriteFileBytes(art + L"bc3dx10.dds", Dx10Dds(4, 4, 77)) &&
+	      WriteFileBytes(art + L"bc6.dds", Dx10Dds(4, 4, 95)) && WriteFileBytes(art + L"ati1.dds", MakeFourCC(4, 4, "ATI1")) &&
+	      WriteFileBytes(art + L"bc5u.dds", MakeFourCC(4, 4, "BC5U")) && WriteFileBytes(art + L"dxt2.dds", MakeFourCC(4, 4, "DXT2")) &&
+	      WriteFileBytes(art + L"tagbc.dds", tagged) && WriteFileBytes(art + L"mipbc.dds", BcDds(8, 8, "DXT5", mipped, 4)) &&
+	      WriteFileBytes(art + L"onebc.dds", BcDds(1, 1, "DXT1", Bytes(8, 0))) && WriteFileBytes(art + L"okbc.dds", BcDds(8, 8, "DXT3", blk)));
+	Disc d;
+	OpenDisc(d, si);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	CHECK(FindTodo(e, "dxt1.dds") && !FindTodo(e, "dxt1.dds")->tagged && FindTodo(e, "okbc.dds"));
+	CHECK(ReasonOf(e, "bc7.dds") == "format BC7");
+	CHECK(ReasonOf(e, "bc6.dds") == "format BC6H");
+	CHECK(ReasonOf(e, "ati1.dds") == "format BC4");
+	CHECK(ReasonOf(e, "bc5u.dds") == "format BC5");
+	CHECK(ReasonOf(e, "dxt2.dds") == "format DXT2");
+	CHECK(ReasonOf(e, "bc1dx10.dds") == "format BC1 (DX10)");
+	CHECK(ReasonOf(e, "bc3dx10.dds") == "format BC3 (DX10)");
+	CHECK(ReasonOf(e, "tagbc.dds") == "format tagged BC");
+	CHECK(ReasonOf(e, "mipbc.dds") == "block-compressed with mips");
+	CHECK(ReasonOf(e, "onebc.dds") == "1x1");
+	for (size_t i = 0; i < e.excluded.size(); ++i) CHECK(e.excluded[i].reason != "block-compressed");
+}
+
+// Smooth BC3 blocks of a w x h atlas (multiples of 4): endpoints drift across blocks, indices make gradients inside them.
+Bytes SmoothBc3(int w, int h, int seed)
+{
+	Bytes o;
+	for (int by = 0; by < h / 4; ++by)
+		for (int bx = 0; bx < w / 4; ++bx)
+		{
+			int ai[16];
+			for (int p = 0; p < 16; ++p) ai[p] = ((p % 4) + (p / 4) + bx + seed) % 8;
+			Bc3AlphaBlock(o, 255, 190, ai);
+			const int r = (bx * 2 + seed) & 31, g = (by * 5 + 20) & 63, b = (31 - bx + by) & 31;
+			const uint16_t c0 = (uint16_t)((r << 11) | (g << 5) | b), c1 = (uint16_t)((((r + 4) & 31) << 11) | (((g + 9) & 63) << 5) | ((b + 3) & 31));
+			uint32_t ci = 0;
+			for (int p = 0; p < 16; ++p) ci |= (uint32_t)(((p % 4) + (p / 4) + by) % 4) << (2 * p);
+			Bc1Block(o, c0, c1, ci);
+		}
+	return o;
+}
+
+void TestGeneratorBc()
+{
+	const std::wstring base = g_scratch + L"\\gen bc";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	// a DXT5 icon atlas at 32 px (2 x 1) with the game's DXT5 copy at 64 px beside it, and a DXT5 file with a short payload
+	const std::wstring dir = si.mods + L"\\BC Mod\\";
+	const Bytes l32 = SmoothBc3(64, 32, 1), l64 = SmoothBc3(128, 64, 2);
+	const std::string xml =
+	    "<GameData><IconTextureAtlases>"
+	    "<Row><Atlas>BC_ATLAS</Atlas><IconSize>32</IconSize><Filename>bcicons32.dds</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>"
+	    "<Row><Atlas>BC_ATLAS</Atlas><IconSize>64</IconSize><Filename>bcicons64.dds</Filename><IconsPerRow>2</IconsPerRow><IconsPerColumn>1</IconsPerColumn></Row>"
+	    "</IconTextureAtlases></GameData>\n";
+	Bytes shortBlk(63, 7);
+	CHECK(MakeDirs(dir + L"Art") && WriteFileBytes(dir + L"Atlases.xml", Bytes(xml.begin(), xml.end())) &&
+	      WriteFileBytes(dir + L"Art\\bcicons32.dds", BcDds(64, 32, "DXT5", l32)) &&
+	      WriteFileBytes(dir + L"Art\\bcicons64.dds", BcDds(128, 64, "DXT5", l64)) &&
+	      WriteFileBytes(dir + L"Art\\shortbc.dds", BcDds(8, 8, "DXT5", shortBlk)));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {150, 200};
+	a.threads = 2;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("unaccounted") == std::string::npos && log.find("error") == std::string::npos);
+	CHECK(log.find("larger copy bcicons64.dds") == std::string::npos);  // the BC larger copy is used
+	CHECK(log.find("not supported") == std::string::npos);
+	CHECK(log.find("excluded, not loadable (texture: block data is shorter than its header says): 1\n") != std::string::npos);
+	// the expected images: the decoded 1x atlas, from the decoded larger copy
+	std::vector<uint8_t> d32, d64;
+	CHECK(DecodeBc(76, l32.data(), 64, 32, d32) && DecodeBc(76, l64.data(), 128, 64, d64));
+	Rgba s32 = MakeImg(64, 32), s64 = MakeImg(128, 64);
+	for (size_t i = 0; i < d32.size(); ++i) s32.px[i] = d32[i];
+	for (size_t i = 0; i < d64.size(); ++i) s64.px[i] = d64[i];
+	const std::vector<Cell> c32 = {Cell{0, 0, 32, 32}, Cell{32, 0, 32, 32}}, c64 = {Cell{0, 0, 64, 64}, Cell{64, 0, 64, 64}};
+	const uint64_t h32 = UiArtFmt::HashBlocks(l32.data(), 16 * 16, 64, 32, 16), h64 = UiArtFmt::HashBlocks(l64.data(), 32 * 16, 128, 64, 16);
+	const int pcts[2] = {150, 200};
+	for (int k = 0; k < 2; ++k)
+	{
+		Store s;
+		CHECK(ReadStore(a.out, pcts[k], s));
+		const UiArtFmt::IndexRecord* r32 = NULL;
+		const UiArtFmt::IndexRecord* r64 = NULL;
+		for (size_t i = 0; i < s.recs.size(); ++i)
+		{
+			if (s.recs[i].hash == h32 && s.recs[i].w == 64 && s.recs[i].h == 32) r32 = &s.recs[i];
+			if (s.recs[i].hash == h64 && s.recs[i].w == 128 && s.recs[i].h == 64) r64 = &s.recs[i];
+		}
+		CHECK(r32 && r32->format == 76 && r32->mips == 1);
+		CHECK(r64 && r64->format == 76 && r64->mips == 1);
+		Made m;
+		CHECK(MakeSize(s32, c32, &s64, &c64, pcts[k], NULL, m) && m.how == "game larger");
+		const Bytes* p32 = PayloadOf(s, h32, 64, 32);
+		CHECK(p32 && *p32 == m.bytes);
+		Made m64;
+		CHECK(MakeSize(s64, c64, NULL, NULL, pcts[k], NULL, m64) && m64.how == "upscale");
+		const Bytes* p64 = PayloadOf(s, h64, 128, 64);
+		CHECK(p64 && *p64 == m64.bytes);
+	}
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -2173,6 +2453,11 @@ int wmain(int argc, wchar_t** argv)
 	TestPackageShadowedVariant();
 	TestPackageWouldNotWin();
 	TestPackageEdgeCases();
+	TestDecodeBc();
+	TestDecodeBcPartialBlocks();
+	TestLoadBc();
+	TestEnumerateBc();
+	TestGeneratorBc();
 	printf("%d checks passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

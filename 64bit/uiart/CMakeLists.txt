@@ -5,6 +5,7 @@
 set(C5R_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../render)
 set(VP64UIART_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/args.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/texload.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/bcdecode.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/output.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/generate.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/candidates.cpp

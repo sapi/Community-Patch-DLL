@@ -1,8 +1,10 @@
-// texload.cpp - the game's interface textures as RGBA floats: plain 32-bit surfaces and tile-tagged atlases (spec 5.6).
+// texload.cpp - the game's interface textures as RGBA floats: plain 32-bit surfaces, tile-tagged atlases (spec 5.6) and DXT1/3/5 (5.8 fix 2).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_uiart.h"
 #include "vp64_fonts.h"
+#include "../../shell/composite/ui_art_format.h"
 #include <math.h>
+#include <string.h>
 
 namespace Vp64UiArt
 {
@@ -64,6 +66,52 @@ void Pixel(const std::vector<uint8_t>& b, size_t at, float* dst)
 	dst[3] = (float)b[at + 3];
 }
 
+// The DXGI format of a DXT1, DXT3 or DXT5 FourCC file (70, 73, 76: as the EXE creates them), 0 for anything else.
+uint32_t DxtFormat(const std::vector<uint8_t>& b)
+{
+	if (b.size() < kHeader || !(U32(b, 80) & 0x4)) return 0;
+	if (memcmp(&b[84], "DXT1", 4) == 0) return 70;
+	if (memcmp(&b[84], "DXT3", 4) == 0) return 73;
+	if (memcmp(&b[84], "DXT5", 4) == 0) return 76;
+	return 0;
+}
+
+// Level 0 of a DXT1/DXT3/DXT5 file (format: DxtFormat), decoded; orig gets the format and the hash of its blocks.
+bool LoadBc(const std::vector<uint8_t>& b, uint32_t format, Rgba& out, std::string& err, Original* orig)
+{
+	if (b[0] != 'D' || b[1] != 'D' || b[2] != 'S' || b[3] != ' ') return err = "texture: not a DDS file", false;
+	if (Vp64Fonts::BlockTag(b) != 0) return err = "texture: a tile-tagged block-compressed file is not supported", false;
+	const uint32_t h = U32(b, 12), w = U32(b, 16);
+	if (w == 0 || h == 0 || w > kMaxSide || h > kMaxSide || (uint64_t)w * h > kMaxPixels)
+		return err = "texture: bad or too large a surface", false;
+	const uint32_t blockBytes = format == 70 ? 8 : 16;
+	const uint64_t rowBytes = (uint64_t)((w + 3) / 4) * blockBytes, need = rowBytes * ((h + 3) / 4);
+	if (need > b.size() - kHeader) return err = "texture: block data is shorter than its header says", false;
+	std::vector<uint8_t> rgba;
+	if (!DecodeBc(format, &b[kHeader], w, h, rgba)) return err = "texture: block data cannot be decoded", false;
+	Rgba r;
+	r.w = (int)w;
+	r.h = (int)h;
+	r.px.assign(rgba.begin(), rgba.end());  // already R,G,B,A, as 32-bit art after the EXE's swap
+	out = std::move(r);
+	if (orig)
+	{
+		orig->format = format;
+		orig->hash = UiArtFmt::HashBlocks(&b[kHeader], (uint32_t)rowBytes, w, h, blockBytes);
+	}
+	return true;
+}
+
+// The upload hash of 32-bit art (its R,G,B,A rows).
+void Hash32(const Rgba& img, Original* orig)
+{
+	if (!orig) return;
+	std::vector<uint8_t> up(img.px.size());
+	for (size_t i = 0; i < up.size(); ++i) up[i] = (uint8_t)img.px[i];  // whole values 0..255 as loaded
+	orig->format = 27;
+	orig->hash = UiArtFmt::HashRows(up.data(), (uint32_t)img.w * 4, (uint32_t)img.w, (uint32_t)img.h);
+}
+
 uint8_t Q(float v)
 {
 	if (!(v > 0.0f)) return 0;  // also NaN
@@ -72,9 +120,12 @@ uint8_t Q(float v)
 }
 }  // namespace
 
-bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err)
+bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig)
 {
 	err.clear();
+	if (orig) *orig = Original();
+	const uint32_t bc = DxtFormat(dds);
+	if (bc) return LoadBc(dds, bc, out, err, orig);
 	Surface a;
 	if (!Header(dds, "texture", a, err)) return false;
 	if (!IsA8R8G8B8(dds, a))
@@ -90,6 +141,7 @@ bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* 
 		r.px.resize((size_t)a.w * a.h * 4);
 		for (size_t i = 0; i < (size_t)a.w * a.h; ++i) Pixel(dds, kHeader + i * 4, &r.px[i * 4]);
 		out = r;
+		Hash32(out, orig);
 		return true;
 	}
 	if (!index) return err = "texture: tile-tagged (BC" + std::to_string(n) + ") but its index texture is missing", false;
@@ -119,6 +171,7 @@ bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* 
 				}
 		}
 	out = r;
+	Hash32(out, orig);
 	return true;
 }
 

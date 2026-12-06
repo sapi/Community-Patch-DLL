@@ -51,11 +51,27 @@ enum { kExitOk = 0, kExitUsage = 2, kExitMissing = 3, kExitBadInput = 4, kExitOu
 // UiArtFmt::kSizes or given twice, a thread count that is not a whole number >= 0, extra arguments, a missing required option).
 bool ParseCommandLine(int argc, wchar_t** argv, GenArgs& a, std::string& err);
 
+// bcdecode.cpp. Level 0 of a BC1 (DXGI 70-72), BC2 (73-75) or BC3 (76-78) surface of w x h to R,G,B,A bytes (w * h * 4, the byte
+// order of 32-bit art after the EXE's swap), by the D3D rules: 5- and 6-bit endpoints expanded by replicating their top bits; BC1
+// has three colours and transparent black when color0 <= color1 (as 16-bit values), BC2 and BC3 always four; the interpolated
+// values are rounded to nearest; BC2 alpha is 4 bits times 17; BC3 alpha has 8 steps when alpha0 > alpha1, else 6 steps plus 0 and
+// 255. blocks holds ceil(h / 4) rows of ceil(w / 4) blocks (8 bytes BC1, 16 BC2 and BC3), tightly packed; partial blocks at the
+// right and bottom edges give only their pixels inside the surface. false for any other format, or w or h of 0.
+bool DecodeBc(uint32_t dxgiFormat, const uint8_t* blocks, uint32_t w, uint32_t h, std::vector<uint8_t>& rgba);
+
+// The original texture as the game uploads it: its format and the key the compositor hashes (spec 5.8 fix 2).
+struct Original
+{
+	uint32_t format = 27;  // R8G8B8A8_TYPELESS (32-bit art, also a tagged atlas's untagged copy), or BC1/BC2/BC3_TYPELESS (70, 73, 76)
+	uint64_t hash = 0;     // UiArtFmt::HashRows of the upload bytes (27), or UiArtFmt::HashBlocks of level 0's blocks
+};
 // texload.cpp. The texture as the game draws it, from a DDS file's bytes and, for a tile atlas, its -index.dds bytes (null when
 // there is none). Untagged 32-bit A8R8G8B8 maps to R,G,B,A. A "BC00n" tagged atlas is rebuilt through its 16-bit or 8-bit index.
-// Anything else (compressed, other bit depths, a tagged atlas without an index, a bad tile number) is false, with the format
-// or the reason in err.
-bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err);
+// A DXT1, DXT3 or DXT5 file is level 0 decoded by DecodeBc (its other levels are ignored); its block data must fit the file.
+// Anything else (other compressed or DX10 formats, other bit depths, a tagged atlas without an index, a bad tile number, a tagged
+// block-compressed file, block data shorter than the header says) is false, with the format or the reason in err.
+// orig (optional) gets the format and the key.
+bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* index, Rgba& out, std::string& err, Original* orig = NULL);
 // R,G,B,A bytes of the image, each value rounded half to even and clamped to 0..255.
 std::vector<uint8_t> UploadBytes(const Rgba& img);
 // A plain DDS: 128-byte header, B,G,R,A bytes, no mips, no tile tag.
@@ -134,7 +150,9 @@ struct Candidate
 	std::string larger;  // the same atlas at the largest IconSize above this one ("" when none)
 	int largerSize;      // that IconSize (0 when none)
 };
-// Reason strings: "front end only", "loading screen", "font", "block-compressed", "8-bit", "1x1", "format <name>".
+// Reason strings: "front end only", "loading screen", "font", "8-bit", "1x1", "format <name>" (also every block-compressed format
+// but DXT1, DXT3 and DXT5: "format BC4", "format BC7", "format BC1 (DX10)", ...), "format tagged BC" (a tile-tagged DXT file),
+// "block-compressed with mips" (a DXT1/DXT3/DXT5 file with more than one level: not yet made).
 struct Exclusion
 {
 	std::string name, origin, reason;
@@ -250,7 +268,9 @@ public:
 	// sizes: the stores to write (each UiArtFmt::IsSize).
 	StoreWriter(OutputWriter& w, const std::vector<int>& sizes);
 	// Writes ui-art/<pct>/<FileName(hash, w, h)> (FileHeader, codec 0, then bytes) at once and keeps only the record. Thread safe.
-	// std::invalid_argument for a size not given, bytes not outW * outH * 4, or outW / outH not OutSize of w / h.
+	// std::invalid_argument for a size not given, a format that is not UiArtFmt::IsArtFormat, a mip count of 0 or above the chain,
+	// a block-compressed original (70, 73, 76) with more than one mip (not yet), bytes not the level sum (outW * outH * 4 for one
+	// level), or outW / outH not OutSize of w / h.
 	void Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector<uint8_t>& bytes);
 	// Writes each size's index.bin, records sorted by (hash, w, h, format); std::logic_error on a repeated key.
 	void Finish();
@@ -267,7 +287,9 @@ const uint32_t kStoreFormat = 27;
 
 // produce.cpp. Candidate cand of name as the game draws it (reads go through lock: the file system is not thread safe). A tile-tagged
 // file takes the -index.dds beside it (same pack or folder), else the active index.
-bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err);
+// orig (optional): as LoadUiTexture's.
+bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err,
+                   Original* orig = NULL);
 // What one texture's making came to at each size (parallel to the sizes given).
 struct TextureResult
 {
@@ -275,11 +297,12 @@ struct TextureResult
 	std::vector<char> made;
 	std::vector<std::string> notes;  // log lines
 };
-// Candidate c (w x h, hash: its upload hash) at every size, each made image added to store at once. The game's larger copy is the
-// candidate of c.larger beside c (same pack or folder); none there, or not c's layout at largerSize: the upscale. Sizes run grouped
-// by K, sharing one K x image. std::runtime_error when c no longer loads at w x h; StoreWriter's errors pass through.
+// Candidate c (w x h, hash and format: its Original) at every size, each made image added to store at once with that key. The game's
+// larger copy is the candidate of c.larger beside c (same pack or folder; decoded too when block-compressed); none there, or not c's
+// layout at largerSize: the upscale. Sizes run grouped by K, sharing one K x image. std::runtime_error when c no longer loads at
+// w x h; StoreWriter's errors pass through.
 void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
-                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& out);
+                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& out, uint32_t format = kStoreFormat);
 
 // generate.cpp. The whole run of vp64uiart.exe. Returns the exit code; log gets one line per stage (UTF-8, newline-ended) and an
 // "error: ..." line on failure. On a non-zero return nothing the run wrote remains.

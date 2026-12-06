@@ -180,7 +180,8 @@ int Beside(const c5r::gamefs::GameFiles& fs, const std::string& name, size_t can
 const int kMaxSide = 16384;  // D3D11
 }  // namespace
 
-bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err)
+bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std::string& name, size_t cand, Rgba& img, std::string& err,
+                   Original* orig)
 {
 	std::vector<uint8_t> b, ib;
 	bool haveIndex = false;
@@ -195,11 +196,11 @@ bool LoadCandidate(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const std
 			haveIndex = !fs.candidates(idx).empty() && fs.readCandidate(idx, beside >= 0 ? (size_t)beside : 0, ib).ok();
 		}
 	}
-	return LoadUiTexture(b, haveIndex ? &ib : NULL, img, err);
+	return LoadUiTexture(b, haveIndex ? &ib : NULL, img, err, orig);
 }
 
 void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
-                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& oc)
+                 const std::vector<int>& sizes, StoreWriter& store, TextureResult& oc, uint32_t format)
 {
 	oc.how.assign(sizes.size(), std::string());
 	oc.made.assign(sizes.size(), 0);
@@ -271,7 +272,7 @@ void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candi
 		r.hash = hash;
 		r.w = (uint32_t)w;
 		r.h = (uint32_t)h;
-		r.format = kStoreFormat;
+		r.format = format;  // the original's: 27, or 70 / 73 / 76 for decoded BC art
 		r.mips = 1;
 		r.outW = (uint32_t)m.outW;
 		r.outH = (uint32_t)m.outH;

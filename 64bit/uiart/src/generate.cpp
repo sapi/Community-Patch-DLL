@@ -270,7 +270,7 @@ int Run(const GenArgs& a, std::string& log)
 		if (en.todo.size() + en.excluded.size() != en.seen) throw Fail(kExitBadInput, "coverage: the package decision lost a candidate");
 	}
 
-	// 4. each candidate loaded and hashed (the upload bytes the compositor hashes); the same key twice keeps the first
+	// 4. each candidate loaded and hashed (the upload bytes the compositor hashes); the same key (hash, size, format) twice keeps the first
 	const double t4 = Now();
 	std::mutex fsLock;
 	const int hw = (int)std::thread::hardware_concurrency();
@@ -279,6 +279,7 @@ int Run(const GenArgs& a, std::string& log)
 	{
 		bool ok = false;
 		int w = 0, h = 0;
+		uint32_t format = kStoreFormat;
 		uint64_t hash = 0;
 		std::string err;
 	};
@@ -287,9 +288,10 @@ int Run(const GenArgs& a, std::string& log)
 		const Candidate& c = en.todo[(size_t)i];
 		Key& k = keys[(size_t)i];
 		Rgba img;
-		if (!LoadCandidate(files, fsLock, c.name, c.candIndex, img, k.err)) return;
-		const std::vector<uint8_t> b = UploadBytes(img);
-		k.hash = UiArtFmt::HashRows(b.data(), (uint32_t)img.w * 4, (uint32_t)img.w, (uint32_t)img.h);
+		Original orig;
+		if (!LoadCandidate(files, fsLock, c.name, c.candIndex, img, k.err, &orig)) return;
+		k.hash = orig.hash;  // the upload rows of 32-bit art, or level 0's blocks of BC art
+		k.format = orig.format;
 		k.w = img.w;
 		k.h = img.h;
 		k.ok = true;
@@ -297,7 +299,8 @@ int Run(const GenArgs& a, std::string& log)
 	std::vector<size_t> kept;  // indexes into en.todo
 	std::vector<Exclusion> excluded = en.excluded;
 	{
-		std::map<std::pair<uint64_t, std::pair<int, int> >, size_t> first;
+		typedef std::pair<std::pair<uint64_t, uint32_t>, std::pair<int, int> > KeyOf;
+		std::map<KeyOf, size_t> first;
 		for (size_t i = 0; i < en.todo.size(); ++i)
 		{
 			const Candidate& c = en.todo[i];
@@ -306,8 +309,8 @@ int Run(const GenArgs& a, std::string& log)
 				excluded.push_back(Exclusion{c.name, c.origin, "not loadable (" + keys[i].err + ")"});
 				continue;
 			}
-			const std::pair<uint64_t, std::pair<int, int> > key(keys[i].hash, std::make_pair(keys[i].w, keys[i].h));
-			const std::map<std::pair<uint64_t, std::pair<int, int> >, size_t>::const_iterator it = first.find(key);
+			const KeyOf key(std::make_pair(keys[i].hash, keys[i].format), std::make_pair(keys[i].w, keys[i].h));
+			const std::map<KeyOf, size_t>::const_iterator it = first.find(key);
 			if (it == first.end())
 			{
 				first[key] = i;
@@ -359,7 +362,8 @@ int Run(const GenArgs& a, std::string& log)
 		Vp64Fonts::ParallelRun((int)kept.size(), effective, [&](int i) {
 			const size_t t = kept[(size_t)i];
 			GateHold hold(gate, cost[(size_t)i]);
-			MakeTexture(files, fsLock, en.todo[t], keys[t].w, keys[t].h, keys[t].hash, a.sizes, store, outcomes[(size_t)i]);
+			MakeTexture(files, fsLock, en.todo[t], keys[t].w, keys[t].h, keys[t].hash, a.sizes, store, outcomes[(size_t)i],
+			            keys[t].format);
 		});
 		maxInFlight = gate.MaxInFlight();
 		const double t6 = Now();
