@@ -44,4 +44,5 @@ add_subdirectory(ipc)
 add_subdirectory(options)  # one-off 9042: the options file loader shared by the proxy and the server, and its tests
 if(C5_ARCH STREQUAL "x64")
     add_subdirectory(fonts)  # vp64fonts: the 2x interface font generator of the VP64 installer (x64 only)
+    add_subdirectory(uiart)  # vp64uiart: the interface art upscaler of the VP64 installer (x64 only)
 endif()
