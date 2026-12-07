@@ -30,6 +30,10 @@
 //              map vertex shader never biased; the EXE's sampler back after each draw; one copy per sampler, its
 //              description the original's with the bias added; another bias releases the copies; off (0, no scale in
 //              force) draws level 1 again and holds no copy; no sampler bound; our own calls; at most 64 copies;
+//              bias second vs (Task 21: the constant-free rule); bias twin (Task 23: a draw through the unclipped twin of a clip
+//              program, its vertex shader with 2 constant buffers, before any clip draw: UI and learned; a map draw on the same
+//              context and draws on another context are not; the cap shared with the clip programs); bias housekeeping (a
+//              promoted shader counted once, the UI-context table's cap logged once, the device's release forgets everything);
 //   mouse      UiMouseKindOf, UiMouseMapPoint, UiMouseOnFor, UiMouse_ImportSlot on synthetic images (by name, case, an
 //              ordinal entry, a descriptor without names, none); the hook through a scripted PeekMessageW: client and
 //              wheel messages mapped (lParam and pt), negative positions, a re-posted message (position not the cursor's)
@@ -408,6 +412,17 @@ static void TestScan()
 	CHECK(regs[6] == 12 && regs[21] == 3 && regs[3] == 9 && regs[2] == 9);
 	for (int k = 0; k < kUiClipN; ++k) for (int j = k + 1; j < kUiClipN; ++j) CHECK(kUiClip[k].fnv != kUiClip[j].fnv);
 	CHECK(UiClipFnv((const uint8_t*)"", 0) == 2166136261u && UiClipFnv((const uint8_t*)"a", 1) == 0xE40C292Cu);
+	// Task 23: the unclipped twins, index for index with the clip programs: each the same program without the four-discard rectangle
+	// test and its SV_POSITION input (252-276 bytes smaller), none a clip program, none twice; the real table finds nothing here
+	for (int k = 0; k < kUiClipN; ++k)
+	{
+		CHECK(kUiTwin[k].size >= 32 && kUiTwin[k].size + 252 <= kUiClip[k].size && kUiTwin[k].size + 276 >= kUiClip[k].size);
+		CHECK(kUiTwin[k].reg == kUiClip[k].reg);
+		for (int j = 0; j < kUiClipN; ++j) CHECK(kUiTwin[k].fnv != kUiClip[j].fnv && (j == k || kUiTwin[k].fnv != kUiTwin[j].fnv));
+	}
+	uintptr_t twin[kUiClipN] = {};
+	rb = -1;
+	CHECK(UiClipScan((uintptr_t)im.base, kUiTwin, kUiClipN, twin, &rb) == 0 && rb == 0);
 	printf("ui_scale_test: scan: done\n");
 }
 
@@ -898,7 +913,11 @@ static void TestBiasSecondVs(MipRig& r)
 		if (UiBias_IsUiDraw(g_ctx)) ++clipLearned;
 	}
 	CHECK(clipLearned == kUiBiasClipVsMax && UiBias_ClipVsCount() == kUiBiasClipVsMax);
-	CHECK(Count(g_logText, "8 clip-learned UI vertex shaders held: further ones not learned") == 1);
+	{
+		char full[96];
+		snprintf(full, sizeof full, "%d clip-learned UI vertex shaders held: further ones not learned", (int)kUiBiasClipVsMax);
+		CHECK(Count(g_logText, full) == 1);
+	}
 	g_ctx->ClearState();
 	UiBias_ResetForTest();
 	for (ID3D11VertexShader* m : clips) if (m) m->Release();
@@ -906,6 +925,197 @@ static void TestBiasSecondVs(MipRig& r)
 	other->Release();
 	vs2->Release();
 	printf("ui_scale_test: bias second vs: done\n");
+}
+
+// Task 23: the second live run's misses. The UI's vertex shaders read constant buffers (the EXE's UI programs: CB0 the control's
+// rectangles, CB1 the screen projection), so the grid9 frames, the scrollbar (VS with 2 constant buffers, PS 2358F938, the unclipped
+// twin of clip program 01864711) and productionpanelmeter (another UI vertex shader with 2 constant buffers) were not UI draws until
+// a clip program happened to draw through the same vertex shader. A draw whose pixel shader is the unclipped twin of a clip program
+// is a UI draw by that pixel shader, and teaches its vertex shader as a clip program's draw does.
+static void TestBiasTwin(MipRig& r)
+{
+	UiBias_ResetForTest();
+	ID3D11VertexShader *vsGrid = nullptr, *vsMeter = nullptr;
+	ID3D11PixelShader *psGrid = nullptr, *psMeter = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vsGrid)) && vsGrid != r.vsUi);
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vsMeter)) && vsMeter != vsGrid);
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &psGrid)) && psGrid != r.psMip);
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &psMeter)) && psMeter != psGrid);
+	ID3D11DeviceContext *dc = nullptr, *other = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &dc)) && dc);
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &other)) && other);
+	if (!vsGrid || !vsMeter || !psGrid || !psMeter || !dc || !other) goto done;
+	{
+		void* twins[kUiClipN] = {};
+		twins[12] = psGrid;    // 6717b304, the twin of 01864711 (the grid9 frames and scrollbars)
+		twins[3] = psMeter;    // 83de66e9, the twin of a0d6b4e7
+		UiClip_SetTwinObjects(twins);
+		ID3D11Buffer* two[2] = { r.cb, r.cb };
+		ID3D11Buffer* none2[2] = {};
+		// the grid9 frame: a UI vertex shader with 2 constant buffers and the twin, on a deferred context, before any clip program drew
+		// anywhere: a UI draw, its vertex shader learned (UI everywhere), its context a UI context
+		dc->VSSetShader(vsGrid, nullptr, 0);
+		dc->VSSetConstantBuffers(0, 2, two);
+		dc->PSSetShader(psGrid, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(dc) && UiBias_ClipVsCount() == 1 && UiBias_CtxVsCount() == 0 && UiBias_CtxCount() == 1);
+		CHECK(LogHas("learned from UI program PS 6717b304 (the unclipped twin of clip program 01864711) (1 known)"));
+		// the same vertex shader with another (unknown) pixel shader and its constant buffers: UI, also on another context
+		dc->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(dc));
+		other->VSSetShader(vsGrid, nullptr, 0);
+		other->VSSetConstantBuffers(0, 2, two);
+		other->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(other) && UiBias_CtxCount() == 2);
+		// productionpanelmeter: a second UI vertex shader with 2 constant buffers, the twin of another clip program, deferred
+		dc->VSSetShader(vsMeter, nullptr, 0);
+		dc->PSSetShader(psMeter, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(dc) && UiBias_ClipVsCount() == 2 && UiBias_VsCount() == 2);
+		CHECK(LogHas("learned from UI program PS 83de66e9 (the unclipped twin of clip program a0d6b4e7) (2 known)"));
+		// negative: a 3D / map draw with its constant buffers on the same UI context (its own vertex shader, a non-UI pixel shader)
+		dc->VSSetShader(r.vsMap, nullptr, 0);
+		dc->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(!UiBias_IsUiDraw(dc) && UiBias_VsCount() == 2);
+		ID3D11DeviceContext* plain = nullptr;
+		CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &plain)) && plain);
+		if (plain)
+		{
+			// negative: a draw on a context no UI program drew on, unknown shaders: not a UI draw, nothing learned
+			plain->VSSetShader(r.vsMap, nullptr, 0);
+			plain->VSSetConstantBuffers(0, 2, none2);
+			plain->PSSetShader(r.psMip, nullptr, 0);
+			CHECK(!UiBias_IsUiDraw(plain) && UiBias_VsCount() == 2 && UiBias_CtxCount() == 2);
+			plain->VSSetConstantBuffers(0, 2, two);
+			CHECK(!UiBias_IsUiDraw(plain));
+			// no pixel shader bound: never a twin (the table's empty entries are null)
+			plain->PSSetShader(nullptr, nullptr, 0);
+			CHECK(!UiBias_IsUiDraw(plain) && UiBias_VsCount() == 2);
+			plain->ClearState();
+			plain->Release();
+		}
+		// the description names the program
+		char how[256];
+		dc->VSSetShader(vsGrid, nullptr, 0);
+		dc->PSSetShader(psGrid, nullptr, 0);
+		UiBias_DescribeDraw(dc, how, sizeof how);
+		CHECK(strstr(how, "(ui, clip-learned)") && strstr(how, "2 vs constant buffers") && strstr(how, "(twin of 01864711)") && strstr(how, "deferred"));
+		// the mip bias reaches the twin's draws and those of the vertex shaders it taught
+		SetApplied(200);
+		CHECK(UiBias_Set(-0.49f));
+		bool b = false;
+		CHECK(MipDraw(g_ctx, vsGrid, r.psMip, &b) == 0 && b);
+		CHECK(MipDraw(g_ctx, r.vsUi, psGrid, &b) == 0 && b && UiBias_ClipVsCount() == 3);   // a new vertex shader taught by the twin
+		CHECK(MipDraw(g_ctx, r.vsMap, r.psMip, &b) >= 0 && !b);
+		UiBias_Set(0.0f);
+		SetApplied(0);
+		// the clip programs still teach as before, and a clip program's draw through a twin-taught shader changes nothing
+		void* objs[kUiClipN] = {};
+		objs[0] = r.psClip;
+		UiClip_SetObjects(objs);
+		dc->VSSetShader(vsGrid, nullptr, 0);
+		dc->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(dc) && UiBias_ClipVsCount() == 3);
+		// the cap: twin draws share the clip programs' room, kUiBiasClipVsMax in all, logged once when full
+		UiBias_ResetForTest();
+		char full[96];
+		snprintf(full, sizeof full, "%d clip-learned UI vertex shaders held: further ones not learned", (int)kUiBiasClipVsMax);
+		const int fullBefore = Count(g_logText, full);   // the clip programs' own cap test logged it once already
+		ID3D11VertexShader* many[kUiBiasClipVsMax + 2] = {};
+		int learned = 0;
+		dc->PSSetShader(psGrid, nullptr, 0);
+		for (int i = 0; i < kUiBiasClipVsMax + 2; ++i)
+		{
+			if (FAILED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &many[i])) || !many[i]) continue;
+			dc->VSSetShader(many[i], nullptr, 0);
+			if (UiBias_IsUiDraw(dc)) ++learned;
+		}
+		CHECK(learned == kUiBiasClipVsMax && UiBias_ClipVsCount() == kUiBiasClipVsMax);
+		CHECK(Count(g_logText, full) == fullBefore + 1);
+		dc->ClearState();
+		UiBias_ResetForTest();
+		for (ID3D11VertexShader* m : many) if (m) m->Release();
+	}
+done:
+	{
+		void* none[kUiClipN] = {};
+		UiClip_SetTwinObjects(none);
+		UiClip_SetObjects(none);
+	}
+	if (dc) { dc->ClearState(); dc->Release(); }
+	if (other) { other->ClearState(); other->Release(); }
+	g_ctx->ClearState();
+	UiBias_ResetForTest();
+	IUnknown* all[] = { vsGrid, vsMeter, psGrid, psMeter };
+	for (IUnknown* u : all) if (u) u->Release();
+	printf("ui_scale_test: bias twin: done\n");
+}
+
+// Task 23 (the Task 21 review's minors): a promoted shader counted once; the UI-context table's cap logged once; the device's release
+// clears every learned shader, context and sampler copy.
+static void TestBiasHousekeeping(MipRig& r)
+{
+	UiBias_ResetForTest();
+	void* objs[kUiClipN] = {};
+	objs[0] = r.psClip;
+	UiClip_SetObjects(objs);
+	ID3D11Buffer* none = nullptr;
+	// a context-learned shader promoted by a clip program's draw on another context: in both lists, one shader
+	ID3D11VertexShader* vs2 = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs2)) && vs2);
+	ID3D11DeviceContext* ctx[kUiBiasCtxMax + 1] = {};
+	for (int i = 0; i <= kUiBiasCtxMax; ++i) CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &ctx[i])) && ctx[i]);
+	if (vs2 && ctx[kUiBiasCtxMax])
+	{
+		g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+		g_ctx->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
+		g_ctx->VSSetShader(vs2, nullptr, 0);
+		g_ctx->VSSetConstantBuffers(0, 1, &none);
+		g_ctx->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 2 && UiBias_CtxVsCount() == 1);
+		ctx[0]->VSSetShader(vs2, nullptr, 0);
+		ctx[0]->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(ctx[0]) && UiBias_ClipVsCount() == 2 && UiBias_CtxVsCount() == 1);
+		CHECK(UiBias_VsCount() == 2);   // was 3: the promoted shader counted twice
+		CHECK(LogHas("learned from clip program PS 88345e21 (2 known)"));
+		// the UI-context table: g_ctx and ctx[0] so far; a clip draw on each further context until it is full, logged once
+		for (int i = 1; i <= kUiBiasCtxMax; ++i)
+		{
+			ctx[i]->VSSetShader(r.vsUi, nullptr, 0);
+			ctx[i]->PSSetShader(r.psClip, nullptr, 0);
+			CHECK(UiBias_IsUiDraw(ctx[i]));   // a clip-learned shader: UI on every context, full table or not
+		}
+		CHECK(UiBias_CtxCount() == kUiBiasCtxMax);
+		char full[80];
+		snprintf(full, sizeof full, "ui mip bias: %d UI contexts held: further ones not known", (int)kUiBiasCtxMax);
+		CHECK(Count(g_logText, full) == 1);
+		// the device goes: every learned shader, context and copy released
+		SetApplied(200);
+		CHECK(UiBias_Set(-0.49f));
+		bool b = false;
+		CHECK(MipDraw(g_ctx, r.vsUi, r.psMip, &b) == 0 && b && UiBias_CopyCount() == 1);
+		ULONG before = 0;
+		vs2->AddRef(); before = vs2->Release();
+		UiBias_ReleaseDevice();
+		CHECK(UiBias_VsCount() == 0 && UiBias_ClipVsCount() == 0 && UiBias_CtxVsCount() == 0 && UiBias_CtxCount() == 0 && UiBias_CopyCount() == 0);
+		vs2->AddRef();
+		CHECK(vs2->Release() == before - 2);   // both lists' references gone
+		CHECK(UiBias_Get() == -0.49f);         // the bias itself is the tick's
+		// learning starts again on the next device's first UI program draw
+		g_ctx->VSSetShader(vs2, nullptr, 0);
+		g_ctx->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(!UiBias_IsUiDraw(g_ctx));
+		g_ctx->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1 && UiBias_CtxCount() == 1);
+		UiBias_Set(0.0f);
+		SetApplied(0);
+	}
+	for (ID3D11DeviceContext* c : ctx) if (c) { c->ClearState(); c->Release(); }
+	g_ctx->ClearState();
+	UiBias_ResetForTest();
+	if (vs2) vs2->Release();
+	void* noObjs[kUiClipN] = {};
+	UiClip_SetObjects(noObjs);
+	printf("ui_scale_test: bias housekeeping: done\n");
 }
 
 static void TestBias()
@@ -1014,6 +1224,8 @@ static void TestBias()
 	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
 	UiBias_ResetForTest();
 	TestBiasSecondVs(r);
+	TestBiasTwin(r);
+	TestBiasHousekeeping(r);
 	for (ID3D11SamplerState* s : many) if (s) s->Release();
 	if (own) own->Release();
 	if (dc) dc->Release();

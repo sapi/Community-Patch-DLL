@@ -81,6 +81,11 @@ void UiScale_ResetApplied();   // tests
 struct UiClipShader { uint32_t fnv, size; UINT reg; };
 enum { kUiClipN = 33, kUiClipCbMax = 8, kUiClipShadowMax = 8, kUiClipShadowBytes = 1024 };
 extern const UiClipShader kUiClip[kUiClipN];
+// Task 23: the unclipped twin of each clip program, index for index (kUiTwin[k] is kUiClip[k] without its four-discard rectangle
+// test and its SV_POSITION input; reg is the clip program's, unused). The EXE builds every UI program twice, with and without the
+// clip, in the same effect beside the same vertex shaders; the twins are found as the clip programs are (UiClipScan,
+// UiClipObjects), research/05-graphics-composition/ui-art-2x.md 11.
+extern const UiClipShader kUiTwin[kUiClipN];
 uint32_t UiClipFnv(const uint8_t* b, uint32_t n);
 // Every table blob in the image's readable non-executable sections (a DXBC container of that size and FNV-1a), then its
 // create site in the executable ones: the `push <blob>`, the call after it (within 16 bytes), and the first
@@ -104,6 +109,7 @@ void UiClipScaleRect(float ltrb[4], const float xf[4]);
 // The draw-time state (any thread; the shadows are per thread): the programs' objects, the layout and back buffer the tick
 // read.
 void UiClip_SetObjects(void* const* objs);   // kUiClipN entries (null: not found)
+void UiClip_SetTwinObjects(void* const* objs);   // kUiClipN entries, kUiTwin's (null: not found); used by the mip bias only
 void UiClip_SetLayout(LONG lw, LONG lh, UINT bbW, UINT bbH);
 LONG UiClip_CbCount();
 LONG UiClip_TakeScaled();    // clip draws scaled since the last call
@@ -123,18 +129,21 @@ void UiClip_ResetForTest();
 // is set, each UI draw has the samplers of its pixel-shader slots 0..kUiBiasSlots-1 replaced by cached copies with
 // MipLODBias + bias (-0.49: the finer level unless the coarser one is nearly exact), and the EXE's samplers put back
 // after the draw. A UI draw is one whose vertex shader is a UI vertex shader, learned in two ways:
-//   - from the clip programs' draws (UiClip_SetObjects), whose vertex shader the UI's other programs share
-//     (idea-ui-scaling.md 6d: "the same shader without that input and test"); each context such a shader draws on is a UI
-//     context;
-//   - (Task 21) from a draw on a UI context whose vertex shader slots hold no constant buffer: the UI's vertex shaders are
-//     constant-free pass-throughs (6c test 2: its vertices arrive in clip space), so a UI vertex shader that draws before any
-//     clip program draws with it, or never with one, is learned at its first draw. A 3D or map vertex shader reads its
+//   - from the UI programs' draws: the clip programs (UiClip_SetObjects) and (Task 23) their unclipped twins
+//     (UiClip_SetTwinObjects), whose vertex shaders the UI's other programs share (idea-ui-scaling.md 6d: "the same shader
+//     without that input and test"); each context such a shader draws on is a UI context. The UI's vertex shaders read
+//     constant buffers (CB0 the control's rectangles, CB1 the screen projection: ui-art-2x.md 11), so the pixel
+//     shader, not the bound state, tells a UI draw from a 3D or map draw; the twins are the UI effect's own programs;
+//   - (Task 21) from a draw on a UI context whose vertex shader slots hold no constant buffer: some UI vertex shaders are
+//     constant-free pass-throughs (6c test 2: the vertices arrive in clip space), so such a shader that draws before any
+//     clip program draws with it, or never with one, is learned at its first draw (Task 23: most UI vertex shaders are not). A 3D or map vertex shader reads its
 //     transforms from a constant buffer, and a draw on any other context is never learned this way. A shader learned so is a
 //     UI one only on a UI context (a post-process pass-through learned by mistake stays untouched elsewhere).
 // Each way has its own list and cap (kUiBiasClipVsMax, kUiBiasCtxVsMax; a full list is logged once), so context learning can
-// never take the room clip learning needs.
+// never take the room clip learning needs. The UI effect has 10 vertex-shader families (one compile of each per device), so the
+// clip-and-twin list holds 16 (Task 23; it held 8). A full list or context table is a lock-free test: no exclusive lock per draw.
 // The map's draws use their own vertex shaders and are never touched.
-enum { kUiBiasSlots = 4, kUiBiasClipVsMax = 8, kUiBiasCtxVsMax = 16, kUiBiasCtxMax = 8, kUiBiasCopyMax = 64 };
+enum { kUiBiasSlots = 4, kUiBiasClipVsMax = 16, kUiBiasCtxVsMax = 16, kUiBiasCtxMax = 8, kUiBiasCopyMax = 64 };
 struct UiBiasSave { ID3D11SamplerState* orig[kUiBiasSlots]; };
 // From the Present tick: the bias wanted now (the ini's while UiScale_AppliedPct() != 0, else 0). A change releases the
 // copies (they hold the old bias); 0 turns it off. Returns true when the value changed.
@@ -144,21 +153,25 @@ float UiBias_Get();
 // Draws are biased only while the bias is set and UiScale_AppliedPct() != 0.
 bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s);
 // The test UiBias_Pre uses, on its own (also the UI art's map-draw audit, ui_art.h): is the draw about to be made on c a UI draw,
-// i.e. is its vertex shader a learned UI vertex shader? A draw with a clip program's pixel shader, or a draw on a UI context with
-// no vertex-shader constant buffer, teaches its vertex shader first. Learning happens whatever the bias; nothing else is checked
+// i.e. is its vertex shader a learned UI vertex shader? A draw with a clip program's pixel shader or its unclipped twin's, or a draw
+// on a UI context with no vertex-shader constant buffer, teaches its vertex shader first. Learning happens whatever the bias; nothing else is checked
 // (no scale, own-flag or bias test).
 bool UiBias_IsUiDraw(ID3D11DeviceContext* c);
 // The draw about to be made on c, for a diagnostic line: its vertex shader (and whether it is a UI one), the number of vertex-shader
-// constant buffers bound, its pixel shader, whether c is a UI context, immediate or deferred.
+// constant buffers bound, its pixel shader (and which clip program it is, or the twin of), whether c is a UI context, immediate or
+// deferred.
 void UiBias_DescribeDraw(ID3D11DeviceContext* c, char* buf, size_t n);
 LONG UiBias_CtxCount();      // UI contexts known
 void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s);
 LONG UiBias_TakeDraws();     // UI draws biased since the last call
-LONG UiBias_VsCount();       // UI vertex shaders learned, both ways (references held, so an address is never reused)
-LONG UiBias_ClipVsCount();   // of those, learned from a clip program's draw
+LONG UiBias_VsCount();       // UI vertex shaders learned, both ways, each once (references held, so an address is never reused)
+LONG UiBias_ClipVsCount();   // of those, learned from a clip program's or a twin's draw
 LONG UiBias_CtxVsCount();    // of those, learned from a constant-free draw on a UI context
 LONG UiBias_CopyCount();     // sampler copies held now
 void UiBias_ResetForTest();  // the copies and the learned shaders released
+// The device goes (the composite's DropTarget): the sampler copies, the learned vertex shaders (their references) and the UI contexts
+// released, so the next device learns afresh with every list empty. The bias value is the tick's and stays.
+void UiBias_ReleaseDevice();
 
 // ---- the mouse (ui_mouse_scale) -------------------------------------------------------------------------------------------
 enum UiMouseKind { UIMK_NONE, UIMK_CLIENT, UIMK_SCREEN };

@@ -6,7 +6,8 @@
 // rebind, shadow, otherdevice, damaged, thread, late, early (recognition at first bind: textures made before the switch loaded),
 // earlycap (the bind queue's cap), bc (block-compressed originals), mipchain (mipped originals), audit (the map-draw audit),
 // queuedwrite (a write to a texture waiting for its check), misses (Task 21: the miss list at UI draws and the audit with a second UI
-// vertex shader, through ui_scale.cpp's real UI-draw test); codec (Task 22: codec 1's filter, its golden layout, the codec round
+// vertex shader, through ui_scale.cpp's real UI-draw test), missestwin (Task 23: a twin's draw with vertex-shader constant buffers is a
+// UI draw; the audit line described outside g_cs); codec (Task 22: codec 1's filter, its golden layout, the codec round
 // trip and the reader's negatives, no device) and codec1 (codec-1 stores on WARP: the same pixels as codec 0, damaged files,
 // Cabinet missing).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
@@ -2099,6 +2100,87 @@ static void TestMisses()
 	printf("ui_art_test: misses: done\n");
 }
 
+// Task 23: the second live run's audit false positives. The grid9 frames and scrollbars draw through a UI vertex shader with 2 vertex-
+// shader constant buffers and the unclipped twin of clip program 01864711, before any clip program drew through that vertex shader:
+// recognised as UI draws by the twin (the miss listed, no audit line); a map draw with its constant buffers on the same context is
+// still audited. The audit line's description is made outside g_cs (the Task 21 review: D3D calls under the registry lock).
+static volatile LONG g_describeSawLock = -1;
+static DWORD WINAPI CountsThread(void*) { UiArt_Counts(); return 0; }
+static void DescribeProbe(ID3D11DeviceContext* c, char* buf, size_t n)
+{
+	// another thread takes g_cs (UiArt_Counts): it finishes at once unless this call is made under the lock
+	HANDLE th = CreateThread(nullptr, 0, CountsThread, nullptr, 0, nullptr);
+	const DWORD w = th ? WaitForSingleObject(th, 2000) : WAIT_FAILED;
+	if (th) { if (w != WAIT_OBJECT_0) WaitForSingleObject(th, INFINITE); CloseHandle(th); }
+	InterlockedExchange(&g_describeSawLock, w == WAIT_OBJECT_0 ? 0 : 1);
+	UiBias_DescribeDraw(c, buf, n);
+}
+static void TestMissesTwin()
+{
+	const std::wstring root = StdRoot(L"missestwin");
+	ID3D11VertexShader *vsGrid = nullptr, *vsMap = nullptr;
+	ID3D11PixelShader *psTwin = nullptr, *psOther = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vsGrid)));
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSGrid, sizeof(g_VSGrid), nullptr, &vsMap)));
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &psTwin)));
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &psOther)));
+	float cbd[16] = {};
+	D3D11_BUFFER_DESC bd = { sizeof cbd, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+	D3D11_SUBRESOURCE_DATA cd = { cbd, 0, 0 };
+	ID3D11Buffer* cb = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateBuffer(&bd, &cd, &cb)));
+	UiBias_ResetForTest();
+	UiClip_ResetForTest();
+	void* twins[kUiClipN] = {};
+	twins[12] = psTwin;   // 6717b304, the twin of 01864711
+	UiClip_SetTwinObjects(twins);
+
+	CHECK(Begin(root, true) == 2);
+	UiArtEnv e;
+	e.log = Log; e.ownFlag = OwnFlag; e.storeRoot = root; e.listMisses = true;
+	e.isUiDraw = UiBias_IsUiDraw; e.uiDrawKnown = UiBias_VsCount; e.describeDraw = DescribeProbe;
+	UiArt_SetEnv(e);
+	ID3D11Texture2D* t = Create(1);          // in the stores: substituted at 200
+	ID3D11ShaderResourceView* v = View(t);
+	ID3D11Texture2D* mt = Create(2);         // in no store: a miss
+	ID3D11ShaderResourceView* mv = View(mt);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	ID3D11ShaderResourceView* s = SubOf(v);
+	CHECK(s != nullptr);
+	char want[96], wantAudit[96];
+	snprintf(want, sizeof want, "ui art: miss %016llx 4x4", (unsigned long long)PixHash(2));
+	snprintf(wantAudit, sizeof wantAudit, "ui art: non-ui draw %016llx 4x4", (unsigned long long)PixHash(1));
+	// the grid9 frame: 2 vertex-shader constant buffers, the twin, the substitute and the miss; no clip program has drawn
+	ID3D11Buffer* two[2] = { cb, cb };
+	g_ctx->VSSetShader(vsGrid, nullptr, 0);
+	g_ctx->VSSetConstantBuffers(0, 2, two);
+	g_ctx->PSSetShader(psTwin, nullptr, 0);
+	ID3D11ShaderResourceView* sv[2] = { s, mv };
+	g_ctx->PSSetShaderResources(0, 2, sv);
+	UiArt_OnDraw(g_ctx);
+	CHECK(UiBias_VsCount() == 1 && Count(g_logText, want) == 1 && !LogHas("non-ui draw") && UiArt_Counts().nonUiDraw == 0);
+	// the same vertex shader through another pixel shader (the shader it taught): still a UI draw
+	g_ctx->PSSetShader(psOther, nullptr, 0);
+	UiArt_OnDraw(g_ctx);
+	CHECK(!LogHas("non-ui draw"));
+	// negative: a map draw with its constant buffers on the same context, the substitute bound: audited, described outside g_cs
+	g_ctx->VSSetShader(vsMap, nullptr, 0);
+	UiArt_OnDraw(g_ctx);
+	CHECK(Count(g_logText, wantAudit) == 1 && LogHas("2 vs constant buffers") && UiArt_Counts().nonUiDraw == 1);
+	CHECK(g_describeSawLock == 0);
+	g_ctx->ClearState();
+	Rel(s); Rel(mv); Rel(mt); Rel(v); Rel(t);
+	{
+		void* none[kUiClipN] = {};
+		UiClip_SetTwinObjects(none);
+	}
+	UiBias_ResetForTest();
+	UiClip_ResetForTest();
+	UiArt_ResetForTest();
+	Rel(cb); Rel(psOther); Rel(psTwin); Rel(vsMap); Rel(vsGrid);
+	printf("ui_art_test: missestwin: done\n");
+}
+
 // the Task 18 review's minors: a write to a queued texture (M3); the bind cache after a failed view record (M1)
 static void TestQueuedWrite()
 {
@@ -2287,6 +2369,7 @@ static void TestArtSwitch(const char* scratch)
 	TestMipChain();
 	TestAudit();
 	TestMisses();
+	TestMissesTwin();
 	TestQueuedWrite();
 	TestCodec1Switch();
 	UiArt_ResetForTest();
