@@ -11,9 +11,13 @@
 // outside both locks; their results are installed afterwards, checked against each record's id and the switch epoch.
 // Codec 1 (Task 22): Cabinet.dll is loaded the first time a codec-1 file is read (UiArtCodec::LoadSystem, System32 only), under its
 // own SRWLOCK (g_codecSrw, taken alone); without it each codec-1 file is a failed load, and the session logs one line.
+// Decode threads (Task 24): a switch reads and decodes its files on up to UiArtPipe::DefaultWorkers() threads (ui_art_pipeline.h),
+// which touch only the file, the read-only stores, the codec and their item's own buffers; they take no lock of this file and
+// make no D3D call. Every D3D creation, log line, count and registry change stays on the switch's thread, in snapshot order.
 #include "ui_art.h"
 #include "ui_art_format.h"
 #include "ui_art_codec.h"
+#include "ui_art_pipeline.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -433,8 +437,10 @@ namespace
 	// reads the whole file; with exact != 0 its length must be exactly that (checked before anything is allocated)
 	struct Why { char s[48]; };
 	void SetWhy(Why* w, const char* s) { snprintf(w->s, sizeof w->s, "%s", s); }
-	ReadResult ReadAll(const std::wstring& path, uint64_t maxBytes, uint64_t exact, std::vector<uint8_t>* out, Why* why)
+	// opens the file and checks its length (<= maxBytes; == exact when exact != 0) before anything is allocated
+	ReadResult OpenSized(const std::wstring& path, uint64_t maxBytes, uint64_t exact, HANDLE* out, size_t* len, Why* why)
 	{
+		*out = INVALID_HANDLE_VALUE;
 		HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (f == INVALID_HANDLE_VALUE)
 		{
@@ -443,23 +449,47 @@ namespace
 			snprintf(why->s, sizeof why->s, "unreadable (%lu)", (unsigned long)e);
 			return RD_BAD;
 		}
-		ReadResult r = RD_OK;
 		LARGE_INTEGER sz;
+		ReadResult r = RD_OK;
 		if (!GetFileSizeEx(f, &sz) || sz.QuadPart < 0) { snprintf(why->s, sizeof why->s, "unreadable (%lu)", (unsigned long)GetLastError()); r = RD_BAD; }
 		else if ((uint64_t)sz.QuadPart > maxBytes || (exact && (uint64_t)sz.QuadPart != exact)) { SetWhy(why, "wrong length"); r = RD_BAD; }
-		else
+		if (r != RD_OK) { CloseHandle(f); return r; }
+		*out = f;
+		*len = (size_t)sz.QuadPart;
+		return RD_OK;
+	}
+	// n bytes of the open file into p (closes nothing)
+	ReadResult ReadBytes(HANDLE f, uint8_t* p, size_t n, Why* why)
+	{
+		size_t done = 0;
+		while (done < n)
 		{
-			try { out->resize((size_t)sz.QuadPart); }
-			catch (const std::bad_alloc&) { SetWhy(why, "out of memory"); r = RD_NOMEM; }
-			size_t done = 0;
-			while (r == RD_OK && done < out->size())
-			{
-				const DWORD want = (DWORD)std::min<size_t>(out->size() - done, 1u << 24);
-				DWORD got = 0;
-				if (!ReadFile(f, out->data() + done, want, &got, nullptr) || got == 0) { SetWhy(why, "read error"); r = RD_BAD; }
-				done += got;
-			}
+			const DWORD want = (DWORD)std::min<size_t>(n - done, 1u << 24);
+			DWORD got = 0;
+			if (!ReadFile(f, p + done, want, &got, nullptr) || got == 0) { SetWhy(why, "read error"); return RD_BAD; }
+			done += got;
 		}
+		return RD_OK;
+	}
+	ReadResult ReadAll(const std::wstring& path, uint64_t maxBytes, uint64_t exact, std::vector<uint8_t>* out, Why* why)
+	{
+		HANDLE f;
+		size_t n = 0;
+		ReadResult r = OpenSized(path, maxBytes, exact, &f, &n, why);
+		if (r != RD_OK) return r;
+		try { out->resize(n); }
+		catch (const std::bad_alloc&) { SetWhy(why, "out of memory"); r = RD_NOMEM; }
+		if (r == RD_OK) r = ReadBytes(f, out->data(), n, why);
+		CloseHandle(f);
+		return r;
+	}
+	// the whole file (at most cap bytes) into buf, uninitialised beyond it (Task 24: the decode pipeline's buffers)
+	ReadResult ReadInto(const std::wstring& path, size_t cap, uint8_t* buf, size_t* n, Why* why)
+	{
+		HANDLE f;
+		ReadResult r = OpenSized(path, cap, 0, &f, n, why);
+		if (r != RD_OK) return r;
+		r = ReadBytes(f, buf, *n, why);
 		CloseHandle(f);
 		return r;
 	}
@@ -520,75 +550,174 @@ namespace
 		return LA_OK;
 	}
 
-	// the art of one texture at pct: its index entry, its file, the texture and one view per recorded view. decodeTicks, when
-	// given, gets the QueryPerformanceCounter ticks spent decoding a codec-1 file added to it.
-	LoadResult LoadTexArt(ID3D11Device* dev, const Snap& s, int pct, Loaded* out, LONGLONG* decodeTicks = nullptr)
+	// ---- the art of one texture, in three steps (Task 24) ----------------------------------------------------------------------
+	// PlanArt (the switch's thread): its index entry and sizes. PrepareArt (a decode thread, or the switch's thread): its file, read
+	// and decoded into a buffer of the run's pool. FinishArt (the switch's thread, in order): the log line, the counts, the
+	// texture and one view per recorded view. A switch runs PrepareArt for its textures on a UiArtPipe::Run, so the D3D calls,
+	// the log lines and the counts stay on the switch's thread, in the same order as before.
+	const size_t kDecodeBudget = 128u << 20;   // the decode buffers a switch reserves at once (ui_art_pipeline.h)
+	volatile LONG g_decodeLive;                // the decode buffers' bytes allocated now (the test hook)
+	volatile LONG g_decodeThreads = -1;        // the test hook: -1 the default (UiArtPipe::DefaultWorkers)
+	bool (*g_loadHook)(size_t);                // the test hook (the switch's thread only)
+	unsigned g_lastThreads;                    // the last switch's decode threads (the test hook)
+	size_t g_lastPeak;                         // the last switch's decode buffers at most (the test hook)
+	volatile LONG g_countArt;                  // the test hook: art textures carry an ArtCounter
+	volatile LONG g_artAlive;
+
+	struct Prep
 	{
-		out->key = s.key; out->id = s.id; out->tex = nullptr; out->views.clear();
-		const int si = SizeIndex(pct);
-		if (si < 0 || !g_stores[si].loaded) return LA_ABSENT;
-		const UiArtFmt::IndexRecord* f = UiArtFmt::Find(g_stores[si].recs, g_stores[si].count, s.hash, s.w, s.h, (uint32_t)s.format);
-		if (!f) return LA_ABSENT;
+		LoadResult r;                 // after PlanArt: LA_OK (to read), LA_ABSENT or LA_FAIL; after PrepareArt: the file's result
 		UiArtFmt::IndexRecord rec;
-		memcpy(&rec, f, sizeof rec);
-		if (rec.mips != s.mips) return LA_ABSENT;   // the record is for an original with another mip count
+		UINT levels;
+		uint64_t raw, want;           // the levels' bytes; the header and the levels (the codec-0 length)
+		uint8_t* data;                // LA_OK after PrepareArt: the header and the levels (the run's pool)
+		bool codecMissing;            // a codec-1 file without Cabinet.dll (counted when finished)
+		LONGLONG decodeTicks;
 		char name[48];
-		UiArtFmt::FileName(name, rec.hash, rec.w, rec.h);
+		char msg[128];                // the texture's log line (logged when finished), or empty
+	};
+	struct PrepCtx { const Snap* snaps; Prep* preps; int pct; };
+
+	// the memory PrepareArt reserves for p: the file buffer and the decode scratch (0 when nothing is read)
+	size_t PrepCost(const Prep& p) { return p.r == LA_OK ? (size_t)(p.want + p.raw) : 0; }
+
+	void PlanArt(const Snap& s, int pct, Prep* p)
+	{
+		p->r = LA_ABSENT; p->data = nullptr; p->codecMissing = false; p->decodeTicks = 0; p->name[0] = 0; p->msg[0] = 0;
+		p->levels = 0; p->raw = p->want = 0;
+		const int si = SizeIndex(pct);
+		if (si < 0 || !g_stores[si].loaded) return;
+		const UiArtFmt::IndexRecord* f = UiArtFmt::Find(g_stores[si].recs, g_stores[si].count, s.hash, s.w, s.h, (uint32_t)s.format);
+		if (!f) return;
+		memcpy(&p->rec, f, sizeof p->rec);
+		const UiArtFmt::IndexRecord& rec = p->rec;
+		if (rec.mips != s.mips) return;   // the record is for an original with another mip count
+		UiArtFmt::FileName(p->name, rec.hash, rec.w, rec.h);
 		if (!rec.outW || !rec.outH || rec.outW > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || rec.outH > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
 		{
-			ALOG("ui art: %d%%\\%s: size %ux%u refused", pct, name, rec.outW, rec.outH);
-			return LA_FAIL;
+			snprintf(p->msg, sizeof p->msg, "ui art: %d%%\\%s: size %ux%u refused", pct, p->name, rec.outW, rec.outH);
+			p->r = LA_FAIL;
+			return;
 		}
 		// the file: one level, or the output size's whole chain when the original is mipped (ui_art_format.h). Codec 0 is exactly
 		// the header and the levels; a codec-1 file is shorter (a stream smaller than the levels, and its 4-byte check), so the
 		// read is capped at the codec-0 length, and ParseFileHeader checks the length against the header's codec.
-		const UINT levels = rec.mips > 1 ? UiArtFmt::ChainLevels(rec.outW, rec.outH) : 1;
-		const uint64_t raw = UiArtFmt::ChainBytes(rec.outW, rec.outH, levels);   // 64-bit: <= 4/3 GiB here
-		const uint64_t want = sizeof(UiArtFmt::FileHeader) + raw;
-		std::vector<uint8_t> data;
-		try { data.reserve((size_t)want); }   // the decoded levels go into this same buffer: it never grows
-		catch (const std::bad_alloc&) { return LA_STOP; }
+		p->levels = rec.mips > 1 ? UiArtFmt::ChainLevels(rec.outW, rec.outH) : 1;
+		p->raw = UiArtFmt::ChainBytes(rec.outW, rec.outH, p->levels);   // 64-bit: <= 4/3 GiB here
+		p->want = sizeof(UiArtFmt::FileHeader) + p->raw;
+		p->r = LA_OK;
+	}
+
+	void PrepFail(Prep* p, int pct, const char* why)
+	{
+		snprintf(p->msg, sizeof p->msg, "ui art: %d%%\\%s: %s", pct, p->name, why);
+		p->r = LA_FAIL;
+	}
+
+	// PrepareArt's decompressor (one per decode thread, kept for its textures): closed at the thread's end
+	void CloseDecoder(void*, void* slot)
+	{
+		const UiArtCodec::Api* api = Codec();
+		if (slot && api) api->closeDecompressor(slot);
+	}
+
+	// any thread, no lock but the codec's: the file of texture i into a buffer of the run's pool, decoded (codec 1). No zero-fill:
+	// the read fills the header and the stream, and the decode writes every byte of the levels.
+	void PrepareArt(void* c, UiArtPipe::Run& run, size_t i, void** slot)
+	{
+		PrepCtx& x = *(PrepCtx*)c;
+		Prep* p = &x.preps[i];
+		if (p->r != LA_OK) return;
+		const int pct = x.pct;
+		if ((uint64_t)(size_t)p->want != p->want) { p->r = LA_STOP; return; }
+		uint8_t* data = run.Take((size_t)p->want);
+		if (!data) { p->r = LA_STOP; return; }
 		Why why = {};
-		const ReadResult rr = ReadAll(StorePath(pct, name), want, 0, &data, &why);
-		if (rr == RD_NOMEM) return LA_STOP;
-		if (rr != RD_OK) { ALOG("ui art: %d%%\\%s: %s", pct, name, why.s); return LA_FAIL; }
+		size_t n = 0;
+		const ReadResult rr = ReadInto(StorePath(pct, p->name), (size_t)p->want, data, &n, &why);
+		if (rr != RD_OK) { run.Give(data); if (rr == RD_NOMEM) p->r = LA_STOP; else PrepFail(p, pct, why.s); return; }
 		const char* err = "";
 		UiArtFmt::FileHeader fh;
-		if (!UiArtFmt::ParseFileHeader(data.data(), data.size(), rec, &fh, &err)) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
+		if (!UiArtFmt::ParseFileHeader(data, n, p->rec, &fh, &err)) { run.Give(data); PrepFail(p, pct, err); return; }
 		if (fh.codec == 1)
 		{
-			// one extra buffer per load: the stream decompresses into scratch, which is unfiltered over the stream into data (grown
-			// within its reserve to the codec-0 layout, so the upload below is the same for both codecs)
+			// the stream decompresses into scratch, which is unfiltered over the stream into data (the codec-0 layout, so the
+			// texture is made the same way for both codecs)
 			const UiArtCodec::Api* api = Codec();
 			if (!api)
 			{
-				InterlockedIncrement(&g_codecMissing);   // counted as failed; the session's one line is logged at the switch
-				return LA_FAIL;
+				run.Give(data);
+				p->codecMissing = true;   // counted as failed; the session's one line is logged at the switch
+				p->r = LA_FAIL;
+				return;
 			}
 			LARGE_INTEGER d0 = {}, d1 = {};
 			QueryPerformanceCounter(&d0);
-			const size_t n = data.size() - sizeof fh;   // the stream and its check
-			std::vector<uint8_t> scratch;
-			try { scratch.resize((size_t)raw); }
-			catch (const std::bad_alloc&) { return LA_STOP; }
-			data.resize((size_t)want);   // within the reserve: no reallocation, the stream stays where it is
-			const bool ok = UiArtCodec::DecodeBody(api, fh, data.data() + sizeof fh, n, data.data() + sizeof fh, scratch.data(), &err);
+			uint8_t* scratch = run.Take((size_t)p->raw);
+			if (!scratch) { run.Give(data); p->r = LA_STOP; return; }
+			if (!*slot) *slot = UiArtCodec::OpenDecompressor(*api);   // null: DecodeBody makes one per call
+			const bool ok = UiArtCodec::DecodeBody(api, fh, data + sizeof fh, n - sizeof fh, data + sizeof fh, scratch, &err, *slot);
+			run.Give(scratch);
+			run.Release(i, (size_t)p->raw);
 			QueryPerformanceCounter(&d1);
-			if (decodeTicks) *decodeTicks += d1.QuadPart - d0.QuadPart;
-			if (!ok) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
+			p->decodeTicks = d1.QuadPart - d0.QuadPart;
+			if (!ok)
+			{
+				if (*slot) { api->closeDecompressor(*slot); *slot = nullptr; }   // nothing of a bad stream is kept
+				run.Give(data);
+				PrepFail(p, pct, err);
+				return;
+			}
 		}
+		p->data = data;
+	}
 
+	// counts the art textures alive for the tests (UiArt_CountArtForTest)
+	class ArtCounter : public IUnknown
+	{
+	public:
+		ArtCounter() : m_ref(1) { InterlockedIncrement(&g_artAlive); }
+		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override
+		{
+			if (!out) return E_POINTER;
+			if (riid == __uuidof(IUnknown)) { *out = static_cast<IUnknown*>(this); AddRef(); return S_OK; }
+			*out = nullptr;
+			return E_NOINTERFACE;
+		}
+		ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&m_ref); }
+		ULONG STDMETHODCALLTYPE Release() override
+		{
+			const LONG r = InterlockedDecrement(&m_ref);
+			if (r == 0) { InterlockedDecrement(&g_artAlive); delete this; }
+			return (ULONG)r;
+		}
+	private:
+		volatile LONG m_ref;
+	};
+	// {a4d7e2c9-3f61-4b08-9e5a-17c0b6d84f23}
+	const GUID kArtCounterGuid = { 0xa4d7e2c9, 0x3f61, 0x4b08, { 0x9e, 0x5a, 0x17, 0xc0, 0xb6, 0xd8, 0x4f, 0x23 } };
+
+	// the switch's thread, in order: texture s's log line and counts from its Prep, then its texture and views
+	LoadResult FinishArt(ID3D11Device* dev, const Snap& s, int pct, const Prep& p, Loaded* out, LONGLONG* decodeTicks)
+	{
+		out->key = s.key; out->id = s.id; out->tex = nullptr; out->views.clear();
+		if (p.codecMissing) InterlockedIncrement(&g_codecMissing);
+		if (decodeTicks) *decodeTicks += p.decodeTicks;
+		if (p.msg[0]) ALOG("%s", p.msg);
+		if (p.r != LA_OK) return p.r;
+		const UiArtFmt::IndexRecord& rec = p.rec;
+		const UINT levels = p.levels;
 		// the substitute: always R8G8B8A8_TYPELESS (a BC original's views are mapped by MapViewDesc), with every level of the file
 		D3D11_TEXTURE2D_DESC td = {};
 		td.Width = rec.outW; td.Height = rec.outH; td.MipLevels = levels; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
 		td.SampleDesc.Count = 1; td.Usage = s.usage; td.BindFlags = s.bind;
 		D3D11_SUBRESOURCE_DATA sd[32] = {};   // ChainLevels of a 32-bit size is at most 32
-		const uint8_t* p = data.data() + sizeof(UiArtFmt::FileHeader);
+		const uint8_t* q = p.data + sizeof(UiArtFmt::FileHeader);
 		for (UINT l = 0; l < levels && l < 32; ++l)
 		{
-			sd[l].pSysMem = p;
+			sd[l].pSysMem = q;
 			sd[l].SysMemPitch = (std::max)(1u, rec.outW >> l) * 4;
-			p += (size_t)UiArtFmt::LevelBytes(rec.outW, rec.outH, l);
+			q += (size_t)UiArtFmt::LevelBytes(rec.outW, rec.outH, l);
 		}
 		ID3D11Texture2D* tex = nullptr;
 		HRESULT hr;
@@ -599,19 +728,51 @@ namespace
 		if (FAILED(hr) || !tex)
 		{
 			if (Stops(hr)) return LA_STOP;
-			ALOG("ui art: %d%%\\%s: texture refused (%08lx)", pct, name, (unsigned long)hr);
+			ALOG("ui art: %d%%\\%s: texture refused (%08lx)", pct, p.name, (unsigned long)hr);
 			return LA_FAIL;
 		}
 		Mark(tex);   // the art itself: a bind of its view (the game rebinding what it read back) never queues it
+		if (g_countArt)
+			if (ArtCounter* ac = new (std::nothrow) ArtCounter()) { tex->SetPrivateDataInterface(kArtCounterGuid, ac); ac->Release(); }
 		const LoadResult vr = MakeViews(dev, tex, s.views, out);
 		if (vr != LA_OK)
 		{
 			tex->Release();
-			if (vr == LA_FAIL) ALOG("ui art: %d%%\\%s: view refused", pct, name);
+			if (vr == LA_FAIL) ALOG("ui art: %d%%\\%s: view refused", pct, p.name);
 			return vr;
 		}
 		out->tex = tex;
 		return LA_OK;
+	}
+
+	// the pool's bytes into g_decodeLive while a run lives (the tests' check that a load leaves no buffer behind)
+	struct LiveNote
+	{
+		const UiArtPipe::Run& run; LONG noted;
+		explicit LiveNote(const UiArtPipe::Run& r) : run(r), noted(0) {}
+		void Note() { const LONG now = (LONG)run.PoolBytes(); InterlockedExchangeAdd(&g_decodeLive, now - noted); noted = now; }
+		~LiveNote() { InterlockedExchangeAdd(&g_decodeLive, -noted); }
+	};
+
+	// the art of one texture at pct (a texture recorded while a size is in use: on the calling thread, no decode threads)
+	LoadResult LoadTexArt(ID3D11Device* dev, const Snap& s, int pct, Loaded* out)
+	{
+		Prep p;
+		PlanArt(s, pct, &p);
+		const size_t cost = PrepCost(p);
+		PrepCtx ctx = { &s, &p, pct };
+		UiArtPipe::Run run;
+		run.Start(1, 0, kDecodeBudget, &cost, PrepareArt, CloseDecoder, &ctx);
+		LiveNote live(run);
+		run.Wait(0);
+		live.Note();
+		const LoadResult r = FinishArt(dev, s, pct, p, out, nullptr);
+		run.Give(p.data);
+		run.Done(0);
+		run.Stop();
+		run.FreeAll();
+		live.Note();
+		return r;
 	}
 
 	void SnapOf(void* key, const TexRec& t, Snap* s)
@@ -1389,26 +1550,58 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 		}
 	}
 
-	// the files and creations, outside the locks
+	// the files and creations, outside the locks: each file read and decoded on the decode threads (Task 24), each texture made
+	// here, in order, with its log line and counts, as each file is ready
 	std::vector<Loaded> loaded;
 	loaded.reserve(snaps.size());
-	unsigned absent = 0, failed = 0;
+	unsigned absent = 0, failed = 0, threads = 0;
 	bool stopped = false;
 	LONGLONG decodeTicks = 0;
-	for (const Snap& s : snaps)
+	if (!snaps.empty())
 	{
-		Loaded L;
-		const LoadResult r = LoadTexArt(dev, s, p, &L, &decodeTicks);
-		CountLoad(r);
-		if (r == LA_ABSENT) ++absent;
-		if (r == LA_FAIL) ++failed;
-		if (r == LA_STOP)
+		std::vector<Prep> preps;
+		std::vector<size_t> cost;
+		try { preps.resize(snaps.size()); cost.resize(snaps.size()); }
+		catch (const std::bad_alloc&)
 		{
-			stopped = true;
-			ALOG("ui art: out of video memory switching to %d%%: %u of %u textures loaded, the rest stay original", p, (unsigned)loaded.size(), (unsigned)snaps.size());
-			break;
+			preps.clear();
+			InterlockedIncrement(&g_counts.oom);
+			ALOG("ui art: out of memory starting the switch to %d%%: art off", p);
 		}
-		if (r == LA_OK) loaded.push_back(std::move(L));
+		for (size_t i = 0; i < preps.size(); ++i) { PlanArt(snaps[i], p, &preps[i]); cost[i] = PrepCost(preps[i]); }
+		const LONG asked = g_decodeThreads;
+		PrepCtx ctx = { snaps.data(), preps.data(), p };
+		UiArtPipe::Run run;
+		run.Start(preps.size(), asked < 0 ? UiArtPipe::DefaultWorkers() : (unsigned)asked, kDecodeBudget, cost.data(), PrepareArt, CloseDecoder, &ctx);
+		threads = run.Workers();
+		LiveNote live(run);
+		for (size_t i = 0; i < preps.size(); ++i)
+		{
+			run.Wait(i);
+			live.Note();
+			Loaded L;
+			LoadResult r;
+			if (g_loadHook && g_loadHook(i)) { r = LA_STOP; L.key = snaps[i].key; L.id = snaps[i].id; L.tex = nullptr; }
+			else r = FinishArt(dev, snaps[i], p, preps[i], &L, &decodeTicks);
+			run.Give(preps[i].data);
+			preps[i].data = nullptr;
+			run.Done(i);
+			CountLoad(r);
+			if (r == LA_ABSENT) ++absent;
+			if (r == LA_FAIL) ++failed;
+			if (r == LA_STOP)
+			{
+				stopped = true;
+				ALOG("ui art: out of video memory switching to %d%%: %u of %u textures loaded, the rest stay original", p, (unsigned)loaded.size(), (unsigned)snaps.size());
+				break;
+			}
+			if (r == LA_OK) loaded.push_back(std::move(L));
+		}
+		run.Stop();   // the decode threads joined (a stop drops what they prepared ahead), then every buffer freed
+		g_lastThreads = threads;
+		g_lastPeak = run.PeakBytes();
+		run.FreeAll();
+		live.Note();
 	}
 
 	// A view can stay bound without the game setting it again, so every PS slot holding an original or an old substitute gets the
@@ -1507,8 +1700,12 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	if (missing && !InterlockedExchange(&g_codecMissingLogged, 1))
 		ALOG("ui art: codec 1 needs Windows 8 or later; %ld textures without art", (long)missing);
 	if (p)
-		ALOG("ui art: size %d%%: %u textures switched in %lu ms, %u not in the store, %u failed, decode %lu ms%s", p, (unsigned)loaded.size(), ms,
-		     absent, failed, decodeMs, stopped ? ", stopped by out of video memory" : "");
+	{
+		char how[32] = " inline";   // the decode threads (Task 24); decodeMs is their decode time added up
+		if (threads) snprintf(how, sizeof how, " on %u threads", threads);
+		ALOG("ui art: size %d%%: %u textures switched in %lu ms, %u not in the store, %u failed, decode %lu ms%s%s", p, (unsigned)loaded.size(), ms,
+		     absent, failed, decodeMs, how, stopped ? ", stopped by out of video memory" : "");
+	}
 	else
 		ALOG("ui art: off: art released for %u textures in %lu ms", (unsigned)released, ms);
 }
@@ -1700,3 +1897,17 @@ void UiArt_SetCodecLoaderForTest(bool (*load)(UiArtCodec::Api* out))
 	memset(&g_codec, 0, sizeof g_codec);
 	ReleaseSRWLockExclusive(&g_codecSrw);
 }
+
+void UiArt_SetDecodeThreadsForTest(int n) { InterlockedExchange(&g_decodeThreads, n < 0 ? -1 : n); }
+
+UiArtDecodeStats UiArt_DecodeStatsForTest()
+{
+	UiArtDecodeStats s = { g_lastThreads, g_lastPeak, g_decodeLive };
+	return s;
+}
+
+void UiArt_SetLoadHookForTest(bool (*hook)(size_t item)) { g_loadHook = hook; }
+
+void UiArt_CountArtForTest(bool on) { InterlockedExchange(&g_countArt, on ? 1 : 0); }
+
+LONG UiArt_ArtAliveForTest() { return g_artAlive; }
