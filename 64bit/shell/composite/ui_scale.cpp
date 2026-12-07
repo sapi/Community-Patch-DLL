@@ -708,14 +708,98 @@ void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub)
 // the proxy at every return to the main menu, and the proxy gives the slot back only while it holds its own thunk, so this
 // hook would go on calling an unloaded image. The loader notification therefore switches the hook to user32's PeekMessageW
 // when the module it calls is unloaded; the next proxy then installs on top of this hook and chains to it.
+// The EXE also posts mouse messages of its own (its re-post of the last position it read, about every 0.4 s), in layout
+// pixels already. Windows gives a posted mouse message its lParam as pt, so in a window the re-post's position does not
+// match its pt and it is left alone; in full screen (client origin = screen origin) the two match, and it was mapped
+// again (Task 27: the hover lost after a second, the game's mouse halved towards the top left at each re-post). The
+// EXE's PostMessageA import is therefore hooked too: its mouse posts to the game window are recorded, and a recorded
+// message is left as it was.
 // =========================================================================================================================
 typedef BOOL (WINAPI* PFN_PeekMessageW)(LPMSG, HWND, UINT, UINT, UINT);
+typedef BOOL (WINAPI* PFN_PostMessageA)(HWND, UINT, WPARAM, LPARAM);
 static PFN_PeekMessageW volatile g_uiMouseOrig;
 static volatile LONG g_uiMouseRechained;
 static volatile LONG g_uiGameUnloads;
 static HWND volatile g_uiMouseHwnd;
 static volatile LONG g_uiMouseOn, g_uiMouseLw, g_uiMouseLh;
 static volatile LONG g_uiMouseScaled, g_uiMouseSkipped, g_uiMouseSkipLogged;
+// The EXE's own posts: a record per mouse message it posted to the game window and that has not been taken from the queue
+// yet, oldest first, under g_uiPostedLock (the EXE may post from any thread).
+struct UiPosted { UINT msg; WPARAM wp; LPARAM lp; DWORD tick; };
+static PFN_PostMessageA volatile g_uiPostOrig;
+static SRWLOCK g_uiPostedLock = SRWLOCK_INIT;
+static UiPosted g_uiPosted[kUiPostedMax];
+static volatile LONG g_uiPostedN;
+static volatile LONG g_uiPostedLeft, g_uiPostedLogged;
+static DWORD (WINAPI* volatile g_uiTick)() = GetTickCount;
+
+// Under the lock: records older than kUiPostedMs dropped.
+static void UiPostedExpireLocked(DWORD now)
+{
+	LONG keep = 0;
+	for (LONG i = 0; i < g_uiPostedN; ++i)
+		if (now - g_uiPosted[i].tick <= (DWORD)kUiPostedMs) g_uiPosted[keep++] = g_uiPosted[i];
+	g_uiPostedN = keep;
+}
+// Whether m is a message the EXE posted (a record matches its message, wParam and lParam); its record taken when take.
+static bool UiPostedMatch(const MSG* m, bool take)
+{
+	if (!g_uiPostedN) return false;   // the common case, without the lock
+	bool found = false;
+	AcquireSRWLockExclusive(&g_uiPostedLock);
+	UiPostedExpireLocked(g_uiTick());
+	for (LONG i = 0; i < g_uiPostedN; ++i)
+	{
+		const UiPosted& r = g_uiPosted[i];
+		if (r.msg != m->message || r.wp != m->wParam || r.lp != m->lParam) continue;
+		found = true;
+		if (take)
+		{
+			for (LONG j = i + 1; j < g_uiPostedN; ++j) g_uiPosted[j - 1] = g_uiPosted[j];
+			--g_uiPostedN;
+		}
+		break;
+	}
+	ReleaseSRWLockExclusive(&g_uiPostedLock);
+	return found;
+}
+
+BOOL WINAPI UiMouse_Post(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+	const bool mine = h && h == g_uiMouseHwnd && UiMouseKindOf(msg) != UIMK_NONE;
+	UiPosted rec = { msg, wp, lp, 0 };
+	if (mine)
+	{
+		// recorded before it is posted: the main thread may take it from the queue before PostMessageA returns
+		AcquireSRWLockExclusive(&g_uiPostedLock);
+		rec.tick = g_uiTick();
+		UiPostedExpireLocked(rec.tick);
+		if (g_uiPostedN == kUiPostedMax)
+		{
+			for (LONG j = 1; j < g_uiPostedN; ++j) g_uiPosted[j - 1] = g_uiPosted[j];
+			--g_uiPostedN;
+		}
+		g_uiPosted[g_uiPostedN] = rec;
+		InterlockedIncrement(&g_uiPostedN);
+		ReleaseSRWLockExclusive(&g_uiPostedLock);
+	}
+	const BOOL ok = g_uiPostOrig(h, msg, wp, lp);
+	if (mine && !ok)
+	{
+		// not posted: its record goes (the newest one that matches)
+		AcquireSRWLockExclusive(&g_uiPostedLock);
+		for (LONG i = g_uiPostedN - 1; i >= 0; --i)
+		{
+			const UiPosted& r = g_uiPosted[i];
+			if (r.msg != msg || r.wp != wp || r.lp != lp) continue;
+			for (LONG j = i + 1; j < g_uiPostedN; ++j) g_uiPosted[j - 1] = g_uiPosted[j];
+			--g_uiPostedN;
+			break;
+		}
+		ReleaseSRWLockExclusive(&g_uiPostedLock);
+	}
+	return ok;
+}
 
 UiMouseKind UiMouseKindOf(UINT msg)
 {
@@ -739,10 +823,20 @@ bool UiMouseOnFor(int32_t w, int32_t h, LONG cw, LONG ch)
 BOOL WINAPI UiMouse_Peek(LPMSG m, HWND hw, UINT lo, UINT hi, UINT rm)
 {
 	const BOOL got = g_uiMouseOrig(m, hw, lo, hi, rm);
-	if (!got || !m || !g_uiMouseOn || !m->hwnd || m->hwnd != g_uiMouseHwnd) return got;
+	if (!got || !m || !m->hwnd || m->hwnd != g_uiMouseHwnd) return got;
 	const UINT msg = m->message;
 	const UiMouseKind kind = UiMouseKindOf(msg);
 	if (kind == UIMK_NONE) return got;
+	// the EXE's own post (already in layout pixels): as it was, its record taken once it leaves the queue (also while off)
+	if (UiPostedMatch(m, (rm & PM_REMOVE) != 0))
+	{
+		if (!g_uiMouseOn) return got;
+		InterlockedIncrement(&g_uiPostedLeft);
+		if (InterlockedIncrement(&g_uiPostedLogged) <= 4)
+			ULOG("ui mouse scale: message 0x%04X left as it was: posted by the EXE at %d,%d", msg, (int)(short)LOWORD(m->lParam), (int)(short)HIWORD(m->lParam));
+		return got;
+	}
+	if (!g_uiMouseOn) return got;
 	const bool screen = kind == UIMK_SCREEN;
 	RECT rc;
 	const LONG lw = g_uiMouseLw, lh = g_uiMouseLh;
@@ -785,9 +879,12 @@ void CALLBACK UiMouse_OnDll(ULONG reason, const UiLdrNotification* d, void*)
 		InterlockedExchangePointer((void* volatile*)&g_uiMouseOrig, (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PeekMessageW"));
 		InterlockedIncrement(&g_uiMouseRechained);
 	}
+	const uintptr_t po = (uintptr_t)g_uiPostOrig;
+	if (po && po >= b && po < b + d->SizeOfImage)
+		InterlockedExchangePointer((void* volatile*)&g_uiPostOrig, (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PostMessageA"));
 }
 
-void** UiMouse_ImportSlot(uintptr_t base)
+void** UiMouse_ImportSlot(uintptr_t base, const char* name)
 {
 	const IMAGE_NT_HEADERS32* nt = (const IMAGE_NT_HEADERS32*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
 	const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -799,7 +896,7 @@ void** UiMouse_ImportSlot(uintptr_t base)
 		void** slots = (void**)(base + id->FirstThunk);
 		for (int i = 0; names[i].u1.AddressOfData; ++i)
 			if (!(names[i].u1.Ordinal & IMAGE_ORDINAL_FLAG32) &&
-			    !strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(base + names[i].u1.AddressOfData))->Name, "PeekMessageW"))
+			    !strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(base + names[i].u1.AddressOfData))->Name, name))
 				return &slots[i];
 	}
 	return nullptr;
@@ -808,12 +905,14 @@ void** UiMouse_ImportSlot(uintptr_t base)
 typedef void (CALLBACK* PFN_UiLdrNotify)(ULONG reason, const UiLdrNotification* data, void* ctx);
 typedef LONG (NTAPI* PFN_LdrRegisterDllNotification)(ULONG flags, PFN_UiLdrNotify fn, void* ctx, void** cookie);
 
-bool UiMouse_Install(void** slot, char* why, size_t whyN)
+// The slot swapped to hook, its old value in *orig, once the loader notification is registered (so a module the hook calls
+// can never unload under it). False with why (nothing written) when it cannot.
+static bool UiHookSlot(void** slot, void* hook, void* volatile* orig, const char* name, char* why, size_t whyN)
 {
 	static bool registered;
 	DWORD old = 0;
 	if (!slot || !*slot || !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old))
-	{ _snprintf_s(why, whyN, _TRUNCATE, "the EXE's PeekMessageW import %s", slot && *slot ? "is not writable" : "was not found"); return false; }
+	{ _snprintf_s(why, whyN, _TRUNCATE, "the EXE's %s import %s", name, slot && *slot ? "is not writable" : "was not found"); return false; }
 	if (!registered)
 	{
 		PFN_LdrRegisterDllNotification reg = (PFN_LdrRegisterDllNotification)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrRegisterDllNotification");
@@ -826,13 +925,27 @@ bool UiMouse_Install(void** slot, char* why, size_t whyN)
 		}
 		registered = true;
 	}
-	g_uiMouseOrig = (PFN_PeekMessageW)*slot;
-	InterlockedExchangePointer(slot, (void*)UiMouse_Peek);
+	InterlockedExchangePointer(orig, *slot);
+	InterlockedExchangePointer(slot, hook);
 	VirtualProtect(slot, sizeof(void*), old, &old);
 	return true;
 }
 
+bool UiMouse_Install(void** slot, char* why, size_t whyN)
+{
+	return UiHookSlot(slot, (void*)UiMouse_Peek, (void* volatile*)&g_uiMouseOrig, "PeekMessageW", why, whyN);
+}
+
+bool UiMouse_InstallPost(void** slot, char* why, size_t whyN)
+{
+	return UiHookSlot(slot, (void*)UiMouse_Post, (void* volatile*)&g_uiPostOrig, "PostMessageA", why, whyN);
+}
+
 void* UiMouse_Orig() { return (void*)g_uiMouseOrig; }
+void* UiMouse_PostOrig() { return (void*)g_uiPostOrig; }
+LONG UiMouse_PostedCount() { return g_uiPostedN; }
+LONG UiMouse_TakePostedLeft() { return InterlockedExchange(&g_uiPostedLeft, 0); }
+void UiMouse_SetTickForTest(DWORD (WINAPI* tick)()) { g_uiTick = tick ? tick : GetTickCount; }
 void UiMouse_Set(HWND target, LONG lw, LONG lh, bool on)
 {
 	g_uiMouseHwnd = target; g_uiMouseLw = lw; g_uiMouseLh = lh;
@@ -846,4 +959,7 @@ void UiMouse_ResetForTest()
 {
 	g_uiMouseOrig = nullptr; g_uiMouseRechained = 0; g_uiGameUnloads = 0; g_uiMouseHwnd = nullptr;
 	g_uiMouseOn = g_uiMouseLw = g_uiMouseLh = 0; g_uiMouseScaled = g_uiMouseSkipped = g_uiMouseSkipLogged = 0;
+	AcquireSRWLockExclusive(&g_uiPostedLock);
+	g_uiPostOrig = nullptr; g_uiPostedN = 0; g_uiPostedLeft = g_uiPostedLogged = 0;
+	ReleaseSRWLockExclusive(&g_uiPostedLock);
 }

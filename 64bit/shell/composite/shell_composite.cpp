@@ -6607,6 +6607,15 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 			GetModuleFileNameW(om, on, MAX_PATH);
 		const wchar_t* base = wcsrchr(on, L'\\');
 		Log("ui mouse scale: the EXE's PeekMessageW import hooked (it held %p, in %ls)", UiMouse_Orig(), base ? base + 1 : on);
+		// Task 27: the EXE's own mouse posts (its re-post of the last position, in layout pixels) told apart from input in
+		// full screen, where their position matches their pt as Windows' input does
+		void** post = nullptr;
+		__try { post = UiMouse_ImportSlot(g_exeBase, "PostMessageA"); }
+		__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); post = nullptr; }
+		if (UiMouse_InstallPost(post, why, sizeof(why)))
+			Log("ui mouse scale: the EXE's PostMessageA import hooked (it held %p): its own mouse posts are left as they were", UiMouse_PostOrig());
+		else
+			Log("ui mouse scale: the EXE's own mouse posts not recorded: %s (in full screen its re-posted moves get mapped again)", why);
 	}
 	if (!UiMouse_Orig()) return;
 	if (UiMouse_TakeRechained()) Log("ui mouse scale: the module the hook called was unloaded: it calls user32's PeekMessageW now (%p)", UiMouse_Orig());
@@ -6623,8 +6632,12 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 	}
 	if (now - lastLog >= 30000)
 	{
-		const LONG sc = UiMouse_TakeScaled(), sk = UiMouse_TakeSkipped();
-		if (sc || sk) { Log("ui mouse scale: %ld messages mapped, %ld left as they were (last 30 s)", sc, sk); lastLog = now; }
+		const LONG sc = UiMouse_TakeScaled(), sk = UiMouse_TakeSkipped(), po = UiMouse_TakePostedLeft();
+		if (sc || sk || po)
+		{
+			Log("ui mouse scale: %ld messages mapped, %ld left as they were (last 30 s; of those, %ld posted by the EXE)", sc, sk + po, po);
+			lastLog = now;
+		}
 	}
 }
 

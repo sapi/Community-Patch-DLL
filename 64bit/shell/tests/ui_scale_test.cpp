@@ -38,6 +38,9 @@
 //              ordinal entry, a descriptor without names, none); the hook through a scripted PeekMessageW: client and
 //              wheel messages mapped (lParam and pt), negative positions, a re-posted message (position not the cursor's)
 //              left alone and counted, another window, off, no layout, a key message, nothing read;
+//   posted     (Task 27) the EXE's own mouse posts through its PostMessageA slot: recorded, left as they were when they
+//              come back (PM_NOREMOVE keeps the record, PM_REMOVE takes it), the full-screen re-post chain stays put, duplicates,
+//              other windows / messages / wParams / failed posts not recorded, expiry, the cap, the loader notification;
 //   unload     the hook chained to a real DLL (tests' ui_peek_peer.dll), the DLL unloaded: the hook calls user32's
 //              PeekMessageW from then on (the crash at Exit to Main Menu came from calling the unloaded proxy's thunk);
 //              a copy named CvGameCore_Expansion2.dll counts as a game unload; the loader notification's other cases;
@@ -1445,6 +1448,133 @@ static void TestMouse()
 }
 
 // =========================================================================================================================
+// posted: the EXE's own mouse posts (Task 27, found live in full screen). The EXE re-posts its last position (in layout
+// pixels) as a WM_MOUSEMOVE through its PostMessageA import; Windows gives a posted mouse message its lParam as pt. In
+// full screen the client is at the screen origin, so lParam is ScreenToClient(pt), as for input Windows made: mapped
+// again, the game's position halved every 0.4 s (live: 140,56 70,28 35,14 ... 0,0). Here the test window is at (100, 200),
+// so the full-screen re-post is scripted with pt = ClientToScreen(lParam).
+static int g_postCalls;
+static BOOL g_postResult = TRUE;
+static HWND g_postHwnd; static UINT g_postMsg; static WPARAM g_postWp; static LPARAM g_postLp;
+static BOOL WINAPI FakePost(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+	++g_postCalls; g_postHwnd = h; g_postMsg = msg; g_postWp = wp; g_postLp = lp;
+	return g_postResult;
+}
+static DWORD g_fakeTick = 1000000;
+static DWORD WINAPI FakeTick() { return g_fakeTick; }
+typedef BOOL (WINAPI* PFN_Post)(HWND, UINT, WPARAM, LPARAM);
+
+static void TestPosted()
+{
+	// the import slot by name: the synthetic image's USER32.DLL descriptor has PeekMessageW only
+	{
+		FakeImage im;
+		ImportImage(im, true, false);
+		CHECK(UiMouse_ImportSlot((uintptr_t)im.base, "PostMessageA") == nullptr);
+		CHECK(UiMouse_ImportSlot((uintptr_t)im.base, "PeekMessageW") == UiMouse_ImportSlot((uintptr_t)im.base));
+	}
+	UiMouse_ResetForTest();
+	UiMouse_SetTickForTest(FakeTick);
+	static void* peekSlot = (void*)FakePeek;
+	static void* postSlot = (void*)FakePost;
+	char why[256] = "";
+	CHECK(UiMouse_Install(&peekSlot, why, sizeof(why)));
+	CHECK(UiMouse_InstallPost(&postSlot, why, sizeof(why)) && postSlot == (void*)UiMouse_Post && UiMouse_PostOrig() == (void*)FakePost);
+	PFN_Peek peek = (PFN_Peek)peekSlot;
+	PFN_Post post = (PFN_Post)postSlot;
+	UiMouse_Set(g_wnd, 400, 300, true);
+	MSG m;
+	const LPARAM at = MAKELPARAM(200, 150);   // a layout position the EXE read before
+
+	// the EXE's re-post goes through to PostMessageA unchanged, and comes back left as it was
+	CHECK(post(g_wnd, WM_MOUSEMOVE, 0, at) && g_postCalls == 1 && g_postHwnd == g_wnd && g_postMsg == WM_MOUSEMOVE && g_postWp == 0 && g_postLp == at);
+	CHECK(UiMouse_PostedCount() == 1);
+	Script(g_wnd, WM_MOUSEMOVE, 200, 150, 300, 350);   // pt = ClientToScreen(lParam): the full-screen look
+	g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_NOREMOVE) && LParamPt(m).x == 200 && LParamPt(m).y == 150 && m.pt.x == 300 && m.pt.y == 350);
+	CHECK(UiMouse_PostedCount() == 1);   // only looked at: the record stays
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 200 && LParamPt(m).y == 150 && m.pt.x == 300 && m.pt.y == 350);
+	CHECK(UiMouse_PostedCount() == 0);
+	CHECK(UiMouse_TakePostedLeft() == 2 && UiMouse_TakeScaled() == 0 && UiMouse_TakeSkipped() == 0);
+	CHECK(LogHas("ui mouse scale: message 0x0200 left as it was: posted by the EXE at 200,150"));
+	// input Windows made at the same position afterwards: mapped as before (the record was taken)
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 100 && LParamPt(m).y == 75 && m.pt.x == 200 && m.pt.y == 275);
+	CHECK(UiMouse_TakeScaled() == 1 && UiMouse_TakePostedLeft() == 0);
+
+	// the live sequence: the EXE re-posts what it read, every time; its position stays where it was
+	LONG x = 200, y = 150;
+	for (int i = 0; i < 6; ++i)
+	{
+		const LPARAM lp = MAKELPARAM((WORD)(short)x, (WORD)(short)y);
+		post(g_wnd, WM_MOUSEMOVE, 0, lp);
+		POINT s = { x, y }; ClientToScreen(g_wnd, &s);
+		Script(g_wnd, WM_MOUSEMOVE, x, y, s.x, s.y); g_next.wParam = 0;
+		CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE));
+		x = LParamPt(m).x; y = LParamPt(m).y;   // what the game read: it re-posts that
+	}
+	CHECK(x == 200 && y == 150 && UiMouse_TakePostedLeft() == 6 && UiMouse_TakeScaled() == 0);
+
+	// duplicates: each record answers one removal
+	post(g_wnd, WM_MOUSEMOVE, 0, at); post(g_wnd, WM_MOUSEMOVE, 0, at);
+	CHECK(UiMouse_PostedCount() == 2);
+	Script(g_wnd, WM_MOUSEMOVE, 200, 150, 300, 350); g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 200);
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 200);
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 100);
+	CHECK(UiMouse_TakePostedLeft() == 2 && UiMouse_TakeScaled() == 1);
+
+	// not recorded: another window, a message without a position, a failed post; wParam and message must match too
+	post((HWND)(uintptr_t)0x1234, WM_MOUSEMOVE, 0, at);
+	post(g_wnd, WM_KEYDOWN, 0, at);
+	g_postResult = FALSE;
+	CHECK(!post(g_wnd, WM_MOUSEMOVE, 0, at));
+	g_postResult = TRUE;
+	CHECK(UiMouse_PostedCount() == 0);
+	post(g_wnd, WM_MOUSEMOVE, 0x1, at);   // MK_LBUTTON
+	Script(g_wnd, WM_MOUSEMOVE, 200, 150, 300, 350); g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 100);   // another wParam: mapped
+	Script(g_wnd, WM_LBUTTONDOWN, 200, 150, 300, 350); g_next.wParam = 0x1;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 100);   // another message: mapped
+	CHECK(UiMouse_PostedCount() == 1);
+	// a record older than kUiPostedMs is dropped (its message never came: the queue went with a window, say)
+	g_fakeTick += kUiPostedMs + 1;
+	Script(g_wnd, WM_MOUSEMOVE, 200, 150, 300, 350); g_next.wParam = 0x1;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 100 && UiMouse_PostedCount() == 0);
+	// at most kUiPostedMax records: the oldest goes first
+	for (int i = 0; i < kUiPostedMax + 3; ++i) post(g_wnd, WM_MOUSEMOVE, 0, MAKELPARAM(i, 7));
+	CHECK(UiMouse_PostedCount() == kUiPostedMax);
+	Script(g_wnd, WM_MOUSEMOVE, 0, 7, 100, 207); g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 0 && LParamPt(m).y == 3);   // record 0 dropped: mapped
+	Script(g_wnd, WM_MOUSEMOVE, 3, 7, 103, 207); g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 3 && LParamPt(m).y == 7);   // record 3 kept: left
+	// the mapping off: a posted message is not mapped anyway; its record still taken at removal
+	UiMouse_Set(g_wnd, 400, 300, false);
+	const LONG held = UiMouse_PostedCount();
+	Script(g_wnd, WM_MOUSEMOVE, 4, 7, 104, 207); g_next.wParam = 0;
+	CHECK(peek(&m, nullptr, 0, 0, PM_REMOVE) && LParamPt(m).x == 4 && UiMouse_PostedCount() == held - 1);
+	UiMouse_TakeScaled(); UiMouse_TakeSkipped(); UiMouse_TakePostedLeft();
+
+	// the loader notification: the post hook's module unloaded -> user32's PostMessageA
+	void* fakeMod = (void*)0x7F000000;
+	static void* s3 = (void*)0x7F000100;
+	CHECK(UiMouse_InstallPost(&s3, why, sizeof(why)) && UiMouse_PostOrig() == (void*)0x7F000100);
+	wchar_t nm[] = L"some.dll";
+	UiLdrUnicodeString us = { (USHORT)(wcslen(nm) * 2), (USHORT)sizeof(nm), nm };
+	UiLdrNotification d = { 0, &us, &us, fakeMod, 0x1000 };
+	UiMouse_OnDll(2, &d, nullptr);
+	CHECK(UiMouse_PostOrig() == (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PostMessageA"));
+	// refusals
+	void* empty = nullptr;
+	CHECK(!UiMouse_InstallPost(nullptr, why, sizeof(why)) && strstr(why, "PostMessageA"));
+	CHECK(!UiMouse_InstallPost(&empty, why, sizeof(why)) && empty == nullptr);
+	UiMouse_SetTickForTest(nullptr);
+	UiMouse_ResetForTest();
+	CHECK(UiMouse_PostOrig() == nullptr && UiMouse_PostedCount() == 0);
+	printf("ui_scale_test: posted: done\n");
+}
+
+// =========================================================================================================================
 static void TestUnload(const wchar_t* scratch)
 {
 	wchar_t exe[MAX_PATH], dir[MAX_PATH], peerPath[MAX_PATH], gamePath[MAX_PATH];
@@ -1554,7 +1684,7 @@ int wmain(int argc, wchar_t** argv)
 	TestClipMath();
 	TestScan();
 	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); }
-	if (g_wnd) { TestMouse(); TestUnload(argv[1]); }
+	if (g_wnd) { TestMouse(); TestPosted(); TestUnload(argv[1]); }
 	// the log's null case: no crash without a log
 	UiScaleEnv quiet = {};
 	UiScale_SetEnv(quiet);
