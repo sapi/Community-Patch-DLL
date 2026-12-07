@@ -9,8 +9,11 @@
 // final Release (which takes g_cs) never runs under g_srw, and never re-enters a registry walk. The only D3D call made under a
 // lock is AddRef, so g_cs never waits on a D3D lock that a thread running a lifetime object's final Release might hold. File reads and D3D creations run
 // outside both locks; their results are installed afterwards, checked against each record's id and the switch epoch.
+// Codec 1 (Task 22): Cabinet.dll is loaded the first time a codec-1 file is read (UiArtCodec::LoadSystem, System32 only), under its
+// own SRWLOCK (g_codecSrw, taken alone); without it each codec-1 file is a failed load, and the session logs one line.
 #include "ui_art.h"
 #include "ui_art_format.h"
+#include "ui_art_codec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +91,27 @@ namespace
 	UiArtCounts g_counts;
 	LONG g_gameBase;   // recordedTotal at the last UiArt_TakeGameRecorded (under g_cs; 0: the start)
 	std::unordered_set<uint64_t> g_audited;   // hashes the map-draw audit logged (under g_cs; once per hash for the session)
+
+	// codec 1 (Task 22): the decoder, found once through g_codecLoader (all under g_codecSrw)
+	SRWLOCK g_codecSrw = SRWLOCK_INIT;
+	UiArtCodec::Loader g_codecLoader = UiArtCodec::LoadSystem;
+	bool g_codecTried, g_codecOk;
+	UiArtCodec::Api g_codec;
+	volatile LONG g_codecMissing;      // codec-1 loads failed for want of Cabinet.dll since the session's line (or the start)
+	volatile LONG g_codecMissingLogged;
+	// the decoder, loaded on first use; null without one (Windows 7)
+	const UiArtCodec::Api* Codec()
+	{
+		AcquireSRWLockExclusive(&g_codecSrw);
+		if (!g_codecTried)
+		{
+			g_codecTried = true;
+			g_codecOk = g_codecLoader && g_codecLoader(&g_codec) && UiArtCodec::CanDecode(&g_codec);
+		}
+		const UiArtCodec::Api* a = g_codecOk ? &g_codec : nullptr;
+		ReleaseSRWLockExclusive(&g_codecSrw);
+		return a;
+	}
 
 	typedef std::vector<IUnknown*> RelList;
 
@@ -483,8 +507,9 @@ namespace
 		return LA_OK;
 	}
 
-	// the art of one texture at pct: its index entry, its file, the texture and one view per recorded view
-	LoadResult LoadTexArt(ID3D11Device* dev, const Snap& s, int pct, Loaded* out)
+	// the art of one texture at pct: its index entry, its file, the texture and one view per recorded view. decodeTicks, when
+	// given, gets the QueryPerformanceCounter ticks spent decoding a codec-1 file added to it.
+	LoadResult LoadTexArt(ID3D11Device* dev, const Snap& s, int pct, Loaded* out, LONGLONG* decodeTicks = nullptr)
 	{
 		out->key = s.key; out->id = s.id; out->tex = nullptr; out->views.clear();
 		const int si = SizeIndex(pct);
@@ -501,17 +526,44 @@ namespace
 			ALOG("ui art: %d%%\\%s: size %ux%u refused", pct, name, rec.outW, rec.outH);
 			return LA_FAIL;
 		}
-		// the file: one level, or the output size's whole chain when the original is mipped (ui_art_format.h)
+		// the file: one level, or the output size's whole chain when the original is mipped (ui_art_format.h). Codec 0 is exactly
+		// the header and the levels; a codec-1 file is shorter (a stream smaller than the levels, and its 4-byte check), so the
+		// read is capped at the codec-0 length, and ParseFileHeader checks the length against the header's codec.
 		const UINT levels = rec.mips > 1 ? UiArtFmt::ChainLevels(rec.outW, rec.outH) : 1;
-		uint64_t want = sizeof(UiArtFmt::FileHeader);   // 64-bit: <= 4/3 GiB + 32 here
-		for (UINT l = 0; l < levels; ++l) want += UiArtFmt::LevelBytes(rec.outW, rec.outH, l);
+		const uint64_t raw = UiArtFmt::ChainBytes(rec.outW, rec.outH, levels);   // 64-bit: <= 4/3 GiB here
+		const uint64_t want = sizeof(UiArtFmt::FileHeader) + raw;
 		std::vector<uint8_t> data;
+		try { data.reserve((size_t)want); }   // the decoded levels go into this same buffer: it never grows
+		catch (const std::bad_alloc&) { return LA_STOP; }
 		Why why = {};
-		const ReadResult rr = ReadAll(StorePath(pct, name), want, want, &data, &why);
+		const ReadResult rr = ReadAll(StorePath(pct, name), want, 0, &data, &why);
 		if (rr == RD_NOMEM) return LA_STOP;
 		if (rr != RD_OK) { ALOG("ui art: %d%%\\%s: %s", pct, name, why.s); return LA_FAIL; }
 		const char* err = "";
-		if (!UiArtFmt::ParseFileHeader(data.data(), data.size(), rec, nullptr, &err)) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
+		UiArtFmt::FileHeader fh;
+		if (!UiArtFmt::ParseFileHeader(data.data(), data.size(), rec, &fh, &err)) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
+		if (fh.codec == 1)
+		{
+			// one extra buffer per load: the stream decompresses into scratch, which is unfiltered over the stream into data (grown
+			// within its reserve to the codec-0 layout, so the upload below is the same for both codecs)
+			const UiArtCodec::Api* api = Codec();
+			if (!api)
+			{
+				InterlockedIncrement(&g_codecMissing);   // counted as failed; the session's one line is logged at the switch
+				return LA_FAIL;
+			}
+			LARGE_INTEGER d0 = {}, d1 = {};
+			QueryPerformanceCounter(&d0);
+			const size_t n = data.size() - sizeof fh;   // the stream and its check
+			std::vector<uint8_t> scratch;
+			try { scratch.resize((size_t)raw); }
+			catch (const std::bad_alloc&) { return LA_STOP; }
+			data.resize((size_t)want);   // within the reserve: no reallocation, the stream stays where it is
+			const bool ok = UiArtCodec::DecodeBody(api, fh, data.data() + sizeof fh, n, data.data() + sizeof fh, scratch.data(), &err);
+			QueryPerformanceCounter(&d1);
+			if (decodeTicks) *decodeTicks += d1.QuadPart - d0.QuadPart;
+			if (!ok) { ALOG("ui art: %d%%\\%s: %s", pct, name, err); return LA_FAIL; }
+		}
 
 		// the substitute: always R8G8B8A8_TYPELESS (a BC original's views are mapped by MapViewDesc), with every level of the file
 		D3D11_TEXTURE2D_DESC td = {};
@@ -1323,10 +1375,11 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	loaded.reserve(snaps.size());
 	unsigned absent = 0, failed = 0;
 	bool stopped = false;
+	LONGLONG decodeTicks = 0;
 	for (const Snap& s : snaps)
 	{
 		Loaded L;
-		const LoadResult r = LoadTexArt(dev, s, p, &L);
+		const LoadResult r = LoadTexArt(dev, s, p, &L, &decodeTicks);
 		CountLoad(r);
 		if (r == LA_ABSENT) ++absent;
 		if (r == LA_FAIL) ++failed;
@@ -1420,9 +1473,14 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	QueryPerformanceCounter(&t1);
 	QueryPerformanceFrequency(&qf);
 	const unsigned long ms = qf.QuadPart ? (unsigned long)((t1.QuadPart - t0.QuadPart) * 1000 / qf.QuadPart) : 0;
+	const unsigned long decodeMs = qf.QuadPart ? (unsigned long)(decodeTicks * 1000 / qf.QuadPart) : 0;
+	// codec-1 files without Cabinet.dll (Windows 7): one line for the session, with the textures this switch left without art
+	const LONG missing = InterlockedExchange(&g_codecMissing, 0);
+	if (missing && !InterlockedExchange(&g_codecMissingLogged, 1))
+		ALOG("ui art: codec 1 needs Windows 8 or later; %ld textures without art", (long)missing);
 	if (p)
-		ALOG("ui art: size %d%%: %u textures switched in %lu ms, %u not in the store, %u failed%s", p, (unsigned)loaded.size(), ms, absent,
-		     failed, stopped ? ", stopped by out of video memory" : "");
+		ALOG("ui art: size %d%%: %u textures switched in %lu ms, %u not in the store, %u failed, decode %lu ms%s", p, (unsigned)loaded.size(), ms,
+		     absent, failed, decodeMs, stopped ? ", stopped by out of video memory" : "");
 	else
 		ALOG("ui art: off: art released for %u textures in %lu ms", (unsigned)released, ms);
 }
@@ -1527,6 +1585,9 @@ void UiArt_ResetForTest()
 	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
 	g_sizes.clear();
 	g_anyStore = 0;
+	UiArt_SetCodecLoaderForTest(nullptr);
+	g_codecMissing = 0;
+	g_codecMissingLogged = 0;
 }
 
 void UiArt_SetKeyMapForTest(void* (*map)(void* obj))
@@ -1545,4 +1606,14 @@ int UiArt_QueueCountForTest()
 {
 	Lock l;
 	return (int)g_queue.size();
+}
+
+void UiArt_SetCodecLoaderForTest(bool (*load)(UiArtCodec::Api* out))
+{
+	AcquireSRWLockExclusive(&g_codecSrw);
+	g_codecLoader = load ? load : UiArtCodec::LoadSystem;
+	g_codecTried = false;
+	g_codecOk = false;
+	memset(&g_codec, 0, sizeof g_codec);
+	ReleaseSRWLockExclusive(&g_codecSrw);
 }

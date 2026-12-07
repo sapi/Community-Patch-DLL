@@ -34,7 +34,7 @@ import shellrun
 MIN_UNIT_CHECKS = 200   # 2026-12-06: a lower bound
 SECTIONS = ("format", "pick", "record", "notrecorded", "reused", "viewonly", "held", "bindargs", "written", "rebind",
             "shadow", "switchoff", "otherdevice", "damaged", "thread", "late", "early", "earlycap",
-            "bc", "mipchain", "audit", "queuedwrite")
+            "bc", "mipchain", "audit", "queuedwrite", "codec", "codec1")
 
 
 def run_unit(built, tmp_path, hidden_desktop, *args):

@@ -8,6 +8,7 @@
 #include "vp64_uiart.h"
 #include "synth_install.h"
 #include "../../shell/composite/ui_art_format.h"
+#include "../../shell/composite/ui_art_codec.h"
 #include "vp64_fonts.h"
 #include "c5r/gamefs/gamefiles.h"
 #include "../../deps/sqlite/sqlite3.h"
@@ -384,7 +385,7 @@ void TestStoreFormat2()
 	CHECK(MakeDirs(base));
 	{
 		OutputWriter w(base + L"\\out", -1);
-		StoreWriter sw(w, { pct });
+		StoreWriter sw(w, { pct }, 0);  // codec 0: the raw files as every store before Task 22 (still written and read)
 		const IndexRecord plain = V2Rec(1, 16, 16, 27, 1, pct), mp = V2Rec(2, 16, 16, 27, 5, pct);
 		sw.Add(pct, plain, Bytes(one, 1));
 		sw.Add(pct, mp, Bytes(chain, 2));
@@ -1930,8 +1931,16 @@ struct Store
 {
 	UiArtFmt::IndexHeader h;
 	std::vector<UiArtFmt::IndexRecord> recs;
-	std::vector<Bytes> payload;  // parallel to recs, the bytes after the header
+	std::vector<Bytes> payload;  // parallel to recs, the decoded levels (raw RGBA, whatever the file's codec)
+	size_t codec0 = 0, codec1 = 0;  // files of each codec
 };
+// Cabinet.dll as the compositor loads it (Windows 8 and later: always there on the machines the tests run on)
+const UiArtCodec::Api* SystemCodec()
+{
+	static UiArtCodec::Api a;
+	static const bool ok = UiArtCodec::LoadSystem(&a);
+	return ok ? &a : NULL;
+}
 bool ReadStore(const std::wstring& out, int pct, Store& s)
 {
 	const std::wstring dir = out + L"\\ui-art\\" + std::to_wstring(pct);
@@ -1954,7 +1963,10 @@ bool ReadStore(const std::wstring& out, int pct, Store& s)
 		if (!UiArtFmt::IsArtFormat(s.recs[i].format) || fh.levels != (s.recs[i].mips > 1 ? UiArtFmt::ChainLevels(fh.outW, fh.outH) : 1u) ||
 		    fh.outW != UiArtFmt::OutSize(s.recs[i].w, pct) || fh.outH != UiArtFmt::OutSize(s.recs[i].h, pct))
 			return false;
-		s.payload.push_back(Bytes(f.begin() + sizeof fh, f.end()));
+		Bytes raw((size_t)UiArtFmt::ChainBytes(fh.outW, fh.outH, fh.levels)), scratch(fh.codec == 1 ? raw.size() : 0);
+		if (!UiArtCodec::DecodeBody(SystemCodec(), fh, f.data() + sizeof fh, f.size() - sizeof fh, raw.data(), scratch.data(), &why)) return false;
+		++(fh.codec == 1 ? s.codec1 : s.codec0);
+		s.payload.push_back(raw);
 	}
 	return true;
 }
@@ -1969,6 +1981,213 @@ size_t ListedFiles(const std::wstring& out)
 	Bytes ft;
 	if (!ReadAll(out + L"\\files.txt", ft)) return 0;
 	return (size_t)std::count(ft.begin(), ft.end(), '\n');
+}
+
+// ---- codec 1 (Task 22): the filter, the codec round trip, the store writer's choice and its check ----
+Bytes Lcg(size_t n, uint32_t seed)
+{
+	Bytes b(n);
+	uint32_t x = seed * 2654435761u + 1;
+	for (size_t i = 0; i < n; ++i)
+	{
+		x = x * 1664525u + 1013904223u;
+		b[i] = (uint8_t)(x >> 24);
+	}
+	return b;
+}
+// a smooth w x h chain: each level a gentle gradient with an alpha ramp
+Bytes SmoothChain(uint32_t w, uint32_t h, uint32_t levels)
+{
+	Bytes b;
+	for (uint32_t l = 0; l < levels; ++l)
+	{
+		const uint32_t lw = std::max(1u, w >> l), lh = std::max(1u, h >> l);
+		for (uint32_t y = 0; y < lh; ++y)
+			for (uint32_t x = 0; x < lw; ++x)
+			{
+				b.push_back((uint8_t)(x * 255 / lw));
+				b.push_back((uint8_t)(y * 255 / lh));
+				b.push_back((uint8_t)((x + y) * 127 / (lw + lh)));
+				b.push_back((uint8_t)(255 - x * 64 / lw));
+			}
+	}
+	return b;
+}
+bool FilterRoundTrips(const Bytes& raw, uint32_t w, uint32_t h, uint32_t levels)
+{
+	if ((uint64_t)raw.size() != UiArtFmt::ChainBytes(w, h, levels)) return false;
+	Bytes f(raw.size(), 0xcd), back(raw.size(), 0xab);
+	UiArtFmt::FilterLevels(raw.data(), f.data(), w, h, levels);
+	UiArtFmt::UnfilterLevels(f.data(), back.data(), w, h, levels);
+	return back == raw;
+}
+
+void TestFilterPure()
+{
+	using namespace UiArtFmt;
+	CHECK(ChainBytes(24, 24, 5) == (576 + 144 + 36 + 9 + 1) * 4 && ChainBytes(5, 3, 1) == 60 && ChainBytes(5, 3, 0) == 0);
+	// golden: the byte layout of codec 1's filter, pinned (one 2 x 2 level; a 2 x 1 chain of 2 levels)
+	{
+		const uint8_t px[16] = {10, 20, 30, 40, 15, 18, 30, 50, 0, 255, 1, 2, 1, 0, 1, 2};
+		const uint8_t want[16] = {10, 5, 0, 1, 20, 254, 255, 1, 30, 0, 1, 0, 40, 10, 2, 0};
+		uint8_t got[16] = {}, back[16] = {};
+		FilterLevels(px, got, 2, 2, 1);
+		CHECK(memcmp(got, want, 16) == 0);
+		UnfilterLevels(want, back, 2, 2, 1);
+		CHECK(memcmp(back, px, 16) == 0);
+		const uint8_t cpx[12] = {1, 2, 3, 4, 5, 7, 9, 11, 100, 101, 102, 103};
+		const uint8_t cwant[12] = {1, 4, 2, 5, 3, 6, 4, 7, 100, 101, 102, 103};
+		uint8_t cgot[12] = {};
+		FilterLevels(cpx, cgot, 2, 1, 2);
+		CHECK(memcmp(cgot, cwant, 12) == 0);
+	}
+	// round trips: 1x1, 1xN, Nx1, odd sizes, full chains down to 1x1, random bytes and constant images
+	const uint32_t dims[][2] = {{1, 1}, {1, 7}, {7, 1}, {5, 3}, {13, 9}, {64, 3}, {3, 64}, {33, 17}};
+	uint32_t seed = 1;
+	for (const auto& d : dims)
+	{
+		const uint32_t chain = ChainLevels(d[0], d[1]);
+		for (uint32_t levels : {1u, chain})
+		{
+			const size_t n = (size_t)ChainBytes(d[0], d[1], levels);
+			CHECK(FilterRoundTrips(Lcg(n, seed++), d[0], d[1], levels));
+			CHECK(FilterRoundTrips(Bytes(n, 0x7f), d[0], d[1], levels));
+			CHECK(FilterRoundTrips(SmoothChain(d[0], d[1], levels), d[0], d[1], levels));
+		}
+	}
+	// a constant image filters to its value in each plane's first column and zeros elsewhere
+	{
+		Bytes c(4 * 3 * 4);
+		for (size_t i = 0; i < c.size(); ++i) c[i] = (uint8_t)(10 + i % 4);
+		Bytes f(c.size());
+		FilterLevels(c.data(), f.data(), 4, 3, 1);
+		bool ok = true;
+		for (int p = 0; p < 4; ++p)
+			for (int y = 0; y < 3; ++y)
+				for (int x = 0; x < 4; ++x) ok = ok && f[(size_t)p * 12 + (size_t)y * 4 + x] == (x ? 0 : 10 + p);
+		CHECK(ok);
+	}
+}
+
+void TestCodec1()
+{
+	const UiArtCodec::Api* api = SystemCodec();
+	CHECK(api != NULL && UiArtCodec::CanEncode(api));
+	if (!api) return;
+	// a smooth chain: codec 1, more than 3x smaller, and the reader's decode gives exactly the same bytes
+	const uint32_t w = 300, h = 200, levels = UiArtFmt::ChainLevels(w, h);
+	const Bytes raw = SmoothChain(w, h, levels);
+	Bytes stream;
+	CHECK(UiArtCodec::Encode(api, raw.data(), raw.size(), w, h, levels, &stream) == UiArtCodec::ENC_CODEC1);
+	CHECK(!stream.empty() && stream.size() * 3 < raw.size());
+	UiArtFmt::FileHeader f;
+	memset(&f, 0, sizeof f);
+	f.outW = w; f.outH = h; f.codec = 1; f.levels = (uint16_t)levels; f.storedBytes = (uint32_t)(stream.size() - UiArtFmt::kStreamCheckBytes);
+	Bytes back(raw.size()), scratch(raw.size());
+	const char* why = NULL;
+	CHECK(UiArtCodec::DecodeBody(api, f, stream.data(), stream.size(), back.data(), scratch.data(), &why) && back == raw);
+	// the stream's check: pinned (FNV-1a 32), and any one flipped byte of the stream is refused before it is decompressed
+	const uint8_t a1[1] = {'a'};
+	CHECK(UiArtFmt::StreamCheck(a1, 0) == 0x811c9dc5u && UiArtFmt::StreamCheck(a1, 1) == 0xe40c292cu);
+	bool allRefused = true;
+	for (size_t i = 0; i < stream.size(); i += 1 + stream.size() / 97)
+	{
+		Bytes bad = stream;
+		bad[i] ^= 0x01;
+		allRefused = allRefused && !UiArtCodec::DecodeBody(api, f, bad.data(), bad.size(), back.data(), scratch.data(), &why);
+	}
+	CHECK(allRefused);
+	// the filtered body round-trips through Compress / Decompress byte for byte
+	Bytes filtered(raw.size()), packed(raw.size()), unpacked(raw.size());
+	UiArtFmt::FilterLevels(raw.data(), filtered.data(), w, h, levels);
+	const size_t n = UiArtCodec::Compress(*api, filtered.data(), filtered.size(), packed.data(), packed.size());
+	CHECK(n > 0 && UiArtCodec::Decompress(*api, packed.data(), n, unpacked.data(), unpacked.size()) && unpacked == filtered);
+	// incompressible random bytes: not smaller, so codec 0
+	const Bytes noise = Lcg((size_t)UiArtFmt::ChainBytes(64, 64, 1), 77);
+	CHECK(UiArtCodec::Encode(api, noise.data(), noise.size(), 64, 64, 1, &stream) == UiArtCodec::ENC_NOT_SMALLER && stream.empty());
+	// no compressor
+	UiArtCodec::Api none;
+	memset(&none, 0, sizeof none);
+	CHECK(UiArtCodec::Encode(&none, raw.data(), raw.size(), w, h, levels, &stream) == UiArtCodec::ENC_NO_CODEC);
+	CHECK(UiArtCodec::Encode(NULL, raw.data(), raw.size(), w, h, levels, &stream) == UiArtCodec::ENC_NO_CODEC);
+}
+
+// a decompressor that decodes and then damages one byte: every codec-1 check fails
+UiArtCodec::CodeFn g_realDecompress;
+BOOL WINAPI DamagingDecompress(void* hnd, const void* in, SIZE_T inBytes, void* out, SIZE_T outBytes, SIZE_T* outData)
+{
+	const BOOL ok = g_realDecompress(hnd, in, inBytes, out, outBytes, outData);
+	if (ok && outBytes) static_cast<uint8_t*>(out)[outBytes / 2] ^= 0x20;
+	return ok;
+}
+
+void TestStoreWriterCodec1()
+{
+	const UiArtCodec::Api* api = SystemCodec();
+	CHECK(api != NULL);
+	if (!api) return;
+	using namespace UiArtFmt;
+	const int pct = 200;
+	const std::wstring base = g_scratch + L"\\codec1 ü";
+	CHECK(MakeDirs(base));
+	// a smooth 1-mip record, a smooth mipped one and a random one (incompressible: codec 0)
+	const IndexRecord smooth = V2Rec(1, 60, 40, 27, 1, pct), mipped = V2Rec(2, 60, 40, 76, 6, pct), noisy = V2Rec(3, 32, 32, 27, 1, pct);
+	const uint32_t mlv = ChainLevels(mipped.outW, mipped.outH);
+	const Bytes rs = SmoothChain(smooth.outW, smooth.outH, 1), rm = SmoothChain(mipped.outW, mipped.outH, mlv),
+	            rn = Lcg((size_t)ChainBytes(noisy.outW, noisy.outH, 1), 5);
+	{
+		OutputWriter w(base + L"\\out", -1);
+		StoreWriter sw(w, { pct });  // the default: codec 1, Cabinet.dll from System32
+		sw.Add(pct, smooth, rs);
+		sw.Add(pct, mipped, rm);
+		sw.Add(pct, noisy, rn);
+		sw.Finish();
+		const StoreWriter::Stats st = sw.StatsOf(pct);
+		CHECK(st.codec1 == 2 && st.codec0 == 1 && st.raw == rs.size() + rm.size() + rn.size() && st.stored < st.raw && sw.CheckFailures() == 0);
+		w.Commit();
+	}
+	Store s;
+	CHECK(ReadStore(base + L"\\out", pct, s) && s.codec1 == 2 && s.codec0 == 1);
+	const Bytes* ps = PayloadOf(s, 1, 60, 40);
+	const Bytes* pm = PayloadOf(s, 2, 60, 40);
+	const Bytes* pn = PayloadOf(s, 3, 32, 32);
+	CHECK(ps && *ps == rs && pm && *pm == rm && pn && *pn == rn);
+	Bytes fn;
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000003_32x32.uia", fn) && fn.size() == 32 + rn.size() && fn[24] == 0);   // codec 0, raw
+	Bytes fs;
+	FileHeader fh;
+	const char* why = NULL;
+	CHECK(ReadAll(base + L"\\out\\ui-art\\200\\0000000000000001_60x40.uia", fs) && ParseFileHeader(fs.data(), fs.size(), smooth, &fh, &why) &&
+	      fh.codec == 1 && fh.storedBytes == fs.size() - 32 - UiArtFmt::kStreamCheckBytes && fs.size() * 3 < rs.size());
+
+	// the check before writing: a decoder that damages its output makes every codec-1 file a check failure, written as codec 0
+	UiArtCodec::Api bad = *api;
+	g_realDecompress = api->decompress;
+	bad.decompress = DamagingDecompress;
+	{
+		OutputWriter w(base + L"\\bad", -1);
+		StoreWriter sw(w, { pct }, 1, &bad);
+		sw.Add(pct, smooth, rs);
+		sw.Add(pct, noisy, rn);
+		sw.Finish();
+		CHECK(sw.CheckFailures() == 1 && sw.StatsOf(pct).codec1 == 0 && sw.StatsOf(pct).codec0 == 2);
+		CHECK(sw.Notes().size() == 1 && sw.Notes()[0].find("store check failed") != std::string::npos);
+		w.Commit();
+	}
+	Store sb;
+	CHECK(ReadStore(base + L"\\bad", pct, sb) && sb.codec1 == 0 && sb.codec0 == 2 && PayloadOf(sb, 1, 60, 40) && *PayloadOf(sb, 1, 60, 40) == rs);
+	// Cabinet missing: every file codec 0, one note, no check failure
+	UiArtCodec::Api none;
+	memset(&none, 0, sizeof none);
+	{
+		OutputWriter w(base + L"\\none", -1);
+		StoreWriter sw(w, { pct }, 1, &none);
+		sw.Add(pct, smooth, rs);
+		sw.Finish();
+		CHECK(sw.CheckFailures() == 0 && sw.StatsOf(pct).codec0 == 1 && sw.Notes().size() == 1 &&
+		      sw.Notes()[0].find("codec 1 unavailable") != std::string::npos);
+		w.Commit();
+	}
 }
 
 void TestStoresRoundTrip()
@@ -2001,7 +2220,9 @@ void TestStoresRoundTrip()
 		const Bytes* pa = PayloadOf(s, ha, 16, 16);
 		const Bytes* pb = PayloadOf(s, hb, 16, 16);
 		CHECK(pa && pb && *pa != *pb);
+		CHECK(s.codec1 > 0);  // Task 22: the generator writes codec 1 by default, and the reader decodes it to the same levels
 	}
+	CHECK(log.find("store check failures: 0\n") != std::string::npos);
 	CHECK(ListedFiles(a.out) == total + 3 + 3);  // + the package's three files
 	// the 64 px atlas has its 128 px copy: made from it at 125 and 150 (2x and over), by the upscale at 300
 	CHECK(log.find("at 125: made, game larger: 1\n") != std::string::npos && log.find("at 150: made, game larger: 1\n") != std::string::npos);
@@ -3252,6 +3473,9 @@ int wmain(int argc, wchar_t** argv)
 	TestHashParity();
 	TestOutputWriter();
 	TestStoreFormat2();
+	TestFilterPure();
+	TestCodec1();
+	TestStoreWriterCodec1();
 	TestGeneratorWritesStores();
 	TestGeneratorFailures();
 	TestEnumerateSyntheticInstall();

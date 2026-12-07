@@ -499,8 +499,17 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			for (int m = 0; m < 4; ++m) l += std::string(m ? ", " : " ") + methods[m] + " " + std::to_string(levelHow[std::make_pair(pct, std::string(methods[m]))]);
 			Line(log, l);
 		}
+		// each store on disk (Task 22): the files of each codec, the bytes stored against the raw levels they hold, and the checks
 		for (size_t si = 0; si < a.sizes.size(); ++si)
-			Line(log, "  store " + std::to_string(a.sizes[si]) + ": " + std::to_string(store.Count(a.sizes[si])) + " images");
+		{
+			const StoreWriter::Stats st = store.StatsOf(a.sizes[si]);
+			Line(log, "  store " + std::to_string(a.sizes[si]) + ": " + std::to_string(store.Count(a.sizes[si])) + " images; codec 1: " +
+			              std::to_string(st.codec1) + ", codec 0: " + std::to_string(st.codec0) + "; stored " + Mb(st.stored) + " MB of " +
+			              Mb(st.raw) + " MB raw (" + Fmt("%.2f", st.stored ? (double)st.raw / (double)st.stored : 0.0) + "x)");
+		}
+		const std::vector<std::string> storeNotes = store.Notes();
+		for (size_t i = 0; i < storeNotes.size(); ++i) Line(log, "  " + storeNotes[i]);
+		Line(log, "store check failures: " + std::to_string(store.CheckFailures()));
 		std::map<std::string, size_t> why;
 		for (size_t i = 0; i < excluded.size(); ++i) ++why[excluded[i].reason];
 		Line(log, "coverage: " + std::to_string(en.seen) + " seen, " + std::to_string(made) + " made, " + std::to_string(excluded.size()) +
