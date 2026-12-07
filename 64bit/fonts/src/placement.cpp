@@ -9,7 +9,7 @@ namespace Vp64Fonts
 namespace
 {
 const int kM = 4;            // Outline::Cell's margin (1x px)
-const double kCutMax = 0.01;  // the most of a glyph's ink a move may add to what the rectangle cuts off
+const double kCutMax = 0.01;  // the most of a glyph's ink a move may add to what lies outside its advance
 const double kStep = 1.0 / 64;  // the move is tried in steps of this (1x px)
 const double kMoved = 1.0 / 64.0;
 
@@ -44,13 +44,27 @@ double CutAt(const std::vector<double>& col, double m, int x0, int x1)
 	}
 	return cut;
 }
+// The rows of g's rectangle (from its top, 1x px) above which InkOffset leaves the ink out: originy - body when the glyph rises above the
+// x-height box and reaches down to the baseline, else 0 (all of it).
+int SkipRows(const Glyph& g, int body)
+{
+	return body > 0 && g.originy > body && g.height - g.originy >= 0 ? g.originy - body : 0;
+}
 }  // namespace
 
-bool InkOffset(const Glyph& g, const Image& img, int K, double& off)
+int XHeightRows(const Font& f)
+{
+	int r = 0;
+	for (size_t i = 0; i < f.glyphs.size(); ++i)
+		if (f.glyphs[i].ch == 'x' && f.glyphs[i].width != 0) r = std::max(f.glyphs[i].originy, 0);  // a repeated character keeps the last
+	return r;
+}
+
+bool InkOffset(const Glyph& g, const Image& img, int K, double& off, int body)
 {
 	if (K < 1 || g.width <= 0 || g.height <= 0) return false;
 	double c;
-	if (!Centroid(img, K * g.u, K * g.v, K * (g.u + g.width), K * (g.v + g.height), c)) return false;
+	if (!Centroid(img, K * g.u, K * (g.v + SkipRows(g, body)), K * (g.u + g.width), K * (g.v + g.height), c)) return false;
 	off = g.originx + c / K - (g.a + g.b + g.c) / 2.0;
 	return true;
 }
@@ -61,13 +75,14 @@ std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const
 	for (size_t f = 0; f < fonts.size() && f < base1x.size(); ++f)
 	{
 		if (!fonts[f] || !base1x[f] || !(fonts[f]->pt > 0)) continue;
+		const int body = XHeightRows(*fonts[f]);
 		std::map<int, double> last;  // a repeated character keeps the last
 		for (size_t i = 0; i < fonts[f]->glyphs.size(); ++i)
 		{
 			const Glyph& g = fonts[f]->glyphs[i];
 			if (g.width == 0) continue;
 			double off;
-			if (InkOffset(g, *base1x[f], 1, off))
+			if (InkOffset(g, *base1x[f], 1, off, body))
 				last[g.ch] = off / fonts[f]->pt;
 			else
 				last.erase(g.ch);
@@ -88,6 +103,7 @@ std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const
 Placement PlaceByDesign(const Outline& outline, const Font& target, const std::map<int, double>& design, FitResult& fit, int threads)
 {
 	const int K = 2;
+	const int body = XHeightRows(target);
 	// the last glyph of each character, as the fit and RenderBase key the shifts by character
 	std::map<int, size_t> byCh;
 	for (size_t i = 0; i < target.glyphs.size(); ++i)
@@ -103,28 +119,36 @@ Placement PlaceByDesign(const Outline& outline, const Font& target, const std::m
 		const double dx = s == fit.shift.end() ? 0.0 : s->second.first, dy = s == fit.shift.end() ? 0.0 : s->second.second;
 		const Image c = outline.Cell(g, fit.sx, fit.sy, dx, dy, K);
 		double cx;
-		if (!Centroid(c, 0, 0, c.w, c.h, cx)) return;
+		// the body only, as DesignOffsets measured it (the cell starts kM 1x px above the rectangle)
+		const int skip = SkipRows(g, body);
+		if (!Centroid(c, 0, skip ? K * (kM + skip) : 0, c.w, c.h, cx)) return;
 		// the cell starts kM 1x px left of the rectangle
 		const double now = g.originx + cx / K - kM - (g.a + g.b + g.c) / 2.0;
 		double d = design.find(g.ch)->second * target.pt - now;
-		// the ink the game cuts off at the rectangle's sides: a move may cost at most kCutMax of the glyph's ink more than now
+		// The game draws a glyph past its rectangle (its own stroke, shadow and glow layers reach outside it), so the rectangle does
+		// not bound the move; the advance does. Ink outside the advance (pen to pen + a + b + c) overlaps the neighbours' ink, and
+		// ink outside the cell is lost: a move may add at most kCutMax of the glyph's ink to what lies outside either. A glyph
+		// without an advance is bounded by its rectangle.
 		std::vector<double> col((size_t)c.w, 0.0);
 		double total = 0;
 		for (int y = 0; y < c.h; ++y)
 			for (int x = 0; x < c.w; ++x) col[(size_t)x] += c.at(x, y);
 		for (size_t x = 0; x < col.size(); ++x) total += col[x];
-		const double base = CutAt(col, 0.0, K * kM, K * (kM + g.width));
+		const int adv = g.a + g.b + g.c;
+		const int lo = adv > 0 ? std::max(0, K * (kM - g.originx)) : K * kM;  // the pen is kM - originx 1x px into the cell
+		const int hi = adv > 0 ? std::min(c.w, K * (kM - g.originx + adv)) : K * (kM + g.width);
+		const double base = CutAt(col, 0.0, lo, hi);
 		const double step = d < 0 ? -kStep : kStep;
 		double ok = 0;
 		for (double m = step; fabs(m) <= fabs(d) + 1e-12; m += step)
 		{
-			if (CutAt(col, m * K, K * kM, K * (kM + g.width)) - base > kCutMax * total) break;
+			if (CutAt(col, m * K, lo, hi) - base > kCutMax * total) break;
 			ok = m;
 		}
 		if (fabs(ok) + 1e-12 < fabs(d))
 		{
 			// the last step to d itself, when it is between two steps
-			if (fabs(d - ok) < kStep && CutAt(col, d * K, K * kM, K * (kM + g.width)) - base <= kCutMax * total)
+			if (fabs(d - ok) < kStep && CutAt(col, d * K, lo, hi) - base <= kCutMax * total)
 				ok = d;
 			else
 				held[(size_t)t] = 1;

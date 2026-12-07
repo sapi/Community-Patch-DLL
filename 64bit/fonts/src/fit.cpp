@@ -89,17 +89,19 @@ double CellErr(const Target& t, size_t i, double sx, double sy, double dx, doubl
 	return n ? s / (double)n : 0.0;
 }
 
-// The least error over the (dx, dy) in sh x sh (dx outer, first minimum wins, as the spike's min over tuples).
+// The least error over the dx in sh (first minimum wins), with dy = 0: the glyph stays on the baseline its outline gives it (Task 29).
+// The 1x bitmaps put every glyph on whole pixels by hinting, which may move a glyph's ink up or down from its design place; a vertical
+// shift fitted to that put the 2x glyphs of one font on different baselines.
 double BestOver(const Target& t, size_t i, double sx, double sy, const std::vector<double>& sh, double& bdx, double& bdy)
 {
 	double best = 0;
 	bool have = false;
+	bdy = 0;
 	for (size_t a = 0; a < sh.size(); ++a)
-		for (size_t b = 0; b < sh.size(); ++b)
-		{
-			const double e = CellErr(t, i, sx, sy, sh[a], sh[b]);
-			if (!have || e < best) best = e, bdx = sh[a], bdy = sh[b], have = true;
-		}
+	{
+		const double e = CellErr(t, i, sx, sy, sh[a], 0.0);
+		if (!have || e < best) best = e, bdx = sh[a], have = true;
+	}
 	return best;
 }
 
@@ -177,24 +179,23 @@ FitResult FitFont(const Outline& outline, const Font& target, const Image& base1
 	const std::pair<double, double> s1 = scales[ArgMinScale(t, sub, scales, coarse, threads)];
 	res.sx = s1.first, res.sy = s1.second;
 
-	// per glyph: best coarse shift, then +-0.1875 step 0.0625 around it
+	// per glyph: best coarse x shift, then +-0.1875 step 0.0625 around it; never a y shift (every glyph on the font's one baseline)
 	std::vector<double> rmse(t.g.size());
 	std::vector<std::pair<double, double> > sh(t.g.size());
 	ParallelFor((int)t.g.size(), threads, [&](int gi) {
 		const size_t i = (size_t)gi;
 		double dx = 0, dy = 0;
 		BestOver(t, i, res.sx, res.sy, coarse, dx, dy);
-		double best = 0, bx = dx, by = dy;
+		double best = 0, bx = dx;
 		bool have = false;
 		for (int a = 0; a < 7; ++a)
-			for (int b = 0; b < 7; ++b)
-			{
-				const double ax = dx - 0.1875 + a * 0.0625, ay = dy - 0.1875 + b * 0.0625;
-				const double e = CellErr(t, i, res.sx, res.sy, ax, ay);
-				if (!have || e < best) best = e, bx = ax, by = ay, have = true;
-			}
+		{
+			const double ax = dx - 0.1875 + a * 0.0625;
+			const double e = CellErr(t, i, res.sx, res.sy, ax, 0.0);
+			if (!have || e < best) best = e, bx = ax, have = true;
+		}
 		rmse[i] = sqrt(best);
-		sh[i] = std::make_pair(bx, by);
+		sh[i] = std::make_pair(bx, 0.0);
 	});
 	for (size_t i = 0; i < t.g.size(); ++i) res.shift[t.g[i].ch] = sh[i];  // a repeated character keeps the last
 	std::vector<double> r;

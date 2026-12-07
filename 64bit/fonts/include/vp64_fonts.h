@@ -151,20 +151,23 @@ private:
 	bool band_;
 };
 
-// fit.cpp. The registration of one target font against the game's 1x Base layer: scale (sx, sy) and a per-glyph shift.
+// fit.cpp. The registration of one target font against the game's 1x Base layer: scale (sx, sy) and a per-glyph x shift. There is
+// no per-glyph y shift (Task 29): the outline maps baseline to baseline, so every glyph keeps the place on the font's one baseline
+// that its 24 pt outline gives it, at the font's one scale. The 1x bitmaps put each glyph on whole pixels by hinting, which may move
+// a glyph's ink up or down from its design place, and a y shift fitted to that put the 2x glyphs on different baselines.
 struct FitResult
 {
 	double sx = 1, sy = 1;
-	std::map<int, std::pair<double, double> > shift;  // by character code, every glyph with width != 0 (dx, dy in 1x px)
+	std::map<int, std::pair<double, double> > shift;  // by character code, every glyph with width != 0 (dx, dy in 1x px; dy is 0)
 	double medianRmse = 0, p90Rmse = 0;                // per-glyph rmse of the scored glyphs (width >= 3, 33 <= ch < 127)
 };
 // Runs fn(i) for i in [0, n) on up to `threads` threads (0 = hardware concurrency), i split by stride. An exception from fn is carried
 // to the caller (the lowest thread's, after every thread has finished) instead of ending the program.
 void ParallelRun(int n, int threads, const std::function<void(int)>& fn);
-// The pinned search (scale subset = every 4th scored glyph; coarse shifts -1..1 step 0.25; scale grid 0.86..1.14 step 0.04 with every
-// 2nd coarse shift; fine = best +-0.03 step 0.01 with all coarse shifts; per glyph best coarse then +-0.1875 step 0.0625; error = mean
-// squared difference of the 2x cell box-averaged to 1x vs the 1x Base cell +- 4 px). Work is split by index over `threads` threads
-// (0 = hardware concurrency) and summed in index order, so the result is the same for every thread count.
+// The pinned search (scale subset = every 4th scored glyph; coarse x shifts -1..1 step 0.25, y shift 0; scale grid 0.86..1.14 step
+// 0.04 with every 2nd coarse shift; fine = best +-0.03 step 0.01 with all coarse shifts; per glyph best coarse x then +-0.1875 step
+// 0.0625, y shift 0; error = mean squared difference of the 2x cell box-averaged to 1x vs the 1x Base cell +- 4 px). Work is split by
+// index over `threads` threads (0 = hardware concurrency) and summed in index order, so the result is the same for every thread count.
 FitResult FitFont(const Outline& outline, const Font& target, const Image& base1x, int threads);
 // The Kx Base texture (K * texW x K * texH): every glyph's Cell at K and its fitted shift, max-merged at (K (v - 4), K (u - 4)).
 Image RenderBase(const Outline& outline, const Font& target, const FitResult& fit, int K);
@@ -178,21 +181,29 @@ Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& 
 // a glyph centred in its advance by design comes out centred, any other keeps its design bearing.
 // InkOffset: the ink's centroid across (coverage-weighted column mean over g's rectangle in img, K img px per 1x px) minus the
 // centre of the advance (pen to pen + a + b + c, the rectangle at originx from the pen), in 1x px. false when the rectangle has no ink.
-bool InkOffset(const Glyph& g, const Image& img, int K, double& off);
-// Per character with ink in at least one font: the mean over those fonts of InkOffset (K = 1) / pt, in 1x px per point.
-// fonts[i] is measured in base1x[i]; a repeated character counts its last glyph, as the fit does.
+// body > 0 (Task 29): of a glyph that rises above the x-height box (originy > body) and reaches down to the baseline (height >= originy),
+// only the rows from body px above the baseline down count: its body, without the dot of an 'i' or 'j', an accent, or the part of an
+// ascender above the x-height. The 24 pt bitmaps the 2x glyphs are rebuilt from may put a dot off its stem by their own hinting, and
+// the whole ink's centroid then puts the stem off its design place. Glyphs within the box, or wholly above the baseline (quotes, '^'),
+// count all their rows. body 0 = all rows.
+bool InkOffset(const Glyph& g, const Image& img, int K, double& off, int body = 0);
+// The height of the font's x-height box: originy of its 'x' (the last one with width), 0 when it has none.
+int XHeightRows(const Font& f);
+// Per character with ink in at least one font: the mean over those fonts of InkOffset (K = 1, body = XHeightRows of the font) / pt, in
+// 1x px per point. fonts[i] is measured in base1x[i]; a repeated character counts its last glyph, as the fit does.
 std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const std::vector<const Image*>& base1x);
 struct Placement
 {
 	int moved = 0;          // glyphs whose x shift changed by more than 1/64 px
 	double largest = 0;     // the largest change, 1x px
-	int clamped = 0;        // glyphs held short of their design place by the rectangle's sides
+	int clamped = 0;        // glyphs held short of their design place at the sides of their advance
 };
-// Changes fit.shift[ch].first of every glyph of target with a design entry so that its 2x ink (Outline::Cell at K = 2) sits at
-// design[ch] * target.pt from the centre of its advance. The game draws only the glyph's rectangle, and the 1x rectangles are tight
-// around the ink, so a move stops (in 1/64 px steps) where it would add more than 1 % of the glyph's ink to what the rectangle cuts
-// off at its sides (counted as held). Glyphs without an entry, or without ink, keep their shift. The result does not depend on
-// threads (0 = hardware concurrency).
+// Changes fit.shift[ch].first of every glyph of target with a design entry so that its 2x ink (Outline::Cell at K = 2; its body as
+// InkOffset counts it, body = XHeightRows(target)) sits at design[ch] * target.pt from the centre of its advance. The game draws a
+// glyph past its rectangle (its stroke, shadow and glow layers reach outside it), so the bound is the advance (Task 29): a move stops
+// (in 1/64 px steps) where it would add more than 1 % of the glyph's ink to what lies outside its advance (pen to pen + a + b + c,
+// where it would overlap a neighbour) or outside its cell (counted as held). A glyph without an advance is bounded by its rectangle.
+// Glyphs without an entry, or without ink, keep their shift. The result does not depend on threads (0 = hardware concurrency).
 Placement PlaceByDesign(const Outline& outline, const Font& target, const std::map<int, double>& design, FitResult& fit, int threads = 1);
 
 // The effect parameters of one font (the shadow offset is fixed, not fitted).
