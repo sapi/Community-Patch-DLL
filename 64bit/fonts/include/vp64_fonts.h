@@ -171,6 +171,30 @@ Image RenderBase(const Outline& outline, const Font& target, const FitResult& fi
 // RenderBase at K = 2.
 Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& fit);
 
+// placement.cpp. Where each glyph's ink sits across its advance (Task 28). The game's 1x bitmaps put every glyph on whole pixels,
+// so a glyph's ink may sit up to half a pixel off its design place within its advance; the fit copies that, and at 1x the soft
+// fringe hides it, but the sharp 2x glyph shows it (a narrow letter can look shifted inside its word). The
+// design place is the same in every size once scaled by the point size, so the mean over the six fonts averages the rounding out:
+// a glyph centred in its advance by design comes out centred, any other keeps its design bearing.
+// InkOffset: the ink's centroid across (coverage-weighted column mean over g's rectangle in img, K img px per 1x px) minus the
+// centre of the advance (pen to pen + a + b + c, the rectangle at originx from the pen), in 1x px. false when the rectangle has no ink.
+bool InkOffset(const Glyph& g, const Image& img, int K, double& off);
+// Per character with ink in at least one font: the mean over those fonts of InkOffset (K = 1) / pt, in 1x px per point.
+// fonts[i] is measured in base1x[i]; a repeated character counts its last glyph, as the fit does.
+std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const std::vector<const Image*>& base1x);
+struct Placement
+{
+	int moved = 0;          // glyphs whose x shift changed by more than 1/64 px
+	double largest = 0;     // the largest change, 1x px
+	int clamped = 0;        // glyphs held short of their design place by the rectangle's sides
+};
+// Changes fit.shift[ch].first of every glyph of target with a design entry so that its 2x ink (Outline::Cell at K = 2) sits at
+// design[ch] * target.pt from the centre of its advance. The game draws only the glyph's rectangle, and the 1x rectangles are tight
+// around the ink, so a move stops (in 1/64 px steps) where it would add more than 1 % of the glyph's ink to what the rectangle cuts
+// off at its sides (counted as held). Glyphs without an entry, or without ink, keep their shift. The result does not depend on
+// threads (0 = hardware concurrency).
+Placement PlaceByDesign(const Outline& outline, const Font& target, const std::map<int, double>& design, FitResult& fit, int threads = 1);
+
 // The effect parameters of one font (the shadow offset is fixed, not fitted).
 struct Effects
 {

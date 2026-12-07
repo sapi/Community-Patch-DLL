@@ -403,10 +403,24 @@ struct TextureResult
 	uint32_t mips = 1;                              // the original's mip count (the records')
 	std::vector<std::string> notes;  // log lines
 };
+// Whether the game's larger copy is the same art as the original (Task 28): each of its cells shrunk to the original's (BicubicDownCells,
+// premultiplied); the result is the worst cell's share of pixels whose alpha differs from src's by more than kAlphaFlip (clear in one,
+// solid in the other), 0..1. The table names a larger copy by atlas, which says nothing of its content: the larger copy of some icon
+// atlases is drawn on a background that the smaller sizes do not have, and a 2x made from it drew those icons (the settler's "found a
+// city here" marker on the map among them) as large badges. Resampling and authored detail
+// change only edges. worstCell (optional) gets the worst cell's index. cells and largerCells: same count, at least one (else
+// std::invalid_argument).
+const double kAlphaFlip = 128.0;
+double LargerMismatch(const Rgba& src, const std::vector<Cell>& cells, const Rgba& larger, const std::vector<Cell>& largerCells,
+                      size_t* worstCell = NULL);
+// The most LargerMismatch that still counts as the same art (Task 28). The threshold sits in the wide gap between what the pairs of
+// the same art and the pairs of different art reach on a real install.
+const double kLargerMismatchMax = 0.10;
 // Candidate c (w x h, hash and format: its Original) at every size by MakeChain, each made image added to store at once with that key
 // and the original's mip count. The game's larger copy is the candidate of c.larger beside c (same pack or folder; decoded too when
 // block-compressed), used when it has c's layout at largerSize: exactly (larger = src * largerSize / s), or the table's grid with a
-// remainder under one cell on each side of both images (the remainder is outside every cell); else the upscale. Sizes run grouped by
+// remainder under one cell on each side of both images (the remainder is outside every cell), and it is the same art (LargerMismatch at
+// most kLargerMismatchMax; else a note names the cell); else the upscale. Sizes run grouped by
 // K, sharing the K x images. std::runtime_error when c no longer loads at w x h; StoreWriter's errors pass through.
 void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candidate& c, int w, int h, uint64_t hash,
                  const std::vector<int>& sizes, StoreWriter& store, TextureResult& out, uint32_t format = kStoreFormat);

@@ -2343,7 +2343,7 @@ void TestDuplicateKeys()
 	CHECK(ReadStore(base + L"\\out plain", 200, s0) && s.recs.size() == s0.recs.size() + 1);
 	CHECK(log.find("different cell metadata") == std::string::npos);
 	// the 64 px atlas's pixels under another name (no table row, so no cells): kept first by name order, the atlas dropped, said so
-	CHECK(MakeDirs(si.mods + L"\\Mod C\\Art") && WriteFileBytes(si.mods + L"\\Mod C\\Art\\copy64.dds", PlainDds(128, 64, 10)));
+	CHECK(MakeDirs(si.mods + L"\\Mod C\\Art") && WriteFileBytes(si.mods + L"\\Mod C\\Art\\copy64.dds", SynthAtlasDds(64)));
 	CHECK(NameInLua(si, "dup.dds copy64.dds"));
 	a.out = base + L"\\out meta";
 	CHECK(RunGenerator(a, log) == kExitOk);
@@ -2563,7 +2563,7 @@ void TestLargerBesideCandidate()
 	CHECK(log.find("larger copy synthatlas128.dds of ") != std::string::npos && log.find("not used: none beside it") != std::string::npos);
 	Rgba pack64, pack128;
 	std::string err;
-	CHECK(LoadUiTexture(PlainDds(128, 64, 10), NULL, pack64, err) && LoadUiTexture(PlainDds(256, 128, 11), NULL, pack128, err));
+	CHECK(LoadUiTexture(SynthAtlasDds(64), NULL, pack64, err) && LoadUiTexture(SynthAtlasDds(128), NULL, pack128, err));
 	std::vector<Cell> cells;
 	cells.push_back(Cell{0, 0, 64, 64});
 	cells.push_back(Cell{64, 0, 64, 64});
@@ -2575,6 +2575,94 @@ void TestLargerBesideCandidate()
 	const Bytes* pm = PayloadOf(s, UploadHash(modArt), 128, 64);
 	CHECK(pp && *pp == UploadBytes(pack128));  // the pack's variant: its own larger copy, "game larger"
 	CHECK(pm && *pm == up.bytes);             // the mod's variant: the upscale, not the pack's larger art
+}
+
+// Task 28: an icon (a bar on a clear ground) and its "larger copy": the same icon at twice the size, or the icon on an opaque dark round
+// backing (other art). Two cells of n px; the disc only in the second cell when discOnlyInCell1.
+Rgba IconPair(int n, bool disc, bool discOnlyInCell1)
+{
+	Rgba r = MakeImg(2 * n, n);
+	for (int k = 0; k < 2; ++k)
+		for (int y = 0; y < n; ++y)
+			for (int x = 0; x < n; ++x)
+			{
+				// a soft blob (smooth, so the upscale has something to gain over nearest replication), shaded across
+				const double u = (x + 0.5) / n - 0.5, v = (y + 0.5) / n - 0.5;
+				const double a = 255 * exp(-(u * u / (0.13 * 0.13) + v * v / (0.28 * 0.28)));
+				const float R = (float)(180 + 70 * v), G = (float)(150 + 60 * u), B = (float)(40 + 30 * k);
+				const bool onDisc = disc && (!discOnlyInCell1 || k == 1) && u * u + v * v < 0.42 * 0.42;
+				const auto q = [](double c) { return (float)floor(c + 0.5); };  // whole values, as a file holds them
+				if (onDisc)  // the blob over an opaque dark round backing
+				{
+					const double t = a / 255;
+					SetPx(r, k * n + x, y, q(R * t + 10 * (1 - t)), q(G * t + 20 * (1 - t)), q(B * t + 70 * (1 - t)), 255);
+				}
+				else
+					SetPx(r, k * n + x, y, q(R), q(G), q(B), q(a));
+			}
+	return r;
+}
+
+void TestLargerMismatch()
+{
+	const Rgba big = IconPair(64, false, false), small = IconPair(32, false, false);
+	const std::vector<Cell> cs = {Cell{0, 0, 32, 32}, Cell{32, 0, 32, 32}}, cb = {Cell{0, 0, 64, 64}, Cell{64, 0, 64, 64}};
+	size_t at = 99;
+	const double same = LargerMismatch(small, cs, big, cb, &at);
+	printf("  larger copy, same art: %.2f\n", same);
+	CHECK(same <= kLargerMismatchMax);
+	// the icon on a disc: far off, and the worst cell is named
+	const double disc = LargerMismatch(small, cs, IconPair(64, true, false), cb, &at);
+	printf("  larger copy on a disc: %.2f\n", disc);
+	CHECK(disc > 2 * kLargerMismatchMax);
+	const double one = LargerMismatch(small, cs, IconPair(64, true, true), cb, &at);
+	CHECK(one > 2 * kLargerMismatchMax && at == 1);
+	// the cells must pair up
+	bool threw = false;
+	try
+	{
+		LargerMismatch(small, cs, big, std::vector<Cell>(1, cb[0]));
+	}
+	catch (const std::invalid_argument&)
+	{
+		threw = true;
+	}
+	CHECK(threw);
+}
+
+// End to end: a mod ships SYNTH_ATLAS at both sizes, its 128 px copy the icons on discs. The 64 px atlas is upscaled, not taken from that
+// copy, and the log says why; the pack's own pair (the same art) is still made from its larger copy.
+void TestLargerNotTheSameArt()
+{
+	const std::wstring base = g_scratch + L"\\larger not same";
+	const SynthInstall si = MakeSynthInstall(base + L"\\install");
+	CHECK(si.ok);
+	const Rgba mod64 = IconPair(64, false, false), mod128 = IconPair(128, true, false);
+	CHECK(MakeDirs(si.mods + L"\\Disc Mod\\Art") && WriteFileBytes(si.mods + L"\\Disc Mod\\Art\\synthatlas64.dds", WriteUntaggedA8R8G8B8(mod64)) &&
+	      WriteFileBytes(si.mods + L"\\Disc Mod\\Art\\synthatlas128.dds", WriteUntaggedA8R8G8B8(mod128)));
+	GenArgs a;
+	a.game = si.root;
+	a.mods = si.mods;
+	a.sizes = {200};
+	a.threads = 2;
+	a.out = base + L"\\out";
+	std::string log;
+	CHECK(RunGenerator(a, log) == kExitOk);
+	CHECK(log.find("larger copy synthatlas128.dds of ") != std::string::npos && log.find("not the same art (") != std::string::npos);
+	const std::vector<Cell> cells = {Cell{0, 0, 64, 64}, Cell{64, 0, 64, 64}};
+	Made up;
+	CHECK(MakeSize(mod64, cells, NULL, NULL, 200, NULL, up) && up.how == "upscale");
+	Store s;
+	CHECK(ReadStore(a.out, 200, s));
+	const Bytes* pm = PayloadOf(s, UploadHash(mod64), 128, 64);
+	CHECK(pm && *pm == up.bytes);                 // the upscale of the mod's own 64 px art
+	CHECK(pm && *pm != UploadBytes(mod128));      // not the disc art
+	// the pack's pair, the same art at two sizes, still comes from its larger copy
+	Rgba pack64, pack128;
+	std::string err;
+	CHECK(LoadUiTexture(SynthAtlasDds(64), NULL, pack64, err) && LoadUiTexture(SynthAtlasDds(128), NULL, pack128, err));
+	const Bytes* pp = PayloadOf(s, UploadHash(pack64), 128, 64);
+	CHECK(pp && *pp == UploadBytes(pack128));
 }
 
 void TestNotLoadable()
@@ -3631,6 +3719,8 @@ int wmain(int argc, wchar_t** argv)
 	TestColourWithinAlpha();
 	TestThreeCellsAt125();
 	TestLargerBesideCandidate();
+	TestLargerMismatch();
+	TestLargerNotTheSameArt();
 	TestNotLoadable();
 	TestPackageText();
 	TestPackageCopiesResolve();

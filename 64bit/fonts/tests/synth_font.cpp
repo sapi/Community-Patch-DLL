@@ -449,7 +449,9 @@ SynthInstall MakeSynthInstall(const std::wstring& root, const SynthOptions& opt)
 			}
 			f.glyphs.push_back(g);
 		}
-		sf.base = RenderSynthGlyphs(f, 1.0, 1.0, NULL, opt.drop9);
+		std::map<int, std::pair<double, double> > nudge;
+		if (opt.nudgeI != 0 && sf.pt == 16) nudge['i'] = std::make_pair(opt.nudgeI, 0.0);
+		sf.base = RenderSynthGlyphs(f, 1.0, 1.0, nudge.empty() ? NULL : &nudge, opt.drop9);
 		sf.stroke = Stroke(sf.base, sf.fx.strokeR);
 		sf.shadow = Shadow(sf.base, 1.0, sf.fx.shadowOp);
 		sf.soft = Soft(sf.base, sf.fx.softSigma, sf.fx.softGain);

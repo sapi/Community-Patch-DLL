@@ -8,6 +8,7 @@ set(VP64FONTS_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/fpk.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/effects.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/outline.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/fit.cpp
+                      ${CMAKE_CURRENT_SOURCE_DIR}/src/placement.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/sha256.cpp
                       ${CMAKE_CURRENT_SOURCE_DIR}/src/generate.cpp)
 add_library(vp64fonts_lib STATIC ${VP64FONTS_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/include/vp64_fonts.h)
