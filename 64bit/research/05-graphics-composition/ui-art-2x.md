@@ -223,3 +223,41 @@ Counts, sizes and times only.
   memory unchanged (working set about 1.2 GB, private 1.5 GB both ways). Spec 6 estimated about 600 MB at 2x.
 - **1x identity:** the opaque top-bar segments differ by 0 px; the tech tree's unlock icons match; the remaining
   differences are in translucent panels over the moving world, as between two OFF launches.
+
+## 10. After Tasks 20-22 [L: 2026-12-07, branch at 5ca1ca614]
+
+The same install, save, mods, client size and method as section 9, run again after Task 20 (names from interface files
+only, per-level methods), Task 21 (a second rule to learn UI vertex shaders, misses only at UI draws) and Task 22 (store
+codec 1). Counts, sizes and times only.
+
+- **Generator:** exit 0 in 227 s (making 219 s), peak 5.9 GB working set. Fewer candidates are seen than in section 9,
+  and fewer of them are map art.
+- **What Task 20 removed:** the map decals, the overlay textures and the mods' Strategic View unit flags made last time
+  are no longer seen. No decal-pack row, and no `hex_contour*`, `riverbank*`, `floodplains*` or `crops_*` name, is
+  left. Nothing new is made. The owner's list (the base icon font, the unit and process atlases, the frame and
+  scrollbar art) is still made.
+- **Per size:** as in section 9. The `.tsv` now gives each mipped texture's levels as runs (for example `upscale x1,
+  area x5, game x1`); the level sums equal the log's.
+- **Stores (codec 1):** every file is codec 1, 0 codec 0, 0 check failures. The stores are several times smaller than
+  the raw ones of section 9.
+- **Switch:** both stores load, no codec error and no "needs Windows 8" line. At load, 2x switched 475 textures
+  in 1,447 ms (decode 1,105 ms), 1.5x 478 in 885 ms (decode 662 ms); after an in-game reload, 51 in 265 ms (decode 205)
+  and 51 in 166 ms (decode 128). Section 9's raw stores took 563 ms and 307 ms at load: decoding makes the switch about
+  2.6 to 2.9 times longer, and is about three quarters of it.
+- **Game end:** 603 recorded, 42 alive; at the first bind 184 or 185 checked, 10 recorded, 58 refused; art in use before
+  the last switch 42 textures (4 BC, 4 mipped); 0 failed, 0 views without a substitute. Binds substituted: 4.39 M at 2x,
+  4.20 M at 1.5x, 0 at 1x.
+- **UI vertex shaders:** 4 learned at 1.5x and 2x (3 from clip programs, 1 by the new rule), 1 UI context, no cap
+  reached. At 1x none is learned (no clip program draws), so nothing is listed or audited there.
+- **Map-draw audit:** 12 lines at 2x and 10 at 1.5x, all interface art; no map art any more. 11 are the `grid9*` frames
+  and `scrollbar*`: they are drawn through the third clip-learned shader with 2 vertex-shader constant buffers bound,
+  0.5 to 0.9 s before that shader is learned from its clip program, so the new rule (no constant buffer) does not catch
+  them. The 12th is `productionpanelmeter`: its own vertex shader, 2 constant buffers bound, on the UI context, never
+  learned.
+- **Misses:** 2 per session (1,045 in section 9), neither a candidate: two textures first drawn on the reload's loading
+  screen. "Not in a store" stays about 1,040.
+- **Memory at 2x:** GPU dedicated 1,715 MB OFF, 2,588 MB ON (+873 MB; +545 MB at 1.5x, +95 MB at 1x), against +1,063 MB
+  in section 9. Process peak over the session: private 1,687 MB ON against 1,560 MB OFF, virtual 2,343 MB against 2,256
+  MB; current sizes unchanged (about 1.5 GB private, 2.2 GB virtual).
+- **Cost and looks:** 120 fps (v-sync) OFF and ON. The owner's items are enhanced at 1.5x and 2x as before; map rivers
+  look the same OFF and ON.
