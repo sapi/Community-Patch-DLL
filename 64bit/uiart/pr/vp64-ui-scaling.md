@@ -183,10 +183,17 @@ Found in live runs, earlier reviews and the final gstack review:
 - **No stutter.** Art decodes on worker threads. The stores are compressed losslessly, to about a quarter of their
   raw size.
 - **Installer.** Renames are retried while an antivirus scan holds a file, and placed files are checked by hash.
-- **From the final review** (Task 32, _in progress_):
+- **From the final review and an outside (Codex) pass** (Tasks 32-33):
   - a size chosen in a game could fail to apply after scaling had been off in an earlier game and the player exited
     to the menu;
-  - the options save is more robust;
+  - at 150%, and at 2x with an odd window height, the applied size read 1% low, so the sharper art for that size was
+    never picked;
+  - terrain detail dropped while a scale was on: the terrain level of detail saw the UI layout width, not the screen
+    width;
+  - the proxy leaked a shared-memory handle at each Exit to Main Menu;
+  - the clip-shader buffer cache now checks a buffer's type and size before using it;
+  - the options save uses the shared rename retry, writes only the key in its own section, and fails at once on a
+    read-only file;
   - the Lua no longer reports a size as applied when it was not;
   - stale mod MD5s and docs are corrected.
 
@@ -197,6 +204,10 @@ Found in live runs, earlier reviews and the final gstack review:
   is set in `VP64Options.ini` and read at the next start.
 - **Load-screen release depends on Lua.** The 1x hold ends on the game's LoadScreenClose event, through the CP add-in
   `UIScaleWatch.lua`. If that add-in fails to load, the scale stays off for that game. There is no timeout.
+- **A key in the wrong section still counts.** The in-game save writes the size only under `[Interface]`, but the
+  loader also reads a copy of the key placed in another section of `VP64Options.ini`.
+- **Unlikely edge cases left open.** The outside review listed further cases this game is not known to trigger (for
+  example a second D3D device, or two saves to the options file at once). They are not fixed.
 - **Generated art is a snapshot.** After VP or a mod updates its interface art, the changed images fall back to 1x
   until the installer runs again.
 - **Not covered live:** multiplayer and hotseat (unit and integration tests only), and the front-end Options screen.
