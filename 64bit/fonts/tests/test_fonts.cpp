@@ -1593,7 +1593,7 @@ void TestFitSharesOneBaseline()
 	CHECK(bhi - blo < 0.1);                // and at the same place within it
 	CHECK(std::fabs(blo) < 0.1);           // on the baseline
 	CHECK(std::fabs(topA - topW) <= 0.5);  // one scale: 'a' and 'w' within 1 texture px of each other in height
-	// negative: the game's own 1x bitmaps differ by the jitter (the measure can tell)
+	// negative: the synthetic game font's own 1x bitmaps differ by the jitter (the measure can tell)
 	double ga = 0, gw = 0;
 	for (int k = 0; k < 2; ++k)
 	{
@@ -1848,14 +1848,16 @@ void TestPlaceByDesign()
 	FitResult f1 = fit;
 	PlaceByDesign(o, s.tgt, design, f1);
 	CHECK(std::fabs(offOf(f1, s.a) - 0.5) < 0.05);
-	// a design place past the rectangle stops at its edge: the ink is not pushed out where the game would cut it off
+	// Task 29: the game draws past the rectangle, so the rectangle does not bound the move; the advance does. A design place past the
+	// advance stops at its edge: the ink is not pushed into the neighbour's advance. The bar (12 px, at offset 0 1 px inside the
+	// rectangle, 2 px inside the advance) passes the rectangle's side (offset 1) and stops at the advance's (offset 2).
 	design['A'] = 3.0 / 24;
 	FitResult f2 = fit;
 	const Placement p2 = PlaceByDesign(o, s.tgt, design, f2);
-	const double held = offOf(f2, s.a);
+	const double held = f2.shift['A'].first;  // the bar's offset (it is centred at shift 0); InkOffset sees only the rectangle
 	printf("  held: offset %.3f\n", held);
-	CHECK(p2.clamped == 1 && held >= 0.8 && held < 1.2);
-	// what the rectangle cuts off on the right is at most 1 % of the glyph's ink (it cut off none before the move)
+	CHECK(p2.clamped == 1 && held >= 1.8 && held < 2.2);
+	// what lies outside the advance on the right is at most 1 % of the glyph's ink (none before the move)
 	const auto inkIn = [&](const Image& r, int x0, int x1) {
 		double t = 0;
 		for (int y = 2 * (s.a.v - 4); y < 2 * (s.a.v + s.a.height + 4); ++y)
@@ -1863,9 +1865,24 @@ void TestPlaceByDesign()
 		return t;
 	};
 	const Image r0 = RenderBase(o, s.tgt, fit, 2), r2 = RenderBase(o, s.tgt, f2, 2);
-	const int L = 2 * (s.a.u - 4), A = 2 * s.a.u, B = 2 * (s.a.u + s.a.width), R = 2 * (s.a.u + s.a.width + 4);
-	CHECK(inkIn(r0, B, R) == 0 && inkIn(r0, L, A) == 0);
-	CHECK(inkIn(r2, B, R) <= 0.0101 * inkIn(r2, L, R) && inkIn(r2, B, R) > 0);
+	const int L = 2 * (s.a.u - 4), R = 2 * (s.a.u + s.a.width + 4);
+	const int P = 2 * (s.a.u - s.a.originx), E = P + 2 * (s.a.a + s.a.b + s.a.c);  // the advance in texture px
+	const int B = 2 * (s.a.u + s.a.width);                                          // the rectangle's right side
+	CHECK(inkIn(r0, E, R) == 0 && inkIn(r0, L, P) == 0 && inkIn(r0, B, R) == 0);
+	CHECK(inkIn(r2, E, R) <= 0.0101 * inkIn(r2, L, R) && inkIn(r2, E, R) > 0);
+	CHECK(inkIn(r2, B, R) > 0.05 * inkIn(r2, L, R));  // negative: past the rectangle, which no longer bounds it
+	// a glyph without an advance is bounded by its rectangle, as before
+	{
+		BarPlacement z = MakeBarPlacement();
+		z.tgt.glyphs[0].a = z.tgt.glyphs[0].b = z.tgt.glyphs[0].c = 0;
+		const Outline oz(z.src, z.base, z.tgt, false);
+		FitResult fz = fit;
+		std::map<int, double> dz;
+		dz['A'] = 10.0 / 24;  // the bar's centre 10 px right of the pen (the centre of a zero advance): 1.6 px right of where it is
+		const Placement pz = PlaceByDesign(oz, z.tgt, dz, fz);
+		// the bar ends 14.4 px right of the pen (originx 1 + 1 + 12 + 0.4): it may move until it meets the rectangle's right side (0.6 px)
+		CHECK(pz.clamped == 1 && fz.shift['A'].first > 0.95 && fz.shift['A'].first < 1.25);
+	}
 	// the same with more threads
 	FitResult f3 = fit;
 	const Placement p3 = PlaceByDesign(o, s.tgt, design, f3, 4);
@@ -2278,28 +2295,29 @@ void TestGeneratorThreadsOneEqualsMany()
 // every other file, so this pins all 34 files). Captured from the release build and checked equal under the ASan (/Od) build.
 // It changes only when the 2x output is meant to change; then capture it again from a run of the program on --make-synth.
 // Captured again for Task 28 (glyphs placed by design across their advance, PlaceByDesign): every texture changed.
-// Captured again for Task 29 (no per-glyph y shift, one baseline per font; placement by the body's centroid): every texture changed.
+// Captured again for Task 29 (no per-glyph y shift, one baseline per font; placement by the body's centroid): every texture changed;
+// and again in its fix round (moves bounded by the advance, not the rectangle).
 const char* kRefFilesTxt =
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14.dds	97f06af592be37ac0ab194e7f983f83272f51c8410f46d21f1d60d6cf3c0e213\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Base.dds	97f06af592be37ac0ab194e7f983f83272f51c8410f46d21f1d60d6cf3c0e213\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Shadow.dds	b94a18bd39563cfa13f97c2ee2730c0e45a836835253702cf664116d8e5b900f\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Soft.dds	ae5a25cbd22ed972b904bff33c7e8b2b3e951b5fa8fa5b91e0b95b0b4b78464b\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Stroke.dds	859765fdbc42ff29f6544f818f880996355570ce80cd37f472d0ae954bdb8be5\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds	3c4673cfdf4ae330cdc600033caf7cfe3cf87d135b3c2ad3598a1a148a2690a3\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds	3c4673cfdf4ae330cdc600033caf7cfe3cf87d135b3c2ad3598a1a148a2690a3\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Shadow.dds	6f5d267e24e7a498be6ca72aafc45e6bd0810d05c6c55eb193c0c9aab5022fc7\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Soft.dds	3347a7ec96f6d3dcb57374db49fe1ee24cb24c49ec10780a10c46e1dffaf5048\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds	b1e092c25e63d06cc25af1ccaedb442c744d73700063662cb40839e1ab4fd2f1\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14.dds	0d88cedeee3bd4723bf6d41598f508c72253ffa342666667f5edd7eb15b53013\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Base.dds	0d88cedeee3bd4723bf6d41598f508c72253ffa342666667f5edd7eb15b53013\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Shadow.dds	27fa2d4d28a799738d684f8e35e44e99c160526c5c3a4c793fa323f3fd0be957\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Soft.dds	a0c59d163c18dc051cbe9d4fbbef01a67e03dd25e35a98392e3e384e3f204e50\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Stroke.dds	cf6ddc0293fd988e2a2a846f25d013b31cbe0bba1aec230144496e87c5b3492c\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds	49b9922a3b8543203d34cfe654081f8b697f205bd62f0eaf3c8ba91e04d0ce0d\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds	49b9922a3b8543203d34cfe654081f8b697f205bd62f0eaf3c8ba91e04d0ce0d\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Shadow.dds	d18a278e0443d34f852482f17854b5975af5e13727e8449b138fab3f611d6836\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Soft.dds	1416c2f35c6f8dfbec28031f673ad0f6de63e78842fbdaccb5c848c695276bc4\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds	5720b9cb99bcdae079a65d2aeb9a8b6636d6ec677799bfc652ac4ba1efdfeefc\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18 Soft.dds	390f993bd399b9d296705407b59a798c887a347c66bea1b216f06a551cc4ccf2\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18.dds	fc5e693740f4aadc1b18c2ae24ad922ee26169639184a1ee7a69cf20ba3dec0e\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Base.dds	fc5e693740f4aadc1b18c2ae24ad922ee26169639184a1ee7a69cf20ba3dec0e\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Shadow.dds	99453af47a7b8b4acac14b06a66be2ecfc66fbe062d4a636b0ea75aac8bea018\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Stroke.dds	1d0f7ca5b13634fee6f6f004d93115bbbec60efbb74de701e5de1f53cf03c2ad\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20.dds	0dfa5c6a81375f98750af3ec7262c168fb22a7d7f598c9dddfcf4715df78885a\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Base.dds	0dfa5c6a81375f98750af3ec7262c168fb22a7d7f598c9dddfcf4715df78885a\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Shadow.dds	bb7b399e9b6f039b6a3faadf2671610e4f9af3ee34dbf190a00947dc9debc715\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Soft.dds	8c6c786e5fca8f89963283574248b71d145d2e9b18d06149bcc70ad335992fc6\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Stroke.dds	08bc545055158c353eac6ae917298a52223773c4cfdb1363c30f3ee3bcbf0c5a\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20.dds	78ec09378b4ed9b8e1409f40f4046d40a86c59297d607e5143873ffa9234cefa\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Base.dds	78ec09378b4ed9b8e1409f40f4046d40a86c59297d607e5143873ffa9234cefa\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Shadow.dds	093c8403192498323d7559d4343abfdb51c769c65dafad4e169483d9de53c0ed\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Soft.dds	26055e9b168796bf0026745bcfa06ca57ced7246cb004a07104beda6d8c6c96a\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Stroke.dds	fa8192377ddf857041e4c4561593752e81605a3b1073fafa8e3b7391dc91cd68\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22.dds	d4a2328e0e8f0f49b17c13b7fb4dbfa383c5abfddd846f63857d5fdbfda05a80\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Base.dds	d4a2328e0e8f0f49b17c13b7fb4dbfa383c5abfddd846f63857d5fdbfda05a80\n"
     "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Shadow.dds	2b90803acfa9351718de1074d3245116248d6834f408038944dc695274c63348\n"

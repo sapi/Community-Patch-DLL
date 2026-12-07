@@ -90,8 +90,8 @@ double CellErr(const Target& t, size_t i, double sx, double sy, double dx, doubl
 }
 
 // The least error over the dx in sh (first minimum wins), with dy = 0: the glyph stays on the baseline its outline gives it (Task 29).
-// The 1x bitmaps put every glyph on whole pixels by hinting, a glyph's ink up to a pixel up or down from its design place; a vertical
-// shift fitted to that put the 2x glyphs on different baselines (the 'i' half a pixel low at 16, 18 and 22 pt).
+// The 1x bitmaps put every glyph on whole pixels by hinting, which may move a glyph's ink up or down from its design place; a vertical
+// shift fitted to that put the 2x glyphs of one font on different baselines.
 double BestOver(const Target& t, size_t i, double sx, double sy, const std::vector<double>& sh, double& bdx, double& bdy)
 {
 	double best = 0;

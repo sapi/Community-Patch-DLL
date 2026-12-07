@@ -153,8 +153,8 @@ private:
 
 // fit.cpp. The registration of one target font against the game's 1x Base layer: scale (sx, sy) and a per-glyph x shift. There is
 // no per-glyph y shift (Task 29): the outline maps baseline to baseline, so every glyph keeps the place on the font's one baseline
-// that its 24 pt outline gives it, at the font's one scale. The 1x bitmaps put each glyph on whole pixels by hinting (a glyph's ink
-// up to a pixel up or down from its design place), and a y shift fitted to that put the 2x glyphs on different baselines.
+// that its 24 pt outline gives it, at the font's one scale. The 1x bitmaps put each glyph on whole pixels by hinting, which may move
+// a glyph's ink up or down from its design place, and a y shift fitted to that put the 2x glyphs on different baselines.
 struct FitResult
 {
 	double sx = 1, sy = 1;
@@ -183,9 +183,9 @@ Image RenderBase2x(const Outline& outline, const Font& target, const FitResult& 
 // centre of the advance (pen to pen + a + b + c, the rectangle at originx from the pen), in 1x px. false when the rectangle has no ink.
 // body > 0 (Task 29): of a glyph that rises above the x-height box (originy > body) and reaches down to the baseline (height >= originy),
 // only the rows from body px above the baseline down count: its body, without the dot of an 'i' or 'j', an accent, or the part of an
-// ascender above the x-height. The 24 pt bitmaps the 2x glyphs are rebuilt from put the 'i' dot half a pixel left of its stem, so the
-// whole ink's centroid placed the 2x stem right of its design place. Glyphs within the box, or wholly above the baseline (quotes,
-// '^'), count all their rows. body 0 = all rows.
+// ascender above the x-height. The 24 pt bitmaps the 2x glyphs are rebuilt from may put a dot off its stem by their own hinting, and
+// the whole ink's centroid then puts the stem off its design place. Glyphs within the box, or wholly above the baseline (quotes, '^'),
+// count all their rows. body 0 = all rows.
 bool InkOffset(const Glyph& g, const Image& img, int K, double& off, int body = 0);
 // The height of the font's x-height box: originy of its 'x' (the last one with width), 0 when it has none.
 int XHeightRows(const Font& f);
@@ -196,13 +196,14 @@ struct Placement
 {
 	int moved = 0;          // glyphs whose x shift changed by more than 1/64 px
 	double largest = 0;     // the largest change, 1x px
-	int clamped = 0;        // glyphs held short of their design place by the rectangle's sides
+	int clamped = 0;        // glyphs held short of their design place at the sides of their advance
 };
 // Changes fit.shift[ch].first of every glyph of target with a design entry so that its 2x ink (Outline::Cell at K = 2; its body as
-// InkOffset counts it, body = XHeightRows(target)) sits at design[ch] * target.pt from the centre of its advance. The game draws only the glyph's rectangle, and the 1x rectangles are tight
-// around the ink, so a move stops (in 1/64 px steps) where it would add more than 1 % of the glyph's ink to what the rectangle cuts
-// off at its sides (counted as held). Glyphs without an entry, or without ink, keep their shift. The result does not depend on
-// threads (0 = hardware concurrency).
+// InkOffset counts it, body = XHeightRows(target)) sits at design[ch] * target.pt from the centre of its advance. The game draws a
+// glyph past its rectangle (its stroke, shadow and glow layers reach outside it), so the bound is the advance (Task 29): a move stops
+// (in 1/64 px steps) where it would add more than 1 % of the glyph's ink to what lies outside its advance (pen to pen + a + b + c,
+// where it would overlap a neighbour) or outside its cell (counted as held). A glyph without an advance is bounded by its rectangle.
+// Glyphs without an entry, or without ink, keep their shift. The result does not depend on threads (0 = hardware concurrency).
 Placement PlaceByDesign(const Outline& outline, const Font& target, const std::map<int, double>& design, FitResult& fit, int threads = 1);
 
 // The effect parameters of one font (the shadow offset is fixed, not fitted).
