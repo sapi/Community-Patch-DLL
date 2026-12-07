@@ -4532,6 +4532,7 @@ static void UiArtPSSetSRV(PFN_PSSetSRV tr, ID3D11DeviceContext* c, UINT start, U
 }
 static void UiArtPresentTick();   // the Present tick, after UiClipTick (below, with UI scaling)
 static void UiArtReleaseDevice();  // DropTarget: the device goes
+static void UiBiasReleaseDevice(); // DropTarget: the device goes (Task 23)
 
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present(IDXGISwapChain* sc, UINT a, UINT b) { return Do_Present((PFN_Present)g_tr[H_PRESENT][V], sc, a, b); }
 template <int V> static HRESULT STDMETHODCALLTYPE D_Present1(IDXGISwapChain1* sc, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) { return Do_Present1((PFN_Present1)g_tr[H_PRESENT1][V], sc, a, b, p); }
@@ -5678,6 +5679,7 @@ static void DropTarget(const char* why)
 	ReleaseAll(why);
 	LkDeleteSource(why);   // issue 3304: a source belongs to one device
 	UiArtReleaseDevice();  // the UI art switch's objects and slot references on this device
+	UiBiasReleaseDevice(); // Task 23: the learned UI vertex shaders, UI contexts and sampler copies of this device
 	ID3D11DeviceContext* c = g_ctx; g_ctx = nullptr; SafeRelease(c);
 	SafeRelease(g_dev1); SafeRelease(g_dev);
 	g_target = nullptr;
@@ -6542,6 +6544,7 @@ static void OnExecAfter(FrameList* f, const Tags& t)
 // rectangles and the mouse hook. Here: the EXE's objects from the build table, the camera's view of a game, the Present
 // tick, the log lines and the SEH guards around every read of the EXE or its D3D objects.
 static uintptr_t g_uiClipHandle[kUiClipN];   // the address of each clip program's 16-bit handle (0: no create site found)
+static uintptr_t g_uiTwinHandle[kUiClipN];   // the same for each clip program's unclipped twin (Task 23; the mip bias's UI-draw test)
 
 static int* UiOwnFlag() { return &t_inComposite; }
 static void UiScaleEnvOnce()
@@ -6556,7 +6559,7 @@ static void UiScaleEnvOnce()
 // Reads every found program's object. False with why when the build or the scan gives nothing to scale.
 static bool UiClipResolve(int* objects, char* why, size_t whyN)
 {
-	static int scanned = -1, blobs;
+	static int scanned = -1, blobs, twinScanned = -1, twinBlobs, loggedTwins = -1;
 	static const int kNeed[] = { VPX_uid_uimanager, VPX_uf_ps_obj };
 	const uintptr_t base = g_exeBase;
 	const int build = ShellExeResolve(base, kNeed, (int)(sizeof(kNeed) / sizeof(kNeed[0])), why, whyN);
@@ -6566,10 +6569,19 @@ static bool UiClipResolve(int* objects, char* why, size_t whyN)
 		scanned = UiClipScan(base, kUiClip, kUiClipN, g_uiClipHandle, &blobs);
 		Log("ui clip scale: %d of %d clip programs found in the EXE, %d with a create site", blobs, (int)kUiClipN, scanned);
 	}
+	if (twinScanned < 0)
+	{
+		twinScanned = UiClipScan(base, kUiTwin, kUiClipN, g_uiTwinHandle, &twinBlobs);
+		Log("ui clip scale: %d of %d unclipped twins of the clip programs found in the EXE, %d with a create site", twinBlobs, (int)kUiClipN, twinScanned);
+	}
 	if (!scanned) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program's create site found (%d blobs)", blobs); return false; }
 	void* objs[kUiClipN];
 	const int found = UiClipObjects(ShellExeAddr(build, VPX_uf_ps_obj, base), g_uiClipHandle, kUiClipN, objs);
 	UiClip_SetObjects(objs);
+	void* twins[kUiClipN];
+	const int twinsFound = UiClipObjects(ShellExeAddr(build, VPX_uf_ps_obj, base), g_uiTwinHandle, kUiClipN, twins);
+	UiClip_SetTwinObjects(twins);
+	if (twinsFound != loggedTwins) { Log("ui clip scale: %d unclipped twin objects found (the mip bias's UI programs)", twinsFound); loggedTwins = twinsFound; }
 	*objects = found;
 	if (!found) { _snprintf_s(why, whyN, _TRUNCATE, "no clip program has an object yet (%d create sites)", scanned); return false; }
 	return true;
@@ -6830,7 +6842,7 @@ static void UiArtPresentTick()
 			Log("ui art: game end: %ld misses listed at a UI draw (%ld not in a store in all); %ld UI vertex shaders, %ld UI contexts known%s",
 			    k.missAtUiDraw, k.notInStore, UiBias_VsCount(), UiBias_CtxCount(),
 			    !g_swOn[SW_UNITS] ? " - the draw hooks are off: nothing listed or audited"
-			    : !UiBias_VsCount() ? " - no UI vertex shader learned (no clip program drew): nothing listed or audited" : "");
+			    : !UiBias_VsCount() ? " - no UI vertex shader learned (no clip program or twin drew): nothing listed or audited" : "");
 	}
 	grid = g;
 }
@@ -6847,6 +6859,14 @@ static void UiArtReleaseDevice()
 	__try { UiArt_ReleaseDevice(); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the device's release", GetExceptionCode()); }
 	t_inComposite = saved;
+}
+
+// The device goes (DropTarget): the mip bias's learned UI vertex shaders, UI contexts and sampler copies released (guarded as
+// ever), so the next device learns with empty lists and an empty context table.
+static void UiBiasReleaseDevice()
+{
+	__try { UiBias_ReleaseDevice(); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
 // The context hooks' guards (the EXE's buffers and shaders may be freed under a hook)

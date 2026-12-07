@@ -261,3 +261,64 @@ codec 1). Counts, sizes and times only.
   MB; current sizes unchanged (about 1.5 GB private, 2.2 GB virtual).
 - **Cost and looks:** 120 fps (v-sync) OFF and ON. The owner's items are enhanced at 1.5x and 2x as before; map rivers
   look the same OFF and ON.
+
+## 11. Which draws are the UI's: the unclipped twins [C: the EXE's shaders, build 26577625 (and 4390913); 2026-12-07, Task 23]
+
+Section 10's audit lines come from a false premise. Task 21 learned a UI vertex shader from "a draw on the UI context with
+no vertex-shader constant buffer", after `idea-ui-scaling.md` 6c test 2 (one pass-through program with no constant buffer).
+The game's shaders say otherwise. All 1,417 of them are DXBC blobs in the EXE (380 VS, 1,034 PS, as `asset-pipeline.md`
+counted). Read with `D3DDisassemble` (local only, D83: nothing copied here but sizes and FNV-1a hashes):
+
+- **The UI's vertex shaders read constant buffers.** The vertex shader beside clip program 01864711 (FNV 6499b208, 904 B)
+  declares CB0[21] and CB1[4]. It picks each sprite's rectangles from CB0 through a `BLENDINDICES` index and projects with
+  CB1 rows 0-3. Its 3D sibling (13dac2d8) uses CB1[15]. The vertex shaders beside 88345e21 (353de3e2 family) read CB0[6] and
+  CB1[4]. The grid9 frames' and meter's "2 vertex-shader constant buffers" are these, not stale bindings.
+- **The UI effect builds every pixel program twice.** Each clip program has an unclipped twin: the same program without its
+  four-discard rectangle test and its `SV_POSITION` input. 30 of the 33 pairs have identical instructions once the eight
+  clip instructions are removed. The other 3 (the a0d6b4e7 family) differ only in where the compiler put an early
+  `ret`/`else`. Each twin is 252 to 276 bytes smaller, sits just before its clip program in the same block of the EXE (the
+  vertex shaders, then the twins, then the clip programs), stores its handle beside the clip program's (6717b304 at
+  `0x2C72974`, 01864711 at `0x2C72978`), and is unique in the EXE.
+
+| Clip family (3 compiles) | Unclipped twin family | Inputs (no `SV_POSITION`) |
+|---|---|---|
+| 88345e21 99fb1368 28adbac4 | 65bbc6f1 c94662f7 b99eb48a | TEXCOORD0, TEXCOORD1.zw, COLOR0 |
+| a0d6b4e7 59278836 22cd70e8 | 83de66e9 9aeda2e3 2fb1d08d | the same |
+| 29d944e1 70647a1e 7b042a76 | 7179b078 611b7035 55df0f6b | the same |
+| 1f213e91 ef944ce6 3fc2c57f | 2bd98928 a1289424 9cf9e1e2 | the same |
+| 01864711 09fa0850 dedf868e | 6717b304 a3136043 831e5f8c | TEXCOORD0, TEXCOORD2.zw, COLOR0 |
+| d911101e 79f6565c 16772a18 | d51d13bd fb545dda f2a7e38d | TEXCOORD0, COLOR0 |
+| b20d012b 58627078 892dd411 | b932866b 0dc150ca b5cba1b1 | the same |
+| 32a5a5be 467ffd5f 5d03fbbd | 7f4cb32f 754bed1b fd0cf7f7 | the same |
+| a99393a1 89ff58d2 bb22dbe7 | b8968ce1 21545624 baf387b7 | the same |
+| 45c661ad f790e98f c23e4a61 | 6defd431 b321d097 85830a31 | the same |
+| 4458ac86 fa138dec 41e5e40b | 7fdc8baf f6a2d98e ead2598f | the same |
+
+- **The grid9 frames' pixel shader is 6717b304's object.** Their vertex shader was later learned from 01864711, so it is
+  one of the two vertex shaders whose outputs feed that program (6499b208, 13dac2d8). Of the EXE's 1,034 pixel shaders, the
+  only ones with textured inputs that link to those outputs are the 01864711 family and the 6717b304 family. The others
+  read no input, or `TEXCOORD0` alone: generic depth or solid-colour programs. productionpanelmeter's vertex shader sits
+  0xA80 bytes before the one learned from 88345e21, which points to the same block's vertex shaders and twins. This is
+  inferred [I]: the next live run checks it.
+- **Linkage alone is not enough.** The pixel shaders that link only to vertex shaders able to feed a clip program include a
+  block that is not UI (7b5562ba, 106db98d: a radial falloff and a gamma-corrected `t7` sample, beside vertex shader
+  45859ba7). So the test is the twin by hash, not "links to a UI vertex shader".
+- **Found as the clip programs are.** The create-site scan (`UiClipScan`, re-run in Python on the EXE images) finds all 33
+  twin blobs and all 33 create sites in both builds. The same scan finds 29 of the 33 clip programs' sites (none for
+  89ff58d2, bb22dbe7, 45c661ad, f790e98f), so the twins of those four families are known even where their clip programs are
+  not.
+
+**The fix (Task 23).** `ui_scale.cpp` knows the twins (`kUiTwin`, index for index with `kUiClip`) and resolves their objects
+with the clip programs'. A draw whose pixel shader is a twin is treated as a clip program's draw: its vertex shader is learned
+(UI on every context) and its context becomes a UI context. The test runs only on the path that already reads the pixel
+shader (vertex shader not learned yet): 33 more pointer comparisons. A 3D or map draw never uses a twin, so it is never
+accepted. Rule (b) is kept for the constant-free pass-throughs. The clip-and-twin list now holds 16 vertex shaders (it held
+8): the UI block has 10 vertex-shader families, each compiled 3 times, and a device uses one compile of each.
+
+**What the next live run should show** (`ui_art_misses=1`, 1.5x and 2x):
+- "33 of 33 unclipped twins ... found in the EXE, 33 with a create site", then "N unclipped twin objects found".
+- "learned from UI program PS 6717b304 (the unclipped twin of clip program 01864711)" at or before the first grid9 draw.
+- 0 `non-ui draw` lines for `grid9*`, `scrollbar*` and `productionpanelmeter`. If productionpanelmeter is still listed, its
+  line now names the pixel shader's program (or none). A none means it is not a twin, and its pixel shader's bytecode is
+  needed next.
+- No more than 16 vertex shaders learned from programs, and no "held" line.

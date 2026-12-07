@@ -1532,18 +1532,24 @@ void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views, ID3D11D
 		}
 	ReleaseSRWLockShared(&g_srw);
 	if (!nh) return;
-	Lock l;
-	for (UINT i = 0; i < nh; ++i)
+	// the fresh hashes under g_cs; the draw described (D3D calls) and logged after it (Task 21 review: no D3D call under g_cs)
+	UINT nf = 0;
 	{
-		bool fresh = false;
-		try { fresh = g_audited.insert(hits[i].hash).second; }
-		catch (const std::bad_alloc&) { return; }
-		if (!fresh) continue;
-		++g_counts.nonUiDraw;
-		char how[160] = "";
-		if (c && g_env.describeDraw) { how[0] = ' '; how[1] = '('; g_env.describeDraw(c, how + 2, sizeof how - 3); strcat_s(how, ")"); }
-		ALOG("ui art: non-ui draw %016llx %ux%u%s", (unsigned long long)hits[i].hash, hits[i].w, hits[i].h, how);
+		Lock l;
+		for (UINT i = 0; i < nh; ++i)
+		{
+			bool fresh = false;
+			try { fresh = g_audited.insert(hits[i].hash).second; }
+			catch (const std::bad_alloc&) { break; }
+			if (!fresh) continue;
+			++g_counts.nonUiDraw;
+			hits[nf++] = hits[i];
+		}
 	}
+	if (!nf) return;
+	char how[256] = "";
+	if (c && g_env.describeDraw) { how[0] = ' '; how[1] = '('; g_env.describeDraw(c, how + 2, sizeof how - 3); strcat_s(how, ")"); }
+	for (UINT i = 0; i < nf; ++i) ALOG("ui art: non-ui draw %016llx %ux%u%s", (unsigned long long)hits[i].hash, hits[i].w, hits[i].h, how);
 }
 
 void UiArt_NoteUiDraw(UINT n, ID3D11ShaderResourceView* const* views)
