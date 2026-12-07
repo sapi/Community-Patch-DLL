@@ -207,9 +207,9 @@ bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* 
 	Surface ix;
 	if (!Header(*index, "index", ix, err)) return false;
 	if (ix.bits != 8 && ix.bits != 16) return err = "index: " + std::to_string(ix.bits) + "-bit index is not supported (8 or 16)", false;
-	// A stray tag (Task 30): a one-entry index naming tile 0 with an atlas larger than one tile is a plain image. The game draws the
-	// whole atlas (as an unmodified game shows [L]), so
-	// the logical image is the atlas, read as one level; rebuilt by the tile rule it would be the atlas's top-left n x n corner.
+	// A stray tag (Task 30): a tagged file whose index is a single entry at tile 0 while its image is larger than one tile is drawn
+	// whole by the game [L: an unmodified game, and the texture offsets its interface files use], so the logical image is the whole
+	// atlas, read as one level; rebuilt by the tile rule it would be only the atlas's top-left n x n corner.
 	const bool firstTile = ix.bits == 8 ? (*index)[kHeader] == 0 : ((*index)[kHeader] | (*index)[kHeader + 1]) == 0;
 	if (ix.w == 1 && ix.h == 1 && firstTile && ((uint32_t)n < a.w || (uint32_t)n < a.h))
 	{
