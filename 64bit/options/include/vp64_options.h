@@ -550,7 +550,8 @@ enum SetStatus
 // (Notepad's "Unicode") is edited as UTF-8 and written back as UTF-16LE with its byte order mark; a UTF-8 BOM is kept.
 // Written to "<path>.tmp" and moved over the file (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), so a failure
 // leaves the old file; a move refused with error 5, 32 or 33 (the file held for a moment) is tried again with VP64's one
-// rename retry (common/include/vp64_rename_retry.h), so it can take that long before kSetWriteFailed. *error (may be NULL) gets GetLastError() for kSetUnreadable and kSetWriteFailed.
+// rename retry (common/include/vp64_rename_retry.h), so it can take that long before kSetWriteFailed; a read-only file
+// (error 5 that stays) fails at once (Task 33, as the installer's P64MoveFileRetry). *error (may be NULL) gets GetLastError() for kSetUnreadable and kSetWriteFailed.
 SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* error);
 
 // The file name and where it lives.

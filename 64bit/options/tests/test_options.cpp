@@ -3786,6 +3786,28 @@ void TestSetValue()
 		Sink sg;
 		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);
 	}
+	// Task 33: a read-only file: the replace is refused with access denied, and fails at once (no retry: it stays read-only,
+	// and the Lua thread that saves the size in the game would wait about 5 s for nothing), as the installer's
+	// P64MoveFileRetry does; the file unchanged, no .tmp left
+	{
+		const char text[] = "[Interface]\r\nUIScale = 1\r\n";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, text, (DWORD)strlen(text), &put, NULL));
+		CloseHandle(h);
+		CHECK(SetFileAttributesW(path, FILE_ATTRIBUTE_READONLY));
+		err = 0;
+		const DWORD t0 = GetTickCount();
+		CHECK(SetValueInFile(path, kUIScale, 2, &err) == kSetWriteFailed && err == ERROR_ACCESS_DENIED);
+		const DWORD took = GetTickCount() - t0;
+		CHECK(took < VP64_RENAME_WAIT_MS);   // no retry waited
+		if (took >= VP64_RENAME_WAIT_MS) printf("  read-only: SetValueInFile took %lu ms\n", (unsigned long)took);
+		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+		CHECK(SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL));
+		Options g;
+		Sink sg;
+		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);
+	}
 	// a folder that does not exist: refused, nothing created
 	wchar_t deep[MAX_PATH];
 	PathIn(deep, L"no-such-folder\\set.ini");
