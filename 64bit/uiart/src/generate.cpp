@@ -180,10 +180,25 @@ std::string Field(std::string s)
 		if (s[i] == '\t' || s[i] == '\r' || s[i] == '\n') s[i] = ' ';
 	return s;
 }
+// A mipped texture's level methods, run-length from level 0, every run with its count: "upscale x1, area x5, game x1" (spec 5.8).
+std::string LevelRuns(const std::vector<std::string>& levels)
+{
+	std::string s;
+	for (size_t i = 0; i < levels.size();)
+	{
+		size_t j = i;
+		while (j < levels.size() && levels[j] == levels[i]) ++j;
+		s += (s.empty() ? "" : ", ") + levels[i] + " x" + std::to_string(j - i);
+		i = j;
+	}
+	return s;
+}
 std::string ReportText(const Report& rep, const std::vector<int>& sizes)
 {
 	std::string t = "#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash";
-	for (size_t i = 0; i < sizes.size(); ++i) t += "\t" + std::to_string(sizes[i]);
+	// each size column: the method; for a mipped texture made at that size, each level's method from level 0, run-length (Task 20)
+	for (size_t i = 0; i < sizes.size(); ++i)
+		t += "\t" + std::to_string(sizes[i]) + ": method; mipped: per level from level 0, run-length \"method xN\"";
 	t += "\n";
 	for (Report::const_iterator it = rep.begin(); it != rep.end(); ++it)
 	{
@@ -527,8 +542,13 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			r.verdict = "made";
 			for (size_t si = 0; si < a.sizes.size(); ++si)
 			{
-				const std::string how = si < outcomes[i].how.size() ? outcomes[i].how[si] : std::string("no size");
-				r.perSize.push_back(si < outcomes[i].made.size() && outcomes[i].made[si] ? how : "not made: " + how);
+				const TextureResult& oc = outcomes[i];
+				const std::string how = si < oc.how.size() ? oc.how[si] : std::string("no size");
+				const bool madeHere = si < oc.made.size() && oc.made[si];
+				if (madeHere && oc.mips > 1 && si < oc.levels.size() && !oc.levels[si].empty())
+					r.perSize.push_back(LevelRuns(oc.levels[si]));  // each level's method (spec 5.8)
+				else
+					r.perSize.push_back(madeHere ? how : "not made: " + how);
 			}
 		}
 		for (size_t i = 0; i < excluded.size(); ++i)

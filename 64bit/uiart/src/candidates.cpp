@@ -114,6 +114,110 @@ void DdsTokens(const std::string& text, std::vector<std::string>& out)
 	}
 }
 
+// ---- interface files (spec 5.8 fix 4; Task 20) ----
+// Rule 2 takes .dds names only from interface files. Taking them from every .xml and .lua (Task 14) let map art in, as the live run
+// on the real install showed (Task 19): Assets/Overlays/Highlights.xml (root <Highlights>) names a hex overlay, VP's
+// farm_types.xml (root <FarmTypes>) crop decals, a terrain XML inside a pack the river and flood-plain decals. A survey of the
+// install, EUI, VPUI and the VP mods found these XML roots among the .xml files naming a .dds: Context, GameData, LeaderScene,
+// StyleSheet (Assets/UI/Styles*.xml: the control styles), Highlights, UnitArtInfos, FarmTypes; and every Lua naming a .dds sits
+// in a UI folder or beside a Context of its own name. So:
+// - an XML file is interface when its root element is <Context> (a UI context: the game's, EUI's, a mod's) or <StyleSheet>. Its
+//   folder does not count: VPUI keeps Highlights.xml (map art) beside its contexts. Every other root is data and names nothing:
+//   GameData (its image tables are read as table rows instead, ReadAtlasXml), LeaderScene (the leader fallback images: the
+//   leader-scene renderer draws them), art defines, Highlights / overlays, terrain and feature definitions, a pack's XML.
+// - a Lua file is interface when a folder of its path (below the install or the mod folder) is a UI folder (UiFolder), or an
+//   interface file references it: its base name is that of an interface XML (the game loads Foo.lua with the Context Foo.xml), a
+//   FileName="..." of one (a LuaContext), or an include("...") of an interface Lua (followed until nothing new is found).
+
+// The lower-case name of the root element of an XML text; "" when there is none. Skips a BOM, <?...?>, <!-- --> and <!...>.
+std::string XmlRoot(const std::string& t)
+{
+	size_t i = t.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+	for (;;)
+	{
+		i = t.find('<', i);
+		if (i == std::string::npos || i + 1 >= t.size()) return std::string();
+		if (t.compare(i, 4, "<!--") == 0)
+		{
+			const size_t e = t.find("-->", i + 4);
+			if (e == std::string::npos) return std::string();
+			i = e + 3;
+			continue;
+		}
+		if (t[i + 1] == '?' || t[i + 1] == '!')
+		{
+			i += 2;
+			continue;
+		}
+		size_t j = i + 1;
+		while (j < t.size() && t[j] != ' ' && (NameChar(t[j]) || t[j] == ':')) ++j;
+		return Lower(t.substr(i + 1, j - i - 1));
+	}
+}
+bool InterfaceXmlRoot(const std::string& root)
+{
+	return root == "context" || root == "stylesheet";
+}
+// A folder of rel (not its file name) is a UI folder: one of its words (split at anything not a letter or digit) is "ui", or ends
+// in "ui" after letters (UI, "New UI", UI_bc1, VPUI, InGameUI). Lower-case compare.
+bool UiFolder(const std::string& rel)
+{
+	const std::string lo = Lower(Slashes(rel));
+	const size_t end = lo.find_last_of('/');
+	if (end == std::string::npos) return false;
+	std::string word;
+	for (size_t k = 0; k <= end; ++k)
+	{
+		const char c = lo[k];
+		if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+			word.push_back(c);
+		else
+		{
+			if (word == "ui" || (word.size() > 2 && EndsWith(word, "ui"))) return true;
+			word.clear();
+		}
+	}
+	return false;
+}
+// "Assets/UI/InGame/Foo.lua", "Foo", "foo.LUA" -> "foo" (no folder, no .lua / .xml extension, lower case)
+std::string ScriptBase(const std::string& s)
+{
+	std::string n = Lower(Bare(Slashes(s)));
+	const size_t colon = n.find_last_of(':');  // a pack entry: "x.fpk:foo.lua"
+	if (colon != std::string::npos) n = n.substr(colon + 1);
+	if (EndsWith(n, ".lua") || EndsWith(n, ".xml")) n.resize(n.size() - 4);
+	return n;
+}
+// The quoted string after each key of text, as ScriptBase names: include("X") / include 'X' (attr false), FileName="X" (attr true).
+// key is lower case; text is compared without case.
+void QuotedAfter(const std::string& text, const char* key, bool attr, std::vector<std::string>& out)
+{
+	const std::string lo = Lower(text), k = key;
+	for (size_t p = lo.find(k); p != std::string::npos; p = lo.find(k, p + 1))
+	{
+		if (p > 0 && ((lo[p - 1] >= 'a' && lo[p - 1] <= 'z') || (lo[p - 1] >= '0' && lo[p - 1] <= '9') || lo[p - 1] == '_'))
+			continue;  // the end of a longer word
+		size_t q = p + k.size();
+		while (q < lo.size() && (lo[q] == ' ' || lo[q] == '\t')) ++q;
+		if (attr)
+		{
+			if (q >= lo.size() || lo[q] != '=') continue;
+			++q;
+			while (q < lo.size() && (lo[q] == ' ' || lo[q] == '\t')) ++q;
+		}
+		else if (q < lo.size() && lo[q] == '(')
+		{
+			++q;
+			while (q < lo.size() && (lo[q] == ' ' || lo[q] == '\t')) ++q;
+		}
+		if (q >= lo.size() || (lo[q] != '"' && lo[q] != '\'')) continue;
+		const size_t e = lo.find(lo[q], q + 1);
+		if (e == std::string::npos || e - q - 1 > 260) continue;
+		const std::string v = ScriptBase(text.substr(q + 1, e - q - 1));
+		if (!v.empty()) out.push_back(v);
+	}
+}
+
 // ParseGgxml from bytes (it reads a file): through a temporary file.
 bool ParseGgxmlBytes(const std::vector<uint8_t>& bytes, Vp64Fonts::Font& f, std::string& err)
 {
@@ -269,6 +373,11 @@ struct TableUse
 };
 }  // namespace
 
+void DdsNamesIn(const std::string& text, std::vector<std::string>& out)
+{
+	DdsTokens(text, out);
+}
+
 void ForEachGameFile(const GameFiles& fs, const std::vector<std::wstring>& modRoots, const char* ext,
                      const std::function<void(const std::string& rel, const std::vector<uint8_t>& bytes)>& fn)
 {
@@ -356,19 +465,55 @@ Enumeration Enumerate(const GameFiles& fs, const std::vector<std::wstring>& modR
 			}
 		}
 	}
-	// 2. the .dds names in interface XML and Lua
-	const char* const kText[] = {".xml", ".lua"};
-	for (size_t k = 0; k < 2; ++k)
-		ForEachGameFile(fs, modRoots, kText[k], [&](const std::string& rel, const std::vector<uint8_t>& bytes) {
-			std::vector<std::string> toks;
-			DdsTokens(std::string(bytes.begin(), bytes.end()), toks);
-			const bool fe = HasSegment(rel, "frontend");
-			for (size_t i = 0; i < toks.size(); ++i)
-			{
-				Refs& r = names[toks[i]];
-				(fe ? r.frontEnd : r.inGame) = true;
-			}
-		});
+	// 2. the .dds names in interface XML and Lua only (see "interface files" above; data XML names nothing)
+	const auto take = [&](const std::vector<std::string>& toks, bool fe) {
+		for (size_t i = 0; i < toks.size(); ++i)
+		{
+			Refs& r = names[toks[i]];
+			(fe ? r.frontEnd : r.inGame) = true;
+		}
+	};
+	std::set<std::string> luaRefs;  // base names of the Lua files interface files reference
+	ForEachGameFile(fs, modRoots, ".xml", [&](const std::string& rel, const std::vector<uint8_t>& bytes) {
+		const std::string text(bytes.begin(), bytes.end());
+		if (!InterfaceXmlRoot(XmlRoot(text))) return;
+		std::vector<std::string> toks, refs;
+		DdsTokens(text, toks);
+		take(toks, HasSegment(rel, "frontend"));
+		luaRefs.insert(ScriptBase(rel));
+		QuotedAfter(text, "filename", true, refs);
+		luaRefs.insert(refs.begin(), refs.end());
+	});
+	struct LuaFile
+	{
+		std::string base;
+		bool ui, fe, done;
+		std::vector<std::string> toks, includes;
+	};
+	std::vector<LuaFile> luas;
+	ForEachGameFile(fs, modRoots, ".lua", [&](const std::string& rel, const std::vector<uint8_t>& bytes) {
+		const std::string text(bytes.begin(), bytes.end());
+		LuaFile f;
+		f.base = ScriptBase(rel);
+		f.ui = UiFolder(rel);
+		f.fe = HasSegment(rel, "frontend");
+		f.done = false;
+		DdsTokens(text, f.toks);
+		QuotedAfter(text, "include", false, f.includes);
+		if (!f.toks.empty() || !f.includes.empty()) luas.push_back(f);
+	});
+	for (bool more = true; more;)  // until no interface Lua is found: an include can make another file interface
+	{
+		more = false;
+		for (size_t i = 0; i < luas.size(); ++i)
+		{
+			LuaFile& f = luas[i];
+			if (f.done || !(f.ui || luaRefs.count(f.base))) continue;
+			f.done = more = true;
+			take(f.toks, f.fe);
+			luaRefs.insert(f.includes.begin(), f.includes.end());
+		}
+	}
 	// 3. the tables: atlas grid cells and the larger size, icon font glyph rectangles
 	std::map<std::string, TableUse> table;
 	for (size_t i = 0; i < t.atlases.size(); ++i)

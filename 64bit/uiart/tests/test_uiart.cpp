@@ -561,15 +561,15 @@ void TestOutputWriter()
 	CHECK(threw && Exists(base + L"\\a\\files.txt"));
 }
 
-// A mod's texture is a candidate only when something names it (spec 5.8 fix 4): <mods>/Names Mod/Names.lua naming each of names
-// (a space-separated list), replacing an earlier list.
+// A mod's texture is a candidate only when something names it (spec 5.8 fix 4): <mods>/Names Mod/UI/Names.lua naming each of names
+// (a space-separated list), replacing an earlier list. In a UI folder: only interface Lua names textures (Task 20).
 bool NameInLua(const SynthInstall& si, const std::string& names)
 {
 	std::string list = names;  // each name its own string: a run of name characters gives only its last .dds name
 	for (size_t i = 0; i < list.size(); ++i)
 		if (list[i] == ' ') list.replace(i, 1, "', '"), i += 3;
 	const std::string lua = "local names = { '" + list + "' }\n";
-	return MakeDirs(si.mods + L"\\Names Mod") && WriteFileBytes(si.mods + L"\\Names Mod\\Names.lua", Bytes(lua.begin(), lua.end()));
+	return MakeDirs(si.mods + L"\\Names Mod\\UI") && WriteFileBytes(si.mods + L"\\Names Mod\\UI\\Names.lua", Bytes(lua.begin(), lua.end()));
 }
 
 // ---- Enumerate ----
@@ -1090,6 +1090,72 @@ void TestMapArtExcluded()
 	CHECK(e.seen == 24 && e.seen == e.todo.size() + e.excluded.size());
 }
 
+// Task 20 (spec 5.8 fix 4): .dds names come only from interface files (a <Context> or <StyleSheet> XML; a Lua in a UI folder or
+// referenced by an interface file) and from the image tables of GameData. Data XML (overlays, farm types, leader scenes, a pack's
+// terrain XML, other GameData tables) names nothing. The Task 19 live run found map art made through such files.
+void TestInterfaceFilesOnly()
+{
+	SynthInstall si = MakeSynthInstall(g_scratch + L"\\interface only\\install");
+	CHECK(si.ok);
+	const std::wstring mod = si.mods + L"\\Data Mod";
+	const char* const dirs[] = {"Art", "Overlays", "Core Changes", "Screens", "Lib", "Scripts", "Styles", "Data", "Leaders", "UI"};
+	for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; ++i) CHECK(MakeDirs(mod + L"\\" + std::wstring(dirs[i], dirs[i] + strlen(dirs[i]))));
+	const char* const art[] = {"hex_contour9.dds", "crops_test_01_d.dds", "ctx_img.dds",   "ui_lua.dds",     "paired.dds",
+	                           "inc.dds",          "popup.dds",           "gameplay.dds",  "style.dds",      "civmap.dds",
+	                           "civmap2.dds",      "notimage.dds",        "leaderfb.dds"};
+	for (size_t i = 0; i < sizeof art / sizeof art[0]; ++i)
+		CHECK(WriteFileBytes(mod + L"\\Art\\" + std::wstring(art[i], art[i] + strlen(art[i])), PlainDds(4, 4, 70 + (int)i)));
+	// data XML: an overlay (Highlights.xml), a farm_types.xml, a leader scene, GameData outside the image tables
+	CHECK(WriteTextFile(mod + L"\\Overlays\\Highlights.xml",
+	                    "<?xml version=\"1.0\"?>\n<Highlights>\n\t<Style Name=\"X\" Texture=\"hex_contour9.dds\"/>\n</Highlights>\n"));
+	CHECK(WriteTextFile(mod + L"\\Core Changes\\farm_types.xml", "<FarmTypes><FarmType Decal=\"crops_test_01_d.dds\"/></FarmTypes>\n"));
+	CHECK(WriteTextFile(mod + L"\\Leaders\\Test_Scene.xml", "<LeaderScene FarClip=\"1\" FallbackImage=\"leaderfb.dds\" >\n</LeaderScene>\n"));
+	// GameData: an image table's row and Update (made); the same kind of name in another table (not seen)
+	CHECK(WriteTextFile(mod + L"\\Data\\Civs.xml",
+	                    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- a comment -->\n<GameData>\n\t<Units>\n\t\t<Row><Type>UNIT_X</Type>"
+	                    "<Icon>notimage.dds</Icon></Row>\n\t</Units>\n\t<Civilizations>\n\t\t<Row><Type>CIV_X</Type><MapImage>civmap.dds</MapImage>"
+	                    "</Row>\n\t\t<Update><Where Type=\"CIV_Y\"/><Set MapImage=\"CivMap2.dds\"/></Update>\n\t</Civilizations>\n</GameData>\n"));
+	// interface: a Context outside any UI folder, its paired Lua, a LuaContext FileName, an include, a StyleSheet, a UI Lua
+	CHECK(WriteTextFile(mod + L"\\Screens\\Panel.xml",
+	                    "\xEF\xBB\xBF<?xml version=\"1.0\"?>\n<!-- <GameData> -->\n<Context ID=\"Panel\">\n\t<Image Texture=\"ctx_img.dds\"/>\n"
+	                    "\t<LuaContext FileName=\"Assets/Lib/Popup\" ID=\"Pop\"/>\n</Context>\n"));
+	CHECK(WriteTextFile(mod + L"\\Screens\\Panel.lua", "include( \"Helper\" )\nControls.A:SetTexture(\"paired.dds\")\n"));
+	CHECK(WriteTextFile(mod + L"\\Lib\\Helper.lua", "local t = 'inc.dds'\n"));
+	CHECK(WriteTextFile(mod + L"\\Lib\\Popup.lua", "local t = 'popup.dds'\n"));
+	CHECK(WriteTextFile(mod + L"\\Scripts\\Events.lua", "local t = 'gameplay.dds'\n"));  // no UI folder, referenced by no interface file
+	CHECK(WriteTextFile(mod + L"\\Styles\\Styles.xml", "<StyleSheet>\n\t<Box Texture=\"Assets/UI/Art/style.dds\"/>\n</StyleSheet>\n"));
+	CHECK(WriteTextFile(mod + L"\\UI\\Names.lua", "local t = 'ui_lua.dds'\n"));
+	// a decal pack image named only by a terrain XML inside a pack (as riverbank_*.dds by MiscData.fpk)
+	CHECK(MakeDirs(si.root + L"\\Resource\\Common"));
+	CHECK(WriteSynthPack(si.root + L"\\Resource\\DX9\\DecalTextures.fpk", {{"riverbank_t.dds", PlainDds(4, 4, 90)}}));
+	const std::string riv = "<?xml version=\"1.0\"?>\n<RiverTypes><River Texture=\"riverbank_t.dds\"/></RiverTypes>\n";
+	CHECK(WriteSynthPack(si.root + L"\\Resource\\Common\\MiscData.fpk", {{"rivers.xml", Bytes(riv.begin(), riv.end())}}));
+	Disc d;
+	OpenDisc(d, si);
+	CHECK(d.ok);
+	AtlasTables t;
+	ReadAtlasXml(d.fs, d.roots, t);
+	const Enumeration e = Enumerate(d.fs, d.roots, t);
+	// not seen at all: named by data XML only
+	const char* const out[] = {"hex_contour9.dds", "crops_test_01_d.dds", "riverbank_t.dds", "gameplay.dds", "notimage.dds", "leaderfb.dds"};
+	for (size_t i = 0; i < sizeof out / sizeof out[0]; ++i)
+	{
+		const bool gone = !FindTodo(e, out[i]) && ReasonOf(e, out[i]) == "(not excluded)";
+		CHECK(gone);
+		if (!gone) printf("  seen, but named only by data files: %s\n", out[i]);
+	}
+	// made: named by interface files or an image table of GameData
+	const char* const in[] = {"ctx_img.dds", "ui_lua.dds", "paired.dds", "inc.dds", "popup.dds", "style.dds", "civmap.dds", "civmap2.dds"};
+	for (size_t i = 0; i < sizeof in / sizeof in[0]; ++i)
+	{
+		const bool made = FindTodo(e, in[i]) != NULL;
+		CHECK(made);
+		if (!made) printf("  not a candidate: %s (%s)\n", in[i], ReasonOf(e, in[i]).c_str());
+	}
+	// the synthetic install's own candidates are unchanged (18) plus the 8 above
+	CHECK(e.seen == 26 && e.seen == e.todo.size() + e.excluded.size());
+}
+
 size_t CountOf(const std::string& s, const std::string& sub)
 {
 	size_t n = 0;
@@ -1145,7 +1211,9 @@ void TestReportTsv()
 	std::vector<std::string> lines = Split(text, '\n');
 	CHECK(!lines.empty() && lines.back().empty());
 	if (!lines.empty() && lines.back().empty()) lines.pop_back();
-	CHECK(!lines.empty() && lines[0] == "#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash\t150\t200");
+	// each size column's heading says how a mipped texture's levels are given (Task 20)
+	const std::string kHow = ": method; mipped: per level from level 0, run-length \"method xN\"";
+	CHECK(!lines.empty() && lines[0] == "#origin\tname\tformat\tw\th\tmips\ttagged\tverdict\treason\thash\t150" + kHow + "\t200" + kHow);
 	const size_t cov = log.find("coverage: ");
 	const long seen = NumberAfter(log, "coverage: "), made = NumberAfter(log, " seen, ", cov), excl = NumberAfter(log, " made, ", cov);
 	CHECK(seen == 19 && made > 0 && excl > 0 && made + excl == seen);
@@ -2297,7 +2365,8 @@ void TestNotLoadable()
 	CHECK(WriteSynthPack(si.root + L"\\Resource\\DX9\\OtherTextures.fpk",
 	                     {{"unlisted.dds", PlainDds(4, 4, 13)}, {"orphantag.dds", MakeDds(4, 4, 32, "BC002", Bytes(64, 77))}}));
 	const std::string lua = "local t = 'orphantag.dds'\n";
-	CHECK(MakeDirs(si.mods + L"\\Tag Mod") && WriteFileBytes(si.mods + L"\\Tag Mod\\Orphan.lua", Bytes(lua.begin(), lua.end())));
+	// in a UI folder: only interface Lua names textures (Task 20)
+	CHECK(MakeDirs(si.mods + L"\\Tag Mod\\UI") && WriteFileBytes(si.mods + L"\\Tag Mod\\UI\\Orphan.lua", Bytes(lua.begin(), lua.end())));
 	GenArgs a;
 	a.game = si.root;
 	a.mods = si.mods;
@@ -3231,6 +3300,56 @@ void TestGeneratorMips()
 		CHECK(pf && *pf == mf.bytes && SplitLevels(*pf, mf.outW, mf.outH).size() == UiArtFmt::ChainLevels((uint32_t)mf.outW, (uint32_t)mf.outH));
 		CHECK(pb && *pb == mb.bytes && SplitLevels(*pb, mb.outW, mb.outH).size() == UiArtFmt::ChainLevels((uint32_t)mb.outW, (uint32_t)mb.outH));
 	}
+	// spec 5.8: the report gives a mipped texture's method of each level, run-length from level 0 ("game larger x1, area x6");
+	// a one-level texture keeps its one method (Task 20)
+	a.threads = 1;
+	a.out = base + L"\\out report";
+	a.logFile = base + L"\\report-log.txt";
+	std::string rlog;
+	CHECK(RunGenerator(a, rlog) == kExitOk);
+	Bytes tb;
+	CHECK(ReadAll(base + L"\\report-log.tsv", tb));
+	const std::string text(tb.begin(), tb.end());
+	std::map<std::string, std::vector<std::string> > rows;
+	size_t from = 0;
+	for (size_t nl = text.find('\n'); nl != std::string::npos; from = nl + 1, nl = text.find('\n', from))
+	{
+		std::vector<std::string> f;
+		const std::string line = text.substr(from, nl - from);
+		for (size_t p = 0, q;; p = q + 1)
+		{
+			q = line.find('\t', p);
+			f.push_back(line.substr(p, q == std::string::npos ? std::string::npos : q - p));
+			if (q == std::string::npos) break;
+		}
+		if (f.size() > 1) rows[f[1]] = f;
+	}
+	const char* names[2] = {"mipframe.dds", "mipbc.dds"};
+	for (int n = 0; n < 2; ++n)
+	{
+		const std::vector<std::string>& f = rows[names[n]];
+		CHECK(f.size() == 12 && f[7] == "made");
+		for (int k = 0; k < 2 && f.size() == 12; ++k)
+		{
+			Made m;
+			CHECK(MakeChain(n == 0 ? fa : ba, pcts[k], NULL, m) && m.levelHow.size() > 1);
+			std::string want;  // the expected runs, built here independently of generate.cpp
+			for (size_t i = 0; i < m.levelHow.size();)
+			{
+				size_t j = i;
+				while (j < m.levelHow.size() && m.levelHow[j] == m.levelHow[i]) ++j;
+				want += (want.empty() ? "" : ", ") + m.levelHow[i] + " x" + std::to_string(j - i);
+				i = j;
+			}
+			CHECK(f[10 + k] == want);
+			if (f[10 + k] != want) printf("  %s at %d: \"%s\", expected \"%s\"\n", names[n], pcts[k], f[10 + k].c_str(), want.c_str());
+		}
+	}
+	// at 200 every level below the top is the game's own (spec 5.8 fix 3): the mipped frame ends in a "game" run
+	CHECK(rows["mipframe.dds"].size() == 12 && rows["mipframe.dds"][11].find(", game x") != std::string::npos);
+	// a one-level texture: one method, no runs
+	const std::vector<std::string>& pa = rows["plain_a.dds"];
+	CHECK(pa.size() == 12 && pa[7] == "made" && pa[10].find(" x") == std::string::npos && !pa[10].empty());
 }
 
 }  // namespace
@@ -3264,6 +3383,7 @@ int wmain(int argc, wchar_t** argv)
 	TestSqlInsertSelect();
 	TestAtlasDedupKeepsFile();
 	TestMapArtExcluded();
+	TestInterfaceFilesOnly();
 	TestReportTsv();
 	TestLinearRampExact();
 	TestConstrainShrinksBack();

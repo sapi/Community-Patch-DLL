@@ -136,7 +136,9 @@ struct AtlasTables
 bool ReadAtlasDb(const std::wstring& db, AtlasTables& out, std::string& err);
 // Every <IconTextureAtlases><Row> and <IconFontTextures><Row> of every .xml file of fs (every candidate, with keepShadowed), in
 // name order. Comments are skipped; a row without a Filename (or IconFontTextureFile) is skipped; an atlas row without an Atlas
-// name or a whole-number IconSize gives its Filename to files only. source = "xml".
+// name or a whole-number IconSize gives its Filename to files only. source = "xml". Also every .dds named inside an element of an
+// interface image table (the tables ReadAtlasSqlText takes .dds literals from) of a GameData file goes to files (Task 20: Enumerate
+// reads no GameData XML for names).
 void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, AtlasTables& out);
 // Every row of every mod's .sql (spec 5.8 fix 4), read as text, merged into out (MergeAtlasTables): each .sql file under each mod
 // root (any depth, path order), each INSERT [OR ...] INTO / REPLACE INTO IconTextureAtlases or IconFontTextures, with a column list
@@ -162,6 +164,9 @@ std::vector<std::wstring> ModRoots(const std::wstring& mods);
 // or to its mod root ('/' separators; used for the FrontEnd rule) and its bytes. A candidate that cannot be read is skipped.
 void ForEachGameFile(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstring>& modRoots, const char* ext,
                      const std::function<void(const std::string& rel, const std::vector<uint8_t>& bytes)>& fn);
+// Every [A-Za-z0-9_ .-]+.dds token of text (case-insensitive), lower case, leading spaces trimmed; a token with a space also gives its
+// part after the last space. Appended to out.
+void DdsNamesIn(const std::string& text, std::vector<std::string>& out);
 // The discovery file system: keepShadowed, the Expansion2 UI skin, every mod root as an extra loose root. false with err on failure.
 // packageDirs: package folders mounted as if they were in Assets/DLC (GameFiles::Options::extraPackageDirs).
 bool OpenDiscovery(c5r::gamefs::GameFiles& fs, const std::wstring& game, const std::vector<std::wstring>& modRoots, std::string& err,
@@ -198,7 +203,10 @@ struct Enumeration
 	size_t seen;  // every (name, candIndex) considered
 };
 // Names (spec 5.8 fix 4: interface images only): every .dds entry of UITextures.fpk, Expansion1UITextures.fpk and
-// Expansion2UITextures.fpk; every .dds token in the .xml and .lua files of fs (the install and every mod); every atlas Filename and
+// Expansion2UITextures.fpk; every .dds token in the interface files of fs (the install and every mod): an XML whose root element is
+// <Context> or <StyleSheet>, a Lua in a UI folder or referenced by an interface file (same base name as an interface XML, its
+// FileName="...", an include("...") of an interface Lua); never a data XML (GameData, LeaderScene, overlays, art defines, a pack's
+// terrain XML: Task 20, candidates.cpp "interface files"); every atlas Filename and
 // icon font file and every file of t (no grid; never "front end only"). A mod's file that none of these names is not seen. Lower
 // case, -index.dds names dropped, in name order; every candidate of every name is considered. Rules in order: "map art" (sv_* and yieldatlas*, the map is never drawn scaled), "loading
 // screen" (loading_*, dom_*), "front end only", "font", then the format rules.
@@ -387,7 +395,9 @@ void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candi
 // not in the output folder or files.txt. UTF-8, LF lines: a header line starting with '#', then one line per seen candidate, sorted by
 // (name, origin): origin, name, format, w, h, mips (the file's header; "-" when not read), tagged (1, 0, "-" when not read), verdict
 // ("made" or "excluded"), reason (empty when made), the upload hash (16 hex digits; "-" when not hashed), then per size the how of
-// its image ("upscale", "game larger"), "not made: <why>", or "-" when it was excluded before making. Tabs and line breaks inside a
-// field become spaces.
+// its image ("upscale", "game larger"), "not made: <why>", or "-" when it was excluded before making. A mipped texture made at a size
+// gives instead each level's method, run-length from level 0 with every count ("upscale x1, area x5, game x1"); each size column's
+// heading says so ("150: method; mipped: per level from level 0, run-length \"method xN\""). Tabs and line breaks inside a field
+// become spaces.
 int RunGenerator(const GenArgs& a, std::string& log);
 }  // namespace Vp64UiArt

@@ -303,6 +303,30 @@ void AddFile(AtlasTables& t, const std::string& f)
 	if (!n.empty()) t.files.push_back(n);
 }
 
+// Every .dds named inside an interface image table's element of a GameData XML text (comments stripped) goes to files (Task 20):
+// <Civilizations><Row><MapImage>x.dds</MapImage></Row></Civilizations>, <Civilizations><Update><Set MapImage="x.dds"/></Update>
+// ... Rule 2 of Enumerate no longer reads GameData XML (it is data), so these images (Dawn of Man, splash, era, great work art)
+// come from here, as their SQL rows do. A .dds in any other table (ArtDefine_*, Yields, Units, ...) is not taken.
+void ImageTableNames(const std::string& doc, AtlasTables& t)
+{
+	const std::string lo = LowerAscii(doc);
+	if (lo.find("<gamedata") == std::string::npos) return;
+	for (size_t k = 0; k < sizeof kImageTables / sizeof kImageTables[0]; ++k)
+	{
+		const std::string tag = kImageTables[k];
+		size_t from = 0, openEnd = 0;
+		while (Element(lo, from, tag, openEnd) != std::string::npos)
+		{
+			const size_t close = lo.find("</" + tag, openEnd);
+			const size_t end = close == std::string::npos ? lo.size() : close;
+			std::vector<std::string> names;
+			DdsNamesIn(doc.substr(openEnd, end - openEnd), names);
+			for (size_t i = 0; i < names.size(); ++i) AddFile(t, names[i]);
+			from = end;
+		}
+	}
+}
+
 // One row's values by column (lower case). A value that is not a single literal (an expression) is left out. An atlas row needs a
 // Filename and a whole-number IconSize; one without an Atlas name gives its Filename as a name only (no grid).
 void TakeRow(const std::map<std::string, std::string>& row, bool atlas, AtlasTables& t)
@@ -550,6 +574,7 @@ void ReadAtlasXml(const c5r::gamefs::GameFiles& fs, const std::vector<std::wstri
 				const std::string f = Child(doc, a, b, "IconFontTextureFile");
 				if (!f.empty()) t.fontFiles.push_back(f);
 			});
+		ImageTableNames(doc, t);
 	});
 	out = t;
 }
