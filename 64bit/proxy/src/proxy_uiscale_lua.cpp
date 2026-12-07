@@ -12,6 +12,9 @@
 //   VP64UIScale.Set(index)    -> true [, note] or false, reason: proxy_uiscale.h Set (refuses a size not offered or
 //                                not fitting; publishes it for the composite; saves UIScale = index for the next start;
 //                                note says why it was not saved, when it was not)
+//   VP64UIScale.LoadScreenClosed() -> the count (Task 31): UIScaleWatch.lua calls it on Events.LoadScreenClose; the count
+//                                is published for the composite, which holds a new game's layout at the full size until
+//                                then (the load screen laid itself out at the full size)
 // One proxy log line per Set. Toolchain: clang-cl -m32, VC9 headers, C++03.
 #include "proxy_uiscale.h"
 #include <stdio.h>
@@ -87,6 +90,19 @@ int LuaSet(lua_State* L)
 	lua_pushstring(L, why);
 	return 2;
 }
+int LuaLoadScreenClosed(lua_State* L)
+{
+	const unsigned long n = g_opts ? LoadScreenClosed(*g_opts) : 0;
+	if (g_log)
+	{
+		char line[200];
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "ui scale: the game closed a load screen (%lu since the start): the composite may "
+		            "write the interface size now", n);
+		g_log(line);
+	}
+	lua_pushinteger(L, (lua_Integer)n);
+	return 1;
+}
 }  // namespace
 
 void RegisterLua(lua_State* L, const Vp64Opt::Options& o, LineFn log)
@@ -98,6 +114,7 @@ void RegisterLua(lua_State* L, const Vp64Opt::Options& o, LineFn log)
 		{"GetChoices", LuaGetChoices},
 		{"Get", LuaGet},
 		{"Set", LuaSet},
+		{"LoadScreenClosed", LuaLoadScreenClosed},
 		{NULL, NULL},
 	};
 	lua_newtable(L);

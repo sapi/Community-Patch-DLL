@@ -50,11 +50,26 @@ struct UiScaleState
 	int32_t ww, wh;     // the size written there (to tell our layout from the EXE's own after the scale changes)
 	LONG seenUnloads;   // the game DLL unload count last seen
 	bool waitNewGame;   // the game DLL was unloaded: the next scale needs the grid to go first
+	// Task 31: the load screen (UiScaleLoadClosed)
+	bool loadClosed;    // the load screen of the current valid grid has closed
+	uint32_t loadSeq;   // the grid seq loadClosed belongs to
+	bool held;          // the first write of this grid was held once (UISA_HELD returned)
 };
 // Every tick, first: whether a game view is there. camView: the camera status is one of a game view (OK, NOT_MAP,
 // INCONSISTENT, TORN); grid: the map grid is valid; unloads: UiMouse_GameUnloads().
 bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
-enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_RESCALE, UISA_FULL_BACK, UISA_LEFT };
+// Task 31: the load screen. It lays itself out once, at the layout size it finds when it opens. The map camera comes up
+// under it (on the first load at load stage 8; on a reload the camera stays OK from the last game), so a scale written
+// then drew the load screen laid out at the full size s times as large: the leader's portrait twice as large and its
+// Continue button off screen (live run 3, both from the main menu and from inside a game). The map's own frames (the
+// scene clear) are no sign of it closing: once loaded, the map is drawn under the load screen (Task 31 live run). So the
+// first write of a game waits for the game's own close: Events.LoadScreenClose, which UIScaleWatch.lua reports through
+// the proxy's VP64UIScale.LoadScreenClosed into the UI scale block (VPShellUiScale.loadScreenCloses, version 2). Every
+// tick, before UiScaleDecide: grid and gridSeq from the camera block, closed = the block's count moved since the last
+// tick (true every tick when the block cannot carry it: no proxy block, or a version 1 one: no hold, as before Task 31).
+// Returns s->loadClosed: false from the tick the grid goes or changes (the next load) until a close on a valid grid.
+bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool closed);
+enum UiScaleAct { UISA_NONE, UISA_WRITE, UISA_WRITE_AGAIN, UISA_RESCALE, UISA_FULL_BACK, UISA_LEFT, UISA_HELD };
 struct UiScaleIn
 {
 	bool view;              // UiScaleView's answer
@@ -65,11 +80,13 @@ struct UiScaleIn
 	int32_t cw, ch;         // the client size
 	int32_t nw, nh;         // the layout for the scale (UiScaleLayout; cw x ch while off)
 	bool on;                // the scale is wanted (above 100 %); it may change during a game (plan-ui-scale-option.md 4.1)
+	bool loadClosed;        // UiScaleLoadClosed's answer: the load screen of this grid has closed
 };
 // What to write this tick (the caller writes: WRITE, WRITE_AGAIN and RESCALE nw x nh, FULL_BACK cw x ch, LEFT nothing).
 // RESCALE: our layout is there and the scale (or the client) changed, so nw x nh differs from it. Turning the scale off
 // while active ends it as the game's end does (FULL_BACK when our layout is still there, else LEFT). *why names the end
-// for FULL_BACK and LEFT. Updates s->active, s->ui, s->ww and s->wh.
+// for FULL_BACK and LEFT. The first write waits for in.loadClosed (Task 31: the load screen stays at the full size while it is
+// up); HELD (nothing written) on the first tick it waits, once per grid. Updates s->active, s->ui, s->ww, s->wh and s->held.
 UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
 // The scale UiScaleDecide last put in force, in percent (client height / layout height, rounded down; 141 for a cap at
 // 1.41), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and

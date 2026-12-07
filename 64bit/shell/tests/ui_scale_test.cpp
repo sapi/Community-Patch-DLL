@@ -4,6 +4,9 @@
 // never loaded into the game, nothing of the EXE read. Sections:
 //   layout     UiScaleLayout (the scale, rounding, the 768-high cap), UiScaleOrtho (corners to NDC, m22/m32 kept),
 //              UiScaleWrite (layout, projection, g_Viewport W/H only);
+//   load screen (Task 31) UiScaleLoadClosed and the hold: the first write of each grid waits for the game's close of
+//              its load screen, on the first load and on a load from inside a game; HELD once per grid; the size changed
+//              in the game unaffected;
 //   state      UiScaleView / UiScaleDecide over game sequences: the first write waits for the map camera, kept through the
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
@@ -136,13 +139,100 @@ static void TestLayout()
 
 // =========================================================================================================================
 struct Tick { bool camView, camOk, grid; LONG unloads; void* ui; int32_t w, h; };
-static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160)
+// closed: a load screen closed since the last tick (the block's count moved); seq: the camera block's grid seq
+static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160,
+                       bool closed = true, uint32_t seq = 1)
 {
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, closed);
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
 	int32_t nw = cw, nh = ch;
 	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100 };
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
 	return UiScaleDecide(s, in, why);
+}
+// Task 31: a tick with the load screen up (closed false) or a close, at 200 % on 3840 x 2160, grid seq seq
+static UiScaleAct LoadTick(UiScaleState* s, const Tick& t, bool closed, uint32_t seq, const char** why, int pct = 200)
+{
+	return Step(s, t, why, pct, 3840, 2160, closed, seq);
+}
+
+// Task 31 (live run 3): the load screen lays itself out at the size it finds when it opens. The scale was written as
+// soon as the map camera came up under it, 2 s after the grid (16:12:14 in the owner's log): the load screen drawn at 2x,
+// its Continue button off screen. Now the first write of each grid waits for the game's close of its load screen.
+static void TestLoadScreen()
+{
+	int a = 0;
+	void* ui = &a;
+	const char* why = nullptr;
+	// the first load from the main menu: the front end (no grid), the grid valid under the load screen, the camera OK
+	// under it (load stage 8) -> held at the full size, once logged; Continue (Events.LoadScreenClose) -> written
+	{
+		UiScale_ResetApplied();
+		UiScaleState s = {};
+		CHECK(LoadTick(&s, { true, true, false, 0, ui, 3840, 2160 }, false, 1, &why) == UISA_NONE);   // the main menu
+		CHECK(LoadTick(&s, { false, false, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_NONE);  // loading: no camera yet
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_HELD && !s.active);
+		CHECK(UiScale_AppliedPct() == 0);
+		for (int i = 0; i < 50; ++i)   // the load screen waits for the player: nothing written, HELD not repeated
+			CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_NONE && !s.active);
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, true, 3, &why) == UISA_WRITE && s.active && s.ww == 1920);
+		CHECK(UiScale_AppliedPct() == 200);
+		// the game goes on: no further close changes nothing
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 1920, 1080 }, false, 3, &why) == UISA_NONE && s.active);
+		CHECK(LoadTick(&s, { true, false, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_WRITE_AGAIN);   // the EXE's own write
+		// the size changed in the game's Options (the pulldown): rescaled at once
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 1920, 1080 }, false, 3, &why, 150) == UISA_RESCALE && s.ww == 2560);
+		// off and on again in the game: written on the next tick with the map camera (this grid's load screen closed)
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 2560, 1440 }, false, 3, &why, 0) == UISA_FULL_BACK);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 3, &why, 200) == UISA_WRITE && s.ww == 1920);
+		// a load from inside the game: the grid goes (the full size back), a new grid seq, the camera still OK from the
+		// last game while the load screen is up -> held again, once; Continue -> written
+		CHECK(LoadTick(&s, { true, true, false, 0, ui, 1920, 1080 }, true, 4, &why) == UISA_FULL_BACK && why && strstr(why, "map grid is gone"));
+		CHECK(LoadTick(&s, { true, true, false, 0, ui, 3840, 2160 }, false, 5, &why) == UISA_NONE);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 6, &why) == UISA_HELD && !s.active);
+		for (int i = 0; i < 50; ++i) CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 6, &why) == UISA_NONE);
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, true, 6, &why) == UISA_WRITE && s.active);
+		UiScale_ResetApplied();
+	}
+	// a close before the next grid does not count for it: a close on the tick the grid is gone leaves the new grid held
+	{
+		UiScaleState s = {};
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, true, 3, &why) == UISA_WRITE);
+		CHECK(LoadTick(&s, { true, true, false, 0, ui, 1920, 1080 }, true, 3, &why) == UISA_FULL_BACK);   // the grid gone, a close
+		CHECK(!s.loadClosed);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 4, &why) == UISA_HELD);
+		// a grid that changes without going invalid first (a seq bump with the grid valid) waits for a close on it
+		UiScaleState t = {};
+		CHECK(LoadTick(&t, { true, true, true, 0, ui, 3840, 2160 }, true, 7, &why) == UISA_WRITE);
+		CHECK(LoadTick(&t, { true, true, true, 0, ui, 1920, 1080 }, false, 8, &why, 0) == UISA_FULL_BACK);   // turned off
+		CHECK(LoadTick(&t, { true, true, true, 0, ui, 3840, 2160 }, false, 9, &why, 200) == UISA_HELD);
+		CHECK(LoadTick(&t, { true, true, true, 0, ui, 3840, 2160 }, true, 9, &why, 200) == UISA_WRITE);
+	}
+	// the scale off during the whole load and turned on in the game: the hold only applies before the close
+	{
+		UiScaleState s = {};
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 3, &why, 0) == UISA_NONE && !s.held);   // off: no hold logged
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, true, 3, &why, 0) == UISA_NONE);
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, false, 3, &why, 200) == UISA_WRITE);
+	}
+	// the hold and a game DLL unload: the unload's wait comes first (nothing held until the new grid's camera)
+	{
+		UiScaleState s = {};
+		CHECK(LoadTick(&s, { true, true, true, 0, ui, 3840, 2160 }, true, 3, &why) == UISA_WRITE);
+		CHECK(Step(&s, { true, true, true, 1, ui, 1920, 1080 }, &why, 200, 3840, 2160, true, 3) == UISA_FULL_BACK);
+		CHECK(Step(&s, { true, true, false, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, false, 4) == UISA_NONE);
+		CHECK(Step(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, false, 5) == UISA_HELD);
+		CHECK(Step(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, true, 5) == UISA_WRITE);
+	}
+	// UiScaleLoadClosed on its own
+	{
+		UiScaleState s = {};
+		CHECK(!UiScaleLoadClosed(&s, true, 1, false) && UiScaleLoadClosed(&s, true, 1, true) && UiScaleLoadClosed(&s, true, 1, false));
+		CHECK(!UiScaleLoadClosed(&s, false, 1, true) && !UiScaleLoadClosed(&s, true, 2, false) && UiScaleLoadClosed(&s, true, 2, true));
+	}
+	printf("ui_scale_test: load screen: done\n");
 }
 
 static void TestState()
@@ -1681,6 +1771,7 @@ int wmain(int argc, wchar_t** argv)
 
 	TestLayout();
 	TestState();
+	TestLoadScreen();
 	TestClipMath();
 	TestScan();
 	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); }

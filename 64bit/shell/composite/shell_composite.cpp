@@ -4414,6 +4414,9 @@ static volatile LONG g_uiScaleActive;
 // the game's control), unless this ini's ui_scale is not 0 (a developer override, logged); 0 for the rest of the process
 // after an exception writing the layout (g_uiScaleFault).
 static volatile LONG g_uiBlockPct;      // the block's pct at the last read (render thread writes; any thread reads)
+// Task 31: the block's loadScreenCloses (version 2) at the last read, and whether the block carries it (render thread)
+static uint32_t g_uiBlockCloses;
+static bool g_uiBlockHasCloses;
 static volatile LONG g_uiScaleFault;
 static inline int UiScalePct() { return g_uiScaleFault ? 0 : g_cfg.uiScalePct ? g_cfg.uiScalePct : (int)g_uiBlockPct; }
 static inline bool UiClipWanted() { return g_cfg.uiClipScale || UiScalePct() > 100 || g_uiScaleActive; }
@@ -4436,15 +4439,20 @@ static void UiScaleBlockTick()
 		if (s0 == 0 || (s0 & 1)) continue;
 		MemoryBarrier();
 		const uint32_t version = b->version, pct = b->pct, index = b->index, mask = b->offeredMask, changes = b->changes;
+		const uint32_t closes = b->loadScreenCloses;
 		MemoryBarrier();
 		if (b->seqP != s0) continue;
-		if (version != VPSHELL_UISCALE_VERSION) break;
+		if (version != 1 && version != VPSHELL_UISCALE_VERSION) break;   // 1: an older proxy (no load screen count)
 		InterlockedExchange(&g_uiBlockPct, (LONG)(pct > 400 ? 0 : pct));
+		g_uiBlockHasCloses = version >= 2;
+		g_uiBlockCloses = version >= 2 ? closes : 0;
 		if (s0 != loggedSeq)
 		{
 			loggedSeq = s0;
-			Log("ui scale: the proxy's size %u %% (UIScale %u, offered mask 0x%X, %u changes from the game)%s", pct, index, mask,
-			    changes, g_cfg.uiScalePct ? " - ui_scale in shell_composite.ini wins (a developer override)" : "");
+			char cl[64] = "block version 1: no load screen count";
+			if (version >= 2) _snprintf_s(cl, _TRUNCATE, "%u load screens closed", closes);
+			Log("ui scale: the proxy's size %u %% (UIScale %u, offered mask 0x%X, %u changes from the game, %s)%s", pct, index, mask,
+			    changes, cl, g_cfg.uiScalePct ? " - ui_scale in shell_composite.ini wins (a developer override)" : "");
 		}
 		break;
 	}
@@ -6673,7 +6681,7 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	char buf[128];
 	__try
 	{
-		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on };
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on, g_uiScale.loadClosed };   // UiScaleLoadTick
 		const char* why = nullptr;
 		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
 		switch (UiScaleDecide(&g_uiScale, in, &why))
@@ -6683,6 +6691,10 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 		case UISA_RESCALE: UiScaleWrite(ui, vp, nw, nh); what = "written again (the scale or the client changed)"; break;
 		case UISA_FULL_BACK: UiScaleWrite(ui, vp, cw, ch); _snprintf_s(buf, _TRUNCATE, "full size back (%s)", why); what = buf; break;
 		case UISA_LEFT: _snprintf_s(buf, _TRUNCATE, "left as the EXE wrote it (%s)", why); what = buf; break;
+		case UISA_HELD:   // Task 31: nothing written, once per grid
+			Log("ui scale: layout %dx%d held at the full size while the load screen of grid seq %u is up: the scale is written once "
+			    "the game closes it (client %dx%d, camera %s)", *w, *h, g_camBlk.gridSeq, cw, ch, VPCamStatusName(st));
+			break;
 		default: break;
 		}
 	}
@@ -6701,6 +6713,21 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 		Log("ui scale: layout %dx%d %s (client %dx%d, scale %.3f%s, camera %s)", *w, *h, what, cw, ch, s,
 		    on && s * 100.0 + 0.5 < pct ? ", capped so the layout stays 768 high" : "", VPCamStatusName(st));
 	}
+}
+
+// Task 31: whether the load screen of the current grid has closed (UiScaleLoadClosed), every tick, also with the scale off
+// (a size turned on in the game then finds it): the proxy's count of Events.LoadScreenClose (UiScaleBlockTick, earlier in
+// this Present) moved on the camera block's valid grid. Without the count (no proxy block, or a version 1 block from an
+// older proxy) every tick counts as a close: the first write does not wait for the load screen (as before Task 31).
+static void UiScaleLoadTick()
+{
+	static uint32_t seen;   // the proxy starts at 0
+	const bool closed = !g_uiBlockHasCloses || g_uiBlockCloses != seen;
+	seen = g_uiBlockCloses;
+	const bool was = g_uiScale.loadClosed, held = g_uiScale.held;
+	UiScaleLoadClosed(&g_uiScale, g_camBlk.gridValid == 1, g_camBlk.gridSeq, closed);
+	if (held && !was && g_uiScale.loadClosed)
+		Log("ui scale: the game closed the load screen of grid seq %u: the scale is written now", g_camBlk.gridSeq);
 }
 
 static void UiClipTick()
@@ -6735,6 +6762,7 @@ static void UiClipTick()
 		{ w = (int32_t)(intptr_t)a; h = (int32_t)(intptr_t)b; }
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
+	UiScaleLoadTick();   // Task 31: the load screen
 	if (UiScalePct() > 100 || g_uiScale.active) UiScaleApply(&w, &h);   // active: to write the full size back after a turn-off
 	UiClipFactor(bw, bh, w, h, &sx, &sy);
 	UiClip_SetLayout(w, h, bw, bh);

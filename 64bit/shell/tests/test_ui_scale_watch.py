@@ -8,7 +8,9 @@ skip) with stand-ins for UIManager:GetScreenSizeVal, Events.SystemUpdateUI (an e
 game's) and Events.LocalMachineAppUpdate (one call per frame). Checks: nothing fired while the size stays; one ScreenResize
 after exactly 10 frames of a new size, then quiet; the engine's own ScreenResize within those frames (a real resize) means
 none from the add-in; a size that goes back before the 10th frame fires nothing; a second change while waiting fires once
-with the size of that frame; its own ScreenResize records the size (no loop); and the mod registers the file (an
+with the size of that frame; its own ScreenResize records the size (no loop); Task 31: each Events.LoadScreenClose is
+reported to VP64's proxy (VP64UIScale.LoadScreenClosed, which the composite waits for before it scales a new game), and
+nothing breaks without VP64 or with an older proxy that has no such function; and the mod registers the file (an
 InGameUIAddin entry point, the modinfo's MD5 of the file, the project's two entries).
 Not `python -I` (lupa may be in the user site).
 """
@@ -36,7 +38,10 @@ local function event()
 end
 SystemUpdateUIType = { ScreenResize = %d, Other = 1 }
 UIManager = { GetScreenSizeVal = function(self) return W, H end }
-Events = { SystemUpdateUI = event(), LocalMachineAppUpdate = event() }
+Events = { SystemUpdateUI = event(), LocalMachineAppUpdate = event(), LoadScreenClose = event() }
+closes = 0
+if VP64 == "new" then VP64UIScale = { LoadScreenClosed = function() closes = closes + 1 return closes end } end
+if VP64 == "old" then VP64UIScale = { Get = function() return 3 end } end
 Events.SystemUpdateUI.Add(function(t) if t == SystemUpdateUIType.ScreenResize then table.insert(fired, W .. "x" .. H) end end)
 print = function(s) table.insert(printed, s) end
 function frames(n) for i = 1, n do Events.LocalMachineAppUpdate() end end
@@ -45,8 +50,9 @@ function engineResize() Events.SystemUpdateUI(SystemUpdateUIType.ScreenResize) e
 
 
 class Watch:
-    def __init__(self):
+    def __init__(self, vp64=None):
         self.rt = lupa51.LuaRuntime(unpack_returned_tuples=True)
+        self.rt.globals().VP64 = vp64
         self.rt.execute(STUBS)
         self.rt.execute(LUA.read_text(encoding="utf-8"))
         self.g = self.rt.globals()
@@ -126,6 +132,27 @@ def test_other_ui_updates_are_not_a_resize():
     w.g.Events.SystemUpdateUI(1)   # another SystemUpdateUI type
     w.frames(5)
     assert w.fired() == ["1920x1080"]   # the add-in's own, on time
+
+
+def test_each_load_screen_close_is_reported_to_vp64():
+    """Task 31: the composite holds a new game's layout at the full size until the game closes its load screen (the load
+    screen laid itself out at the full size); the add-in passes Events.LoadScreenClose on through the proxy's table."""
+    w = Watch("new")
+    w.frames(20)
+    assert w.g.closes == 0
+    w.g.Events.LoadScreenClose()
+    assert w.g.closes == 1
+    w.g.Events.LoadScreenClose()
+    assert w.g.closes == 2 and w.fired() == []   # no ScreenResize of its own for it
+
+
+def test_no_vp64_or_an_older_proxy_ignores_the_close():
+    for vp64 in (None, "old"):
+        w = Watch(vp64)
+        w.g.Events.LoadScreenClose()   # no error
+        w.size(1920, 1080)
+        w.frames(10)
+        assert w.fired() == ["1920x1080"] and w.g.closes == 0, vp64
 
 
 def test_the_mod_registers_the_addin():

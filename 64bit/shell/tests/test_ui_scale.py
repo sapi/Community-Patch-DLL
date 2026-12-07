@@ -33,7 +33,7 @@ import desktops
 import shellrun
 
 MIN_UNIT_CHECKS = 300   # 2026-12-06: a lower bound
-SECTIONS = ("layout", "state", "clip-math", "scan", "objects", "draw", "contexts", "bias second vs", "mouse", "unload")
+SECTIONS = ("layout", "state", "load screen", "clip-math", "scan", "objects", "draw", "contexts", "bias second vs", "mouse", "unload")
 # The camera (and with it the scale) is read only while a server's section exists, as in the game: each run starts one.
 HOST = ("--vsync", "0", "--occluded-sleep", "0", "--borderless", "--size", "1920x1080")
 
@@ -210,11 +210,65 @@ def test_scale_changed_during_a_game(run):
 UISCALE_OFFSET = 960   # shell_shared.h VPSHELL_UISCALE_OFFSET (VPShellUiScale, plan-ui-scale-option.md 4.2)
 
 
-def write_uiscale(sec, seq, pct, index, mask=0x6, changes=0):
-    """The proxy's part of VPShellUiScale as proxy_uiscale.cpp writes it: seqP odd, the fields, seqP even."""
+def write_uiscale(sec, seq, pct, index, mask=0x6, changes=0, version=1, closes=0):
+    """The proxy's part of VPShellUiScale as proxy_uiscale.cpp writes it: seqP odd, the fields, seqP even. version 2
+    (Task 31) carries closes, the load screens the game closed (loadScreenCloses, offset 28); version 1 is an older proxy's."""
     sec.write(UISCALE_OFFSET, struct.pack("<I", seq | 1))
-    sec.write(UISCALE_OFFSET + 4, struct.pack("<6I", 1, os.getpid(), pct, index, mask, changes))
+    sec.write(UISCALE_OFFSET + 4, struct.pack("<7I", version, os.getpid(), pct, index, mask, changes, closes))
     sec.write(UISCALE_OFFSET, struct.pack("<I", seq))
+
+
+def test_scale_held_while_the_load_screen_is_up(run, tmp_path):
+    """Task 31 (live run 3): the load screen lays itself out at the size it finds when it opens; the scale was written as
+    soon as the map camera came up under it, and drew it at 2x (its Continue button off screen). With a version 2 block the
+    layout stays at the full size on a new grid until the proxy's count of closed load screens moves (UIScaleWatch.lua on
+    Events.LoadScreenClose), then is written. Both entry paths: the first load (the grid and the camera already there when
+    the block comes) and a load from inside a game (the grid goes and comes back). Fails on 711d67486 (written at once)."""
+    grid_off = tmp_path / "grid_off"
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-grid-off-on", str(grid_off), seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+    try:
+        # the first load: the grid valid and the camera OK, the load screen up (no close yet) -> held, the full size kept
+        write_uiscale(sec, 2, 200, 3, version=2, closes=0)
+        run.wait_log(r"ui scale: the proxy's size 200 % \(UIScale 3, offered mask 0x6, 0 changes from the game, 0 load screens closed\)")
+        run.wait_log(r"ui scale: layout 1920x1080 held at the full size while the load screen of grid seq \d+ is up: the scale is "
+                     r"written once the game closes it \(client 1920x1080, camera OK\)", timeout_s=20)
+        time.sleep(2.0)
+        assert layouts(run) and all(x[:2] == (1920, 1080) for x in layouts(run)), layouts(run)
+        assert not lines_matching(run, r"ui scale: layout \d+x\d+ written")
+        assert len(lines_matching(run, r"ui scale: layout 1920x1080 held")) == 1   # logged once
+        # Continue: the proxy counts the close -> written
+        n = len(layouts(run))
+        write_uiscale(sec, 4, 200, 3, version=2, closes=1)
+        i, s = wait_layout(run, 1365, 768, after=n)
+        check_ortho(s)
+        run.wait_log(r"ui scale: the game closed the load screen of grid seq \d+: the scale is written now")
+        run.wait_log(r"ui scale: layout 1365x768 written \(client 1920x1080, scale 1\.406, capped so the layout stays 768 high, camera OK\)")
+        # a load from inside the game: the grid goes (the full size back) and comes back under the load screen -> held
+        grid_off.write_text("")
+        i, s = wait_layout(run, 1920, 1080, after=i + 1)
+        run.wait_log(r"ui scale: layout 1920x1080 full size back \(the map grid is gone: the game ended\)")
+        time.sleep(0.5)
+        grid_off.unlink()
+        run.wait_log(r"fake EXE: map grid ready again", which="host")
+        time.sleep(2.0)
+        assert all(x[:2] == (1920, 1080) for x in layouts(run)[i:]), layouts(run)[i:]   # never drawn scaled
+        assert len(lines_matching(run, r"ui scale: layout 1920x1080 held")) == 2
+        assert len(lines_matching(run, r"ui scale: layout 1365x768 written \(")) == 1
+        # the in-game size change is not held: the layout ours after the close, another size written at once
+        write_uiscale(sec, 6, 200, 3, version=2, closes=2)
+        i, s = wait_layout(run, 1365, 768, after=i + 1)
+        check_ortho(s)
+        assert len(lines_matching(run, r"ui scale: layout 1365x768 written \(")) == 2
+        write_uiscale(sec, 8, 125, 1, changes=1, version=2, closes=2)
+        i, s = wait_layout(run, 1536, 864, after=i + 1)
+        run.wait_log(r"ui scale: layout 1536x864 written again \(the scale or the client changed\)")
+        assert not lines_matching(run, r"ui scale: EXCEPTION")
+    finally:
+        sec.close()
+    run.host.kill()
 
 
 def read_uiscale_composite(sec):
@@ -235,7 +289,8 @@ def test_the_proxys_block_sets_the_size_and_the_ini_overrides_it(run):
         write_uiscale(sec, 2, 200, 3)
         i, s = wait_layout(run, 1365, 768, timeout_s=30)
         check_ortho(s)
-        run.wait_log(r"ui scale: the proxy's size 200 % \(UIScale 3, offered mask 0x6, 0 changes from the game\)$")
+        run.wait_log(r"ui scale: the proxy's size 200 % \(UIScale 3, offered mask 0x6, 0 changes from the game, block version 1: no "
+                     r"load screen count\)$")
         run.wait_log(r"ui scale: layout 1365x768 written \(client 1920x1080, scale 1\.406, capped")
         t_end = time.time() + 10
         while time.time() < t_end and read_uiscale_composite(sec)[2] != 140:

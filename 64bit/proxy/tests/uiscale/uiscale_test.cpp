@@ -114,6 +114,19 @@ static void TestCore()
 	dst.seqP = 0xFFFFFFFEu;
 	Write(&dst, c.block);
 	Check("Write: past 0 the sequence is 2 (0 reads as never written)", dst.seqP == 2);
+
+	// Task 31: the load screens closed, in the version 2 block (offset 28, the old reserved0)
+	Check("version 2: the block carries loadScreenCloses at offset 28", VPSHELL_UISCALE_VERSION == 2 &&
+	      offsetof(VPShellUiScale, loadScreenCloses) == 28);
+	Init(c, Opts(1, 3, 0, 1, 1, 0, 0), 1, line, sizeof(line));
+	Check("Init: no load screen closed", c.block.loadScreenCloses == 0);
+	CountLoadScreenClose(c);
+	CountLoadScreenClose(c);
+	Check("CountLoadScreenClose: counts, the size and changes untouched", c.block.loadScreenCloses == 2 && c.block.pct == 200 &&
+	      c.block.changes == 0);
+	dst.seqP = 2;
+	Write(&dst, c.block);
+	Check("Write: the count published", dst.loadScreenCloses == 2 && dst.seqP == 4);
 }
 
 static void TestProduct(const std::wstring& scratch)
@@ -205,6 +218,10 @@ static void TestProduct(const std::wstring& scratch)
 	      b2->pct == 200 && b1->seqP == 2);
 	Check("nothing written outside the block", ((const uint32_t*)v2)[VPSHELL_UISCALE_OFFSET / 4 - 1] == 0 &&
 	      ((const uint32_t*)v2)[VPSHELL_UISCALE_OFFSET / 4 + 16] == 0);
+	const long w2 = Test::Writes();
+	Check("LoadScreenClosed: counted and published at once", LoadScreenClosed(o) == 1 && b2->loadScreenCloses == 1 &&
+	      Test::Writes() == w2 + 1 && b2->seqP == 4 && b2->pct == 200);
+	Check("LoadScreenClosed again: 2", LoadScreenClosed(o) == 2 && b2->loadScreenCloses == 2 && b2->seqP == 6);
 	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
 	UnmapViewOfFile(v1);
 	UnmapViewOfFile(v2);
