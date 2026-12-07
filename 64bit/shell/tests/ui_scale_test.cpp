@@ -150,8 +150,9 @@ static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct
 	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
 	int32_t nw = cw, nh = ch;
-	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
 	return UiScaleDecide(s, in, why);
 }
 // Task 32: a tick as the composite's Present runs it (UiClipTick): UiScaleLoadClosed every tick, then the layout write only
@@ -164,8 +165,9 @@ static UiScaleAct GatedStep(UiScaleState* s, const Tick& t, const char** why, in
 	*why = nullptr;
 	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
 	int32_t nw = cw, nh = ch;
-	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
 	return UiScaleDecide(s, in, why);
 }
 // Task 31: a tick at 3840 x 2160 with the proxy's block p (version 2); closed: the game closed a load screen just before it
@@ -441,6 +443,36 @@ static void TestState()
 		UiScaleState c = {};
 		CHECK(Step(&c, { true, true, true, 0, ui, 1920, 1080 }, &why, 200, 1920, 1080) == UISA_WRITE && c.wh == 768 && UiScale_AppliedPct() == 140);
 		CHECK(Step(&c, { true, true, true, 0, ui, 1365, 768 }, &why, 200, 3840, 2160) == UISA_RESCALE && c.ww == 1920 && c.wh == 1080 && UiScale_AppliedPct() == 200);
+		UiScale_ResetApplied();
+	}
+	// Task 33: the applied percent is the size chosen whenever the layout came from it (not capped), whatever the rounding
+	// of the layout height (1600 / 1.5 = 1066.67 -> 1067 rows read back as 149.95 %, which once published 149 and so
+	// never picked the 150 store); capped, the true smaller scale rounded down (the store at or below it)
+	{
+		struct { int pct; int32_t cw, ch; LONG want; } k[] = {
+			{ 150, 2560, 1600, 150 }, { 150, 2561, 1601, 150 }, { 150, 3767, 2119, 150 }, { 150, 3771, 2121, 150 },
+			{ 150, 3840, 2160, 150 }, { 150, 1366, 1152, 150 },   // 1152 / 1.5 = 768 exactly: not capped
+			{ 200, 2846, 1601, 200 }, { 200, 3767, 2119, 200 }, { 200, 3771, 2121, 200 }, { 200, 3841, 2161, 200 },
+			{ 200, 3840, 2160, 200 }, { 200, 2560, 1600, 200 },
+			{ 150, 2044, 1150, 149 },   // capped: 1150 / 768 = 1.4974, not 150
+			{ 200, 2044, 1150, 149 },   // capped the same
+			{ 200, 1920, 1080, 140 },   // capped: 1.40625
+			{ 200, 1600, 1100, 143 },   // capped: 1.4323
+		};
+		for (const auto& c : k)
+		{
+			UiScale_ResetApplied();
+			UiScaleState s = {};
+			const UiScaleAct a = Step(&s, { true, true, true, 0, ui, c.cw, c.ch }, &why, c.pct, c.cw, c.ch);
+			CHECK(a == UISA_WRITE && UiScale_AppliedPct() == c.want);
+			if (UiScale_AppliedPct() != c.want) printf("  %d %% at %dx%d: applied %ld, want %ld\n", c.pct, c.cw, c.ch, UiScale_AppliedPct(), c.want);
+			// a rescale to it publishes the same
+			UiScaleState r = {};
+			CHECK(Step(&r, { true, true, true, 0, ui, c.cw, c.ch }, &why, 125, c.cw, c.ch) == UISA_WRITE);
+			int32_t nw = 0, nh = 0;
+			UiScaleLayout(c.cw, c.ch, 125, &nw, &nh);
+			CHECK(Step(&r, { true, true, true, 0, ui, nw, nh }, &why, c.pct, c.cw, c.ch) == UISA_RESCALE && UiScale_AppliedPct() == c.want);
+		}
 		UiScale_ResetApplied();
 	}
 	// Task 32 (review): the composite's gate. Game 1 at 2x, turned off in it; the exit to the main menu (the game DLL

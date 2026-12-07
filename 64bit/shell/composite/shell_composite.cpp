@@ -6687,7 +6687,7 @@ static void UiScaleApply(bool view, int32_t* w, int32_t* h)   // view: UiScaleGa
 	char buf[128];
 	__try
 	{
-		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on, g_uiScale.loadClosed };   // UiScaleLoadTick
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on, g_uiScale.loadClosed, s };   // UiScaleLoadTick
 		const char* why = nullptr;
 		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
 		switch (UiScaleDecide(&g_uiScale, in, &why))

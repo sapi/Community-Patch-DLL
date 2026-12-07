@@ -108,7 +108,9 @@ void UiScale_ResetApplied() { InterlockedExchange(&g_uiScaleApplied, 0); }
 static UiScaleAct Applied(UiScaleAct a, const UiScaleIn& in)
 {
 	LONG pct = 0;
-	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.nh > 0) pct = (LONG)(100.0 * in.ch / in.nh + 1e-6);
+	// from the scale used, not from ch / nh: nh is rounded, so 1600 / 1067 read back 149.95 % and published 149, which
+	// never picked the 150 store (Task 33). 1e-6: pct / 100 x 100 may land just below the whole number.
+	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.s > 0) pct = (LONG)(in.s * 100.0 + 1e-6);
 	if (a != UISA_NONE && a != UISA_HELD) InterlockedExchange(&g_uiScaleApplied, pct);
 	return a;
 }

@@ -100,6 +100,7 @@ struct UiScaleIn
 	int32_t nw, nh;         // the layout for the scale (UiScaleLayout; cw x ch while off)
 	bool on;                // the scale is wanted (above 100 %); it may change during a game (plan-ui-scale-option.md 4.1)
 	bool loadClosed;        // UiScaleLoadClosed's answer: the load screen of this grid has closed
+	double s;               // the scale nw x nh came from (UiScaleLayout's return: pct / 100, or the cap; 1 while off)
 };
 // What to write this tick (the caller writes: WRITE, WRITE_AGAIN and RESCALE nw x nh, FULL_BACK cw x ch, LEFT nothing).
 // RESCALE: our layout is there and the scale (or the client) changed, so nw x nh differs from it. Turning the scale off
@@ -107,8 +108,9 @@ struct UiScaleIn
 // for FULL_BACK and LEFT. The first write waits for in.loadClosed (Task 31: the load screen stays at the full size while it is
 // up); HELD (nothing written) on the first tick it waits, once per grid. Updates s->active, s->ui, s->ww, s->wh and s->held.
 UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
-// The scale UiScaleDecide last put in force, in percent (client height / layout height, rounded down; 141 for a cap at
-// 1.41), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
+// The scale UiScaleDecide last put in force, in percent: in.s x 100, rounded down (the size chosen when not capped, 150
+// for 1.5 whatever the rounding of the layout height; 140 for a cap at 1.40625, so the art store at or below the true
+// scale is picked; Task 33), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
 // RESCALE, cleared by FULL_BACK and LEFT; any thread may read it (the UI art swap follows it, plan-ui-scale-option.md 7).
 LONG UiScale_AppliedPct();
 void UiScale_ResetApplied();   // tests
