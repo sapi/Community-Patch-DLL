@@ -1172,8 +1172,11 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 	op.tessFactor = (float)m_opt.tess;
 	op.tileD4 = (uint32_t)m_opt.tileD4;
 	// issue 0191: the EXE's LOD (c5r::terrain kLodExe, the default) scales by the EXE's back-buffer width [0x301056C]: the
-	// camera block's viewport width (D3DVIEWPORT9 0x2DD1FB8, back-buffer pixels) [I that the two are equal], else the target's
-	op.lodWidth = f.cam.vpW ? f.cam.vpW : w;
+	// camera block's back-buffer width (bbW, the composite's) when published, as the residency's view does; else the
+	// viewport width (D3DVIEWPORT9 0x2DD1FB8, back-buffer pixels) [I that the two are equal]; else the target's. bbW first:
+	// VP64's UI scale writes the UI layout size (the client / the scale) into g_Viewport, so vpW is half the back buffer
+	// at a 2x UI scale and would pick coarser terrain
+	op.lodWidth = f.cam.bbW ? f.cam.bbW : (f.cam.vpW ? f.cam.vpW : w);
 	op.color = m_opt.color;
 	op.fallback = m_opt.fallback;
 	op.constantRgba = m_opt.constantRgba;

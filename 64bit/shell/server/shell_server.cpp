@@ -574,7 +574,11 @@ static int GridDrawCam(Server& s, GridState& g, const GridOpts& o, const VPShell
 	float bh = (float)(use->bbH ? use->bbH : (use->vpH ? use->vpH : s.height));
 	float kx = (float)s.width / bw, ky = (float)s.height / bh;
 	D3D11_VIEWPORT vp = { 0, 0, (float)s.width, (float)s.height, 0, 1 };
-	if (use->vpW && use->vpH) vp = { use->vpX * kx, use->vpY * ky, use->vpW * kx, use->vpH * ky, 0, 1 };
+	// the viewport's size: the back buffer's when the composite publishes it (VP64's UI scale writes the UI layout size,
+	// the client / the scale, into the EXE's g_Viewport, so vpW x vpH is half the back buffer at a 2x UI scale, which
+	// drew the outline into a quarter of the target); else the EXE's viewport
+	const uint32_t vw = use->bbW ? use->bbW : use->vpW, vh = use->bbH ? use->bbH : use->vpH;
+	if (vw && vh) vp = { use->vpX * kx, use->vpY * ky, vw * kx, vh * ky, 0, 1 };
 	s.ctx->RSSetViewports(1, &vp);
 	UINT stride = 12, off = 0;
 	s.ctx->IASetInputLayout(g.il);

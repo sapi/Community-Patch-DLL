@@ -133,6 +133,54 @@ def test_static_camera_draws_once(rig):
     assert 1 <= tot["drawn"] <= 2, tot
 
 
+def _lod_of_run(rig, **cam):
+    """The terrain LOD of the last draw (the terrain 1s line's ' | lod L=.. min=..' part) for a static camera."""
+    c = fx.synth_camera(frame=1)
+    c.update(cam)
+    rig.sec.write_camera(c)
+    # every tile of height class 3 (the EXE's LOD list: a tile's highest sample at 30 world units / sz or more), so the
+    # rule sees the tiles in view (the plain synthetic field lists none)
+    rig.tap(load_seq=1, payload=fx.c5hf(fx.synth_field() + 6000))
+    stop, extra = rig.stop_event()
+    p = rig.start(seconds=fx.BOUND_S, extra=extra)
+    pat = re.compile(r"\| lod L=(-?\d+) mip=\S+ step=\S+ tess=\S+ min=(\S+) value=(\S+) visible=(\d+)")
+
+    def lod():
+        for ln in reversed(rig.text().splitlines()):
+            m = pat.search(ln) if "terrain 1s:" in ln else None
+            if m and int(m.group(4)) > 0:
+                return m.groups()
+        return None
+
+    t_end = time.time() + fx.WAIT_S
+    while lod() is None and p.alive() and time.time() < t_end:
+        time.sleep(0.1)
+    got = lod()
+    stop.set()
+    assert rig.finish(p) == 0, rig.stdout()[-2000:]
+    assert got, rig.text()[-2000:]
+    return got
+
+
+def test_terrain_lod_uses_the_back_buffer_width_not_the_ui_layout(rig, tmp_path, hidden_desktop, built, exe):
+    """VP64 UI scaling (Task 33): the composite's UI scale writes the UI layout size (the client / the scale) into the
+    EXE's g_Viewport, which the camera block publishes as vpW x vpH. The terrain LOD scales by the back-buffer width,
+    so with bbW published it takes bbW: a camera at a 2x UI scale (vpW x vpH halved, bbW x bbH the target) draws the
+    same LOD as the plain camera (it took the halved width, and so coarser terrain, before)."""
+    # an EXE back buffer of 2560 x 1920 (the target stays 320 x 240), so that the rule's level is below its clamp at 4
+    big = dict(vpW=2560, vpH=1920, bbW=2560, bbH=1920)
+    plain = _lod_of_run(rig, **big)
+    assert int(plain[0]) < 4, plain
+    sub = tmp_path / "scaled"
+    sub.mkdir()
+    r2 = fx.Rig(sub, hidden_desktop, built, exe, "lod_scaled")
+    try:
+        scaled = _lod_of_run(r2, **dict(big, vpW=1280, vpH=960))
+    finally:
+        r2.close()
+    assert scaled == plain, (plain, scaled)
+
+
 @pytest.mark.parametrize("value,flags", [(None, 0), ("0", 0), ("1", 8)])
 def test_device_flags_and_submit_counters(rig, value, flags):
     """Ticket 0435: render_prevent_driver_threading=1 creates the device with
