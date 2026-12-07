@@ -53,11 +53,42 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads)
 	return view;
 }
 
-bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool closed)
+bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool hasCount, uint32_t closes, uint32_t changes)
 {
-	// a new grid (the next load) or none (the front end, or a load before its grid): the load screen is up or comes next
-	if (gridSeq != s->loadSeq || !grid) { s->loadSeq = gridSeq; s->loadClosed = false; s->held = false; }
-	if (grid && closed) s->loadClosed = true;   // the game closed the load screen of this grid
+	s->loadSeq = gridSeq;
+	s->released = 0;
+	// no valid grid (the front end, or a load before its grid): the next valid grid is a new game, its load screen up
+	if (!grid) { s->loadClosed = false; s->held = false; }
+	if (!hasCount)   // no proxy block yet, or an older proxy's: no hold (as before Task 31), nothing kept for later
+	{
+		s->pending = 0;
+		if (grid && !s->loadClosed) { s->loadClosed = true; s->released = 1; }
+		return s->loadClosed;
+	}
+	uint8_t seen = 0;
+	if (closes < s->seenCloses || changes < s->seenChanges)
+	{
+		// the counts went back: a new proxy (a game DLL reload) counting from 0 again. Not a close; a release kept from
+		// before was the old game DLL's. What it counted past 0 already is new.
+		s->restarts++;
+		s->pending = 0;
+		if (closes) seen |= 1;
+		if (changes) seen |= 2;
+	}
+	else
+	{
+		if (closes != s->seenCloses) seen |= 1;    // the game closed a load screen
+		if (changes != s->seenChanges) seen |= 2;  // a size set in the game's Options (never under the load screen)
+	}
+	s->seenCloses = closes;
+	s->seenChanges = changes;
+	s->pending |= seen;
+	if (grid && s->pending)
+	{
+		if (!s->loadClosed) s->released = s->pending;
+		s->loadClosed = true;
+		s->pending = 0;
+	}
 	return s->loadClosed;
 }
 

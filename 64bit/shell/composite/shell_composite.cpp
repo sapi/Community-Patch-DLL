@@ -4414,8 +4414,9 @@ static volatile LONG g_uiScaleActive;
 // the game's control), unless this ini's ui_scale is not 0 (a developer override, logged); 0 for the rest of the process
 // after an exception writing the layout (g_uiScaleFault).
 static volatile LONG g_uiBlockPct;      // the block's pct at the last read (render thread writes; any thread reads)
-// Task 31: the block's loadScreenCloses (version 2) at the last read, and whether the block carries it (render thread)
-static uint32_t g_uiBlockCloses;
+// Task 31: the block's loadScreenCloses (version 2) and changes at the last read, and whether the block carries the
+// count (render thread)
+static uint32_t g_uiBlockCloses, g_uiBlockChanges;
 static bool g_uiBlockHasCloses;
 static volatile LONG g_uiScaleFault;
 static inline int UiScalePct() { return g_uiScaleFault ? 0 : g_cfg.uiScalePct ? g_cfg.uiScalePct : (int)g_uiBlockPct; }
@@ -4446,6 +4447,7 @@ static void UiScaleBlockTick()
 		InterlockedExchange(&g_uiBlockPct, (LONG)(pct > 400 ? 0 : pct));
 		g_uiBlockHasCloses = version >= 2;
 		g_uiBlockCloses = version >= 2 ? closes : 0;
+		g_uiBlockChanges = changes;
 		if (s0 != loggedSeq)
 		{
 			loggedSeq = s0;
@@ -6715,19 +6717,21 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	}
 }
 
-// Task 31: whether the load screen of the current grid has closed (UiScaleLoadClosed), every tick, also with the scale off
-// (a size turned on in the game then finds it): the proxy's count of Events.LoadScreenClose (UiScaleBlockTick, earlier in
-// this Present) moved on the camera block's valid grid. Without the count (no proxy block, or a version 1 block from an
-// older proxy) every tick counts as a close: the first write does not wait for the load screen (as before Task 31).
+// Task 31: whether the load screen of this game has closed (UiScaleLoadClosed), every tick, also with the scale off (a
+// size turned on in the game then finds it): the proxy's counts of Events.LoadScreenClose and of the sizes set in the game
+// (UiScaleBlockTick, earlier in this Present), on the camera block's valid grid. Without the count (no proxy block, or a
+// version 1 block from an older proxy) the first write does not wait for the load screen (as before Task 31).
 static void UiScaleLoadTick()
 {
-	static uint32_t seen;   // the proxy starts at 0
-	const bool closed = !g_uiBlockHasCloses || g_uiBlockCloses != seen;
-	seen = g_uiBlockCloses;
-	const bool was = g_uiScale.loadClosed, held = g_uiScale.held;
-	UiScaleLoadClosed(&g_uiScale, g_camBlk.gridValid == 1, g_camBlk.gridSeq, closed);
-	if (held && !was && g_uiScale.loadClosed)
-		Log("ui scale: the game closed the load screen of grid seq %u: the scale is written now", g_camBlk.gridSeq);
+	const bool held = g_uiScale.held;
+	const uint32_t restarts = g_uiScale.restarts;
+	UiScaleLoadClosed(&g_uiScale, g_camBlk.gridValid == 1, g_camBlk.gridSeq, g_uiBlockHasCloses, g_uiBlockCloses, g_uiBlockChanges);
+	if (g_uiScale.restarts != restarts)
+		Log("ui scale: the proxy's counts started again (%u load screens closed, %u changes from the game; a game DLL reload): "
+		    "no close", g_uiBlockCloses, g_uiBlockChanges);
+	if (held && g_uiScale.released)
+		Log("ui scale: %s of grid seq %u: the scale is written now", (g_uiScale.released & 1) ? "the game closed the load screen"
+		    : "the size was set in the game (the load screen is not up)", g_camBlk.gridSeq);
 }
 
 static void UiClipTick()

@@ -271,6 +271,56 @@ def test_scale_held_while_the_load_screen_is_up(run, tmp_path):
     run.host.kill()
 
 
+def test_load_screen_hold_survives_a_dll_reload_and_yields_to_a_size_change(run, tmp_path):
+    """Task 31 fix round 1 (review): a missed close never leaves the scale off for a game, and a game DLL reload neither
+    releases the hold early nor loses the next close. The block's counts going back to 0 (a new proxy) are no close; a size
+    set in the game (changes moving on) releases the hold; a close that comes while no grid is valid (multiplayer and
+    hotseat close the load screen by themselves) is kept for the next grid."""
+    grid_off = tmp_path / "grid_off"
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-grid-off-on", str(grid_off), seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+
+    def grid_away_and_back(between=None):
+        n, start = len(layouts(run)), len(run.log_lines("composite"))
+        grid_off.write_text("")
+        run.wait_log(r"ui scale: layout 1920x1080 full size back \(the map grid is gone: the game ended\)", start=start)
+        if between:
+            between()
+        time.sleep(0.5)
+        grid_off.unlink()
+        return n
+
+    try:
+        # a game already on when the composite reads its first version 2 block (1 close since the proxy started): written
+        write_uiscale(sec, 2, 200, 3, version=2, closes=1)
+        i, s = wait_layout(run, 1365, 768, timeout_s=30)
+        assert not lines_matching(run, r"ui scale: layout 1920x1080 held")
+        # exit to the main menu: the grid goes and the game DLL is reloaded: the new proxy publishes 0 closes again
+        grid_away_and_back(lambda: (write_uiscale(sec, 4, 200, 3, version=2, closes=0),
+                                    run.wait_log(r"ui scale: the proxy's counts started again \(0 load screens closed, 0 changes "
+                                                 r"from the game; a game DLL reload\): no close")))
+        # the next load: held (the reset released nothing), and stays so
+        run.wait_log(r"ui scale: layout 1920x1080 held at the full size while the load screen of grid seq \d+ is up", timeout_s=20)
+        n = len(layouts(run))
+        time.sleep(2.0)
+        assert all(x[:2] == (1920, 1080) for x in layouts(run)[n:]), layouts(run)[n:]
+        # its close was missed; the player sets the size in the game's Options: written at once
+        write_uiscale(sec, 6, 200, 3, changes=1, version=2, closes=0)
+        i, s = wait_layout(run, 1365, 768, after=n)
+        run.wait_log(r"ui scale: the size was set in the game \(the load screen is not up\) of grid seq \d+: the scale is written now")
+        # a load whose close comes while no grid is valid: kept, the next grid not held
+        held = len(lines_matching(run, r"ui scale: layout 1920x1080 held"))
+        n = grid_away_and_back(lambda: write_uiscale(sec, 8, 200, 3, changes=1, version=2, closes=1))
+        i, s = wait_layout(run, 1365, 768, after=n + 1)
+        assert len(lines_matching(run, r"ui scale: layout 1920x1080 held")) == held
+        assert not lines_matching(run, r"ui scale: EXCEPTION")
+    finally:
+        sec.close()
+    run.host.kill()
+
+
 def read_uiscale_composite(sec):
     """The compositor's part: clientW, clientH, appliedPct, compositePid, ticks."""
     return struct.unpack("<5I", sec.read(UISCALE_OFFSET + 32, 20))
