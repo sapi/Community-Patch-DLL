@@ -207,6 +207,21 @@ bool LoadUiTexture(const std::vector<uint8_t>& dds, const std::vector<uint8_t>* 
 	Surface ix;
 	if (!Header(*index, "index", ix, err)) return false;
 	if (ix.bits != 8 && ix.bits != 16) return err = "index: " + std::to_string(ix.bits) + "-bit index is not supported (8 or 16)", false;
+	// A stray tag (Task 30): a one-entry index naming tile 0 with an atlas larger than one tile is a plain image. The game draws the
+	// whole atlas (as an unmodified game shows [L]), so
+	// the logical image is the atlas, read as one level; rebuilt by the tile rule it would be the atlas's top-left n x n corner.
+	const bool firstTile = ix.bits == 8 ? (*index)[kHeader] == 0 : ((*index)[kHeader] | (*index)[kHeader + 1]) == 0;
+	if (ix.w == 1 && ix.h == 1 && firstTile && ((uint32_t)n < a.w || (uint32_t)n < a.h))
+	{
+		Rgba r;
+		r.w = (int)a.w;
+		r.h = (int)a.h;
+		r.px.resize((size_t)a.w * a.h * 4);
+		for (size_t i = 0; i < (size_t)a.w * a.h; ++i) Pixel(dds, kHeader + i * 4, &r.px[i * 4]);
+		out = std::move(r);
+		Hash32(out, orig);
+		return true;
+	}
 	if ((uint32_t)n > a.w) return err = "texture: atlas narrower than one tile", false;
 	const uint32_t tpr = a.w / (uint32_t)n, trows = a.h / (uint32_t)n;
 	const uint64_t lw = (uint64_t)ix.w * (uint64_t)n, lh = (uint64_t)ix.h * (uint64_t)n;

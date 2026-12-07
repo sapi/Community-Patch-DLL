@@ -72,7 +72,8 @@ struct Original
 	uint32_t mips = 1;     // the levels the game uploads: the DDS header's mip count (0 counts as 1); 1 for a tagged atlas (its copy has one)
 };
 // texload.cpp. The texture as the game draws it, from a DDS file's bytes and, for a tile atlas, its -index.dds bytes (null when
-// there is none). Untagged 32-bit A8R8G8B8 maps to R,G,B,A. A "BC00n" tagged atlas is rebuilt through its 16-bit or 8-bit index.
+// there is none). Untagged 32-bit A8R8G8B8 maps to R,G,B,A. A "BC00n" tagged atlas is rebuilt through its 16-bit or 8-bit index,
+// except a stray tag: a 1 x 1 index naming tile 0 with an atlas larger than one tile is the whole atlas (the game draws it whole).
 // A DXT1, DXT3 or DXT5 file is decoded by DecodeBc; its block data must fit the file.
 // An untagged file with a header mip count above 1 has that many levels (each floor(previous / 2), at least 1), tightly packed after
 // level 0; their data must fit the file and the count must not exceed UiArtFmt::ChainLevels (else "texture: mip data is shorter than
