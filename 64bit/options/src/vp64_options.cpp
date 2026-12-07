@@ -1680,7 +1680,7 @@ SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* e
 					if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) break;
 					const DWORD me = GetLastError();
 					// Task 33: a read-only file refuses the replace with access denied too, and stays read-only: fail at once,
-					// as the installer's P64MoveFileRetry does (the in-game size change waited about 5 s for nothing)
+					// as the installer's P64MoveFileRetry does (the in-game size change waited the full rename retry for nothing)
 					const DWORD at = me == ERROR_ACCESS_DENIED ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
 					const bool readOnly = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY);
 					if (t >= VP64_RENAME_RETRIES || readOnly ||

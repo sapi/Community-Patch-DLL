@@ -3787,7 +3787,7 @@ void TestSetValue()
 		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);
 	}
 	// Task 33: a read-only file: the replace is refused with access denied, and fails at once (no retry: it stays read-only,
-	// and the Lua thread that saves the size in the game would wait about 5 s for nothing), as the installer's
+	// and the Lua thread that saves the size in the game would wait the full rename retry for nothing), as the installer's
 	// P64MoveFileRetry does; the file unchanged, no .tmp left
 	{
 		const char text[] = "[Interface]\r\nUIScale = 1\r\n";

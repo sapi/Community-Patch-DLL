@@ -1049,7 +1049,7 @@ static void TestDrawRecycled()
 	UiClip_ReleaseDevice();
 	CHECK(UiClip_CbCount() == 0);
 	{
-		// a map record left open across the end is dropped too (its Unmap copies nothing)
+		// a buffer the cache no longer knows gets no record (its Unmap copies nothing)
 		D3D11_MAPPED_SUBRESOURCE m = {};
 		m.pData = exe;
 		UiClip_Map(g_ctx, cb, 0, D3D11_MAP_WRITE_DISCARD, &m);   // not a known buffer now: no record
