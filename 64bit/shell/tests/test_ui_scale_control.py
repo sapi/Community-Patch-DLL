@@ -169,6 +169,24 @@ def test_eui_xml_has_the_pulldown_in_the_interface_tab():
     assert len(pulls) == 1 and pulls[0].get("Hidden") == "1" and pulls[0].get("Style") == "GenericPullDown"
 
 
+def test_eui_interface_tab_keeps_the_clock_above_accept():
+    """Task 31 (live run 3): the pulldown went into the right-hand stack of the Interface tab and pushed its last item, EUI's
+    ClockCheckbox ("12:34"), under the Accept button. Measured live in game (Task 31 report): with the stack's padding of 8
+    the pulldown and its gap push the clock 19 layout pixels past Accept's top; the same stack with a padding of 5 ends
+    above Accept (by about as much as the stock stack did), and in the front end, where the pulldown is hidden, higher
+    still. The layout is in layout pixels, so it is the same at 1x, 1.5x and 2x. The pulldown stays where it was."""
+    root = ET.parse(EUI_XML).getroot()
+    panel = next(e for e in root.iter("Container") if e.get("ID") == "IFacePanel")
+    stacks = [st for st in panel.findall("Stack") if any(c.get("ID") == "VP64UIScalePull" for c in st)]
+    assert len(stacks) == 1
+    stack = stacks[0]
+    assert stack.get("Padding") == "5", stack.attrib
+    assert stack.get("Offset") == "110,50" and stack.get("Anchor") == "R,T", stack.attrib   # where EUI put it
+    ids = [c.get("ID") for c in stack]
+    assert ids.index("BindMousePull") + 1 == ids.index("VP64UIScalePull")
+    assert any(c.get("ID") == "ClockCheckbox" for c in stack[-1].iter("CheckBox")), "the clock is still the last item"
+
+
 # ---- text and the mod's file list -----------------------------------------------------------------------------------
 def test_the_text_keys_exist():
     root = ET.parse(TEXT).getroot()

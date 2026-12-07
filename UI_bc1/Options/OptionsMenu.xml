@@ -179,7 +179,7 @@
 				<CheckBox ID="SeparateProjectWondersCheckbox" Anchor="R,T" Offset="24,-16" String="TXT_KEY_EUI_SEPARATE_PROJECTS_WONDERS_DISPLAY" Font="TwCenMT16" IsChecked="1" NoStateChange="1" Disabled="0"/>
 			</Stack>
 
-			<Stack Anchor="R,T" Offset="110,50" Padding="8" >
+			<Stack Anchor="R,T" Offset="110,50" Padding="5" >
 				<CheckBox ID="NoBasicHelpCheckbox" String="TXT_KEY_OPSCREEN_NO_BASIC_HELP" LeadingOffset="-10" WrapWidth="450" Anchor="R,C" ToolTip="TXT_KEY_OPSCREEN_NO_BASIC_HELP_TT" />
 				<Label ID="Tooltip1TimerLength" Anchor="C,T" ToolTip="TXT_KEY_OPSCREEN_TOOLTIP_1_TIMER_LENGTH_TT" />
 				<Slider ID="Tooltip1TimerSlider" Length="300" Anchor="C,C" Style="Slider" WheelSteps="10" />
