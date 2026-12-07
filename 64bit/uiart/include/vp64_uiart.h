@@ -17,6 +17,11 @@ class GameFiles;
 }
 }  // namespace c5r
 
+namespace UiArtCodec
+{
+struct Api;
+}
+
 namespace Vp64UiArt
 {
 // An image as the generator works on it: row-major, 4 floats per pixel (R, G, B, A), each 0..255 (not clipped while it is processed).
@@ -346,9 +351,14 @@ std::vector<uint8_t> NearestBytes(const std::vector<uint8_t>& bytes, int w, int 
 class StoreWriter
 {
 public:
-	// sizes: the stores to write (each UiArtFmt::IsSize).
-	StoreWriter(OutputWriter& w, const std::vector<int>& sizes);
-	// Writes ui-art/<pct>/<FileName(hash, w, h)> (FileHeader, codec 0, then bytes) at once and keeps only the record. Thread safe.
+	// sizes: the stores to write (each UiArtFmt::IsSize). codec: 1 (the default) writes each file as codec 1 (ui_art_codec.h:
+	// the filter, then XPRESS_HUFF) when that is smaller and decodes back to the same bytes, else codec 0; 0 writes every file
+	// raw. api: the Cabinet functions to use (a test's own); null loads Cabinet.dll from System32 once per process. Without a
+	// compressor every file is codec 0, with one note.
+	StoreWriter(OutputWriter& w, const std::vector<int>& sizes, int codec = 1, const UiArtCodec::Api* api = NULL);
+	// Writes ui-art/<pct>/<FileName(hash, w, h)> (FileHeader, then the body) at once and keeps only the record. Thread safe.
+	// A codec-1 body is decoded in memory and compared with bytes before it is written: a mismatch is a check failure (counted,
+	// one note) and the file is written as codec 0.
 	// std::invalid_argument for a size not given, a format that is not UiArtFmt::IsArtFormat, a mip count of 0 or above the chain,
 	// bytes not the level sum (outW * outH * 4 for one level; the full chain of outW x outH when mips > 1), or outW / outH not
 	// OutSize of w / h.
@@ -356,11 +366,24 @@ public:
 	// Writes each size's index.bin, records sorted by (hash, w, h, format); std::logic_error on a repeated key.
 	void Finish();
 	size_t Count(int pct) const;
+	// per size: files of each codec, and the bytes stored after the headers against the raw levels they hold
+	struct Stats
+	{
+		size_t codec0 = 0, codec1 = 0;
+		uint64_t stored = 0, raw = 0;
+	};
+	Stats StatsOf(int pct) const;
+	size_t CheckFailures() const;
+	std::vector<std::string> Notes() const;  // one line per check failure, and one when no compressor could be had
 
 private:
 	OutputWriter& w_;
 	std::vector<int> sizes_;
 	std::vector<std::vector<UiArtFmt::IndexRecord> > recs_;  // parallel to sizes_
+	std::vector<Stats> stats_;                              // parallel to sizes_
+	const UiArtCodec::Api* api_;                            // null: codec 0 only
+	size_t checkFailures_;
+	std::vector<std::string> notes_;
 	mutable std::mutex m_;
 };
 // The stored image format: DXGI_FORMAT_R8G8B8A8_TYPELESS.

@@ -6,7 +6,9 @@
 // rebind, shadow, otherdevice, damaged, thread, late, early (recognition at first bind: textures made before the switch loaded),
 // earlycap (the bind queue's cap), bc (block-compressed originals), mipchain (mipped originals), audit (the map-draw audit),
 // queuedwrite (a write to a texture waiting for its check), misses (Task 21: the miss list at UI draws and the audit with a second UI
-// vertex shader, through ui_scale.cpp's real UI-draw test).
+// vertex shader, through ui_scale.cpp's real UI-draw test); codec (Task 22: codec 1's filter, its golden layout, the codec round
+// trip and the reader's negatives, no device) and codec1 (codec-1 stores on WARP: the same pixels as codec 0, damaged files,
+// Cabinet missing).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -20,6 +22,7 @@
 #include <thread>
 #include <vector>
 #include "ui_art_format.h"
+#include "ui_art_codec.h"
 #include "ui_art.h"
 #include "ui_scale.h"   // the UI-draw test the miss list and the audit use (UiBias_IsUiDraw), linked in (Task 21)
 #include "VSFullscreen.h"
@@ -191,7 +194,19 @@ static void TestFormat()
 	file = MakeFile(want, 0, (uint32_t)px, px); file[20] = 76;   // the substitute's format is always 27
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
 	file = MakeFile(want, 0, (uint32_t)px, px);
-	file = MakeFile(want, 1, (uint32_t)px, px);   // codec 1 is not yet supported
+	file = MakeFile(want, 1, 100, 104);   // codec 1 (Task 22): a stream of storedBytes, then its 4-byte check
+	CHECK(ParseFileHeader(file.data(), file.size(), want, &fh, &err) && fh.codec == 1 && fh.storedBytes == 100);
+	file = MakeFile(want, 1, 101, 104);   // storedBytes larger than the file holds
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 1, 99, 104);    // storedBytes smaller than the stream
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 1, 0, 4);       // no stream
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 1, 100, 100);   // no check after the stream
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 2, (uint32_t)px, px);   // codec 2 is not a codec
+	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
+	file = MakeFile(want, 2, 100, 104);
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
 	file = MakeFile(want, 0, (uint32_t)px - 4, px);   // storedBytes mismatch
 	CHECK(!ParseFileHeader(file.data(), file.size(), want, &fh, &err));
@@ -265,6 +280,162 @@ static void TestFormat()
 		CHECK(!ParseFileHeader(f.data(), f.size(), mip, &fh, &err));
 	}
 	printf("ui_art_test: format: done\n");
+}
+
+// ---- codec 1 (Task 22): the filter, its golden layout, the codec round trip and the reader's negatives (no device) ----------
+static Bytes Lcg(size_t n, uint32_t seed)
+{
+	Bytes b(n);
+	uint32_t x = seed * 2654435761u + 1;
+	for (size_t i = 0; i < n; ++i) { x = x * 1664525u + 1013904223u; b[i] = (uint8_t)(x >> 24); }
+	return b;
+}
+static Bytes Smooth(uint32_t w, uint32_t h, uint32_t levels)
+{
+	Bytes b;
+	for (uint32_t l = 0; l < levels; ++l)
+	{
+		const uint32_t lw = (std::max)(1u, w >> l), lh = (std::max)(1u, h >> l);
+		for (uint32_t y = 0; y < lh; ++y)
+			for (uint32_t x = 0; x < lw; ++x)
+			{
+				b.push_back((uint8_t)(x * 255 / lw)); b.push_back((uint8_t)(y * 255 / lh));
+				b.push_back((uint8_t)((x + y) * 127 / (lw + lh))); b.push_back((uint8_t)(255 - x * 64 / lw));
+			}
+	}
+	return b;
+}
+static bool RoundTrips(const Bytes& raw, uint32_t w, uint32_t h, uint32_t levels)
+{
+	if ((uint64_t)raw.size() != UiArtFmt::ChainBytes(w, h, levels)) return false;
+	Bytes f(raw.size(), 0xcd), back(raw.size(), 0xab);
+	UiArtFmt::FilterLevels(raw.data(), f.data(), w, h, levels);
+	UiArtFmt::UnfilterLevels(f.data(), back.data(), w, h, levels);
+	return back == raw;
+}
+static const UiArtCodec::Api* SystemCodec()
+{
+	static UiArtCodec::Api a;
+	static const bool ok = UiArtCodec::LoadSystem(&a);
+	return ok ? &a : nullptr;
+}
+// a codec-1 body of `bytes` exactly as given (no filter): the stream and its check; storedBytes into *stored
+static Bytes RawStream(const Bytes& bytes, uint32_t* stored)
+{
+	Bytes b(bytes.size() + 4096);
+	const size_t n = SystemCodec() ? UiArtCodec::Compress(*SystemCodec(), bytes.data(), bytes.size(), b.data(), b.size()) : 0;
+	b.resize(n);
+	const uint32_t c = UiArtFmt::StreamCheck(b.data(), n);
+	b.insert(b.end(), (const uint8_t*)&c, (const uint8_t*)&c + 4);
+	*stored = (uint32_t)n;
+	return b;
+}
+
+static void TestCodecPure()
+{
+	using namespace UiArtFmt;
+	CHECK(ChainBytes(24, 24, 5) == (576 + 144 + 36 + 9 + 1) * 4 && ChainBytes(5, 3, 1) == 60 && ChainBytes(5, 3, 0) == 0);
+	// golden: the filter's byte layout, pinned (the same vectors as the x64 generator's test)
+	{
+		const uint8_t px[16] = { 10, 20, 30, 40, 15, 18, 30, 50, 0, 255, 1, 2, 1, 0, 1, 2 };
+		const uint8_t want[16] = { 10, 5, 0, 1, 20, 254, 255, 1, 30, 0, 1, 0, 40, 10, 2, 0 };
+		uint8_t got[16] = {}, back[16] = {};
+		FilterLevels(px, got, 2, 2, 1);
+		CHECK(!memcmp(got, want, 16));
+		UnfilterLevels(want, back, 2, 2, 1);
+		CHECK(!memcmp(back, px, 16));
+		const uint8_t cpx[12] = { 1, 2, 3, 4, 5, 7, 9, 11, 100, 101, 102, 103 };
+		const uint8_t cwant[12] = { 1, 4, 2, 5, 3, 6, 4, 7, 100, 101, 102, 103 };
+		uint8_t cgot[12] = {};
+		FilterLevels(cpx, cgot, 2, 1, 2);
+		CHECK(!memcmp(cgot, cwant, 12));
+		const uint8_t a1[1] = { 'a' };
+		CHECK(StreamCheck(a1, 0) == 0x811c9dc5u && StreamCheck(a1, 1) == 0xe40c292cu);
+	}
+	// round trips: 1x1, 1xN, Nx1, odd sizes, full chains down to 1x1, random, constant and smooth images
+	const uint32_t dims[][2] = { { 1, 1 }, { 1, 7 }, { 7, 1 }, { 5, 3 }, { 13, 9 }, { 64, 3 }, { 3, 64 }, { 33, 17 } };
+	uint32_t seed = 1;
+	for (const auto& d : dims)
+		for (uint32_t levels : { 1u, ChainLevels(d[0], d[1]) })
+		{
+			const size_t n = (size_t)ChainBytes(d[0], d[1], levels);
+			CHECK(RoundTrips(Lcg(n, seed++), d[0], d[1], levels));
+			CHECK(RoundTrips(Bytes(n, 0x7f), d[0], d[1], levels));
+			CHECK(RoundTrips(Smooth(d[0], d[1], levels), d[0], d[1], levels));
+		}
+
+	// the codec through x86 Cabinet.dll: byte-identical, more than 3x smaller for a smooth image; noise is not smaller
+	const UiArtCodec::Api* api = SystemCodec();
+	CHECK(api && UiArtCodec::CanEncode(api));
+	if (!api) { printf("ui_art_test: codec: done\n"); return; }
+	const uint32_t w = 120, h = 80, levels = ChainLevels(w, h);
+	const Bytes raw = Smooth(w, h, levels);
+	Bytes body;
+	CHECK(UiArtCodec::Encode(api, raw.data(), raw.size(), w, h, levels, &body) == UiArtCodec::ENC_CODEC1 && body.size() * 3 < raw.size());
+	FileHeader f = {};
+	f.outW = w; f.outH = h; f.codec = 1; f.levels = (uint16_t)levels; f.storedBytes = (uint32_t)(body.size() - kStreamCheckBytes);
+	Bytes out(raw.size()), scratch(raw.size());
+	const char* err = nullptr;
+	CHECK(body.size() > kStreamCheckBytes && UiArtCodec::DecodeBody(api, f, body.data(), body.size(), out.data(), scratch.data(), &err) && out == raw);
+	const Bytes noise = Lcg((size_t)ChainBytes(64, 64, 1), 9);
+	Bytes nb;
+	CHECK(UiArtCodec::Encode(api, noise.data(), noise.size(), 64, 64, 1, &nb) == UiArtCodec::ENC_NOT_SMALLER && nb.empty());
+	if (body.size() <= kStreamCheckBytes + 16) { printf("ui_art_test: codec: done\n"); return; }
+
+	// the reader's negatives: each a clean false
+	err = nullptr;
+	{   // a truncated stream (its check made to match, so the decompressor itself sees it short)
+		Bytes cut = body;
+		FileHeader g = f;
+		cut.resize(cut.size() - kStreamCheckBytes - 9);
+		g.storedBytes = (uint32_t)cut.size();
+		const uint32_t c = StreamCheck(cut.data(), cut.size());
+		cut.insert(cut.end(), (const uint8_t*)&c, (const uint8_t*)&c + 4);
+		CHECK(!UiArtCodec::DecodeBody(api, g, cut.data(), cut.size(), out.data(), scratch.data(), &err) && err);
+	}
+	bool allFlipsRefused = true;   // one byte flipped anywhere in the stream or its check
+	for (size_t i = 0; i < body.size(); i += 1 + body.size() / 61)
+	{
+		Bytes bad = body;
+		bad[i] ^= 0x40;
+		allFlipsRefused = allFlipsRefused && !UiArtCodec::DecodeBody(api, f, bad.data(), bad.size(), out.data(), scratch.data(), &err);
+	}
+	{ Bytes bad = body; bad.back() ^= 1; allFlipsRefused = allFlipsRefused && !UiArtCodec::DecodeBody(api, f, bad.data(), bad.size(), out.data(), scratch.data(), &err); }
+	CHECK(allFlipsRefused);
+	{   // storedBytes larger than the body holds, and smaller than the stream
+		FileHeader g = f; g.storedBytes += 1;
+		CHECK(!UiArtCodec::DecodeBody(api, g, body.data(), body.size(), out.data(), scratch.data(), &err));
+		g = f; g.storedBytes -= 1;
+		CHECK(!UiArtCodec::DecodeBody(api, g, body.data(), body.size(), out.data(), scratch.data(), &err));
+	}
+	{   // a stream that decodes to fewer, or more, bytes than the levels hold (its check valid: only the decoded size is wrong)
+		const size_t one = (size_t)ChainBytes(16, 16, 1);
+		FileHeader g = {};
+		g.outW = 16; g.outH = 16; g.codec = 1; g.levels = 1;
+		Bytes o(one), sc(one);
+		uint32_t st = 0;
+		const Bytes img = Smooth(16, 16, 1);
+		Bytes s1 = RawStream(img, &st);
+		g.storedBytes = st;
+		CHECK(UiArtCodec::DecodeBody(api, g, s1.data(), s1.size(), o.data(), sc.data(), &err));   // the control: exactly the size
+		Bytes s2 = RawStream(Bytes(img.begin(), img.end() - 4), &st);
+		g.storedBytes = st;
+		CHECK(!UiArtCodec::DecodeBody(api, g, s2.data(), s2.size(), o.data(), sc.data(), &err));
+		Bytes large = img;
+		large.resize(large.size() + 64, 3);
+		Bytes s3 = RawStream(large, &st);
+		g.storedBytes = st;
+		CHECK(!UiArtCodec::DecodeBody(api, g, s3.data(), s3.size(), o.data(), sc.data(), &err));
+	}
+	{   // codec 2; codec 1 without a decompressor
+		FileHeader g = f; g.codec = 2;
+		CHECK(!UiArtCodec::DecodeBody(api, g, body.data(), body.size(), out.data(), scratch.data(), &err));
+		UiArtCodec::Api none = {};
+		err = nullptr;
+		CHECK(!UiArtCodec::DecodeBody(&none, f, body.data(), body.size(), out.data(), scratch.data(), &err) && err && !strcmp(err, "file: codec 1 unavailable"));
+		CHECK(!UiArtCodec::DecodeBody(nullptr, f, body.data(), body.size(), out.data(), scratch.data(), &err));
+	}
+	printf("ui_art_test: codec: done\n");
 }
 
 // =========================================================================================================================
@@ -1949,6 +2120,143 @@ static void TestQueuedWrite()
 	printf("ui_art_test: queuedwrite: done\n");
 }
 
+// ---- codec-1 stores on WARP (Task 22): the same pixels as codec 0, damaged files, Cabinet missing -------------------------
+enum Damage { DMG_NONE, DMG_RAW, DMG_TRUNC, DMG_FLIP, DMG_STORED_LARGE, DMG_STORED_SMALL, DMG_DEC_SMALL, DMG_DEC_LARGE, DMG_CODEC2 };
+struct C1Img { int seed; uint32_t mips; Damage dmg; };   // 64 x 64 R8G8B8A8 originals of seed's pixels
+// a store of every image's art (ArtLevel, every level of a mipped one): codec 1 (Encode, as the generator writes it) unless
+// DMG_RAW (codec 0), then the damage
+static void WriteStoreC(const std::wstring& root, uint32_t pct, const std::vector<C1Img>& imgs)
+{
+	const std::wstring dir = root + L"\\" + std::to_wstring(pct);
+	CreateDirectoryW(dir.c_str(), nullptr);
+	std::vector<UiArtFmt::IndexRecord> recs;
+	for (const C1Img& m : imgs) recs.push_back(Rec(PixHash(m.seed, 64, 64), 64, 64, pct, 27, m.mips));
+	std::sort(recs.begin(), recs.end(), UiArtFmt::Less);
+	CHECK(WriteAll(dir + L"\\index.bin", MakeIndex(pct, recs)));
+	for (const C1Img& m : imgs)
+	{
+		const UiArtFmt::IndexRecord r = Rec(PixHash(m.seed, 64, 64), 64, 64, pct, 27, m.mips);
+		const uint32_t levels = m.mips > 1 ? UiArtFmt::ChainLevels(r.outW, r.outH) : 1;
+		Bytes px;
+		for (uint32_t l = 0; l < levels; ++l) { const Bytes b = ArtLevel(m.seed, pct, r.outW, r.outH, l); px.insert(px.end(), b.begin(), b.end()); }
+		Bytes f;
+		if (m.dmg == DMG_RAW)
+		{
+			f = MakeFile(r, 0, (uint32_t)px.size(), px.size());
+			memcpy(&f[32], px.data(), px.size());
+		}
+		else
+		{
+			Bytes body;
+			uint32_t stored = 0;
+			if (m.dmg == DMG_DEC_SMALL || m.dmg == DMG_DEC_LARGE)
+			{
+				Bytes wrong = px;
+				if (m.dmg == DMG_DEC_SMALL) wrong.resize(wrong.size() - 4);
+				else wrong.resize(wrong.size() + 64, 5);
+				body = RawStream(wrong, &stored);
+			}
+			else
+			{
+				CHECK(UiArtCodec::Encode(SystemCodec(), px.data(), px.size(), r.outW, r.outH, levels, &body) == UiArtCodec::ENC_CODEC1);
+				stored = (uint32_t)(body.size() - UiArtFmt::kStreamCheckBytes);
+			}
+			CHECK(body.size() * 3 < px.size());
+			if (m.dmg == DMG_STORED_LARGE) stored += 50;
+			if (m.dmg == DMG_STORED_SMALL) stored -= 3;
+			f = MakeFile(r, m.dmg == DMG_CODEC2 ? 2 : 1, stored, body.size());
+			memcpy(&f[32], body.data(), body.size());
+			if (m.dmg == DMG_TRUNC) f.resize(f.size() - 7);
+			if (m.dmg == DMG_FLIP) f[32 + body.size() / 2] ^= 0x10;
+		}
+		char name[48];
+		UiArtFmt::FileName(name, r.hash, 64, 64);
+		CHECK(WriteAll(dir + L"\\" + std::wstring(name, name + strlen(name)), f));
+	}
+}
+static bool NoCabinet(UiArtCodec::Api* a) { memset(a, 0, sizeof *a); return false; }   // Windows 7: no Cabinet.dll
+
+static void TestCodec1Switch()
+{
+	const DXGI_FORMAT R = DXGI_FORMAT_R8G8B8A8_TYPELESS, U = DXGI_FORMAT_R8G8B8A8_UNORM;
+	// the same art (seed 41: one level; seed 42: the whole chain) from a codec-0 store and from a codec-1 store: the same pixels
+	const std::wstring r0 = MakeRoot(L"codec1 raw"), r1 = MakeRoot(L"codec1");
+	WriteStoreC(r0, 200, { { 41, 1, DMG_RAW }, { 42, 7, DMG_RAW } });
+	WriteStoreC(r1, 200, { { 41, 1, DMG_NONE }, { 42, 7, DMG_NONE } });
+	for (int k = 0; k < 2; ++k)
+	{
+		CHECK(Begin(k ? r1 : r0) == 1);
+		ID3D11Texture2D* t1 = CreateArt(R, 41, 64, 64, 1);
+		ID3D11Texture2D* t2 = CreateArt(R, 42, 64, 64, 7);
+		ID3D11ShaderResourceView* v1 = ViewOf(t1, U);
+		ID3D11ShaderResourceView* v2 = ViewOf(t2, U);
+		CHECK(UiArt_Counts().recorded == 2);
+		UiArt_Tick(g_dev, g_ctx, 200);
+		CHECK(UiArt_Counts().failed == 0);
+		ID3D11ShaderResourceView* s = SubOf(v1);
+		CHECK(SubLevelsMatch(s, 41, 200, 128, 128, 1));
+		Rel(s);
+		s = SubOf(v2);
+		CHECK(SubLevelsMatch(s, 42, 200, 128, 128, 8));
+		Rel(s);
+		// the switch line keeps its form, with the decode time after it
+		CHECK(LogHas("ui art: size 200%: 2 textures switched in ") && LogHas(" ms, 0 not in the store, 0 failed, decode ") && !LogHas("codec 1 needs"));
+		UiArt_Tick(g_dev, g_ctx, 0);
+		Rel(v1); Rel(v2); Rel(t1); Rel(t2);
+	}
+
+	// damaged codec-1 files: each a clean failure with no art; the good codec-1 and codec-0 files beside them load
+	const std::wstring r2 = MakeRoot(L"codec1 damaged");
+	const std::vector<C1Img> dmg = { { 51, 1, DMG_TRUNC }, { 52, 1, DMG_FLIP }, { 53, 1, DMG_STORED_LARGE }, { 54, 1, DMG_STORED_SMALL },
+	                                 { 55, 1, DMG_DEC_SMALL }, { 56, 7, DMG_DEC_LARGE }, { 57, 1, DMG_CODEC2 }, { 58, 7, DMG_NONE }, { 59, 1, DMG_RAW } };
+	WriteStoreC(r2, 200, dmg);
+	CHECK(Begin(r2) == 1);
+	std::vector<ID3D11Texture2D*> ts;
+	std::vector<ID3D11ShaderResourceView*> vs;
+	for (const C1Img& m : dmg) { ts.push_back(CreateArt(R, m.seed, 64, 64, m.mips)); vs.push_back(ViewOf(ts.back(), U)); }
+	CHECK(UiArt_Counts().recorded == (LONG)dmg.size());
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_Counts().failed == 7);
+	for (size_t i = 0; i < 7; ++i) CHECK(!SubOf(vs[i]));
+	ID3D11ShaderResourceView* s = SubOf(vs[7]);
+	CHECK(SubLevelsMatch(s, 58, 200, 128, 128, 8));
+	Rel(s);
+	s = SubOf(vs[8]);
+	CHECK(SubLevelsMatch(s, 59, 200, 128, 128, 1));
+	Rel(s);
+	CHECK(LogHas("ui art: size 200%: 2 textures switched in ") && LogHas(" 7 failed, decode "));
+	CHECK(Count(g_logText, ": file: stored size mismatch") == 3 && Count(g_logText, ": file: stream check mismatch") == 1 &&
+	      Count(g_logText, ": file: corrupt stream") == 2 && Count(g_logText, ": file: unsupported codec") == 1);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	for (size_t i = 0; i < ts.size(); ++i) { Rel(vs[i]); Rel(ts[i]); }
+
+	// Cabinet missing (the loader injected): codec-1 files fail cleanly with one line for the session; codec 0 still loads
+	const std::wstring r3 = MakeRoot(L"codec1 no cabinet");
+	WriteStoreC(r3, 200, { { 41, 1, DMG_NONE }, { 42, 7, DMG_NONE }, { 43, 1, DMG_RAW } });
+	CHECK(Begin(r3) == 1);
+	UiArt_SetCodecLoaderForTest(NoCabinet);
+	ID3D11Texture2D* a = CreateArt(R, 41, 64, 64, 1);
+	ID3D11Texture2D* b = CreateArt(R, 42, 64, 64, 7);
+	ID3D11Texture2D* c = CreateArt(R, 43, 64, 64, 1);
+	ID3D11ShaderResourceView* va = ViewOf(a, U);
+	ID3D11ShaderResourceView* vb = ViewOf(b, U);
+	ID3D11ShaderResourceView* vc = ViewOf(c, U);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	CHECK(UiArt_Counts().failed == 2 && !SubOf(va) && !SubOf(vb));
+	s = SubOf(vc);
+	CHECK(SubLevelsMatch(s, 43, 200, 128, 128, 1));
+	Rel(s);
+	CHECK(Count(g_logText, "ui art: codec 1 needs Windows 8 or later; 2 textures without art") == 1 && !LogHas("codec 1 unavailable"));
+	CHECK(LogHas("ui art: size 200%: 1 textures switched in ") && LogHas(" 2 failed, decode "));
+	UiArt_Tick(g_dev, g_ctx, 0);
+	UiArt_Tick(g_dev, g_ctx, 200);   // a second switch: counted again, never logged again
+	CHECK(UiArt_Counts().failed == 4 && Count(g_logText, "codec 1 needs Windows 8") == 1);
+	UiArt_Tick(g_dev, g_ctx, 0);
+	Rel(va); Rel(vb); Rel(vc); Rel(a); Rel(b); Rel(c);
+	UiArt_ResetForTest();   // the system loader again
+	printf("ui_art_test: codec1: done\n");
+}
+
 static void TestArtSwitch(const char* scratch)
 {
 	wchar_t w[MAX_PATH];
@@ -1980,6 +2288,7 @@ static void TestArtSwitch(const char* scratch)
 	TestAudit();
 	TestMisses();
 	TestQueuedWrite();
+	TestCodec1Switch();
 	UiArt_ResetForTest();
 	UiArtEnv quiet;
 	quiet.log = nullptr; quiet.ownFlag = nullptr; quiet.listMisses = false;
@@ -1994,6 +2303,7 @@ int main(int argc, char** argv)
 	if (argc < 2 || !argv[1][0] || argv[1][0] == '-') { printf("usage: ui_art_test.exe <scratch folder> [--expect-fail]\n"); return 2; }
 	const bool expectFail = argc > 2 && !strcmp(argv[2], "--expect-fail");
 	TestFormat();
+	TestCodecPure();
 	TestArtSwitch(argv[1]);
 	if (expectFail) CHECK(!"--expect-fail: this check must fail");
 	if (g_fails) { printf("ui_art_test: %d of %d checks FAILED\n", g_fails, g_checks); return 1; }

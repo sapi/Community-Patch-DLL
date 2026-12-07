@@ -4,6 +4,9 @@
 // sorted strictly by (hash, w, h, format)) and one file per image (FileHeader, then every level, largest first, tight rows, raw
 // RGBA). Version 2: a record names the ORIGINAL's format (27, or BC1/BC2/BC3_TYPELESS 70, 73, 76) and mip count; the file always
 // holds 32-bit art (format 27): one level, or the whole chain down to 1x1 when the original has more than one mip.
+// Codec (Task 22): 0 stores those levels raw (storedBytes = their sum); 1 stores FilterLevels of them compressed with XPRESS_HUFF
+// (storedBytes = the stream's size), then a 4-byte FNV-1a 32 of the stream; ui_art_codec.h checks it, decodes, and checks the
+// decoded size against the levels' sum.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -17,7 +20,7 @@ namespace UiArtFmt
 
 	struct IndexHeader { char magic[8]; uint32_t version, pct, count, reserved[3]; };                 // magic "VP64UIA\0", version 2
 	struct IndexRecord { uint64_t hash; uint32_t w, h, format, outW, outH; uint16_t mips, reserved; };   // w, h, format, mips: the original's
-	struct FileHeader  { char magic[8]; uint32_t version, outW, outH, format; uint16_t codec, levels; uint32_t storedBytes; };  // magic "VP64UIT\0"; format 27; codec 0 raw, 1 XPRESS_HUFF (reserved)
+	struct FileHeader  { char magic[8]; uint32_t version, outW, outH, format; uint16_t codec, levels; uint32_t storedBytes; };  // magic "VP64UIT\0"; format 27; codec 0 raw, 1 filter + XPRESS_HUFF (ui_art_codec.h)
 
 	static_assert(sizeof(IndexHeader) == 32, "IndexHeader is 32 bytes");
 	static_assert(sizeof(IndexRecord) == 32, "IndexRecord is 32 bytes");
@@ -81,6 +84,71 @@ namespace UiArtFmt
 		if (!lw) lw = 1;
 		if (!lh) lh = 1;
 		return lw * lh * 4;
+	}
+
+	// RGBA bytes of levels 0 .. levels - 1 (64-bit: no wrap on x86)
+	inline uint64_t ChainBytes(uint32_t w, uint32_t h, uint32_t levels)
+	{
+		uint64_t n = 0;
+		for (uint32_t l = 0; l < levels; ++l) n += LevelBytes(w, h, l);
+		return n;
+	}
+
+	// ---- codec 1 (Task 22) -----------------------------------------------------------------------------------------------------
+	// A codec-1 file is FileHeader, the XPRESS_HUFF stream (storedBytes), then StreamCheck of the stream (4 bytes, little-endian).
+	// XPRESS_HUFF has no check of its own: most single flipped bytes still decode to the right length with wrong pixels.
+	const uint32_t kStreamCheckBytes = 4;
+	// FNV-1a 32 over n bytes: any one changed byte changes it (each step is a bijection of the state)
+	inline uint32_t StreamCheck(const uint8_t* p, size_t n)
+	{
+		uint32_t x = 0x811c9dc5u;
+		for (size_t i = 0; i < n; ++i) { x ^= p[i]; x *= 0x01000193u; }
+		return x;
+	}
+
+	// ---- codec 1's filter: pure byte functions, the same copy on both sides ----------------------------------------
+	// FilterLevels: raw holds `levels` levels of a w x h chain (tight RGBA rows, largest first); out (the same ChainBytes) gets, for
+	// each level in file order, its planes R, G, B, A, each the level's rows in order with every byte replaced by cur - left
+	// (mod 256; left = 0 for a row's first pixel). UnfilterLevels is its exact inverse. raw and out must not overlap.
+	inline void FilterLevels(const uint8_t* raw, uint8_t* out, uint32_t w, uint32_t h, uint32_t levels)
+	{
+		for (uint32_t l = 0; l < levels; ++l)
+		{
+			const size_t lw = (size_t)(LevelBytes(w, 1, l) / 4), lh = (size_t)(LevelBytes(1, h, l) / 4), plane = lw * lh;
+			for (size_t y = 0; y < lh; ++y)
+			{
+				const uint8_t* row = raw + y * lw * 4;
+				uint8_t* o0 = out + y * lw; uint8_t* o1 = o0 + plane; uint8_t* o2 = o1 + plane; uint8_t* o3 = o2 + plane;
+				uint8_t r = 0, g = 0, b = 0, a = 0;
+				for (size_t x = 0; x < lw; ++x, row += 4)
+				{
+					o0[x] = (uint8_t)(row[0] - r); o1[x] = (uint8_t)(row[1] - g); o2[x] = (uint8_t)(row[2] - b); o3[x] = (uint8_t)(row[3] - a);
+					r = row[0]; g = row[1]; b = row[2]; a = row[3];
+				}
+			}
+			raw += plane * 4;
+			out += plane * 4;
+		}
+	}
+	inline void UnfilterLevels(const uint8_t* filtered, uint8_t* out, uint32_t w, uint32_t h, uint32_t levels)
+	{
+		for (uint32_t l = 0; l < levels; ++l)
+		{
+			const size_t lw = (size_t)(LevelBytes(w, 1, l) / 4), lh = (size_t)(LevelBytes(1, h, l) / 4), plane = lw * lh;
+			for (size_t y = 0; y < lh; ++y)
+			{
+				uint8_t* row = out + y * lw * 4;
+				const uint8_t* f0 = filtered + y * lw; const uint8_t* f1 = f0 + plane; const uint8_t* f2 = f1 + plane; const uint8_t* f3 = f2 + plane;
+				uint8_t r = 0, g = 0, b = 0, a = 0;
+				for (size_t x = 0; x < lw; ++x, row += 4)
+				{
+					r = (uint8_t)(r + f0[x]); g = (uint8_t)(g + f1[x]); b = (uint8_t)(b + f2[x]); a = (uint8_t)(a + f3[x]);
+					row[0] = r; row[1] = g; row[2] = b; row[3] = a;
+				}
+			}
+			filtered += plane * 4;
+			out += plane * 4;
+		}
 	}
 
 	inline void FileName(char out[48], uint64_t hash, uint32_t w, uint32_t h)
@@ -162,12 +230,16 @@ namespace UiArtFmt
 		if (f.version != kVersion) return Fail(err, "file: bad version");
 		if (f.outW != want.outW || f.outH != want.outH) return Fail(err, "file: wrong size");
 		if (f.format != 27) return Fail(err, "file: wrong format");   // the substitute is always 32-bit
-		if (f.codec != 0) return Fail(err, "file: unsupported codec");
+		if (f.codec != 0 && f.codec != 1) return Fail(err, "file: unsupported codec");
 		const uint32_t levels = want.mips > 1 ? ChainLevels(f.outW, f.outH) : 1;
 		if (f.levels != levels) return Fail(err, "file: wrong level count");
-		uint64_t bytes = 0;
-		for (uint32_t l = 0; l < levels; ++l) bytes += LevelBytes(f.outW, f.outH, l);   // 64-bit: no wrap
-		if ((uint64_t)f.storedBytes != bytes || (uint64_t)(n - sizeof(FileHeader)) != bytes) return Fail(err, "file: stored size mismatch");
+		const uint64_t bytes = ChainBytes(f.outW, f.outH, levels);   // 64-bit: no wrap
+		// codec 0: the raw levels; codec 1 (ui_art_codec.h): a stream of exactly storedBytes and its 4-byte check, decoded to `bytes`
+		// by DecodeBody
+		const uint64_t body = (uint64_t)(n - sizeof(FileHeader));
+		if (f.codec == 0 ? ((uint64_t)f.storedBytes != bytes || body != bytes)
+		                 : (f.storedBytes == 0 || (uint64_t)f.storedBytes + kStreamCheckBytes != body))
+			return Fail(err, "file: stored size mismatch");
 		if (out) *out = f;
 		return true;
 	}

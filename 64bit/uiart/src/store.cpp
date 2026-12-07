@@ -1,16 +1,40 @@
-// store.cpp - StoreWriter: one .uia file per image written as it is made, and each size's sorted index.bin at the end.
+// store.cpp - StoreWriter: one .uia file per image written as it is made (codec 1 when smaller and checked, else codec 0), and
+// each size's sorted index.bin at the end.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_uiart.h"
 #include "../../shell/composite/ui_art_format.h"
+#include "../../shell/composite/ui_art_codec.h"
 #include <string.h>
 #include <algorithm>
 
 namespace Vp64UiArt
 {
-StoreWriter::StoreWriter(OutputWriter& w, const std::vector<int>& sizes) : w_(w), sizes_(sizes), recs_(sizes.size())
+namespace
+{
+// Cabinet.dll from System32, loaded once per process (thread-safe static initialisation); null on Windows 7
+const UiArtCodec::Api* SystemCodec()
+{
+	static UiArtCodec::Api a;
+	static const bool ok = UiArtCodec::LoadSystem(&a);
+	return ok ? &a : NULL;
+}
+}  // namespace
+
+StoreWriter::StoreWriter(OutputWriter& w, const std::vector<int>& sizes, int codec, const UiArtCodec::Api* api)
+    : w_(w), sizes_(sizes), recs_(sizes.size()), stats_(sizes.size()), api_(NULL), checkFailures_(0)
 {
 	for (size_t i = 0; i < sizes.size(); ++i)
 		if (!UiArtFmt::IsSize(sizes[i])) throw std::invalid_argument("StoreWriter: not a size");
+	if (codec != 0 && codec != 1) throw std::invalid_argument("StoreWriter: not a codec");
+	if (codec == 1)
+	{
+		api_ = api ? api : SystemCodec();
+		if (!UiArtCodec::CanEncode(api_))
+		{
+			api_ = NULL;
+			notes_.push_back("codec 1 unavailable (Cabinet.dll or its compression functions missing): every file written as codec 0");
+		}
+	}
 }
 
 void StoreWriter::Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector<uint8_t>& bytes)
@@ -33,17 +57,32 @@ void StoreWriter::Add(int pct, const UiArtFmt::IndexRecord& r, const std::vector
 	fh.outW = r.outW;
 	fh.outH = r.outH;
 	fh.format = 27;
-	fh.codec = 0;
 	fh.levels = (uint16_t)levels;
-	fh.storedBytes = (uint32_t)bytes.size();
-	std::vector<uint8_t> file(sizeof fh + bytes.size());
-	memcpy(&file[0], &fh, sizeof fh);
-	if (!bytes.empty()) memcpy(&file[sizeof fh], &bytes[0], bytes.size());
 	char name[48];
 	UiArtFmt::FileName(name, r.hash, r.w, r.h);
+	// codec 1 when it is smaller and the reader's decode gives bytes back (outside the lock: the threads compress in parallel)
+	std::vector<uint8_t> stream;
+	const UiArtCodec::EncodeResult er =
+	    api_ ? UiArtCodec::Encode(api_, bytes.data(), bytes.size(), r.outW, r.outH, levels, &stream) : UiArtCodec::ENC_NO_CODEC;
+	const bool c1 = er == UiArtCodec::ENC_CODEC1;
+	const std::vector<uint8_t>& body = c1 ? stream : bytes;
+	fh.codec = c1 ? 1 : 0;
+	fh.storedBytes = (uint32_t)(c1 ? body.size() - UiArtFmt::kStreamCheckBytes : body.size());   // codec 1: the stream, not its check
+	std::vector<uint8_t> file(sizeof fh + body.size());
+	memcpy(&file[0], &fh, sizeof fh);
+	if (!body.empty()) memcpy(&file[sizeof fh], &body[0], body.size());
 	std::lock_guard<std::mutex> lock(m_);
 	w_.File("ui-art/" + std::to_string(pct) + "/" + name, file);
 	recs_[k].push_back(r);
+	Stats& st = stats_[k];
+	++(c1 ? st.codec1 : st.codec0);
+	st.stored += body.size();
+	st.raw += bytes.size();
+	if (er == UiArtCodec::ENC_CHECK_FAILED)
+	{
+		++checkFailures_;
+		notes_.push_back("store check failed: " + std::to_string(pct) + "/" + name + ": the codec-1 body did not decode to the same bytes; written as codec 0");
+	}
 }
 
 void StoreWriter::Finish()
@@ -74,5 +113,26 @@ size_t StoreWriter::Count(int pct) const
 	for (size_t k = 0; k < sizes_.size(); ++k)
 		if (sizes_[k] == pct) return recs_[k].size();
 	return 0;
+}
+}  // namespace Vp64UiArt
+
+namespace Vp64UiArt
+{
+StoreWriter::Stats StoreWriter::StatsOf(int pct) const
+{
+	std::lock_guard<std::mutex> lock(m_);
+	for (size_t k = 0; k < sizes_.size(); ++k)
+		if (sizes_[k] == pct) return stats_[k];
+	return Stats();
+}
+size_t StoreWriter::CheckFailures() const
+{
+	std::lock_guard<std::mutex> lock(m_);
+	return checkFailures_;
+}
+std::vector<std::string> StoreWriter::Notes() const
+{
+	std::lock_guard<std::mutex> lock(m_);
+	return notes_;
 }
 }  // namespace Vp64UiArt

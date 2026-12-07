@@ -16,8 +16,12 @@
 //   R8G8B8A8_UNORM_SRGB, the R8G8B8A8 view formats unchanged, and a view of the whole chain (MostDetailedMip 0, MipLevels -1 or the
 //   original's count) to the substitute's whole chain. Any other view (part of the chain, another format) is recorded without a
 //   substitute: counted (viewsRefused) and logged once per texture.
-// - Log: one line at every switch ("ui art: size <pct>%: N textures switched in M ms, K not in the store, F failed", or "ui art:
-//   off: ..."); with listMisses, each miss a UI draw samples (UiArt_NoteUiDraw) and the map-draw audit (UiArt_NoteNonUiDraw).
+// - Log: one line at every switch ("ui art: size <pct>%: N textures switched in M ms, K not in the store, F failed, decode D ms",
+//   D the time spent decoding codec-1 files, or "ui art: off: ..."); with listMisses, each miss a UI draw samples
+//   (UiArt_NoteUiDraw) and the map-draw audit (UiArt_NoteNonUiDraw).
+// - Store files (Task 22): codec 0 (raw levels) and codec 1 (ui_art_codec.h: filtered, XPRESS_HUFF, checked) both load; Cabinet.dll
+//   is loaded at run time from System32 only. Without it (Windows 7) a codec-1 file is a failed load, and the session logs "ui art:
+//   codec 1 needs Windows 8 or later; N textures without art" once.
 // - Switching (render thread, once per Present): UiArt_Tick loads the target size's art for every recorded texture, publishes
 //   the view -> substitute table in one step, then rebinds the immediate context's pixel-shader slots holding an original or an
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
@@ -199,3 +203,7 @@ void UiArt_ResetForTest();
 void UiArt_SetKeyMapForTest(void* (*map)(void* obj));
 int UiArt_ViewCountForTest();   // views recorded now
 int UiArt_QueueCountForTest();  // textures queued now
+// Codec 1 (Task 22): Cabinet.dll is found through load (null: UiArtCodec::LoadSystem, System32 only) the first time a codec-1
+// file is read after this call or UiArt_ResetForTest (which puts LoadSystem back), so a test can simulate Cabinet missing.
+namespace UiArtCodec { struct Api; }
+void UiArt_SetCodecLoaderForTest(bool (*load)(UiArtCodec::Api* out));
