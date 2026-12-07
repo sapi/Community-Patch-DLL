@@ -44,13 +44,27 @@ double CutAt(const std::vector<double>& col, double m, int x0, int x1)
 	}
 	return cut;
 }
+// The rows of g's rectangle (from its top, 1x px) above which InkOffset leaves the ink out: originy - body when the glyph rises above the
+// x-height box and reaches down to the baseline, else 0 (all of it).
+int SkipRows(const Glyph& g, int body)
+{
+	return body > 0 && g.originy > body && g.height - g.originy >= 0 ? g.originy - body : 0;
+}
 }  // namespace
 
-bool InkOffset(const Glyph& g, const Image& img, int K, double& off)
+int XHeightRows(const Font& f)
+{
+	int r = 0;
+	for (size_t i = 0; i < f.glyphs.size(); ++i)
+		if (f.glyphs[i].ch == 'x' && f.glyphs[i].width != 0) r = std::max(f.glyphs[i].originy, 0);  // a repeated character keeps the last
+	return r;
+}
+
+bool InkOffset(const Glyph& g, const Image& img, int K, double& off, int body)
 {
 	if (K < 1 || g.width <= 0 || g.height <= 0) return false;
 	double c;
-	if (!Centroid(img, K * g.u, K * g.v, K * (g.u + g.width), K * (g.v + g.height), c)) return false;
+	if (!Centroid(img, K * g.u, K * (g.v + SkipRows(g, body)), K * (g.u + g.width), K * (g.v + g.height), c)) return false;
 	off = g.originx + c / K - (g.a + g.b + g.c) / 2.0;
 	return true;
 }
@@ -61,13 +75,14 @@ std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const
 	for (size_t f = 0; f < fonts.size() && f < base1x.size(); ++f)
 	{
 		if (!fonts[f] || !base1x[f] || !(fonts[f]->pt > 0)) continue;
+		const int body = XHeightRows(*fonts[f]);
 		std::map<int, double> last;  // a repeated character keeps the last
 		for (size_t i = 0; i < fonts[f]->glyphs.size(); ++i)
 		{
 			const Glyph& g = fonts[f]->glyphs[i];
 			if (g.width == 0) continue;
 			double off;
-			if (InkOffset(g, *base1x[f], 1, off))
+			if (InkOffset(g, *base1x[f], 1, off, body))
 				last[g.ch] = off / fonts[f]->pt;
 			else
 				last.erase(g.ch);
@@ -88,6 +103,7 @@ std::map<int, double> DesignOffsets(const std::vector<const Font*>& fonts, const
 Placement PlaceByDesign(const Outline& outline, const Font& target, const std::map<int, double>& design, FitResult& fit, int threads)
 {
 	const int K = 2;
+	const int body = XHeightRows(target);
 	// the last glyph of each character, as the fit and RenderBase key the shifts by character
 	std::map<int, size_t> byCh;
 	for (size_t i = 0; i < target.glyphs.size(); ++i)
@@ -103,7 +119,9 @@ Placement PlaceByDesign(const Outline& outline, const Font& target, const std::m
 		const double dx = s == fit.shift.end() ? 0.0 : s->second.first, dy = s == fit.shift.end() ? 0.0 : s->second.second;
 		const Image c = outline.Cell(g, fit.sx, fit.sy, dx, dy, K);
 		double cx;
-		if (!Centroid(c, 0, 0, c.w, c.h, cx)) return;
+		// the body only, as DesignOffsets measured it (the cell starts kM 1x px above the rectangle)
+		const int skip = SkipRows(g, body);
+		if (!Centroid(c, 0, skip ? K * (kM + skip) : 0, c.w, c.h, cx)) return;
 		// the cell starts kM 1x px left of the rectangle
 		const double now = g.originx + cx / K - kM - (g.a + g.b + g.c) / 2.0;
 		double d = design.find(g.ch)->second * target.pt - now;
