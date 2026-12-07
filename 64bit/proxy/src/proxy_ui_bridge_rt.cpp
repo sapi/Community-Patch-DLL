@@ -724,6 +724,15 @@ namespace ProxyUiBridgeRt
 {
 volatile long g_on = 0;
 
+void OnUnload()
+{
+	if (g_mmHdr) UnmapViewOfFile(g_mmHdr);
+	if (g_mmMap) CloseHandle(g_mmMap);
+	g_mmHdr = NULL;
+	g_mmMap = NULL;
+	g_mmName[0] = 0;
+}
+
 void OnStateRegistered(lua_State* L)
 {
 	Init();

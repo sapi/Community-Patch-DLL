@@ -78,6 +78,12 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 // Task 31: the game closed a load screen (VP64UIScale.LoadScreenClosed): CountLoadScreenClose, publish. Returns the count.
 unsigned long LoadScreenClosed(const Vp64Opt::Options& o);
 
+// Task 33: from the proxy's unload (ProxyRt's DetachOnUnload, DLL_PROCESS_DETACH under the loader lock): the main
+// section's view unmapped and its handle closed. The section's name changes per boot and each Exit to Main Menu unloads
+// the proxy with the process alive, so without this each unload leaked a handle and a view, and kept that boot's
+// section alive. Logs nothing. A later OnUpdate or Set opens the section again.
+void Shutdown();
+
 // From proxy_lua.cpp's RegisterScriptLibraries hook: sets the global table VP64UIScale (GetChoices, Get, Set, LoadScreenClosed;
 // proxy_uiscale_lua.cpp) into L and boots as OnUpdate does. o must live as long as the proxy (ProxyOptions()).
 void RegisterLua(lua_State* L, const Vp64Opt::Options& o, LineFn log);
@@ -89,5 +95,6 @@ void UseBlock(VPShellUiScale* b);   // write here instead of the main section (N
 void UseFile(const wchar_t* path);  // save here instead of the options file's path (NULL: back to it)
 void Reset();                       // as before the first OnUpdate
 long Writes();
+bool SectionOpen();                 // the main section is mapped (Task 33)
 }  // namespace Test
 }  // namespace ProxyUiScale

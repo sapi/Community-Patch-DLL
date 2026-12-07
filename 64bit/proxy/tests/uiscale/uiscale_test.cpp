@@ -236,11 +236,43 @@ static void TestProduct(const std::wstring& scratch)
 	Check("LoadScreenClosed: counted and published at once", LoadScreenClosed(o) == 1 && b2->loadScreenCloses == 1 &&
 	      Test::Writes() == w2 + 1 && b2->seqP == 4 && b2->pct == 200);
 	Check("LoadScreenClosed again: 2", LoadScreenClosed(o) == 2 && b2->loadScreenCloses == 2 && b2->seqP == 6);
-	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
+	// Task 33: the unload (Shutdown) unmaps and closes the section: once the test lets go of its own references the
+	// section is gone (a leaked handle or view would keep it), and a boot, unload, boot cycle leaves no handle behind
+	Check("the section mapped before the unload", Test::SectionOpen());
+	Shutdown();
+	Check("Shutdown: the section no longer mapped", !Test::SectionOpen());
 	UnmapViewOfFile(v1);
 	UnmapViewOfFile(v2);
 	CloseHandle(m1);
 	CloseHandle(m2);
+	HANDLE gone = OpenFileMappingW(FILE_MAP_READ, FALSE, n2);
+	Check("Shutdown: the section gone once the test closed its own handle (no reference left in the proxy)", gone == NULL, "");
+	if (gone) CloseHandle(gone);
+	Shutdown();   // twice: nothing to do
+	Check("Shutdown twice: nothing mapped", !Test::SectionOpen());
+	DWORD h0 = 0, h1 = 0;
+	GetProcessHandleCount(GetCurrentProcess(), &h0);
+	for (int cycle = 0; cycle < 3; ++cycle)
+	{
+		wchar_t nc[64];
+		swprintf_s(nc, 64, L"Local\\VP64UiScaleTestC%d_%lu", cycle, GetCurrentProcessId());
+		HANDLE mc = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, nc);
+		SetEnvironmentVariableW(L"VPSHELL_SECTION", nc);
+		Test::Reset();   // a new boot: the proxy's globals as after a load
+		const long wc = Test::Writes();
+		OnUpdate(o, NULL);
+		Check("boot cycle: the new section written", Test::Writes() == wc + 1 && Test::SectionOpen());
+		Shutdown();
+		if (mc) CloseHandle(mc);
+		HANDLE g2 = OpenFileMappingW(FILE_MAP_READ, FALSE, nc);
+		Check("boot cycle: the section gone after the unload", g2 == NULL);
+		if (g2) CloseHandle(g2);
+	}
+	GetProcessHandleCount(GetCurrentProcess(), &h1);
+	char hc[64];
+	_snprintf_s(hc, sizeof(hc), _TRUNCATE, "%lu handles before, %lu after", h0, h1);
+	Check("boot, unload, boot: no handle left behind", h1 == h0, hc);
+	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
 }
 
 int main(int argc, char** argv)

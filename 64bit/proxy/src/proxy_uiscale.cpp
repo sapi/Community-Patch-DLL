@@ -249,6 +249,16 @@ unsigned long LoadScreenClosed(const Vp64Opt::Options& o)
 	return g.core.block.loadScreenCloses;
 }
 
+void Shutdown()
+{
+	Lock l;
+	if (g.hdr) UnmapViewOfFile(g.hdr);
+	if (g.map) CloseHandle(g.map);
+	g.hdr = NULL;
+	g.map = NULL;
+	g.name[0] = 0;
+}
+
 namespace Test
 {
 void UseBlock(VPShellUiScale* b)
@@ -265,5 +275,10 @@ void Reset()
 	memset(&g.core, 0, sizeof(g.core));
 }
 long Writes() { return g.writes; }
+bool SectionOpen()
+{
+	Lock l;
+	return g.hdr != NULL;
+}
 }  // namespace Test
 }  // namespace ProxyUiScale
