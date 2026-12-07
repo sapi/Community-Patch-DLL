@@ -406,7 +406,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			const Candidate& c = en.todo[i];
 			if (!keys[i].ok)
 			{
-				excluded.push_back(Exclusion{c.name, c.origin, "not loadable (" + keys[i].err + ")"});
+				excluded.push_back(Exclusion{c.name, c.origin, "not loadable (" + keys[i].err + ")", TexInfo()});
 				continue;
 			}
 			const KeyOf key(std::make_pair(keys[i].hash, keys[i].format), std::make_pair(keys[i].w, keys[i].h));
@@ -423,7 +423,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			if (keys[it->second].mips != keys[i].mips)
 				Line(log, "duplicate with a different mip count (" + std::to_string(keys[it->second].mips) + " kept, " + std::to_string(keys[i].mips) +
 				              " dropped): kept " + k.origin + ", dropped " + c.origin);
-			excluded.push_back(Exclusion{c.name, c.origin, "duplicate"});
+			excluded.push_back(Exclusion{c.name, c.origin, "duplicate", TexInfo()});
 		}
 	}
 	Line(log, "loaded and hashed " + std::to_string(en.todo.size()) + " textures: " + std::to_string(kept.size()) + " distinct, in " +
@@ -496,7 +496,7 @@ int Run(const GenArgs& a, std::string& log, std::string& reportText)
 			else
 			{
 				const Candidate& c = en.todo[kept[i]];
-				excluded.push_back(Exclusion{c.name, c.origin, oc.how.empty() ? std::string("no size") : oc.how[0]});
+				excluded.push_back(Exclusion{c.name, c.origin, oc.how.empty() ? std::string("no size") : oc.how[0], TexInfo()});
 			}
 		}
 		Line(log, "made " + std::to_string(made) + " textures in " + Fmt("%.1f", Now() - t5) + " s, at most " + std::to_string(maxInFlight) +

@@ -77,14 +77,14 @@ void WritePackage(OutputWriter& w, const GameFiles& fs, const std::vector<Candid
 		// the copy is of the file the game opens today, and only when that is in a pack (a loose file already is a plain texture to the game)
 		if (cs.empty() || !cs[0].fromPak || cs[0].origin != c.origin || !UsableName(c.name) || done.count(c.name))
 		{
-			notCopied.push_back(Exclusion{c.name, c.origin, "not in the package"});
+			notCopied.push_back(Exclusion{c.name, c.origin, "not in the package", TexInfo()});
 			continue;
 		}
 		Rgba img;
 		std::string err;
 		if (!LoadCandidate(fs, lock, c.name, 0, img, err))
 		{
-			notCopied.push_back(Exclusion{c.name, c.origin, "not loadable (" + err + ")"});
+			notCopied.push_back(Exclusion{c.name, c.origin, "not loadable (" + err + ")", TexInfo()});
 			continue;
 		}
 		w.File(CopyRel(c.name), WriteUntaggedA8R8G8B8(img));
@@ -116,7 +116,7 @@ void CheckPackage(OutputWriter& w, const GameFiles& before, const std::wstring& 
 			else if (now.empty() || now[0].fromPak || Lower(now[0].origin).find("/" + Lower(CopyRel(c.name))) == std::string::npos)
 				reason = "package would not win";
 			if (reason.empty()) continue;
-			drops.push_back(Exclusion{c.name, c.origin, reason});
+			drops.push_back(Exclusion{c.name, c.origin, reason, TexInfo()});
 			removed.push_back(c.name);
 		}
 	}  // the file system is closed before files are deleted
