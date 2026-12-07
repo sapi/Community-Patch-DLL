@@ -42,7 +42,11 @@ offset 4 px, Soft sigma x 4, Stroke r x 4 (done in tiles, `StrokeTiled`, which g
 
 It is written into `<out>.partial` and renamed to `<out>` at the end, so `<out>` holds all of it or does not exist. A
 refused rename (an antivirus scan holding a file just written: Windows refuses to rename a folder while a file in it is
-open) is tried again 40 times, 250 ms apart, each try a `cannot rename yet` line in the log (`RenameWithRetry`).
+open) is tried again with VP64's one rename retry, each try a `cannot rename yet (error N: text), retry i of n in w ms`
+line in the log (`RenameWithRetry`; the installer's own retry logs `LOUD: rename refused ...` instead). The count and the
+interval (25 tries, 200 ms apart, about 5 s) are defined in one place only, `64bit/common/include/vp64_rename_retry.h`,
+which the installer's `install.iss` #includes too; change them there and nowhere else
+(`tools/installer/tests/test_rename_retry.py` fails on a copy anywhere else).
 On any non-zero exit `<out>` and `<out>.partial` hold nothing this program wrote. An existing `<out>` or `<out>.partial`
 is refused (exit 5) and left alone; the parent of `<out>` must exist.
 

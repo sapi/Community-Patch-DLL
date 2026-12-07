@@ -12,6 +12,10 @@
 // Never touched: saves, the EXE, Steam's files, VP's other files. No junction or symlink is created or followed. No
 // administrator rights. Every step is written to Inno's log (Log()).
 
+// Task 25: VP64's one rename retry (P64MoveRetries, P64MoveWaitMs below). The path is relative to this file, so every
+// script that #includes install.iss (patch64.iss, the test programs in tests/) finds it.
+#include "..\..\common\include\vp64_rename_retry.h"
+
 const
   // Proposal to the owner (installer-notes 4.6): a player who switched the patch off (vpproxy.ini mode=off) keeps it off
   // across an update; with the i2 configuration `vp64helper on` is then not run either.
@@ -36,10 +40,12 @@ const
   // ticket 5233: a rename or replace refused with one of these two codes (another process, a real-time antivirus scan or
   // the search indexer, has the source or the target open for an instant) is tried again this many times, waiting this
   // long before each try: about 5 s in all. Not when the target is read-only (that refusal is permanent).
+  // Task 25: the two numbers are VP64's one rename retry, defined only in 64bit/common/include/vp64_rename_retry.h
+  // (#included at the top of this file; vp64fonts.exe takes the same two).
   P64ErrAccessDenied = 5;
   P64ErrSharingViolation = 32;
-  P64MoveRetries = 25;
-  P64MoveWaitMs = 200;
+  P64MoveRetries = {#VP64_RENAME_RETRIES};
+  P64MoveWaitMs = {#VP64_RENAME_WAIT_MS};
   P64AttrReadOnly = $1;
   P64AttrInvalid = -1;   // INVALID_FILE_ATTRIBUTES as a signed 32-bit value
   // ticket 0574: the release's option set in the payload (configuration i3), lines "Section<TAB>Key<TAB>Value"
