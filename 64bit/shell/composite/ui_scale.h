@@ -160,6 +160,14 @@ void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t
 void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 // For the tests: forget the buffers, objects and this thread's shadows and map records.
 void UiClip_ResetForTest();
+// Task 33: the device goes (the composite's DropTarget): the constant buffers the clip draws were seen with (addresses, no
+// reference held) forgotten, and every thread's shadows and map records with them (each thread drops its own at its next
+// clip call), so an address reused by a new device's object is never taken for an old buffer.
+void UiClip_ReleaseDevice();
+// For the tests (Task 33): r as a known constant buffer, and (c, r)'s shadow set to n bytes of d, as a recycled address
+// would leave them.
+void UiClip_LearnForTest(void* r);
+void UiClip_ShadowForTest(void* c, void* r, const void* d, UINT n);
 
 // ---- the mip bias (ui_mip_bias; plan-ui-scale-option.md 7) ---------------------------------------------------------------
 // The UI samples its art with the EXE's samplers, whose mip choice is the nearest level. With 2x (or 4x) art and fonts

@@ -25,7 +25,9 @@
 //              bytes copied at Unmap, the rectangle uploaded scaled for the clip draw only (every other byte the EXE's)
 //              and the EXE's bytes back after it, a viewport offset, no viewport, the identity, another shader, our own
 //              calls (ownFlag), WRITE_NO_OVERWRITE and sub-resources ignored, a register past the buffer, a buffer over
-//              1024 bytes, no layout, at most 8 buffers;
+//              1024 bytes, no layout, at most 8 buffers; Task 33: a texture at a cached address never read as a buffer,
+//              a smaller buffer at a cached address never given the old shadow, the device's end (UiClip_ReleaseDevice)
+//              forgets the buffers and the shadows;
 //   contexts   one buffer written on two deferred contexts: each draw gets its own context's rectangle scaled and its own
 //              bytes back; the immediate context, which wrote nothing, is not scaled;
 //   bias       UiBias_Set / Pre / Post on a WARP device, drawing a texture whose mip level n holds n at a level of detail of
@@ -755,6 +757,26 @@ static void ReadBack(ID3D11Buffer* cb, float* out, UINT n)
 }
 static void Viewport(float x, float y, float w, float h) { D3D11_VIEWPORT v = { x, y, w, h, 0, 1 }; g_ctx->RSSetViewports(1, &v); }
 
+// Task 33: a resource that is not a buffer at an address the clip cache knows (a texture made where a released constant buffer
+// was): it reports its type, and records a GetDesc call (through an ID3D11Buffer* it would get a D3D11_BUFFER_DESC-sized
+// destination for its larger D3D11_TEXTURE2D_DESC)
+struct FakeTexture : ID3D11Texture2D
+{
+	int getDesc = 0, getType = 0;
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** p) override { *p = nullptr; return E_NOINTERFACE; }
+	ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+	ULONG STDMETHODCALLTYPE Release() override { return 1; }
+	void STDMETHODCALLTYPE GetDevice(ID3D11Device** d) override { *d = nullptr; }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_FAIL; }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_FAIL; }
+	HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_FAIL; }
+	void STDMETHODCALLTYPE GetType(D3D11_RESOURCE_DIMENSION* t) override { ++getType; *t = D3D11_RESOURCE_DIMENSION_TEXTURE2D; }
+	void STDMETHODCALLTYPE SetEvictionPriority(UINT) override {}
+	UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
+	void STDMETHODCALLTYPE GetDesc(D3D11_TEXTURE2D_DESC* d) override { ++getDesc; memset(d, 0, sizeof(D3D11_BUFFER_DESC)); ((D3D11_BUFFER_DESC*)d)->ByteWidth = 512; }
+};
+static void TestDrawRecycled();
+
 static void TestDraw()
 {
 	UiClip_ResetForTest();
@@ -914,7 +936,82 @@ static void TestDraw()
 	g_ctx->PSSetShader(nullptr, nullptr, 0);
 	cb->Release(); ps6->Release(); ps21->Release(); ps3->Release(); other->Release();
 	UiClip_ResetForTest();
+	TestDrawRecycled();
 	printf("ui_scale_test: draw: done\n");
+}
+
+// Task 33: the clip cache keeps addresses with no reference. A non-buffer at a known address is never read as a buffer; a
+// smaller buffer at a known address never gets the old, larger shadow copied into it; the device's end forgets them all.
+static void TestDrawRecycled()
+{
+	UiClip_ResetForTest();
+	ID3D11PixelShader* ps6 = nullptr;
+	g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &ps6);
+	void* objs[kUiClipN] = {};
+	objs[0] = ps6;   // register 6
+	UiClip_SetObjects(objs);
+	UiClip_SetLayout(1920, 1080, 3840, 2160);
+	Viewport(0, 0, 3840, 2160);
+	UiClipSave sv = {};
+	float exe[128], got[128];
+	for (int i = 0; i < 128; ++i) exe[i] = 1000.0f + i;
+	exe[24] = 100; exe[25] = 500; exe[26] = 50; exe[27] = 300;
+
+	// a texture at a cached address: the EXE's Map and Unmap of it are not taken, its GetDesc never called, no shadow made
+	FakeTexture tex;
+	UiClip_LearnForTest(&tex);
+	{
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		m.pData = exe;
+		UiClip_Map(g_ctx, &tex, 0, D3D11_MAP_WRITE_DISCARD, &m);
+		UiClip_Unmap(g_ctx, &tex, 0);
+	}
+	CHECK(tex.getDesc == 0);
+	CHECK(tex.getType >= 1);
+
+	// a 256-byte buffer where a 512-byte one was: the old 512-byte shadow is not uploaded into it (Pre: not scaled)
+	ID3D11Buffer* cbSmall = Cb(256);
+	g_ctx->PSSetShader(ps6, nullptr, 0);
+	g_ctx->PSSetConstantBuffers(0, 1, &cbSmall);
+	CHECK(!UiClip_Pre(g_ctx, &sv));   // learned, no bytes yet
+	UiClip_ShadowForTest(g_ctx, cbSmall, exe, 512);
+	const bool scaledSmall = UiClip_Pre(g_ctx, &sv);
+	CHECK(!scaledSmall);
+	if (scaledSmall) UiClip_Post(g_ctx, &sv);
+	// its own 256 bytes once written through the hooks: scaled
+	ExeWrite(cbSmall, exe, 256);
+	CHECK(UiClip_Pre(g_ctx, &sv) && sv.n == 256);
+	ReadBack(cbSmall, got, 256);
+	CHECK(got[24] == 200 && got[25] == 1000);
+	UiClip_Post(g_ctx, &sv);
+
+	// the device goes: the buffers and this thread's shadows forgotten; the next clip draw is a first frame again
+	ID3D11Buffer* cb = Cb(512);
+	g_ctx->PSSetConstantBuffers(0, 1, &cb);
+	UiClip_Pre(g_ctx, &sv);
+	ExeWrite(cb, exe, sizeof(exe));
+	CHECK(UiClip_Pre(g_ctx, &sv));
+	UiClip_Post(g_ctx, &sv);
+	CHECK(UiClip_CbCount() >= 2);
+	UiClip_ReleaseDevice();
+	CHECK(UiClip_CbCount() == 0);
+	{
+		// a map record left open across the end is dropped too (its Unmap copies nothing)
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		m.pData = exe;
+		UiClip_Map(g_ctx, cb, 0, D3D11_MAP_WRITE_DISCARD, &m);   // not a known buffer now: no record
+	}
+	CHECK(!UiClip_Pre(g_ctx, &sv) && UiClip_CbCount() == 1);   // learned again, its old shadow gone
+	ExeWrite(cb, exe, sizeof(exe));
+	CHECK(UiClip_Pre(g_ctx, &sv));
+	UiClip_Post(g_ctx, &sv);
+
+	ID3D11Buffer* none = nullptr;
+	g_ctx->PSSetConstantBuffers(0, 1, &none);
+	g_ctx->PSSetShader(nullptr, nullptr, 0);
+	cb->Release(); cbSmall->Release(); ps6->Release();
+	UiClip_ResetForTest();
+	printf("ui_scale_test: draw: recycled addresses and the device's end done\n");
 }
 
 // =========================================================================================================================

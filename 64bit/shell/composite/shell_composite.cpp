@@ -5694,6 +5694,7 @@ static void DropTarget(const char* why)
 	LkDeleteSource(why);   // issue 3304: a source belongs to one device
 	UiArtReleaseDevice();  // the UI art switch's objects and slot references on this device
 	UiBiasReleaseDevice(); // Task 23: the learned UI vertex shaders, UI contexts and sampler copies of this device
+	UiClip_ReleaseDevice(); // Task 33: the clip draws' constant-buffer addresses and every thread's shadows of them
 	ID3D11DeviceContext* c = g_ctx; g_ctx = nullptr; SafeRelease(c);
 	SafeRelease(g_dev1); SafeRelease(g_dev);
 	g_target = nullptr;
