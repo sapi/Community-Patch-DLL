@@ -65,7 +65,9 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
 // Task 32: the Present tick's gate. Returns whether the layout write runs this tick (the scale is wanted, or our size is
 // still written and must go back: on || s->active), with *view UiScaleView's answer for it (false when it does not run).
 // UiScaleView runs on every tick, whatever the scale: its game DLL unload and grid tracking stays current, so a size set
-// in a game after an exit with the scale off is written (it waited all game for the grid to go before).
+// in a game after an exit with the scale off is written (it waited all game for the grid to go before). Task 33: with no
+// grid it also clears s->loadClosed and s->held (pending kept), so a game loaded after an exit with the scale off is held
+// under its load screen when its size arrives above 100 %.
 bool UiScaleGate(UiScaleState* s, bool on, bool camView, bool grid, LONG unloads, bool* view);
 // Task 31: the load screen. It lays itself out once, at the layout size it finds when it opens. The map camera comes up
 // under it (on the first load at load stage 8; on a reload the camera stays OK from the last game), so a scale written

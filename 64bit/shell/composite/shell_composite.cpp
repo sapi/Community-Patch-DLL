@@ -6722,10 +6722,13 @@ static void UiScaleApply(bool view, int32_t* w, int32_t* h)   // view: UiScaleGa
 	}
 }
 
-// Task 31: whether the load screen of this game has closed (UiScaleLoadClosed), every tick, also with the scale off (a
-// size turned on in the game then finds it): the proxy's counts of Events.LoadScreenClose and of the sizes set in the game
-// (UiScaleBlockTick, earlier in this Present), on the camera block's valid grid. Without the count (no proxy block, or a
-// version 1 block from an older proxy) the first write does not wait for the load screen (as before Task 31).
+// Task 31: whether the load screen of this game has closed (UiScaleLoadClosed), on every UiClipTick: only while the UI
+// scaling runs (the scale wanted, our size still written, or ui_clip_scale / ui_mouse_scale set; with the shipped ini not
+// while the scale is off). The grid's going is also taken by UiScaleTrackTick on every Present (UiScaleGate, Task 33), so a
+// game loaded after an exit with the scale off is still held under its load screen. Reads the proxy's counts of
+// Events.LoadScreenClose and of the sizes set in the game (UiScaleBlockTick, earlier in this Present), on the camera
+// block's valid grid. Without the count (no proxy block, or a version 1 block from an older proxy) the first write does
+// not wait for the load screen (as before Task 31).
 static void UiScaleLoadTick()
 {
 	const bool held = g_uiScale.held;
@@ -6745,7 +6748,8 @@ static void UiScaleLoadTick()
 // scale on: an exit to the main menu with the scale off was first seen by the next size set in a game, which then waited
 // all game for the grid to go. Returns whether the layout write runs (the scale wanted, or our size still written), with
 // *view for it. (UiScaleLoadTick stays in UiClipTick: run with the scale off, a grid valid before the proxy's block came
-// would count as shown, and the first load would not be held.)
+// would count as shown, and the first load would not be held. Task 33: the gate takes the grid's going itself, which is
+// all the load screen's state needs while the scale is off.)
 static bool UiScaleTrackTick(bool* view)
 {
 	const uint32_t st = g_camLastStatus;

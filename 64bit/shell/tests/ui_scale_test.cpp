@@ -7,7 +7,8 @@
 //   load screen (Task 31) UiScaleLoadClosed and the hold: the first write of each game waits for the game's close of
 //              its load screen (or a size set in the game), on the first load and on a load from inside a game; HELD once
 //              per game; a close with no grid kept; a grid seq bump and a game DLL reload (counts back to 0) lose nothing
-//              and release nothing early; the size changed in the game unaffected;
+//              and release nothing early; the size changed in the game unaffected; Task 33: as the composite's Present
+//              runs it (PresentStep), a game loaded after an exit with the scale off is held when its size arrives;
 //   state      UiScaleView / UiScaleDecide over game sequences: the first write waits for the map camera, kept through the
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
@@ -165,6 +166,23 @@ static UiScaleAct GatedStep(UiScaleState* s, const Tick& t, const char** why, in
 	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
 	bool view = false;
 	*why = nullptr;
+	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
+	int32_t nw = cw, nh = ch;
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
+	return UiScaleDecide(s, in, why);
+}
+// Task 33: a Present exactly as the composite runs it with the shipped ini (ui_clip_scale and ui_mouse_scale 0): UiClipTick
+// (UiScaleLoadClosed, then the gate and the layout write) only while the scale is wanted or our size is written; else only
+// the tracking tick (UiScaleTrackTick: UiScaleGate). UISA_NONE on a Present that writes nothing.
+static UiScaleAct PresentStep(UiScaleState* s, const Tick& t, const char** why, int pct, const Blk& blk, uint32_t seq)
+{
+	*why = nullptr;
+	bool view = false;
+	if (!(pct > 100 || s->active)) { UiScaleGate(s, false, t.camView, t.grid, t.unloads, &view); return UISA_NONE; }
+	const int32_t cw = 3840, ch = 2160;
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
 	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
 	int32_t nw = cw, nh = ch;
 	double sc = 1.0;
@@ -339,6 +357,41 @@ static void TestLoadScreen()
 		CHECK(LoadTick(&s, &p, { true, true, false, 1, ui, 3840, 2160 }, false, 4, &why) == UISA_NONE);
 		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, false, 5, &why) == UISA_HELD);
 		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, true, 5, &why) == UISA_WRITE);
+	}
+	// Task 33 (Task 32 review): the load screen's state follows the grid also while the scale is off. Game 1 at 2x (held,
+	// then written at the close), turned off in it; the exit to the main menu (the game DLL unloaded, the grid gone) with
+	// the scale off, so only the tracking tick runs; game 2's proxy block arrives above 100 % (its counts from 0 again) with
+	// the grid already valid under its load screen: held until its close. Before, loadClosed stayed true from game 1 (the
+	// grid's going was never seen) and game 2 was written under its load screen.
+	{
+		UiScaleState s = {};
+		Blk p = { true, 0, 0 };
+		const Tick under = { true, true, true, 0, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, menu, &why, 200, p, 0) == UISA_NONE);
+		CHECK(PresentStep(&s, under, &why, 200, p, 1) == UISA_HELD);
+		p.closes = 1;
+		CHECK(PresentStep(&s, under, &why, 200, p, 1) == UISA_WRITE);
+		CHECK(PresentStep(&s, ours, &why, 0, p, 1) == UISA_FULL_BACK && !s.active);   // off in the game
+		CHECK(PresentStep(&s, map, &why, 0, p, 1) == UISA_NONE);
+		const Tick unloaded = { true, true, true, 1, ui, 3840, 2160 }, menu2 = { true, true, false, 1, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, unloaded, &why, 0, p, 1) == UISA_NONE);   // the game DLL unloaded, the grid still there
+		CHECK(PresentStep(&s, menu2, &why, 0, p, 1) == UISA_NONE);      // the main menu: the grid gone
+		CHECK(!s.loadClosed && !s.held && !s.waitNewGame);
+		Blk q = { true, 0, 0 };                                          // game 2's proxy: its counts from 0
+		const Tick under2 = { true, true, true, 1, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, under2, &why, 0, q, 2) == UISA_NONE);      // its grid, before its block
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_HELD);    // the block above 100 %: held under the load screen
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_NONE && !s.active);
+		q.closes = 1;
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_WRITE && s.ww == 1920);   // its close
+		// the gate on its own: no grid resets the load screen's state, a valid grid keeps it
+		UiScaleState g = {};
+		g.loadClosed = true; g.held = true; g.pending = 1;
+		bool view = true;
+		UiScaleGate(&g, false, true, true, 0, &view);
+		CHECK(g.loadClosed && g.held);
+		UiScaleGate(&g, false, true, false, 0, &view);
+		CHECK(!g.loadClosed && !g.held && g.pending == 1);   // a close kept for later stays (Task 31)
 	}
 	// UiScaleLoadClosed on its own
 	{

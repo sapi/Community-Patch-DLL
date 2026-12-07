@@ -59,6 +59,11 @@ bool UiScaleGate(UiScaleState* s, bool on, bool camView, bool grid, LONG unloads
 	// does with the scale on, rather than being found first by the next size set in the game (which then waited all game
 	// for a grid that stays valid: Task 32)
 	*view = UiScaleView(s, camView, grid, unloads);
+	// Task 33: the load screen's state follows the grid also with the gate shut (UiScaleLoadClosed runs only behind it): no
+	// grid, so the next valid grid is a new game with its load screen up, as UiScaleLoadClosed says. A close kept for
+	// later (pending) stays as Task 31 defined it. Only the grid's going is taken here: with no proxy block yet a valid
+	// grid would count as shown, so the rest of UiScaleLoadClosed stays behind the gate.
+	if (!grid) { s->loadClosed = false; s->held = false; }
 	if (!on && !s->active) { *view = false; return false; }
 	return true;
 }
