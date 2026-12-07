@@ -6,7 +6,8 @@
 // - Cabinet.dll (the Windows Compression API, Windows 8 and later) is loaded at run time from System32 only (LoadSystem:
 //   LoadLibraryExW with LOAD_LIBRARY_SEARCH_SYSTEM32, then GetProcAddress), never linked. Nothing here keeps state: the caller
 //   holds the Api it loaded (or a test's own, to simulate Cabinet missing or broken), and every call makes and closes its own
-//   compressor or decompressor handle, so any thread may call at any time.
+//   compressor or decompressor handle, so any thread may call at any time; or (Task 24) the caller passes a decompressor handle
+//   of its own (OpenDecompressor), used by one thread at a time.
 // - A codec-1 body is Compress(FilterLevels(raw levels)) in buffer mode; storedBytes is the stream's size. Decoding checks that
 //   the stream decompresses to exactly ChainBytes of the header's levels, so a short, long or corrupt stream is a clean failure.
 // - After the stream: UiArtFmt::StreamCheck of it (4 bytes), checked before anything is decompressed: XPRESS_HUFF itself would
@@ -67,23 +68,32 @@ namespace UiArtCodec
 		a.closeCompressor(h);
 		return ok && got && got <= outCap ? (size_t)got : 0;
 	}
-	// exactly outN bytes from the stream, or false (a corrupt stream, one that decodes to more or fewer bytes, no decompressor)
-	inline bool Decompress(const Api& a, const uint8_t* in, size_t n, uint8_t* out, size_t outN)
+	// exactly outN bytes from the stream, or false (a corrupt stream, one that decodes to more or fewer bytes, no decompressor).
+	// With handle (Task 24: a decompressor the caller made with OpenDecompressor and keeps for many calls on one thread at a time),
+	// no handle is made or closed here; the caller closes it after a failure, so a broken stream never leaves state behind.
+	inline bool Decompress(const Api& a, const uint8_t* in, size_t n, uint8_t* out, size_t outN, void* handle = nullptr)
 	{
-		void* h = nullptr;
-		if (!n || !a.createDecompressor(kXpressHuff, nullptr, &h) || !h) return false;
+		void* h = handle;
+		if (!n || (!h && (!a.createDecompressor(kXpressHuff, nullptr, &h) || !h))) return false;
 		SIZE_T got = 0;
 		const BOOL ok = a.decompress(h, in, n, out, outN, &got);
-		a.closeDecompressor(h);
+		if (!handle) a.closeDecompressor(h);
 		return ok && got == outN;
+	}
+	// a decompressor for Decompress / DecodeBody's handle, or null; close it with a.closeDecompressor
+	inline void* OpenDecompressor(const Api& a)
+	{
+		void* h = nullptr;
+		return a.createDecompressor(kXpressHuff, nullptr, &h) ? h : nullptr;
 	}
 
 	// The raw levels of a file's body. f: a header UiArtFmt::ParseFileHeader accepted for this body (body: the n bytes after the
 	// header); out: ChainBytes(f.outW, f.outH, f.levels) bytes. Codec 1 checks the stream, decompresses it into scratch (the same
 	// size; unused for codec 0), then unfilters into out. For codec 1, out may be body itself (the stream is not read again once
 	// it is decompressed); scratch must not overlap either. False, with *err set, on any failure; codec 1 without a decoder gives
-	// exactly "file: codec 1 unavailable".
-	inline bool DecodeBody(const Api* a, const UiArtFmt::FileHeader& f, const uint8_t* body, size_t n, uint8_t* out, uint8_t* scratch, const char** err)
+	// exactly "file: codec 1 unavailable". handle: as Decompress's (null: one made for this call).
+	inline bool DecodeBody(const Api* a, const UiArtFmt::FileHeader& f, const uint8_t* body, size_t n, uint8_t* out, uint8_t* scratch, const char** err,
+	                       void* handle = nullptr)
 	{
 		const uint64_t raw = UiArtFmt::ChainBytes(f.outW, f.outH, f.levels);
 		if (raw > (uint64_t)(SIZE_T)-1) return UiArtFmt::Fail(err, "file: stored size mismatch");
@@ -99,7 +109,7 @@ namespace UiArtCodec
 		memcpy(&check, body + f.storedBytes, 4);
 		if (check != UiArtFmt::StreamCheck(body, f.storedBytes)) return UiArtFmt::Fail(err, "file: stream check mismatch");
 		if (!CanDecode(a)) return UiArtFmt::Fail(err, "file: codec 1 unavailable");
-		if (!scratch || !Decompress(*a, body, f.storedBytes, scratch, (size_t)raw)) return UiArtFmt::Fail(err, "file: corrupt stream");
+		if (!scratch || !Decompress(*a, body, f.storedBytes, scratch, (size_t)raw, handle)) return UiArtFmt::Fail(err, "file: corrupt stream");
 		UiArtFmt::UnfilterLevels(scratch, out, f.outW, f.outH, f.levels);
 		return true;
 	}

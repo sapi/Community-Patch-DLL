@@ -17,11 +17,17 @@
 //   original's count) to the substitute's whole chain. Any other view (part of the chain, another format) is recorded without a
 //   substitute: counted (viewsRefused) and logged once per texture.
 // - Log: one line at every switch ("ui art: size <pct>%: N textures switched in M ms, K not in the store, F failed, decode D ms",
-//   D the time spent decoding codec-1 files, or "ui art: off: ..."); with listMisses, each miss a UI draw samples
+//   D the time spent decoding codec-1 files, added up over the decode threads, then " on T threads", or " inline" when the switch
+//   decoded on its own thread; or "ui art: off: ..."); with listMisses, each miss a UI draw samples
 //   (UiArt_NoteUiDraw) and the map-draw audit (UiArt_NoteNonUiDraw).
 // - Store files (Task 22): codec 0 (raw levels) and codec 1 (ui_art_codec.h: filtered, XPRESS_HUFF, checked) both load; Cabinet.dll
 //   is loaded at run time from System32 only. Without it (Windows 7) a codec-1 file is a failed load, and the session logs "ui art:
 //   codec 1 needs Windows 8 or later; N textures without art" once.
+// - Decoding (Task 24): a switch reads and decodes its files on min(4, processors - 1) threads (ui_art_pipeline.h), at most 128 MiB
+//   of buffers reserved at once (one texture larger than that alone), every buffer freed at the switch's end; the textures are made
+//   on the switch's thread in order as their files are ready, so the log lines, counts and failures are those of a serial switch.
+//   No exception leaves a decode thread: a decode buffer that cannot be allocated (or any exception there) fails that texture
+//   alone, logged "<file>: decode buffers: out of memory" (or "decode failed (exception)"), never as out of video memory.
 // - Switching (render thread, once per Present): UiArt_Tick loads the target size's art for every recorded texture, publishes
 //   the view -> substitute table in one step, then rebinds the immediate context's pixel-shader slots holding an original or an
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
@@ -207,3 +213,23 @@ int UiArt_QueueCountForTest();  // textures queued now
 // file is read after this call or UiArt_ResetForTest (which puts LoadSystem back), so a test can simulate Cabinet missing.
 namespace UiArtCodec { struct Api; }
 void UiArt_SetCodecLoaderForTest(bool (*load)(UiArtCodec::Api* out));
+// Task 24: the decode threads of a switch (0: every file decoded on the switch's own thread; -1: the default,
+// min(4, processors - 1)).
+void UiArt_SetDecodeThreadsForTest(int n);
+struct UiArtDecodeStats
+{
+	unsigned threads;   // the last switch's decode threads (0: on its own thread)
+	size_t peakBytes;   // the most the last switch's decode buffers held at once
+	LONG liveBytes;     // decode buffers allocated now, by every load (0 between loads)
+};
+UiArtDecodeStats UiArt_DecodeStatsForTest();
+// Called on the switch's thread for texture i of a switch (in order), once its file is decoded and before its texture is made;
+// returning true treats that texture as out of video memory (the switch stops there). Null: none.
+void UiArt_SetLoadHookForTest(bool (*hook)(size_t item));
+// Called on the decode thread (or the switch's thread, inline) as texture i of a switch starts its read and decode. It may throw
+// (an exception on a decode thread fails only that texture); returning 1 makes that texture's decode buffers fail to allocate.
+// Null: none. UiArt_ResetForTest puts back the defaults of every Task 24 hook (threads, load and prepare hooks, art counter).
+void UiArt_SetPrepareHookForTest(int (*hook)(size_t item));
+// With on, every art texture made from then carries a counter: UiArt_ArtAliveForTest is how many of them are alive.
+void UiArt_CountArtForTest(bool on);
+LONG UiArt_ArtAliveForTest();
