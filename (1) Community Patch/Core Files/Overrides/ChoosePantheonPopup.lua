@@ -15,15 +15,32 @@ local g_ItemInstanceManager = InstanceManager:new("ItemInstance", "Button", Cont
 local g_eBelief = BeliefTypes.NO_BELIEF;
 local g_popupInfo;
 
--- Resize the UI to fit the screen
-local _, iScreenY = UIManager:GetScreenSizeVal();
-local iHeightOffset = iScreenY - 1020;
+-- Resize the UI to fit the screen, again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay
+-- out with ScreenResize)
+local iBaseScrollPanelY = Controls.ItemScrollPanel:GetSizeY();
+local iBaseBottomPanelY = Controls.BottomPanel:GetSizeY();
+local function FitToScreen()
+	local _, iScreenY = UIManager:GetScreenSizeVal();
+	local iHeightOffset = iScreenY - 1020;
 
-Controls.ItemScrollPanel:SetSizeY(Controls.ItemScrollPanel:GetSizeY() + iHeightOffset);
-Controls.ItemScrollPanel:CalculateInternalSize();
-Controls.ItemScrollPanel:ReprocessAnchoring();
-Controls.BottomPanel:SetSizeY(Controls.BottomPanel:GetSizeY() + iHeightOffset);
-Controls.BottomPanel:ReprocessAnchoring();
+	Controls.ItemScrollPanel:SetSizeY(iBaseScrollPanelY + iHeightOffset);
+	Controls.ItemScrollPanel:CalculateInternalSize();
+	Controls.ItemScrollPanel:ReprocessAnchoring();
+	Controls.BottomPanel:SetSizeY(iBaseBottomPanelY + iHeightOffset);
+	Controls.BottomPanel:ReprocessAnchoring();
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 -------------------------------------------------------------------------------
 --- @param popupInfo PopupInfo

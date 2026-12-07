@@ -170,25 +170,40 @@ local g_ReplacesManager = InstanceManager:new( "ReplaceInstance", "ReplaceButton
 local g_RevealTechsManager = InstanceManager:new( "RevealTechInstance", "RevealTechButton", Controls.RevealTechsInnerFrame );
 local g_ImprovementsManager = InstanceManager:new( "ImprovementInstance", "ImprovementButton", Controls.ImprovementsInnerFrame );
 
--- adjust the various parts to fit the screen size
-local _, screenSizeY = UIManager:GetScreenSizeVal(); -- Controls.BackDrop:GetSize();
+-- adjust the various parts to fit the screen size, again on the frame after a ScreenResize (VP64 UI scaling and window
+-- resizes re-lay out with ScreenResize)
 local scrollBarWidth = Controls.ScrollBar:GetSize().x;
 local scrollPanelSize = Controls.ScrollPanel:GetSize();
-local scrollBarSize = { x = scrollBarWidth; y = screenSizeY - 172; };
-Controls.ScrollBar:SetSize( scrollBarSize );
-Controls.LeftScrollBar:SetSize( scrollBarSize );
-Controls.ScrollBar:SetOffsetVal( 0, 18 );
-Controls.LeftScrollBar:SetOffsetVal( 0, 18 );
-Controls.DownButton:SetOffsetVal( 0, screenSizeY - 126 - 18 );
-Controls.LeftDownButton:SetOffsetVal( 0, screenSizeY - 126 - 18 );
-Controls.LeftUpButton:SetOffsetVal( 0, 0 );
-scrollPanelSize.y = screenSizeY - 126;
-Controls.ScrollPanel:SetSize( scrollPanelSize );
 local leftScrollPanelSize = Controls.LeftScrollPanel:GetSize();
-leftScrollPanelSize.y = screenSizeY - 126;
-Controls.LeftScrollPanel:SetSize( leftScrollPanelSize );
-Controls.ScrollPanel:CalculateInternalSize();
-Controls.LeftScrollPanel:CalculateInternalSize();
+local function FitToScreen()
+	local _, screenSizeY = UIManager:GetScreenSizeVal(); -- Controls.BackDrop:GetSize();
+	local scrollBarSize = { x = scrollBarWidth; y = screenSizeY - 172; };
+	Controls.ScrollBar:SetSize( scrollBarSize );
+	Controls.LeftScrollBar:SetSize( scrollBarSize );
+	Controls.ScrollBar:SetOffsetVal( 0, 18 );
+	Controls.LeftScrollBar:SetOffsetVal( 0, 18 );
+	Controls.DownButton:SetOffsetVal( 0, screenSizeY - 126 - 18 );
+	Controls.LeftDownButton:SetOffsetVal( 0, screenSizeY - 126 - 18 );
+	Controls.LeftUpButton:SetOffsetVal( 0, 0 );
+	scrollPanelSize.y = screenSizeY - 126;
+	Controls.ScrollPanel:SetSize( scrollPanelSize );
+	leftScrollPanelSize.y = screenSizeY - 126;
+	Controls.LeftScrollPanel:SetSize( leftScrollPanelSize );
+	Controls.ScrollPanel:CalculateInternalSize();
+	Controls.LeftScrollPanel:CalculateInternalSize();
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 function SetSelectedCategory( thisCategory )
 	print("SetSelectedCategory("..tostring(thisCategory)..")");

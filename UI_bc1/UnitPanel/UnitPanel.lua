@@ -2010,6 +2010,20 @@ local function UpdateDisplay()
 	end
 end
 
+-- VP64 UI scaling and window resizes re-lay out with ScreenResize: the stacks follow the new screen height on the next
+-- frame
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+	g_screenWidth, g_screenHeight = UIManager:GetScreenSizeVal()
+	UpdateDisplay()
+end
+Events.SystemUpdateUI.Add( function( eType )
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+		Events.LocalMachineAppUpdate.Add( OnScreenResizeDone )
+	end
+end )
+
 local function UpdateUnits()
 	g_unitUpdateRequired = true
 	return UpdateDisplay()

@@ -24,28 +24,35 @@ g_iPlayer = -1;
 
 local bHidden = true;
 
-local screenSizeX, screenSizeY = UIManager:GetScreenSizeVal()
-local spWidth, spHeight = Controls.ItemScrollPanel:GetSizeVal();
+-- Original UI designed at 1050px; fitted again on the frame after a ScreenResize (VP64 UI scaling and window resizes
+-- re-lay out with ScreenResize)
+local spWidth, spHeight0 = Controls.ItemScrollPanel:GetSizeVal();
+local bpWidth, bpHeight0 = Controls.BottomPanel:GetSizeVal();
+local function FitToScreen()
+	local screenSizeX, screenSizeY = UIManager:GetScreenSizeVal()
+	local heightOffset = screenSizeY - 1020;
 
--- Original UI designed at 1050px 
-local heightOffset = screenSizeY - 1020;
+	Controls.ItemScrollPanel:SetSizeVal(spWidth, spHeight0 + heightOffset);
+	Controls.ItemScrollPanel:CalculateInternalSize();
+	Controls.ItemScrollPanel:ReprocessAnchoring();
 
-spHeight = spHeight + heightOffset;
-Controls.ItemScrollPanel:SetSizeVal(spWidth, spHeight); 
-Controls.ItemScrollPanel:CalculateInternalSize();
-Controls.ItemScrollPanel:ReprocessAnchoring();
+	Controls.BottomPanel:SetSizeVal(bpWidth, bpHeight0 + heightOffset);
+	Controls.BottomPanel:ReprocessAnchoring();
+end
+FitToScreen();
 
-local bpWidth, bpHeight = Controls.BottomPanel:GetSizeVal();
---bpHeight = bpHeight * heightRatio;
---print(heightOffset);
---print(bpHeight);
-bpHeight = bpHeight + heightOffset 
---print(bpHeight);
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 local pUnitPlot;
-
-Controls.BottomPanel:SetSizeVal(bpWidth, bpHeight);
-Controls.BottomPanel:ReprocessAnchoring();
 
 local g_PopupInfo = nil;
 -------------------------------------------------

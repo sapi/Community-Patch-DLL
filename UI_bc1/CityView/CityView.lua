@@ -148,8 +148,13 @@ TTManager:GetTypeControlTable( "EUI_CityViewLeftTooltip", g_leftTipControls )
 local g_worldPositionOffset = { x = 0, y = 0, z = 30 }
 local g_worldPositionOffset2 = { x = 0, y = 35, z = 0 }
 local g_portraitSize = Controls.PQportrait:GetSizeX()
-local g_screenHeight = select(2, UIManager:GetScreenSizeVal() )
-local g_leftStackHeigth = g_screenHeight - 40 - Controls.CityInfoBG:GetOffsetY() - Controls.CityInfoBG:GetSizeY()
+-- Again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with ScreenResize)
+local g_screenHeight, g_leftStackHeigth
+local function FitToScreen()
+	g_screenHeight = select(2, UIManager:GetScreenSizeVal() )
+	g_leftStackHeigth = g_screenHeight - 40 - Controls.CityInfoBG:GetOffsetY() - Controls.CityInfoBG:GetSizeY()
+end
+FitToScreen()
 
 local g_PlotButtonIM	= StackInstanceManager( "PlotButtonInstance", "PlotButtonAnchor", Controls.PlotButtonContainer )
 local g_BuyPlotButtonIM	= StackInstanceManager( "BuyPlotButtonInstance", "BuyPlotButtonAnchor", Controls.PlotButtonContainer )
@@ -264,6 +269,21 @@ local function ResizeRightStack()
 	Controls.RightScrollPanel:CalculateInternalSize()
 	return Controls.RightScrollPanel:ReprocessAnchoring()
 end
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+	FitToScreen()
+	if not ContextPtr:IsHidden() then
+		ResizeProdQueue()
+		ResizeRightStack()
+	end
+end
+Events.SystemUpdateUI.Add( function( eType )
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+		Events.LocalMachineAppUpdate.Add( OnScreenResizeDone )
+	end
+end )
 
 local function GetSelectedCity()
 	return ( not Game.IsNetworkMultiPlayer() or g_activePlayer:IsTurnActive() ) and UI_GetHeadSelectedCity()

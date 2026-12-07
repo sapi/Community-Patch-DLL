@@ -1523,6 +1523,21 @@ local function OnChatToggle( isChatOpen )
 	end
 end
 
+-- VP64 UI scaling and window resizes re-lay out with ScreenResize: the stacks follow the new screen height on the next
+-- frame
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+	g_screenWidth, g_screenHeight = UIManager:GetScreenSizeVal()
+	g_maxTotalStackHeight = g_screenHeight - Controls.OuterStack:GetOffsetY() - g_civPanelOffsetY
+	ProcessStackSizes()
+end
+Events.SystemUpdateUI.Add( function( eType )
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+		Events.LocalMachineAppUpdate.Add( OnScreenResizeDone )
+	end
+end )
+
 local EUI_options = Modding.OpenUserData( "Enhanced User Interface Options", 1);
 
 local function OnOptionsChanged()
