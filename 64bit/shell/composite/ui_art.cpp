@@ -438,10 +438,10 @@ namespace
 	struct Why { char s[48]; };
 	void SetWhy(Why* w, const char* s) { snprintf(w->s, sizeof w->s, "%s", s); }
 	// opens the file and checks its length (<= maxBytes; == exact when exact != 0) before anything is allocated
-	ReadResult OpenSized(const std::wstring& path, uint64_t maxBytes, uint64_t exact, HANDLE* out, size_t* len, Why* why)
+	ReadResult OpenSized(const wchar_t* path, uint64_t maxBytes, uint64_t exact, HANDLE* out, size_t* len, Why* why)
 	{
 		*out = INVALID_HANDLE_VALUE;
-		HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (f == INVALID_HANDLE_VALUE)
 		{
 			const DWORD e = GetLastError();
@@ -475,7 +475,7 @@ namespace
 	{
 		HANDLE f;
 		size_t n = 0;
-		ReadResult r = OpenSized(path, maxBytes, exact, &f, &n, why);
+		ReadResult r = OpenSized(path.c_str(), maxBytes, exact, &f, &n, why);
 		if (r != RD_OK) return r;
 		try { out->resize(n); }
 		catch (const std::bad_alloc&) { SetWhy(why, "out of memory"); r = RD_NOMEM; }
@@ -483,8 +483,8 @@ namespace
 		CloseHandle(f);
 		return r;
 	}
-	// the whole file (at most cap bytes) into buf, uninitialised beyond it (Task 24: the decode pipeline's buffers)
-	ReadResult ReadInto(const std::wstring& path, size_t cap, uint8_t* buf, size_t* n, Why* why)
+	// the whole file (at most cap bytes) into buf, uninitialised beyond it (Task 24: the decode pipeline's buffers; allocates nothing)
+	ReadResult ReadInto(const wchar_t* path, size_t cap, uint8_t* buf, size_t* n, Why* why)
 	{
 		HANDLE f;
 		ReadResult r = OpenSized(path, cap, 0, &f, n, why);
@@ -502,6 +502,20 @@ namespace
 		p += L"\\";
 		while (*name) p += (wchar_t)(unsigned char)*name++;
 		return p;
+	}
+	// StorePath into a fixed buffer, allocating nothing (the decode threads: no exception may leave them); false when it does not fit
+	bool StorePathInto(wchar_t* out, size_t cap, int pct, const char* name)
+	{
+		const int k = _snwprintf_s(out, cap, _TRUNCATE, L"%s\\%d\\", g_env.storeRoot.c_str(), pct);
+		if (k < 0) return false;
+		size_t at = (size_t)k;
+		for (; *name; ++name)
+		{
+			if (at + 1 >= cap) return false;
+			out[at++] = (wchar_t)(unsigned char)*name;
+		}
+		out[at] = 0;
+		return true;
 	}
 
 	// ---- loading art (outside the locks) --------------------------------------------------------------------------------------
@@ -559,6 +573,7 @@ namespace
 	volatile LONG g_decodeLive;                // the decode buffers' bytes allocated now (the test hook)
 	volatile LONG g_decodeThreads = -1;        // the test hook: -1 the default (UiArtPipe::DefaultWorkers)
 	bool (*g_loadHook)(size_t);                // the test hook (the switch's thread only)
+	int (*volatile g_prepHook)(size_t);        // the test hook (the decode threads)
 	unsigned g_lastThreads;                    // the last switch's decode threads (the test hook)
 	size_t g_lastPeak;                         // the last switch's decode buffers at most (the test hook)
 	volatile LONG g_countArt;                  // the test hook: art textures carry an ArtCounter
@@ -621,21 +636,21 @@ namespace
 		if (slot && api) api->closeDecompressor(slot);
 	}
 
-	// any thread, no lock but the codec's: the file of texture i into a buffer of the run's pool, decoded (codec 1). No zero-fill:
-	// the read fills the header and the stream, and the decode writes every byte of the levels.
-	void PrepareArt(void* c, UiArtPipe::Run& run, size_t i, void** slot)
+	const char kNoDecodeBuffers[] = "decode buffers: out of memory";   // not video memory: this texture alone fails
+
+	// PrepareArt's work; it may throw (only a test hook does: nothing here allocates through new or the standard library)
+	void PrepareArtBody(PrepCtx& x, UiArtPipe::Run& run, size_t i, void** slot, Prep* p)
 	{
-		PrepCtx& x = *(PrepCtx*)c;
-		Prep* p = &x.preps[i];
-		if (p->r != LA_OK) return;
 		const int pct = x.pct;
-		if ((uint64_t)(size_t)p->want != p->want) { p->r = LA_STOP; return; }
-		uint8_t* data = run.Take((size_t)p->want);
-		if (!data) { p->r = LA_STOP; return; }
+		const bool failAlloc = g_prepHook && g_prepHook(i) == 1;
+		uint8_t* data = failAlloc || (uint64_t)(size_t)p->want != p->want ? nullptr : run.Take((size_t)p->want);
+		if (!data) { PrepFail(p, pct, kNoDecodeBuffers); return; }
+		wchar_t path[2048];
+		if (!StorePathInto(path, sizeof path / sizeof path[0], pct, p->name)) { run.Give(data); PrepFail(p, pct, "path too long"); return; }
 		Why why = {};
 		size_t n = 0;
-		const ReadResult rr = ReadInto(StorePath(pct, p->name), (size_t)p->want, data, &n, &why);
-		if (rr != RD_OK) { run.Give(data); if (rr == RD_NOMEM) p->r = LA_STOP; else PrepFail(p, pct, why.s); return; }
+		const ReadResult rr = ReadInto(path, (size_t)p->want, data, &n, &why);
+		if (rr != RD_OK) { run.Give(data); PrepFail(p, pct, rr == RD_NOMEM ? kNoDecodeBuffers : why.s); return; }
 		const char* err = "";
 		UiArtFmt::FileHeader fh;
 		if (!UiArtFmt::ParseFileHeader(data, n, p->rec, &fh, &err)) { run.Give(data); PrepFail(p, pct, err); return; }
@@ -654,7 +669,7 @@ namespace
 			LARGE_INTEGER d0 = {}, d1 = {};
 			QueryPerformanceCounter(&d0);
 			uint8_t* scratch = run.Take((size_t)p->raw);
-			if (!scratch) { run.Give(data); p->r = LA_STOP; return; }
+			if (!scratch) { run.Give(data); PrepFail(p, pct, kNoDecodeBuffers); return; }
 			if (!*slot) *slot = UiArtCodec::OpenDecompressor(*api);   // null: DecodeBody makes one per call
 			const bool ok = UiArtCodec::DecodeBody(api, fh, data + sizeof fh, n - sizeof fh, data + sizeof fh, scratch, &err, *slot);
 			run.Give(scratch);
@@ -670,6 +685,20 @@ namespace
 			}
 		}
 		p->data = data;
+	}
+
+	// any thread, no lock but the codec's: the file of texture i into a buffer of the run's pool, decoded (codec 1). No zero-fill:
+	// the read fills the header and the stream, and the decode writes every byte of the levels. No exception leaves it (on a
+	// decode thread one would end the game): a buffer that cannot be had, or any exception, fails this texture alone, with its own
+	// reason (never "out of video memory"); a buffer taken before an exception stays in the pool until the switch's end.
+	void PrepareArt(void* c, UiArtPipe::Run& run, size_t i, void** slot)
+	{
+		PrepCtx& x = *(PrepCtx*)c;
+		Prep* p = &x.preps[i];
+		if (p->r != LA_OK) return;
+		try { PrepareArtBody(x, run, i, slot, p); }
+		catch (const std::bad_alloc&) { p->data = nullptr; PrepFail(p, x.pct, kNoDecodeBuffers); }
+		catch (...) { p->data = nullptr; PrepFail(p, x.pct, "decode failed (exception)"); }
 	}
 
 	// counts the art textures alive for the tests (UiArt_CountArtForTest)
@@ -1866,6 +1895,10 @@ void UiArt_ResetForTest()
 	g_sizes.clear();
 	g_anyStore = 0;
 	UiArt_SetCodecLoaderForTest(nullptr);
+	g_decodeThreads = -1;   // the Task 24 hooks: the default threads, no load or prepare hook, no art counter
+	g_loadHook = nullptr;
+	g_prepHook = nullptr;
+	g_countArt = 0;
 	g_codecMissing = 0;
 	g_codecMissingLogged = 0;
 }
@@ -1907,6 +1940,8 @@ UiArtDecodeStats UiArt_DecodeStatsForTest()
 }
 
 void UiArt_SetLoadHookForTest(bool (*hook)(size_t item)) { g_loadHook = hook; }
+
+void UiArt_SetPrepareHookForTest(int (*hook)(size_t item)) { g_prepHook = hook; }
 
 void UiArt_CountArtForTest(bool on) { InterlockedExchange(&g_countArt, on ? 1 : 0); }
 

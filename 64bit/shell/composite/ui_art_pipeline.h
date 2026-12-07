@@ -28,14 +28,15 @@ namespace UiArtPipe
 	class Run
 	{
 	public:
-		// prepare(ctx, run, item, slot): fills the caller's own result for item. slot: the worker's own pointer (null at first, kept
+		// prepare(ctx, run, item, slot): fills the caller's own result for item. It must not throw: on a worker an exception is
+		// swallowed (the item is handed over as left), inline it reaches the caller of Wait. slot: the worker's own pointer (null at first, kept
 		// between that worker's items: its decompressor handle); fini(ctx, slot) is called once per worker (and once for the
 		// inline slot) when it ends.
 		typedef void (*PrepareFn)(void* ctx, Run& run, size_t item, void** slot);
 		typedef void (*FiniFn)(void* ctx, void* slot);
 
 		Run() : m_n(0), m_workers(0), m_budget(0), m_cost(nullptr), m_prepare(nullptr), m_fini(nullptr), m_ctx(nullptr), m_next(0),
-		        m_consumed(0), m_reserved(0), m_stop(false), m_stopped(false), m_done(nullptr), m_held(nullptr), m_threads(nullptr),
+		        m_reserved(0), m_stop(false), m_stopped(false), m_done(nullptr), m_held(nullptr), m_threads(nullptr),
 		        m_inlineSlot(nullptr), m_bufs(nullptr), m_bufCount(0), m_bufCap(0), m_total(0), m_peak(0)
 		{
 			InitializeSRWLock(&m_lock);
@@ -88,11 +89,10 @@ namespace UiArtPipe
 		// The caller is finished with item i (its buffers given back): the rest of its reservation goes.
 		void Done(size_t i)
 		{
-			if (!m_workers) { m_consumed = i + 1; return; }
+			if (!m_workers) return;
 			AcquireSRWLockExclusive(&m_lock);
 			m_reserved -= m_held[i];
 			m_held[i] = 0;
-			m_consumed = i + 1;
 			ReleaseSRWLockExclusive(&m_lock);
 			WakeAllConditionVariable(&m_cv);
 		}
@@ -237,7 +237,10 @@ namespace UiArtPipe
 				r.m_held[i] = r.m_cost[i];
 				r.m_reserved += r.m_cost[i];
 				ReleaseSRWLockExclusive(&r.m_lock);
-				r.m_prepare(r.m_ctx, r, i, &slot);
+				// a prepare must not throw (ui_art.cpp's catches everything); should one escape anyway, it must not end the process
+				// (std::terminate): the item is handed over as the prepare left it
+				try { r.m_prepare(r.m_ctx, r, i, &slot); }
+				catch (...) {}
 				AcquireSRWLockExclusive(&r.m_lock);
 				r.m_done[i] = 1;
 				WakeAllConditionVariable(&r.m_cv);
@@ -256,7 +259,7 @@ namespace UiArtPipe
 		void* m_ctx;
 		SRWLOCK m_lock;
 		CONDITION_VARIABLE m_cv;
-		size_t m_next, m_consumed, m_reserved;   // under m_lock
+		size_t m_next, m_reserved;               // under m_lock
 		bool m_stop;                             // under m_lock
 		bool m_stopped;                          // the caller's thread only
 		volatile LONG* m_done;                   // under m_lock

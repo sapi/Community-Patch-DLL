@@ -10,7 +10,8 @@
 // trip and the reader's negatives, no device) and codec1 (codec-1 stores on WARP: the same pixels as codec 0, damaged files,
 // Cabinet missing); pipeline (Task 24: ui_art_pipeline.h's order, reservations, stop and pool, no device) and threads (threaded
 // switches: the same substitutes as a serial one, damaged files, Cabinet missing, the buffers released, the game letting go of
-// textures during the load, a stop, the switch off afterwards).
+// textures during the load, a stop, the switch off afterwards); workerfail (fix round 1: exceptions and a failed allocation on a
+// decode thread fail only their texture; UiArt_ResetForTest puts the Task 24 hooks back).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <algorithm>
 #include <string>
+#include <new>
 #include <thread>
 #include <vector>
 #include "ui_art_format.h"
@@ -443,12 +445,21 @@ static void TestCodecPure()
 
 // ---- the decode pipeline (Task 24, ui_art_pipeline.h; no device): order, reservations, stop, the pool freed -----------------
 struct PipeItem { size_t cost; uint8_t* data; DWORD thread; LONG activeSeen; bool ok; };
-struct PipeCtx { std::vector<PipeItem>* items; volatile LONG active; volatile LONG finis; size_t hugeAt; };
+struct PipeCtx { std::vector<PipeItem>* items; volatile LONG active; volatile LONG finis; size_t hugeAt; volatile LONG held, mostHeld; };
+// the reserved cost the test can see (items under the budget only): added once an item is claimed, taken off just before the
+// pipeline gives it back (Release, Done), so it never exceeds what the pipeline holds reserved
+static void PipeHold(PipeCtx& x, LONG d)
+{
+	const LONG now = InterlockedExchangeAdd(&x.held, d) + d;
+	for (LONG m = x.mostHeld; now > m; m = x.mostHeld)
+		if (InterlockedCompareExchange(&x.mostHeld, now, m) == m) break;
+}
 static void PipePrepare(void* c, UiArtPipe::Run& run, size_t i, void** slot)
 {
 	PipeCtx& x = *(PipeCtx*)c;
 	PipeItem& it = (*x.items)[i];
 	const LONG a = InterlockedIncrement(&x.active);
+	if (i != x.hugeAt) PipeHold(x, (LONG)it.cost);
 	if (!*slot) *slot = new int(0);   // the worker's own state, freed by PipeFini
 	++*(int*)*slot;
 	it.thread = GetCurrentThreadId();
@@ -464,7 +475,7 @@ static void PipePrepare(void* c, UiArtPipe::Run& run, size_t i, void** slot)
 	if (i % 17 == 0 || i == x.hugeAt) Sleep(i == x.hugeAt ? 30 : 1);   // spread the items over the workers; the huge one lingers
 	it.activeSeen = (std::max)(a, (LONG)x.active);
 	run.Give(scratch);
-	if (i != x.hugeAt) run.Release(i, it.cost - half);
+	if (i != x.hugeAt) { PipeHold(x, -(LONG)(it.cost - half)); run.Release(i, it.cost - half); }
 	InterlockedDecrement(&x.active);
 }
 static void PipeFini(void* c, void* slot) { InterlockedIncrement(&((PipeCtx*)c)->finis); delete (int*)slot; }
@@ -480,11 +491,11 @@ static void TestPipelinePure()
 		size_t biggest = 0;
 		for (size_t i = 0; i < n; ++i)
 		{
-			cost[i] = i == hugeAt ? 3 * kBudget : 1000 + (i * 7919) % (kBudget / 5);   // one item over the budget
+			cost[i] = i == hugeAt ? 3 * kBudget : 1000 + (i * 7919) % (kBudget / 2);   // up to half the budget; one item over it
 			items[i].cost = cost[i];
 			biggest = (std::max)(biggest, cost[i]);
 		}
-		PipeCtx c = { &items, 0, 0, hugeAt };
+		PipeCtx c = { &items, 0, 0, hugeAt, 0, 0 };
 		size_t pool = 0, peak = 0;
 		bool inOrder = true, dataOk = true;
 		size_t consumed = 0;
@@ -501,6 +512,7 @@ static void TestPipelinePure()
 				if (!it.ok) dataOk = false;
 				else for (size_t k = 0; k < it.cost / 2; ++k) if (it.data[k] != (uint8_t)(i * 7 + k)) { dataOk = false; break; }
 				run.Give(it.data);
+				if (i != hugeAt) PipeHold(c, -(LONG)(it.cost / 2));
 				run.Done(i);
 				++consumed;
 			}
@@ -516,6 +528,10 @@ static void TestPipelinePure()
 		// the pool stays within 5/4 of max(budget, the largest cost), plus 64 KiB per buffer (at most 2 per item in flight)
 		CHECK(peak <= biggest * 5 / 4 + 2 * 64 * 1024 * 16);
 		CHECK(c.finis == (LONG)(mode == 1 ? 1 : workers));   // every worker's state went (and the inline one once)
+		// the budget gate: the items under the budget never held more than the budget reserved at once (4 workers on items of up
+		// to half the budget would pass it without the gate), and they came close to it
+		CHECK(c.mostHeld <= (LONG)kBudget);
+		if (mode == 0) CHECK(c.mostHeld > (LONG)(kBudget / 2));
 		if (mode == 0)
 		{
 			CHECK(items[hugeAt].activeSeen == 1);   // the item over the budget ran alone
@@ -534,7 +550,7 @@ static void TestPipelinePure()
 		std::vector<PipeItem> items(1);
 		size_t cost = 100;
 		items[0].cost = cost;
-		PipeCtx c = { &items, 0, 0, (size_t)-1 };
+		PipeCtx c = { &items, 0, 0, (size_t)-1, 0, 0 };
 		UiArtPipe::Run run;
 		run.Start(1, 4, kBudget, &cost, PipePrepare, PipeFini, &c);
 		CHECK(run.Workers() == 0 && run.Wait(0) && items[0].ok && items[0].thread == GetCurrentThreadId());
@@ -2522,6 +2538,78 @@ static void TestThreadedSwitch()
 	printf("ui_art_test: threads: done\n");
 }
 
+// a decode thread's failures (fix round 1): a std::bad_alloc and another exception thrown on the worker, and a decode buffer that
+// cannot be allocated, each fail only their texture with their own reason; no "out of video memory", no stop, no terminate
+static int g_prepCalls;
+static int PrepHook(size_t i)
+{
+	InterlockedIncrement((volatile LONG*)&g_prepCalls);
+	if (i == 2) throw std::bad_alloc();
+	if (i == 5) throw 7;
+	return i == 7 ? 1 : 0;
+}
+static int g_loadCalls;
+static bool CountLoadHook(size_t) { ++g_loadCalls; return false; }
+
+static void TestWorkerFailures()
+{
+	const DXGI_FORMAT R = DXGI_FORMAT_R8G8B8A8_TYPELESS, U = DXGI_FORMAT_R8G8B8A8_UNORM;
+	std::vector<C1Img> imgs;
+	for (int k = 0; k < 12; ++k) imgs.push_back({ 90 + k, (k % 2) ? 7u : 1u, DMG_NONE });
+	const std::wstring root = MakeRoot(L"worker failures");
+	WriteStoreC(root, 200, imgs);
+	for (int mode = 0; mode < 2; ++mode)   // 0: 4 decode threads, 1: on the switch's thread
+	{
+		CHECK(Begin(root) == 1);
+		UiArt_SetDecodeThreadsForTest(mode ? 0 : 4);
+		UiArt_CountArtForTest(true);
+		g_prepCalls = 0;
+		UiArt_SetPrepareHookForTest(PrepHook);
+		std::vector<ID3D11Texture2D*> ts;
+		std::vector<ID3D11ShaderResourceView*> vs;
+		for (const C1Img& m : imgs) { ts.push_back(CreateArt(R, m.seed, 64, 64, m.mips)); vs.push_back(ViewOf(ts.back(), U)); }
+		UiArt_Tick(g_dev, g_ctx, 200);
+		UiArt_SetPrepareHookForTest(nullptr);
+		CHECK(g_prepCalls == 12 && UiArt_DecodeStatsForTest().threads == (mode ? 0u : 4u));
+		CHECK(UiArt_Counts().failed == 3 && UiArt_Counts().oom == 0 && !LogHas("out of video memory") && !LogHas("stopped by"));
+		CHECK(Count(g_logText, ": decode buffers: out of memory") == 2 && Count(g_logText, ": decode failed (exception)") == 1);
+		CHECK(LogHas("ui art: size 200%: 9 textures switched in ") && LogHas(" 3 failed, decode "));
+		CHECK(UiArt_DecodeStatsForTest().liveBytes == 0 && UiArt_ArtAliveForTest() == 9);
+		int good = 0;
+		for (size_t i = 0; i < imgs.size(); ++i)
+		{
+			ID3D11ShaderResourceView* sub = SubOf(vs[i]);
+			if (sub && SubLevelsMatch(sub, imgs[i].seed, 200, 128, 128, imgs[i].mips > 1 ? 8 : 1)) ++good;
+			Rel(sub);
+		}
+		CHECK(good == 9);
+		UiArt_Tick(g_dev, g_ctx, 0);
+		for (size_t i = 0; i < ts.size(); ++i) { Rel(vs[i]); Rel(ts[i]); }
+		g_ctx->Flush();
+		CHECK(UiArt_ArtAliveForTest() == 0);
+	}
+
+	// UiArt_ResetForTest puts every Task 24 hook back: the default threads, no load or prepare hook, no art counter
+	UiArt_SetDecodeThreadsForTest(0);
+	g_loadCalls = 0; g_prepCalls = 0;
+	UiArt_SetLoadHookForTest(CountLoadHook);
+	UiArt_SetPrepareHookForTest(PrepHook);
+	UiArt_CountArtForTest(true);
+	CHECK(Begin(root) == 1);   // UiArt_ResetForTest
+	{
+		std::vector<ID3D11Texture2D*> ts;
+		std::vector<ID3D11ShaderResourceView*> vs;
+		for (const C1Img& m : imgs) { ts.push_back(CreateArt(R, m.seed, 64, 64, m.mips)); vs.push_back(ViewOf(ts.back(), U)); }
+		UiArt_Tick(g_dev, g_ctx, 200);
+		CHECK(UiArt_DecodeStatsForTest().threads == UiArtPipe::DefaultWorkers());
+		CHECK(g_loadCalls == 0 && g_prepCalls == 0 && UiArt_Counts().failed == 0 && UiArt_ArtAliveForTest() == 0);
+		UiArt_Tick(g_dev, g_ctx, 0);
+		for (size_t i = 0; i < ts.size(); ++i) { Rel(vs[i]); Rel(ts[i]); }
+	}
+	UiArt_ResetForTest();
+	printf("ui_art_test: workerfail: done\n");
+}
+
 static void TestArtSwitch(const char* scratch)
 {
 	wchar_t w[MAX_PATH];
@@ -2555,6 +2643,7 @@ static void TestArtSwitch(const char* scratch)
 	TestQueuedWrite();
 	TestCodec1Switch();
 	TestThreadedSwitch();
+	TestWorkerFailures();
 	UiArt_ResetForTest();
 	UiArtEnv quiet;
 	quiet.log = nullptr; quiet.ownFlag = nullptr; quiet.listMisses = false;
