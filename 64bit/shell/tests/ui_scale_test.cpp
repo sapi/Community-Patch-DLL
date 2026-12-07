@@ -70,6 +70,12 @@ static void Log(const char* fmt, ...)
 	g_logText += b; g_logText += "\n";
 }
 static bool LogHas(const char* s) { return g_logText.find(s) != std::string::npos; }
+static int Count(const std::string& text, const char* s)
+{
+	int n = 0;
+	for (size_t p = text.find(s); p != std::string::npos; p = text.find(s, p + 1)) ++n;
+	return n;
+}
 static __declspec(thread) int t_own;
 static int* OwnFlag() { return &t_own; }
 
@@ -797,9 +803,11 @@ static void TestBiasSecondVs(MipRig& r)
 	// the second shader, constant-free, with a non-clip pixel shader on the UI context: learned, and a UI draw from then on
 	g_ctx->VSSetConstantBuffers(0, 1, &none);
 	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 2);
-	CHECK(LogHas("learned from a draw with no vertex-shader constant buffer on a UI context (2 known)"));
-	CHECK(UiBias_IsUiDraw(other));   // learned: a UI draw on any context, as a clip-learned one
-	// a shader learned that way does not make its context a UI one (only clip-learned shaders do)
+	CHECK(LogHas("learned from a draw with no vertex-shader constant buffer on a UI context, PS ") && LogHas("(2 known; UI on UI contexts only)"));
+	CHECK(UiBias_ClipVsCount() == 1 && UiBias_CtxVsCount() == 1);
+	// fix round 1: a context-learned shader is a UI one only on a UI context (a pass-through learned by mistake stays untouched
+	// elsewhere), and it does not make its context a UI one (only clip-learned shaders do)
+	CHECK(!UiBias_IsUiDraw(other) && UiBias_VsCount() == 2);
 	CHECK(UiBias_CtxCount() == 1);
 	// the mip bias reaches the second shader's draws
 	SetApplied(200);
@@ -812,17 +820,89 @@ static void TestBiasSecondVs(MipRig& r)
 	g_ctx->VSSetShader(r.vsMap, nullptr, 0);
 	g_ctx->VSSetConstantBuffers(0, 1, &r.cb);
 	UiBias_DescribeDraw(g_ctx, how, sizeof how);
-	CHECK(strstr(how, "1 vs constant buffers") && strstr(how, "a UI context") && strstr(how, "immediate") && !strstr(how, "(ui)"));
+	CHECK(strstr(how, "1 vs constant buffers") && strstr(how, "a UI context") && strstr(how, "immediate") && !strstr(how, "(ui"));
 	g_ctx->VSSetShader(vs2, nullptr, 0);
 	UiBias_DescribeDraw(g_ctx, how, sizeof how);
-	CHECK(strstr(how, "(ui)") != nullptr);
+	CHECK(strstr(how, "(ui on UI contexts, context-learned)") != nullptr);
+	g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+	UiBias_DescribeDraw(g_ctx, how, sizeof how);
+	CHECK(strstr(how, "(ui, clip-learned)") != nullptr);
 	UiBias_DescribeDraw(other, how, sizeof how);
 	CHECK(strstr(how, "not a UI context") && strstr(how, "deferred"));
 	g_ctx->VSSetConstantBuffers(0, 1, &none);
 	UiBias_Set(0.0f);
 	SetApplied(0);
+	// fix round 1: the context-learned cap filled (kUiBiasCtxVsMax constant-free pass-throughs on the UI context before any other
+	// clip program draws) never stops a clip program's vertex shader from being learned
 	UiBias_ResetForTest();
-	CHECK(UiBias_CtxCount() == 0);
+	g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+	g_ctx->PSSetShader(r.psClip, nullptr, 0);
+	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_ClipVsCount() == 1 && UiBias_CtxCount() == 1);
+	ID3D11VertexShader* many[kUiBiasCtxVsMax + 2] = {};
+	int made = 0, learned = 0;
+	for (int i = 0; i < kUiBiasCtxVsMax + 2; ++i)
+		if (SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &many[i])) && many[i]) ++made;
+	CHECK(made == kUiBiasCtxVsMax + 2);
+	g_ctx->PSSetShader(r.psMip, nullptr, 0);
+	for (int i = 0; i < kUiBiasCtxVsMax + 1 && many[i]; ++i)
+	{
+		g_ctx->VSSetShader(many[i], nullptr, 0);
+		if (UiBias_IsUiDraw(g_ctx)) ++learned;
+	}
+	CHECK(learned == kUiBiasCtxVsMax && UiBias_CtxVsCount() == kUiBiasCtxVsMax);   // the 17th not learned
+	CHECK(Count(g_logText, "16 context-learned UI vertex shaders held: further ones not learned") == 1);
+	g_ctx->VSSetShader(many[kUiBiasCtxVsMax], nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx));
+	CHECK(Count(g_logText, "context-learned UI vertex shaders held") == 1);   // logged once
+	// a clip program's draw through a new vertex shader: still learned (its own room), and UI everywhere
+	if (many[kUiBiasCtxVsMax + 1])
+	{
+		g_ctx->VSSetShader(many[kUiBiasCtxVsMax + 1], nullptr, 0);
+		g_ctx->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_ClipVsCount() == 2);
+		other->VSSetShader(many[kUiBiasCtxVsMax + 1], nullptr, 0);
+		other->PSSetShader(r.psMip, nullptr, 0);
+		CHECK(UiBias_IsUiDraw(other));
+	}
+	// a context-learned shader drawn with a clip program on the UI context stays context-learned (answered before the pixel shader
+	// is looked at: no extra cost per UI draw) ...
+	g_ctx->VSSetShader(many[0], nullptr, 0);
+	g_ctx->PSSetShader(r.psClip, nullptr, 0);
+	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_ClipVsCount() == 2);
+	// ... and is promoted to clip-learned by a clip program's draw on another context, which then becomes a UI context
+	ID3D11DeviceContext* third = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &third)) && third);
+	if (third)
+	{
+		third->VSSetShader(many[0], nullptr, 0);
+		third->PSSetShader(r.psClip, nullptr, 0);
+		CHECK(UiBias_CtxCount() == 2);   // g_ctx, and other (the clip-learned shader drew there above)
+		CHECK(UiBias_IsUiDraw(third) && UiBias_ClipVsCount() == 3 && UiBias_CtxCount() == 3);
+		other->VSSetShader(many[0], nullptr, 0);
+		CHECK(UiBias_IsUiDraw(other));   // clip-learned: UI everywhere
+		third->ClearState();
+		third->Release();
+	}
+	g_ctx->ClearState();
+	other->ClearState();
+	UiBias_ResetForTest();
+	for (ID3D11VertexShader* m : many) if (m) m->Release();
+	// the clip-learned cap: logged once when full
+	ID3D11VertexShader* clips[kUiBiasClipVsMax + 1] = {};
+	int clipLearned = 0;
+	for (int i = 0; i < kUiBiasClipVsMax + 1; ++i)
+	{
+		if (FAILED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &clips[i])) || !clips[i]) continue;
+		g_ctx->VSSetShader(clips[i], nullptr, 0);
+		g_ctx->PSSetShader(r.psClip, nullptr, 0);
+		if (UiBias_IsUiDraw(g_ctx)) ++clipLearned;
+	}
+	CHECK(clipLearned == kUiBiasClipVsMax && UiBias_ClipVsCount() == kUiBiasClipVsMax);
+	CHECK(Count(g_logText, "8 clip-learned UI vertex shaders held: further ones not learned") == 1);
+	g_ctx->ClearState();
+	UiBias_ResetForTest();
+	for (ID3D11VertexShader* m : clips) if (m) m->Release();
+	CHECK(UiBias_CtxCount() == 0 && UiBias_VsCount() == 0);
 	other->Release();
 	vs2->Release();
 	printf("ui_scale_test: bias second vs: done\n");
