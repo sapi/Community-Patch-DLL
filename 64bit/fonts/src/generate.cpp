@@ -321,17 +321,24 @@ int Run(const GenArgs& a, std::string& log)
 		const double tSrc = Now();
 		std::shared_ptr<const SourceMasks> masks = std::make_shared<const SourceMasks>(fonts[(size_t)sourceIdx].font, fonts[(size_t)sourceIdx].layer[kBase].one);
 		Line(log, "outlines of the " + std::to_string(kSourcePt) + " pt glyphs in " + Fmt("%.1f", Now() - tSrc) + " s");
+		// where each glyph's ink sits across its advance by design: the six fonts' 1x places per point, averaged (Task 28)
+		std::vector<const Font*> allFonts;
+		std::vector<const Image*> allBases;
+		for (size_t i = 0; i < fonts.size(); ++i) allFonts.push_back(&fonts[i].font), allBases.push_back(&fonts[i].layer[kBase].one);
+		const std::map<int, double> design = DesignOffsets(allFonts, allBases);
 		for (size_t i = 0; i < fonts.size(); ++i)
 		{
 			FontData& fd = fonts[i];
 			const Image& base1 = fd.layer[kBase].one;
 			const double tf = Now();
 			const Outline outline(masks, fd.font, true);
-			const FitResult fit = FitFont(outline, fd.font, base1, a.threads);
-			const double tFit = Now() - tf;
+			FitResult fit = FitFont(outline, fd.font, base1, a.threads);
 			if (!(fit.medianRmse <= kGuardMedian))
 				throw Fail(kExitBadInput, fd.name + ": the fit is worse than the limit: median rmse " + Fmt("%.1f", fit.medianRmse) + " per glyph (limit " +
 				                              Fmt("%.0f", kGuardMedian) + "); the glyphs are not the shapes this program expects");
+			// the fit copies the 1x bitmap's whole-pixel place; the 2x glyph goes to the design place instead
+			const Placement placed = PlaceByDesign(outline, fd.font, design, fit, a.threads);
+			const double tFit = Now() - tf;
 			const double te = Now();
 			const Effects e = FitEffects(base1, fd.layer[kStroke].one, fd.layer[kShadow].one, fd.layer[kSoft].one);
 			const double tEff = Now() - te;
@@ -368,7 +375,8 @@ int Run(const GenArgs& a, std::string& log)
 				w.File(std::string(kPackageName) + "\\Fonts\\" + fd.layer[r].src, WriteA8Levels(fd.layer[r].header, levels));
 			}
 			Line(log, fd.name + ": scale " + Fmt("%.2f", fit.sx) + " x " + Fmt("%.2f", fit.sy) + ", fit median " + Fmt("%.2f", fit.medianRmse) + " p90 " +
-			              Fmt("%.2f", fit.p90Rmse) + "; shadowOp " + Fmt("%.2f", e.shadowOp) + " softSigma " + Fmt("%.2f", e.softSigma) + " softGain " +
+			              Fmt("%.2f", fit.p90Rmse) + "; placed by design " + std::to_string(placed.moved) + " glyphs (largest move " +
+			              Fmt("%.2f", placed.largest) + " px, " + std::to_string(placed.clamped) + " held at the edge); shadowOp " + Fmt("%.2f", e.shadowOp) + " softSigma " + Fmt("%.2f", e.softSigma) + " softGain " +
 			              Fmt("%.2f", e.softGain) + " strokeR " + Fmt("%.2f", e.strokeR) + "; fit " + Fmt("%.1f", tFit) + " s, effects " +
 			              Fmt("%.1f", tEff) + " s, render " + Fmt("%.1f", tRen) + " s" + (a.scale == 4 ? ", render 4x " + Fmt("%.1f", tRen4) + " s" : ""));
 		}

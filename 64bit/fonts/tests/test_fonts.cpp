@@ -988,6 +988,20 @@ void TestSynthOptions()
 	CHECK(GetFileAttributesW(mi.Find(20)->ggxmlPath.c_str()) == INVALID_FILE_ATTRIBUTES);
 	CHECK(GetFileAttributesW(mi.Find(22)->ggxmlPath.c_str()) != INVALID_FILE_ATTRIBUTES);
 	CHECK(!MakeSynthInstall(L"Z:\\no such drive\\x", SynthOptions()).ok);
+	SynthOptions ni;
+	ni.nudgeI = 0.45;
+	SynthInstall nu = MakeSynthInstall(root + L"5", ni);
+	CHECK(nu.ok);
+	if (nu.ok)
+	{
+		// only the 16 pt 'i' moves, right by about the nudge; its cell and every other font stay as they were
+		const Glyph* a = FindGlyph(g_si.Find(16)->font, 'i');
+		const Glyph* b = FindGlyph(nu.Find(16)->font, 'i');
+		double x = 0, y = 0;
+		CHECK(a && b && a->u == b->u && a->width == b->width && InkOffset(*a, g_si.Find(16)->base, 1, x) &&
+		      InkOffset(*b, nu.Find(16)->base, 1, y) && std::fabs(y - x - 0.45) < 0.1);
+		CHECK(nu.Find(14)->base.px == g_si.Find(14)->base.px && nu.Find(16)->base.px != g_si.Find(16)->base.px);
+	}
 }
 
 void TestOverFormula()
@@ -1613,6 +1627,148 @@ void TestRenderBasePlacesCells(int K)
 	CHECK(RenderBase(o, tgt, other, K).px != r.px);
 }
 
+// Task 28: where a glyph's ink sits across its advance. A column of ink in a 3 px rectangle that starts 1 px after the pen, in a
+// 4 px advance: centroid 1 + 1.5, advance centre 2.
+void TestInkOffsetMeasures()
+{
+	Glyph g;
+	g.ch = 'i', g.u = 5, g.v = 3, g.width = 3, g.height = 4, g.a = 1, g.b = 3, g.c = 0, g.originx = 1;
+	Image one(16, 16);
+	for (int y = 0; y < 4; ++y) one.at(6, 3 + y) = 255.0f;  // column 1 of the rectangle
+	double off = 99;
+	CHECK(InkOffset(g, one, 1, off) && std::fabs(off - 0.5) < 1e-9);
+	// at K = 2 the same place: texture columns 2 and 3 of the rectangle
+	Image two(32, 32);
+	for (int y = 0; y < 8; ++y) two.at(12, 6 + y) = 255.0f, two.at(13, 6 + y) = 255.0f;
+	CHECK(InkOffset(g, two, 2, off) && std::fabs(off - 0.5) < 1e-9);
+	// ink outside the rectangle does not count (the game cuts it off); the bearings and the pen offset do
+	one.at(4, 3) = 255.0f, one.at(8, 4) = 255.0f;
+	CHECK(InkOffset(g, one, 1, off) && std::fabs(off - 0.5) < 1e-9);
+	Glyph h = g;
+	h.a = 0, h.originx = 0, h.c = 1;
+	CHECK(InkOffset(h, one, 1, off) && std::fabs(off + 0.5) < 1e-9);
+	// coverage-weighted: a fainter column beside pulls the centroid towards it
+	one.at(7, 3) = 85.0f;
+	CHECK(InkOffset(g, one, 1, off) && off > 0.5 && off < 0.75);
+	const Image none(16, 16);
+	CHECK(!InkOffset(g, none, 1, off));
+}
+
+// One glyph per character in a 4 px advance (rectangle = advance), its ink one column at col; offset col + 0.5 - 2.
+Glyph ColumnGlyph(int ch, int u, Image& img, int col)
+{
+	Glyph g;
+	g.ch = ch, g.u = u, g.v = 2, g.width = 4, g.height = 5, g.a = 0, g.b = 4, g.c = 0, g.originx = 0, g.originy = 5;
+	for (int y = 0; y < g.height; ++y) img.at(u + col, g.v + y) = 255.0f;
+	return g;
+}
+
+void TestDesignOffsetsAverageSizes()
+{
+	Font f12, f16, f24;
+	f12.pt = 12, f16.pt = 16, f24.pt = 24;
+	Image b12(64, 16), b16(64, 16), b24(64, 16);
+	f12.glyphs.push_back(ColumnGlyph('i', 2, b12, 0));   // replaced by the repeat below
+	f12.glyphs.push_back(ColumnGlyph('i', 10, b12, 2));  // +0.5
+	f16.glyphs.push_back(ColumnGlyph('i', 2, b16, 1));   // -0.5
+	f16.glyphs.push_back(ColumnGlyph('o', 10, b16, 3));  // +1.5, in this font only
+	f24.glyphs.push_back(ColumnGlyph('i', 2, b24, 2));   // +0.5
+	Glyph blank = ColumnGlyph('x', 20, b24, 0);
+	b24.at(20, 2 + 0) = 0, b24.at(20, 3) = 0, b24.at(20, 4) = 0, b24.at(20, 5) = 0, b24.at(20, 6) = 0;
+	f24.glyphs.push_back(blank);  // no ink: no entry
+	Glyph space;
+	space.ch = ' ', space.b = 5;
+	f24.glyphs.push_back(space);  // no width: no entry
+	const std::vector<const Font*> fonts = {&f12, &f16, &f24};
+	const std::vector<const Image*> bases = {&b12, &b16, &b24};
+	const std::map<int, double> d = DesignOffsets(fonts, bases);
+	CHECK(d.size() == 2 && d.count('i') && d.count('o'));
+	if (d.count('i')) CHECK(std::fabs(d.at('i') - (0.5 / 12 - 0.5 / 16 + 0.5 / 24) / 3) < 1e-12);
+	if (d.count('o')) CHECK(std::fabs(d.at('o') - 1.5 / 16) < 1e-12);
+}
+
+// The bar source of CheckBarAt (a bar centred in its 18 px box) and a target glyph whose 14 px rectangle holds the 12 px bar with
+// 1 px to spare on each side, in a 16 px advance (bearings 1 and 1): the ink sits at the advance centre plus the x shift.
+struct BarPlacement
+{
+	Font src, tgt;
+	Image base;
+	Glyph a, b;
+};
+BarPlacement MakeBarPlacement()
+{
+	BarPlacement s;
+	s.src.pt = 24, s.src.texW = 64, s.src.texH = 64;
+	Glyph sg;
+	sg.ch = 'A', sg.u = 10, sg.v = 10, sg.width = 18, sg.height = 26, sg.originx = 0, sg.originy = 22;
+	s.src.glyphs.push_back(sg);
+	sg.ch = 'B';
+	s.src.glyphs.push_back(sg);
+	s.base = Image(64, 64);
+	for (int y = 4; y < 20; ++y)
+		for (int x = 3; x < 15; ++x) s.base.at(10 + x, 10 + y) = 255.0f;
+	s.tgt.pt = 24, s.tgt.texW = 64, s.tgt.texH = 64;
+	s.a = sg;
+	s.a.ch = 'A', s.a.u = 12, s.a.v = 10, s.a.width = 14, s.a.height = 26, s.a.a = 1, s.a.b = 14, s.a.c = 1, s.a.originx = 1;
+	s.b = s.a;
+	s.b.ch = 'B', s.b.u = 40;
+	s.tgt.glyphs.push_back(s.a), s.tgt.glyphs.push_back(s.b);
+	return s;
+}
+
+void TestPlaceByDesign()
+{
+	const BarPlacement s = MakeBarPlacement();
+	const Outline o(s.src, s.base, s.tgt, false);
+	FitResult fit;
+	fit.sx = 1.0, fit.sy = 1.0;
+	fit.shift['A'] = std::make_pair(0.4, 0.0);   // the fit followed a 1x bitmap rounded 0.4 px right
+	fit.shift['B'] = std::make_pair(0.4, 0.25);  // no design entry: untouched
+	const auto offOf = [&](const FitResult& f, const Glyph& g) {
+		double off = 99;
+		CHECK(InkOffset(g, RenderBase(o, s.tgt, f, 2), 2, off));
+		return off;
+	};
+	const double before = offOf(fit, s.a);
+	CHECK(std::fabs(before - 0.4) < 0.05);  // the test can tell: the glyph starts off centre
+	// centred by design: the 2x ink comes to the advance centre
+	std::map<int, double> design;
+	design['A'] = 0.0;
+	FitResult f0 = fit;
+	const Placement p0 = PlaceByDesign(o, s.tgt, design, f0);
+	printf("  centred: offset %.3f -> %.3f, moved %d, largest %.3f\n", before, offOf(f0, s.a), p0.moved, p0.largest);
+	CHECK(std::fabs(offOf(f0, s.a)) < 0.05);
+	CHECK(p0.moved == 1 && p0.clamped == 0 && std::fabs(p0.largest - 0.4) < 0.05);
+	CHECK(f0.shift['B'] == fit.shift['B'] && f0.shift['A'].second == fit.shift['A'].second);
+	// another design bearing is kept
+	design['A'] = 0.5 / 24;
+	FitResult f1 = fit;
+	PlaceByDesign(o, s.tgt, design, f1);
+	CHECK(std::fabs(offOf(f1, s.a) - 0.5) < 0.05);
+	// a design place past the rectangle stops at its edge: the ink is not pushed out where the game would cut it off
+	design['A'] = 3.0 / 24;
+	FitResult f2 = fit;
+	const Placement p2 = PlaceByDesign(o, s.tgt, design, f2);
+	const double held = offOf(f2, s.a);
+	printf("  held: offset %.3f\n", held);
+	CHECK(p2.clamped == 1 && held >= 0.8 && held < 1.2);
+	// what the rectangle cuts off on the right is at most 1 % of the glyph's ink (it cut off none before the move)
+	const auto inkIn = [&](const Image& r, int x0, int x1) {
+		double t = 0;
+		for (int y = 2 * (s.a.v - 4); y < 2 * (s.a.v + s.a.height + 4); ++y)
+			for (int x = x0; x < x1; ++x) t += r.at(x, y);
+		return t;
+	};
+	const Image r0 = RenderBase(o, s.tgt, fit, 2), r2 = RenderBase(o, s.tgt, f2, 2);
+	const int L = 2 * (s.a.u - 4), A = 2 * s.a.u, B = 2 * (s.a.u + s.a.width), R = 2 * (s.a.u + s.a.width + 4);
+	CHECK(inkIn(r0, B, R) == 0 && inkIn(r0, L, A) == 0);
+	CHECK(inkIn(r2, B, R) <= 0.0101 * inkIn(r2, L, R) && inkIn(r2, B, R) > 0);
+	// the same with more threads
+	FitResult f3 = fit;
+	const Placement p3 = PlaceByDesign(o, s.tgt, design, f3, 4);
+	CHECK(SameFit(f2, f3) && p3.moved == p2.moved && p3.largest == p2.largest);
+}
+
 void TestOutlinesShareOneSource()
 {
 	const SynthFont& s24 = *g_si.Find(24);
@@ -1960,6 +2116,42 @@ void TestGeneratorWritesPackage()
 	CHECK(again.rc == 5 && ReadText(g_genOut + L"\\files.txt") == before && !Exists(g_genOut + L".partial"));
 }
 
+// Task 28, end to end: the 16 pt font's 'i' is drawn a fraction of a pixel right in its 1x cell (nudgeI; the game rounds every glyph to
+// whole pixels, which can put a narrow glyph off its design place). The 2x 'i' comes out at the place the six
+// fonts agree on, not at the 16 pt bitmap's rounded place, and the log says how many glyphs moved.
+void TestGeneratorPlacesGlyphsByDesign()
+{
+	SynthOptions o;
+	o.nudgeI = 0.45;
+	const SynthInstall si = MakeSynthInstall(g_scratch + L"\\synth nudge", o);
+	CHECK(si.ok);
+	if (!si.ok) return;
+	const std::wstring out = g_scratch + L"\\gen nudge";
+	const Gen g = RunGen(si.root, out, 0);
+	CHECK(g.rc == 0);
+	CHECK(Contains(g.log, "placed by design"));
+	std::vector<const Font*> fonts;
+	std::vector<const Image*> bases;
+	for (size_t i = 0; i < si.fonts.size(); ++i) fonts.push_back(&si.fonts[i].font), bases.push_back(&si.fonts[i].base);
+	const std::map<int, double> design = DesignOffsets(fonts, bases);
+	const SynthFont& f16 = *si.Find(16);
+	const std::string dds = ReadText(out + L"\\VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds");
+	CHECK(dds.size() == 128 + 1024 * 1024 + 512 * 512 && design.count('i') && design.count('n'));
+	if (dds.size() != 128 + 1024 * 1024 + 512 * 512 || !design.count('i') || !design.count('n')) return;
+	Image l0(1024, 1024);
+	for (size_t i = 0; i < l0.px.size(); ++i) l0.px[i] = (float)(uint8_t)dds[128 + i];
+	for (const int ch : {'i', 'n'})
+	{
+		const Glyph* gl = FindGlyph(f16.font, ch);
+		double one = 99, two = 99;
+		CHECK(gl && InkOffset(*gl, f16.base, 1, one) && InkOffset(*gl, l0, 2, two));
+		const double want = design.at(ch) * 16;
+		printf("  16 pt '%c': 1x offset %+.3f, design %+.3f, 2x offset %+.3f\n", ch, one, want, two);
+		CHECK(std::fabs(two - want) < 0.08);
+		if (ch == 'i') CHECK(one - want > 0.3);  // the input really is off: the 1x place is not the answer
+	}
+}
+
 void TestGeneratorThreadsOneEqualsMany()
 {
 	// one thread, in another folder with a space and non-ASCII letters; every file is identical to the all-threads run
@@ -1981,37 +2173,38 @@ void TestGeneratorThreadsOneEqualsMany()
 // The --scale 2 output of the synthetic install, pinned: files.txt as the generator wrote it before --scale existed (the SHA-256 of
 // every other file, so this pins all 34 files). Captured from the release build and checked equal under the ASan (/Od) build.
 // It changes only when the 2x output is meant to change; then capture it again from a run of the program on --make-synth.
+// Captured again for Task 28 (glyphs placed by design across their advance, PlaceByDesign): every texture changed.
 const char* kRefFilesTxt =
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14.dds\t9acaef9460d5489db5e1961b408b09765284e1dea5b064904ba643da722a22b2\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Base.dds\t9acaef9460d5489db5e1961b408b09765284e1dea5b064904ba643da722a22b2\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Shadow.dds\t014b6983312222d569964d9930957f750770b14c54064ff33f9753549b521561\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Soft.dds\t5e2f952db8efd23812bc4bf8d6ffa5672f9ff51fc97017f4598879e91db7a2e5\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Stroke.dds\tcae4138ab407c8bae90d55b48be48b0df0543097c228a3fea8cbde50f27d0977\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds\t90c9935dee5c3b27767aea8238e7530a75734f2ae6aad8330e061d89baab26e8\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds\t90c9935dee5c3b27767aea8238e7530a75734f2ae6aad8330e061d89baab26e8\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Shadow.dds\t85b0f0266cf3e01d30b50eaa076b97e90a1ebee04ecb796d2b01ad5606f7a07b\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Soft.dds\t5070c1e65bffbcfc309002f0e12feb0f74efc5ae0f7ec9b9d55061c554dee77d\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds\t982b05a9e7eec1e209dd8fce910b60b85da25dc08cb28028a32d1b76e79e1009\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18 Soft.dds\tcdf6ea9444a6f44b8c8bd3c3887a92c3d2e6f0b4dbc5143166f787bffb1af9b1\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18.dds\t63f61eb0c2bee75055067da0ee90b06535418ba0ae293fa2eec6117166129d05\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Base.dds\t63f61eb0c2bee75055067da0ee90b06535418ba0ae293fa2eec6117166129d05\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Shadow.dds\t7d2f950d09511202b91b6544a3f8caca12c12aa1cbb7ee9498312831c0eb04de\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Stroke.dds\tae75246c1739731bf4951886a2b9e6712d947a358a48d8d8cf2c5116eaf8cc72\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20.dds\ta5b4db597626a93bb8a5a0137da1ebe889950d0d9b023df09e9ab9fc050c05e3\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Base.dds\ta5b4db597626a93bb8a5a0137da1ebe889950d0d9b023df09e9ab9fc050c05e3\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Shadow.dds\tbe5f8da37ab9a7da6c2c65251337056be8dadabb6081f5e84d276e9d167a5b1d\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Soft.dds\t1903b5cd09cfffe29f8c8a651dd79c027cc1858cc8fc374417bb205d25c8cf3d\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Stroke.dds\tac36ebaaa341eeba3128dad76b25eedde1d4a065fc28bc85fcc2195e974d9bf9\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22.dds\tf5ed417e569fa28d6f8485df4bbc5e8889197a5780ce7252ade19ecd92dbb54b\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Base.dds\tf5ed417e569fa28d6f8485df4bbc5e8889197a5780ce7252ade19ecd92dbb54b\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Shadow.dds\tc9c5729b4047dcf5c536b2aaaf79604ba36d1c206b9623608e04cc983f550bce\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Soft.dds\t0619e72a1c9a0635fd86a6fd26a0fd06b8d50ebdb14032d28cc317d6eee93c92\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Stroke.dds\tec0024b9007f8fcba21733c078496b5891d1b9ef105a06fd96e7227521299a8b\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24.dds\t96f043c884c357e1735a193d0c142dad5a4d76ec28798fcb154d862ca90bb537\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Base.dds\t96f043c884c357e1735a193d0c142dad5a4d76ec28798fcb154d862ca90bb537\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Shadow.dds\t33a85261bae3796c4ec719b0c5ca68fda6c1370d0701b1e4b454483f90f0194e\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Soft.dds\tcd88d44c3858e7f6c1a401ed2dfdac8e60c19605b014e136fceb5ecc82dcb1f3\n"
-    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Stroke.dds\t1a74e71c8a3d1411487386cd325d60684dc1bacf29513e2bd62ddf48a03389bb\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14.dds\t279f6e1924c04eedf4bb66a249f3ea58a77c67e25f171197f9f1618876ae21fd\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Base.dds\t279f6e1924c04eedf4bb66a249f3ea58a77c67e25f171197f9f1618876ae21fd\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Shadow.dds\t34124408be4060689435f7d55085b136303d8e7bc46790d305ade0be6e50c8b5\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Soft.dds\t4856af72b6d6f2bc747ef849e1db6249e60bfa484c934713f70782f920cbca92\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT14Stroke.dds\t4918db157c42ba6f5a8ec08144527a12782fe9bf0f5af9c91b5813d06dce09c4\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16.dds\t560364d39ac6be6d71d8c23f4b0bf9403a902154c30945a85c901990cb13ea7c\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Base.dds\t560364d39ac6be6d71d8c23f4b0bf9403a902154c30945a85c901990cb13ea7c\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Shadow.dds\t701034ff543b7a24241f4caef3eab02e7f570480eab2d20463d03583a6240af4\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Soft.dds\tc5ec34d90a5af2e69712e1adbbc732fca3f047024ae5b3e3a33c99c33ae289f5\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT16Stroke.dds\t9cb820c0d0760a9f7ca1b0208a311a0742d5c0576eabd4da2c6c487b5bb937fa\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18 Soft.dds\td63f8d5ebe931ca8d35c1c026afb4349f9e1197978a03b427e361b6c8c115f71\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18.dds\tf663e5089d9c39f2f9bf464873dc4a53acb1fb652884f8217a20bddb0cf5608e\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Base.dds\tf663e5089d9c39f2f9bf464873dc4a53acb1fb652884f8217a20bddb0cf5608e\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Shadow.dds\tf56ad571335d16aa8014e0efce0c96db21b06fb947702ac65cae7096e11da281\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT18Stroke.dds\t253370fbbdb9e0696cef915865d2f7108ee4aae83750689a94a9b98e8ff01573\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20.dds\tf47d016e26af87b28fb1fa004a8ffb1e0e21eaf760ce658b007871b2f893e7ad\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Base.dds\tf47d016e26af87b28fb1fa004a8ffb1e0e21eaf760ce658b007871b2f893e7ad\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Shadow.dds\tbaa3ee896d004bd140e3570878e9dff5daa722fd68314d6561f3c660ea7186d7\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Soft.dds\tc758ac4ca949b8fd2122d1386bc63264ceb04872fc0497fc4a8105d205f1c08e\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT20Stroke.dds\t072737012d04ca84b603c19fd53f2fcc9c7aa3790d1f84b7350a372c56e78273\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22.dds\tf697e7005dec30e2b2631eb0b4b0ece49f3326131c9c943baa73e87a7a9858d9\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Base.dds\tf697e7005dec30e2b2631eb0b4b0ece49f3326131c9c943baa73e87a7a9858d9\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Shadow.dds\tfd433398b557f28dd3729de9d289efd31a93fd1c9758fab430ad5ba9fedfbf79\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Soft.dds\t326003d87c1631a4cba43ab1aabb9dc5f9fbfd41e92740d928f4409db7cc90ac\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT22Stroke.dds\t828159658ec911621770f3beb16f36aab17c00253b2048a4701d534c46ebc4f8\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24.dds\tad01f10a33ade5f5de0cf89f00b00efb511ec4dfec7f496cde4381dd458ac19b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Base.dds\tad01f10a33ade5f5de0cf89f00b00efb511ec4dfec7f496cde4381dd458ac19b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Shadow.dds\t1eaf8551019972f4b701ed9f8d0ddaa259bde58b66758525bdcaa93db13bc13a\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Soft.dds\ta4359fc56bf9d6b0d5070830787801a7f986b10bf2b10cdd7b89209595e8969b\n"
+    "VP64_HiDPI_Fonts\\Fonts\\TwCenMT24Stroke.dds\t9a6b5eaad62a88f7835213695c3163922358fe1b017fe9033f80d7da3b5f5a26\n"
     "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_0.Civ5Pkg\t565de210d7d0b606e6da0079c89ce4a7b13e39470a02ff14c23761d27838b651\n"
     "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_1.Civ5Pkg\t93c7ef2cfb0bce25d1dea7858753a10e0c3dc97da6f4db38c3f4d358043f8947\n"
     "VP64_HiDPI_Fonts\\VP64_HiDPI_Fonts_2.Civ5Pkg\tf544e96408e5cc9a993f63d166cf3656f47a2d2283797266e887eec4ce4e3909\n";
@@ -2436,6 +2629,9 @@ int wmain(int argc, wchar_t** argv)
 	TestOutlinesShareOneSource();
 	TestRenderBasePlacesCells(2);
 	TestRenderBasePlacesCells(4);
+	TestInkOffsetMeasures();
+	TestDesignOffsetsAverageSizes();
+	TestPlaceByDesign();
 	TestFitRecoversKnownScaleAndShift();
 	TestFitWrongParamsScoreWorse();
 	TestFitThreadsOneEqualsMany();
@@ -2444,6 +2640,7 @@ int wmain(int argc, wchar_t** argv)
 	TestCliUsage();
 	TestGeneratorWritesPackage();
 	TestGeneratorScale2MatchesReference();
+	TestGeneratorPlacesGlyphsByDesign();
 	TestGeneratorThreadsOneEqualsMany();
 	TestGeneratorScale4();
 	TestGeneratorScale4FailsAlike();

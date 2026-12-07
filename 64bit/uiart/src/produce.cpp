@@ -8,6 +8,7 @@
 #include "c5r/gamefs/gamefiles.h"
 #include "vp64_fonts.h"
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
@@ -249,6 +250,34 @@ bool MakeAt(const Rgba& src, const std::vector<Cell>& cells, const Rgba* larger,
 }
 }  // namespace
 
+double LargerMismatch(const Rgba& src, const std::vector<Cell>& cells, const Rgba& larger, const std::vector<Cell>& largerCells, size_t* worstCell)
+{
+	if (cells.empty() || cells.size() != largerCells.size()) throw std::invalid_argument("LargerMismatch: the cell lists are empty or differ in length");
+	Rgba pmL = larger;
+	Premultiply(pmL);
+	const Rgba shrunk = BicubicDownCells(pmL, largerCells, cells, src.w, src.h);
+	pmL = Rgba();
+	double worst = 0;
+	size_t at = 0;
+	for (size_t k = 0; k < cells.size(); ++k)
+	{
+		const int x0 = std::max(cells[k].x, 0), y0 = std::max(cells[k].y, 0);
+		const int x1 = std::min(cells[k].x + cells[k].w, src.w), y1 = std::min(cells[k].y + cells[k].h, src.h);
+		if (x1 <= x0 || y1 <= y0) continue;
+		size_t off = 0;
+		for (int y = y0; y < y1; ++y)
+			for (int x = x0; x < x1; ++x)
+			{
+				const size_t i = ((size_t)y * src.w + x) * 4 + 3;
+				if (fabs((double)shrunk.px[i] - (double)src.px[i]) > kAlphaFlip) ++off;
+			}
+		const double share = (double)off / ((double)(x1 - x0) * (y1 - y0));
+		if (share > worst) worst = share, at = k;
+	}
+	if (worstCell) *worstCell = at;
+	return worst;
+}
+
 bool MakeSize(const Rgba& src, const std::vector<Cell>& cells, const Rgba* larger, const std::vector<Cell>* largerCells, int pct,
               const Rgba* kxCache, Made& out, double checkTol, bool largerRemainder)
 {
@@ -489,11 +518,26 @@ void MakeTexture(const c5r::gamefs::GameFiles& fs, std::mutex& lock, const Candi
 		}
 		if (exact || remainder)
 		{
-			art.haveLarger = true;
-			art.largerRemainder = remainder;
 			for (size_t k = 0; k < c.cells.size(); ++k)
 				art.largerCells.push_back(Cell{(int)((int64_t)c.cells[k].x * L / s), (int)((int64_t)c.cells[k].y * L / s),
 				                               (int)((int64_t)c.cells[k].w * L / s), (int)((int64_t)c.cells[k].h * L / s)});
+			// the table pairs files by atlas name only: the larger copy must also be the same art
+			size_t worst = 0;
+			const double d = LargerMismatch(src, c.cells, larger, art.largerCells, &worst);
+			if (d > kLargerMismatchMax)
+			{
+				char buf[64];
+				snprintf(buf, sizeof buf, "%.0f %% of cell %u", d * 100, (unsigned)worst);
+				oc.notes.push_back("larger copy " + c.larger + " of " + c.origin + " not used: not the same art (" + buf +
+				                   " changes from clear to solid or back, more than " + std::to_string((int)(kLargerMismatchMax * 100)) + " %)");
+				exact = remainder = false;
+				art.largerCells.clear();
+			}
+		}
+		if (exact || remainder)
+		{
+			art.haveLarger = true;
+			art.largerRemainder = remainder;
 		}
 		else
 		{

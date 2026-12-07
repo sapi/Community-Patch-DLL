@@ -322,3 +322,25 @@ accepted. Rule (b) is kept for the constant-free pass-throughs. The clip-and-twi
   line now names the pixel shader's program (or none). A none means it is not a twin, and its pixel shader's bytecode is
   needed next.
 - No more than 16 vertex shaders learned from programs, and no "held" line.
+
+## 12. A larger copy that is not the same art [O: the generator on a real install; L: Task 28, 2026-12-07]
+
+Played at 2x, the Found City marker on the map (the settler's recommendation) was far too large and looked stretched.
+The atlas table pairs files by atlas name and icon size alone, and section 4's rule
+("the game's own larger icons are the same art at 2x") took the table's largest file of the atlas, shrunk per cell, as
+the 2x art. For some icon atlases that is wrong: the largest file is drawn on a background that the smaller sizes do
+not have, so it is not the same art. The 2x texture was that other art, so the icon came out as a large badge where the
+game shows a small glyph.
+
+**The check (Task 28, `LargerMismatch` in `produce.cpp`).** Before a larger copy is used, it is shrunk to the 1x cells
+(premultiplied, the same bicubic shrink as the check after making) and compared with the 1x on alpha only: the share of
+each cell's pixels whose alpha differs by more than half the range (clear in one, solid in the other). The worst cell
+decides. Above 10 % the larger copy is not used, the texture is upscaled from the 1x instead, and the log says so
+("larger copy X of Y not used: not the same art (NN % of cell K changes from clear to solid or back, more than 10 %)").
+
+**Calibration on the real install** (base game, expansions, DLC and the 8 mod folders): the threshold sits in a wide
+gap between what the pairs that are the same art reach and what the pairs of different art reach. A colour-based
+measure (mean difference over the cell) left only a narrow gap and was dropped.
+
+The run on the real install after the fix: the larger copies of different art are refused, and every other larger
+copy is used as before.

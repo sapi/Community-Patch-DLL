@@ -13,8 +13,11 @@ result as a package folder that the game loads. Design and measurements:
    Base, Shadow, Stroke, Soft), every texture the size the `.ggxml` declares, every glyph rectangle inside it, a Base layer
    with ink, at least one glyph the fit can score.
 3. Rebuilds the outlines of the glyphs from the 24 pt bitmaps (`Outline`, with the shared top and bottom of capitals and
-   digits), fits scale and a shift per glyph to each font's own 1x Base layer (`FitFont`), fits the Shadow, Soft and
-   Stroke formulas to the game's 1x layers (`FitEffects`), and draws the 2x Base and the three effect layers from it.
+   digits), fits scale and a shift per glyph to each font's own 1x Base layer (`FitFont`), moves each glyph across to its
+   design place in its advance (`PlaceByDesign`: the 1x bitmaps sit on whole pixels, up to half a pixel off; the mean place
+   per point over the six fonts averages that out, so a glyph centred by design is centred at 2x, and no ink is pushed out
+   of the glyph's rectangle), fits the Shadow, Soft and Stroke formulas to the game's 1x layers (`FitEffects`), and draws the
+   2x Base and the three effect layers from it.
    With `--scale 4` it also draws them at 4x from the same fit and effect parameters (both fits run once).
    The fit runs at every install; nothing is cached or saved between runs.
 4. Refuses a fit whose median per-glyph rmse is above 30 (exit 4): the glyphs are not the shapes the program expects.
@@ -84,7 +87,7 @@ times (with `--scale 4` also the 4x render), then the total.
 | `src/fpk.cpp`, `src/dds.cpp` | The pack index; DDS read (plain and block-tagged), A8 write with mip levels |
 | `src/imageops.cpp` | Cubic zoom, Gaussian, distance transform, bilinear sampling, box average, shift |
 | `src/ggxml.cpp` | The `.ggxml` subset the fonts use |
-| `src/outline.cpp`, `src/fit.cpp`, `src/effects.cpp` | Outlines, the registration fit, the effect formulas and their fit |
+| `src/outline.cpp`, `src/fit.cpp`, `src/placement.cpp`, `src/effects.cpp` | Outlines, the registration fit, the design placement across the advance, the effect formulas and their fit |
 | `src/sha256.cpp` | SHA-256 for `files.txt` (own code, known-answer tests) |
 | `src/generate.cpp`, `src/main.cpp` | `RunGenerator`, `ParseCommandLine`; the program |
 | `tests/` | The tests and the synthetic install builder (`synth_font.*`) |

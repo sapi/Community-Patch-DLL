@@ -40,7 +40,7 @@ struct SynthInstall
 //   Assets/Art/sqlonly.dds       named by nothing (an atlas only the database knows: SQL_ONLY_ATLAS, 4 px, 2 x 2)
 //   Resource/DX9/UITextures.fpk  plain_a (3x2), plain_b (4x4), tagged16 (+ 16-bit index), tagged8 (+ 8-bit index), fe_only,
 //                                shared_fe, loading_x, dom_test, dxt1 (DXT1), a8 (A8), onepx (1x1), r5g6b5 (R5G6B5),
-//                                synthatlas64 (128x64), synthatlas128 (256x128)
+//                                synthatlas64 (128x64), synthatlas128 (256x128): SynthAtlasDds, the same art at two sizes
 //   Assets/DLC/Expansion2/Expansion2.Civ5Pkg naming Resource/DX9/Expansion2UITextures.fpk (xp2tex.dds) and OtherTextures.fpk
 //                                (unlisted.dds: no UI pack, named by nothing)
 //   <mods>/Synth Mod/Art/modtex.dds, <mods>/Synth Mod/Fonts/SynthFont14.ggxml + SynthFont14.dds (a glyph font),
@@ -49,3 +49,6 @@ struct SynthInstall
 SynthInstall MakeSynthInstall(const std::wstring& root);
 // A plain 32-bit texture of w x h whose bytes are seeded by seed (different seeds give different bytes).
 Bytes PlainDds(int w, int h, int seed);
+// The SYNTH_ATLAS files: iconSize 128 is a smooth 256 x 128 image (two cells of different art), iconSize 64 its 2 x 2 box mean (128 x 64,
+// rounded): the same art at two sizes, as the game's real larger copies are. Any other iconSize gives an empty vector.
+Bytes SynthAtlasDds(int iconSize);

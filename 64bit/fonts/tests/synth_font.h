@@ -30,6 +30,7 @@ struct SynthOptions
 	bool breakTexSize = false;  // TwCenMT24.ggxml declares 256 x 256 while its textures are 512 x 512
 	bool glyphOutside = false;  // in TwCenMT24.ggxml the rectangle of 'A' reaches past the right edge of the texture
 	int missingFont = 0;        // that point size (14..24) gets no .ggxml file
+	double nudgeI = 0;          // the 'i' of the 16 pt font is drawn this many px right in its cell (as a whole-pixel rounding may)
 };
 struct SynthEffectParams
 {

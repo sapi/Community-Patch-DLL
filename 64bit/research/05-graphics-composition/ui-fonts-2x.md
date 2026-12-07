@@ -72,6 +72,27 @@ is scaled to a whole texture pixel, and a glyph past the band is squeezed back t
 (the pointed `A`, `M`, `4`) keep their shape; lowercase and punctuation are untouched. The digits then line up. The
 shrunk-back score moves away from the game's shapes on purpose.
 
+### 3a. Each glyph placed across its box as the font designed it [C: the generator on a real install; L: Task 28, 2026-12-07]
+
+Played at 2x, some letters looked shifted inside their words. The game draws only each glyph's rectangle, and the 1x
+rectangles are tight around the 1x ink. The per-glyph fit (scale and shift against the 1x Base) therefore copies
+whatever sub-pixel placement the 1x hinting gave each size, and a sharp 2x glyph shows it. Averaged over the six sizes
+(in units of the point size), that placement comes out close to the font's design, because each size's rounding
+differs.
+
+The rebuild now does for horizontal placement what section 3 does for heights (`PlaceByDesign`, `src/placement.cpp`):
+
+- **The design offset** of each character is the mean, over the six fonts, of its ink offset divided by the point size
+  (`DesignOffsets`). A glyph centred in the font's design stays centred; one with a bearing keeps the same bearing in
+  proportion to its size.
+- **Each 2x glyph is moved** (its fit's horizontal shift) so that its ink sits at design offset x point size, measured
+  on the rendered 2x cell.
+- **The rectangle is kept.** A move stops where it would push more than 1 % of the glyph's ink outside its rectangle;
+  such a glyph is moved as far as allowed and counted as held. The `.ggxml` is unchanged.
+
+The log's "placed by design" line gives, per font, how many glyphs moved, the largest move and how many were held.
+Vertical placement is unchanged and still follows the per-glyph fit.
+
 ## 4. Getting the textures into the game [L unless marked]
 
 - **A package folder, as EUI and VPUI install:** `Assets/DLC/<folder>/` with one `.Civ5Pkg` per UI skin (BaseGame,

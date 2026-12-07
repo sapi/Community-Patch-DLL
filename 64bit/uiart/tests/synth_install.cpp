@@ -1,6 +1,7 @@
 // synth_install.cpp - see synth_install.h.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "synth_install.h"
+#include <math.h>
 #include <windows.h>
 #include <stdio.h>
 
@@ -147,6 +148,33 @@ Bytes PlainDds(int w, int h, int seed)
 	return MakeDds(w, h, 32, "", px);
 }
 
+Bytes SynthAtlasDds(int iconSize)
+{
+	if (iconSize != 64 && iconSize != 128) return Bytes();
+	const int W = 256, H = 128;
+	std::vector<double> big((size_t)W * H * 4);
+	for (int y = 0; y < H; ++y)
+		for (int x = 0; x < W; ++x)
+		{
+			const double k = x < 128 ? 0.0 : 1.7;  // the two cells differ
+			double* p = &big[((size_t)y * W + x) * 4];
+			p[0] = 128 + 90 * sin(x * 0.05 + k), p[1] = 128 + 90 * cos(y * 0.045 + k), p[2] = 128 + 60 * sin((x + y) * 0.03);
+			p[3] = 200 + 50 * sin(x * 0.02 + y * 0.03 + k);
+		}
+	const int f = iconSize == 128 ? 1 : 2, w = W / f, h = H / f;
+	Bytes px((size_t)w * h * 4);
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			for (int c = 0; c < 4; ++c)
+			{
+				double s = 0;
+				for (int j = 0; j < f; ++j)
+					for (int i = 0; i < f; ++i) s += big[((size_t)(y * f + j) * W + (x * f + i)) * 4 + c];
+				px[((size_t)y * w + x) * 4 + c] = (uint8_t)floor(s / (f * f) + 0.5);
+			}
+	return MakeDds(w, h, 32, "", px);
+}
+
 namespace
 {
 bool WriteText(const std::wstring& path, const std::string& s)
@@ -221,8 +249,8 @@ SynthInstall MakeSynthInstall(const std::wstring& root)
 	pack.push_back(std::make_pair(std::string("a8.dds"), MakeDdsMasks(4, 4, 8, 0x2, 0, 0, 0, 0xFF)));
 	pack.push_back(std::make_pair(std::string("onepx.dds"), PlainDds(1, 1, 9)));
 	pack.push_back(std::make_pair(std::string("r5g6b5.dds"), MakeDdsMasks(4, 4, 16, 0x40, 0xF800, 0x07E0, 0x001F, 0)));
-	pack.push_back(std::make_pair(std::string("synthatlas64.dds"), PlainDds(128, 64, 10)));
-	pack.push_back(std::make_pair(std::string("synthatlas128.dds"), PlainDds(256, 128, 11)));
+	pack.push_back(std::make_pair(std::string("synthatlas64.dds"), SynthAtlasDds(64)));
+	pack.push_back(std::make_pair(std::string("synthatlas128.dds"), SynthAtlasDds(128)));
 	if (!WriteSynthPack(dx9 + L"\\UITextures.fpk", pack)) return si.err = "cannot write UITextures.fpk", si;
 	std::vector<std::pair<std::string, Bytes> > xp2pack(1, std::make_pair(std::string("xp2tex.dds"), PlainDds(4, 4, 12)));
 	std::vector<std::pair<std::string, Bytes> > other(1, std::make_pair(std::string("unlisted.dds"), PlainDds(4, 4, 13)));
