@@ -259,6 +259,34 @@ void TestLoadTiled()
 	CHECK(LoadUiTexture(MakeDds(3, 2, 32, "BC000", Bytes(24, 0)), &i8, img, err) && img.w == 3);  // tile size 0 is no tag: a plain texture
 }
 
+// A stray tag (Task 30): a tagged file whose index is one entry (1 x 1, tile 0) and whose atlas is larger than one tile is a plain
+// image; the game draws the whole atlas, so the logical image (and the package's untagged copy) is the whole atlas, not its top-left
+// n x n corner. A single-tile file whose atlas is exactly one tile is unchanged by this, and so is an index naming another tile.
+void TestLoadStrayTag()
+{
+	Bytes px(8 * 5 * 4);
+	for (size_t i = 0; i < px.size(); ++i) px[i] = (uint8_t)(i * 7 + 3);
+	const Bytes plain = MakeDds(8, 5, 32, "", px);
+	Rgba want, img;
+	Original wantKey, key;
+	std::string err;
+	CHECK(LoadUiTexture(plain, NULL, want, err, &wantKey) && want.w == 8 && want.h == 5);
+	const Bytes one8 = MakeDds(1, 1, 8, "", Bytes(1, 0)), one16 = MakeDds(1, 1, 16, "", Bytes(2, 0));
+	const char* tags[3] = {"BC004", "BC003", "BC005"};  // tile smaller than the atlas both ways; 3 (8 = 2.67 tiles); 5 (wider, not taller)
+	for (int t = 0; t < 3; ++t)
+	{
+		CHECK(LoadUiTexture(MakeDds(8, 5, 32, tags[t], px), &one8, img, err, &key) && img.w == 8 && img.h == 5 && img.px == want.px);
+		CHECK(key.hash == wantKey.hash && key.format == 27 && key.mips == 1);
+		CHECK(LoadUiTexture(MakeDds(8, 5, 32, tags[t], px), &one16, img, err, &key) && img.w == 8 && img.h == 5 && img.px == want.px);
+	}
+	// an atlas of exactly one tile with a 1 x 1 index: the tile, as before
+	const Bytes px4(4 * 4 * 4, 9);
+	CHECK(LoadUiTexture(MakeDds(4, 4, 32, "BC004", px4), &one8, img, err) && img.w == 4 && img.h == 4);
+	// a 1 x 1 index naming a tile other than 0 is not a stray tag: rebuilt as a tile atlas (tile 1 of the 2-per-row 4 x 4 atlas)
+	const Bytes idx1 = MakeDds(1, 1, 8, "", Bytes(1, 1));
+	CHECK(LoadUiTexture(TiledAtlas("BC002"), &idx1, img, err) && img.w == 2 && img.h == 2 && img.px[2] == 20.0f);
+}
+
 void TestHashParity()
 {
 	const uint64_t kParityHash = 0xebbc7cf685f1e2f5ull;
@@ -3677,6 +3705,7 @@ int wmain(int argc, wchar_t** argv)
 	TestCli();
 	TestLoadPlain();
 	TestLoadTiled();
+	TestLoadStrayTag();
 	TestHashParity();
 	TestOutputWriter();
 	TestStoreFormat2();
