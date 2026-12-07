@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -354,7 +355,7 @@ class PlaceFontsTests(unittest.TestCase):
         return run_step_exe(self, self.exe, c.root, c.mg, c.game, c.src, remove, fault, kill, genlog, spoil, spoil_all)
 
     def test_rename_waits_for_a_held_destination(self):
-        # P64MoveRetry: an antivirus scan (here: this process) holds the destination open without delete sharing, so
+        # P64MoveFileRetry: an antivirus scan (here: this process) holds the destination open without delete sharing, so
         # MoveFileEx(replace) is refused; it is tried again, one log line per try, and lands once the hold ends
         self.__class__.n += 1
         root = self.tmp / ('move%d' % self.n)
@@ -363,7 +364,20 @@ class PlaceFontsTests(unittest.TestCase):
         src.write_bytes(b'new bytes')
         dest.write_bytes(b'old bytes')
         held = open(dest, 'rb')        # Python opens with read/write sharing only: no FILE_SHARE_DELETE
-        releaser = threading.Timer(0.8, held.close)
+        # the hold ends once Setup has logged its first refused rename (Setup's own start, unpacking itself, can take
+        # longer than any fixed hold), or after 3 s at the latest: well inside the 25 x 200 ms window
+
+        def release():
+            end = time.monotonic() + 3.0
+            while time.monotonic() < end:
+                try:
+                    if 'rename refused' in log.read_text(encoding='utf-8-sig', errors='replace'):
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.05)
+            held.close()
+        releaser = threading.Thread(target=release)
         releaser.start()
         try:
             subprocess.run([str(self.exe), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MOVESRC=' + str(src),
@@ -377,8 +391,9 @@ class PlaceFontsTests(unittest.TestCase):
         self.assertEqual(d['move'], 'True', text[-2000:])
         self.assertEqual(dest.read_bytes(), b'new bytes')
         self.assertFalse(src.exists())
-        self.assertIn('cannot rename yet (error 5', text)
-        self.assertIn('retry 1 of 40 in 250 ms', text)
+        self.assertIn('LOUD: rename refused (error 5', text)
+        self.assertIn('retry 1 of 25 in 200 ms', text)
+        self.assertIn('LOUD: rename done at retry ', text)
 
     def test_a_file_changed_after_placing_is_placed_again(self):
         # the check after placing: the 2nd file changed (as a scanner would) is found by its SHA-256 and placed again

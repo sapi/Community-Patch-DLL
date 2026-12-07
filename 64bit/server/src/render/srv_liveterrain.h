@@ -358,6 +358,9 @@ struct Counters
 	int64_t live = 0, waits = 0, changeErrors = 0, noChange = 0, staleResults = 0;
 	int64_t applied = 0, applyErrors = 0;
 	int64_t held = 0, heldReleased = 0;   // plots held after a "wait for reload" (sent as the producer has them); released
+	// ticket 5227: plots whose record differed from the producer's only in the continent art (VP's farm art), sent with the
+	// producer's art (the largest count of one table in the current load)
+	int64_t continentKept = 0;
 	int64_t loadPasses = 0, loadPassesLive = 0;   // ticket 0613: load-time passes answered; of them live (a window)
 	double loadPassMsLast = 0;                    // the last pass's time in the producer (the worker, off the render thread)
 	double createMsLast = 0, changeMsMax = 0, applyMsMax = 0;
@@ -437,6 +440,7 @@ private:
 	uint64_t m_loadPassJob = 0;   // ticket 0613: the current load's load-time pass (its job id; 0: none)
 	int m_waitLines = 0;
 	int64_t m_waitsThisLoad = 0;
+	bool m_continentNoted = false;   // ticket 5227: the load's one line on continent-only plots was written
 	// shared with the worker
 	mutable std::mutex m_mu;
 	std::condition_variable m_cv, m_idleCv;

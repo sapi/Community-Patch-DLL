@@ -10,8 +10,16 @@
 // hook: the load reads on; a later render end gets the save-mod-mismatch record); render-nosentinel (the mismatch alone:
 // a render end keeps its code); noload (a sentinel line before any load: no end); same (no mismatch, no sentinel: nothing
 // changes, D239); second (a hook that returns: called once for two sentinel lines).
+// Ticket 5245 (fork #59), savemods_unit.exe case <name> <run dir> <save file>: a load of <save file> (its body read
+// through server/src/srv_civ5save.cpp, linked with zlib) ends by a read past the end of its stream (exit 6,
+// kRtE_StreamRead); the save is looked for among <C5_DOCUMENTS>\My Games\Sid Meier's Civilization 5\ModdedSaves and Saves:
+//   cut         the DLL read the whole body the file holds (the load's bytes stand-in gives all of it)
+//   cut-more    the DLL read 1 byte more than the file holds (so it is not the loaded save)
+//   cut-other   the end is an exception in ICvPlayer1::Read, not in kRtE_StreamRead
+//   cut-nofn    no load-bytes function was set (direct mode)
 // Server functions stood in: SrvLog (stdout and <run dir>\server.log), SrvRunDir, SrvCfgStr, SrvNow, SrvBuildIdText, and
-// the save container's Civ5* readers (no save file is read here: the load has no file name, its body prefix is short).
+// SrvRt::PulledBytes (the load's bytes: the save's body prefix, LoadBytes below). The save container's Civ5* readers are
+// the real ones (srv_civ5save.cpp; the 0744 cases never reach them: no file name, a body prefix under 64 bytes).
 // Hand-written. SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../../proxy/src/proxy_report.h"   // first: its STL settings (pure inline UseFatalRecord only)
 #include <windows.h>
@@ -65,12 +73,20 @@ double SrvNow()
 }
 void SrvBuildIdText(char* out, size_t outSize) { _snprintf_s(out, outSize, _TRUNCATE, "build: savemods_unit (ticket 0744 test)"); }
 
-// The save container's readers: never reached here (no file name, a body prefix under 64 bytes); false if they were.
-Civ5SaveHeader::Civ5SaveHeader() : saveVersion(8), turn(0), gameType(0), tail(0) { memset(dllGuid, 0, sizeof(dllGuid)); }
-bool Civ5ParseHeader(const std::string&, Civ5SaveHeader&, size_t&, std::string& why) { return why = "stand-in", false; }
-bool Civ5Split(const std::string&, Civ5SaveParts&, std::string& why) { return why = "stand-in", false; }
-bool Civ5Inflate(const std::string&, const Civ5SaveParts&, std::string&, std::string& why) { return why = "stand-in", false; }
-bool Civ5ReadFile(const char*, std::string&) { return false; }
+// Ticket 5245: the save container's readers are the real ones (srv_civ5save.cpp and zlib, civ5save_bundle.py).
+namespace
+{
+std::string g_loadBody;      // the cut cases: the save's inflated body (what the DLL read)
+size_t g_loadExtra = 0;      // cut-more: bytes the DLL "read" beyond it
+
+// The stand-in of SrvRt::PulledBytes (srv_rt.h): the load's bytes so far
+size_t LoadBytes(std::string* prefix, size_t maxPrefix)
+{
+	if(prefix)
+		prefix->assign(g_loadBody, 0, g_loadBody.size() < maxPrefix ? g_loadBody.size() : maxPrefix);
+	return g_loadBody.size() + g_loadExtra;
+}
+}  // namespace
 
 namespace
 {
@@ -121,10 +137,38 @@ void Fatal(int code, const char* why)
 	fflush(stdout);
 }
 
+std::string g_saveFile;   // ticket 5245: the cut cases' save (argv[4])
+
 int Case(const std::string& name)
 {
 	printf("PID %lu\n", GetCurrentProcessId());
 	fflush(stdout);
+	if(name.compare(0, 3, "cut") == 0)
+	{
+		// Ticket 5245: the load of g_saveFile as srv_remote_savevariant.cpp begins it in remote mode (no file name, the
+		// body's hash and first 4 KiB), then the read past the end of its stream: SrvRt::End's ReportAndExit(6, ...)
+		std::string data, w;
+		Civ5SaveParts parts;
+		if(g_saveFile.empty() || !Civ5ReadFile(g_saveFile.c_str(), data) || !Civ5Split(data, parts, w) ||
+		   !Civ5Inflate(data, parts, g_loadBody, w) || g_loadBody.size() < 64)
+		{
+			printf("the save '%s' could not be read: %s\n", g_saveFile.c_str(), w.c_str());
+			return 2;
+		}
+		printf("BODY %zu\n", g_loadBody.size());
+		if(name == "cut-more")
+			g_loadExtra = 1;
+		if(name != "cut-nofn")
+			SrvSaveMods::SetLoadBytesFn(&LoadBytes);
+		SrvSaveMods::SetEndHook(&StandinReportAndExit);
+		SrvSaveMods::BeginLoad(NULL, reinterpret_cast<const unsigned char*>(g_loadBody.data()) + 4, "Release-5.5-unit",
+		                       g_loadBody.substr(0, 4096));
+		printf("RETURNED\n");
+		Fatal(6, name == "cut-other" ? "exe_exception: the engine threw a C++ exception in ICvPlayer1::Read (unit)"
+		                             : "exe_exception: the engine threw a C++ exception in kRtE_StreamRead (exe_exception: "
+		                               "rtE:StreamRead threw a C++ exception of unknown type)");
+		return 0;
+	}
 	if(name == "end" || name == "end-nohash")
 	{
 		SrvSaveMods::SetEndHook(&StandinReportAndExit);
@@ -232,10 +276,12 @@ int main(int argc, char** argv)
 	if(argc >= 4 && !strcmp(argv[1], "case"))
 	{
 		g_runDir = argv[3];
+		if(argc >= 5)
+			g_saveFile = argv[4];
 		return Case(argv[2]);
 	}
 	if(argc >= 2 && !strcmp(argv[1], "fit"))
 		return Fit();
-	printf("usage: savemods_unit case <name> <run dir> | fit\n");
+	printf("usage: savemods_unit case <name> <run dir> [<save file>] | fit\n");
 	return 2;
 }

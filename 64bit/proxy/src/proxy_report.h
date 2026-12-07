@@ -74,7 +74,36 @@ struct Input
 	Input() : d33(false), nonFatal(false), bootEnded(false) {}
 	std::string summary;              // one line for the popup (popup-summary.txt: the helper shows its first line in
 	                                  // place of its default summary; it names the stage and the code)
+	std::string advice;               // ticket 5212: the likely cause and the remedy in the player's words (PackFileAdvice),
+	                                  // report.txt's "What to do: " line under its opening paragraph ("" = none)
 };
+
+// Ticket 5212: a file of the patch's VP64 folder (the server's program, the x64 DLL, the purity file) that is gone or
+// changed, most likely by an antivirus program (a quarantine removes the file; the player's report of 2026-12-04: the
+// server's program ran at 10:12 and was gone at 13:23). PackFileState is the file system's answer:
+//   kPackFileGone     the file or a folder on its path does not exist (ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND)
+//   kPackFileChanged  it exists, is readable, and its SHA-256 is not `expected` (lower-case hex)
+//   kPackFileOk       it exists and matches `expected`
+//   kPackFileUnknown  it exists but cannot be hashed (locked, access denied), or `expected` is "" (no hash to compare)
+// *got (may be NULL) = the hash found, "" when none. kPackFileBlocked is never returned by PackFileState: the caller
+// sets it when Windows refused to start the program as a threat (CreateProcess ERROR_VIRUS_INFECTED 225 or
+// ERROR_VIRUS_DELETED 226).
+enum PackFile
+{
+	kPackFileOk = 0,
+	kPackFileGone,
+	kPackFileChanged,
+	kPackFileUnknown,
+	kPackFileBlocked
+};
+PackFile PackFileState(const std::string& path, const std::string& expected, std::string* got);
+const char* PackFileName(PackFile st);  // "ok", "gone", "changed", "unknown", "blocked"
+// The name the player is shown: the file with its folder, "VP64\server.exe" for "...\(1) Community Patch\VP64\server.exe"
+// (the file alone when the path has no folder).
+std::string ShownName(const std::string& path);
+// The likely cause and the remedy in plain words for gone, changed and blocked; "" for ok and unknown. One line (the
+// popup shows popup-summary.txt's first line). Names no ticket, decision or internal name: the player reads it.
+std::string PackFileAdvice(const std::string& shown, PackFile st);
 
 // <folder of config.ini>\VP64\reports. False when no config.ini path can be formed.
 bool Root(std::wstring* out);

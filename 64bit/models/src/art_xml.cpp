@@ -280,6 +280,10 @@ bool parse_xml(const char* data, size_t size, XmlElement& root, Error* err, XmlL
     return ok;
 }
 
+std::string FxsSkipped::text() const {
+    return "line " + std::to_string(line) + ": <" + element + "> without a file attribute";
+}
+
 bool parse_fxsxml(const char* data, size_t size, FxsAsset& out, Error* err) {
     out = FxsAsset();
     XmlElement root;
@@ -292,6 +296,24 @@ bool parse_fxsxml(const char* data, size_t size, FxsAsset& out, Error* err) {
         const std::string* f = e.attr("file");
         if (!f || f->empty()) {
             set_err(err, Err::Xml, "line " + std::to_string(e.line) + ": <" + e.name + "> without a file attribute");
+            return false;
+        }
+        v = *f;
+        return true;
+    };
+    // Ticket 5261 (fork #63): an entry that only adds an optional reference (a timed trigger, a decision tree, an
+    // animation graph, a texture preload) and has no usable file is left out and listed in out.skipped; the model loads.
+    // Before 5261 such an entry refused the whole model (a mod's hydra.fxsxml, line 36: <TimedTrigger> without a file
+    // attribute), and the units pre-check ended the game (D118). The stock game loads that unit [I: from the report's
+    // mod, which the player plays on the 32-bit game; what the engine does with the entry itself is not in the knowledge
+    // base]. <Mesh>, <Animation> and <StateMachine> keep need_file: without them the model cannot be drawn or animated.
+    auto optional_file = [&](const XmlElement& e, std::string& v) {
+        const std::string* f = e.attr("file");
+        if (!f || f->empty()) {
+            FxsSkipped k;
+            k.element = e.name;
+            k.line = e.line;
+            out.skipped.push_back(std::move(k));
             return false;
         }
         v = *f;
@@ -317,7 +339,7 @@ bool parse_fxsxml(const char* data, size_t size, FxsAsset& out, Error* err) {
             out.animations.push_back(std::move(a));
         } else if (e.name == "Texture") {
             std::string f;
-            if (!need_file(e, f)) return false;
+            if (!optional_file(e, f)) continue;
             out.textures.push_back(f);
         } else if (e.name == "BoneUsage") {
             for (auto& b : e.children) {
@@ -326,17 +348,17 @@ bool parse_fxsxml(const char* data, size_t size, FxsAsset& out, Error* err) {
             }
         } else if (e.name == "DecisionTree") {
             std::string f;
-            if (!need_file(e, f)) return false;
+            if (!optional_file(e, f)) continue;
             out.decision_trees.push_back(f);
         } else if (e.name == "TimedTrigger") {
             FxsTimedTrigger t;
-            if (!need_file(e, t.file)) return false;
+            if (!optional_file(e, t.file)) continue;
             if (const std::string* s = e.attr("state")) t.state = *s;
             if (const std::string* m = e.attr("model")) t.model = *m;
             out.timed_triggers.push_back(std::move(t));
         } else if (e.name == "AnimGraph") {
             std::string f;
-            if (!need_file(e, f)) return false;
+            if (!optional_file(e, f)) continue;
             out.anim_graphs.push_back(f);
         } else if (e.name == "StateMachine") {
             std::string f;

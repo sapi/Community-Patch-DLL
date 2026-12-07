@@ -119,6 +119,15 @@ Target TargetOf(ULONG_PTR base);
 // The product's switch: on = Arm(TargetOf(the EXE's image)), off = Disarm(). The answer of Arm (true when off).
 bool SetServerFights(bool on);
 #endif
+// Ticket 5238 (fork #55): the take gate. Route S closes it at its arming and opens it only when the server has TAKEN
+// route S for its trigger generation (vp_trigger.h R9, routeSTaken == TAKEN_YES); a new generation closes it again. While
+// it is closed and the hold is active, a carried combat call takes no hold (counted "not held: route S not taken", the
+// fight plays the EXE's own way with its Combat bit, which route S leaves set until then). Each opening is a new epoch: a
+// hold that is still held while the gate is closed, or that was taken in an older epoch (a take racing the closing), is
+// released at the main thread's next frame as "not taken", without the watchdog sink, so it never disarms route S.
+// Open by default (the hold alone, its TEST switch: every visualised fight is held, as before 5238). Any thread.
+void SetTakeGate(bool open);
+bool TakeGateOpen();
 // TEST ONLY seam until ticket 4795 delivers OwnerEnd: each hold taken gets an OwnerEnd endMs after its take (0 = none:
 // only the watchdog drops it). Set before the first take.
 void SetTestEndMs(DWORD endMs);
@@ -149,7 +158,8 @@ void FrameHook();
 void Chain(void (*existing)());
 
 // "combat hold: state active, takes N (not visualised N, misses N, no slot N), drops N (OwnerEnd N, watchdog N, not
-// played N), gone N, unknown OwnerEnd N, held now N, frames N"
+// played N), gone N, unknown OwnerEnd N, held now N, frames N, ..., not held before route S was taken N (gate open|closed,
+// released not taken N)"
 void CountersLine(char* out, size_t cap);
 
 // ---- the product glue (proxy_combat_hold.cpp, not in the offline test) ----------------------------------------------
@@ -179,6 +189,8 @@ long Released();                // holds dropped by ReleaseAll (4783)
 long Starts();                  // FightStarted that started a hold (4783)
 long UnknownStarts();           // FightStarted for an id without a hold
 long DropsOuter();              // watchdog drops by the outer bound (never started); counted in DropsWatchdog too
+long NotTaken();                // 5238: carried combat calls while the take gate was closed (no hold taken)
+long ReleasedNotTaken();        // 5238: holds released because the gate closed or reopened after their take
 int Held();                     // holds in the table now
 }  // namespace Test
 }  // namespace ProxyCombatHold

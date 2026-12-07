@@ -1478,6 +1478,78 @@ static void TestUnknownWonderPass()
 	}
 }
 
+// Ticket 5227 (live-terrain.md 11.12): a plot whose continent art changes with nothing else (VP builds a farm:
+// CvPlot::setImprovementType moves the plot's continent type) posts no job; before the fix it sat in every later table, the
+// next real change carried it (a window around it) and the held-plot rule released it at once, so every later change of the
+// load waited. The stub's cells carry the continent as the real producer's do (buildCells).
+static void TestContinentOnly()
+{
+	g_lines.clear();
+	LiveTerrain lt(Cfg(false, g_lib20));
+	c5r::heightfield::HeightGrid g = Grid();
+	std::vector<SrvFeed::PlotRecord> t = Table();
+	for(SrvFeed::PlotRecord& r : t)
+		if(r.terrain == 0)
+			r.artType = 1;   // America, the farm art's first case
+	lt.onField(Load(7, g, t, Constants(W, H + 4, 0)), t);
+	CHECK(lt.ready());
+	const size_t a = (size_t)4 * W + 1;   // (1, 4): next to the coast column
+	const size_t b = (size_t)1 * W + 6;   // (6, 1): inland
+	// two farms: continent art 1 -> 3, nothing else; no job
+	std::vector<SrvFeed::PlotRecord> t2 = t;
+	t2[a].artType = 3;
+	t2[b].artType = 3;
+	lt.onTable(t2, W, H, nullptr);
+	CHECK(lt.counters().changesPosted == 0);
+	CHECK(lt.counters().continentKept == 2);
+	CHECK(LogHas("2 plot(s) changed only their continent art (first 6,1") && LogHas("(ticket 5227)"));
+	Result r;
+	CHECK(!lt.takeResult(r));
+	// a real change elsewhere (flat -> hills at (4, 3)): live with its own plot only, the farms' plots as the producer has them
+	std::vector<SrvFeed::PlotRecord> t3 = t2;
+	t3[(size_t)3 * W + 4].plotType = 1;
+	lt.onTable(t3, W, H, nullptr);
+	CHECK(lt.counters().changesPosted == 1);
+	CHECK(lt.takeResult(r) && r.out.live && r.out.reason == Wait::None);
+	CHECK(r.out.changedPlots.size() == 1 && r.out.changedPlots[0].first == 4 && r.out.changedPlots[0].second == 3);
+	CHECK(c5l::Producer::s_lastAfter.plots.size() == (size_t)W * H && c5l::Producer::s_lastAfter.plots[a].continentArt == 1 &&
+	      c5l::Producer::s_lastAfter.plots[b].continentArt == 1);
+	// and the next one too (before the fix every later change of the load waited)
+	std::vector<SrvFeed::PlotRecord> t4 = t3;
+	t4[(size_t)4 * W + 5].plotType = 1;
+	lt.onTable(t4, W, H, nullptr);
+	CHECK(lt.takeResult(r) && r.out.live && r.out.changedPlots.size() == 1 && r.out.changedPlots[0].first == 5 &&
+	      r.out.changedPlots[0].second == 4);
+	CHECK(lt.counters().waits == 0 && lt.counters().held == 0 && lt.counters().heldReleased == 0);
+	// a farm plot changed for real (flat -> hills at (6, 1)) takes its new continent art with it, as the reload does
+	std::vector<SrvFeed::PlotRecord> t5 = t4;
+	t5[b].plotType = 1;
+	lt.onTable(t5, W, H, nullptr);
+	CHECK(lt.takeResult(r) && r.out.live && r.out.changedPlots.size() == 1 && r.out.changedPlots[0].first == 6 &&
+	      r.out.changedPlots[0].second == 1);
+	CHECK(c5l::Producer::s_lastAfter.plots[b].continentArt == 3 && c5l::Producer::s_lastAfter.plots[a].continentArt == 1);
+	// the journal records what the producer was given (rule A): the kept plot's art as the load's
+	const Journal& j = lt.journal();
+	bool aInDiffs = false;
+	for(const JournalJob& e : j.jobs)
+		for(const auto& d : e.diffs)
+			if(d.first == a)
+				aInDiffs = true;
+	CHECK(!aInDiffs);
+	// the line is written once per load
+	size_t n = 0;
+	for(const std::string& l : g_lines)
+		if(l.find("changed only their continent art") != std::string::npos)
+			n++;
+	CHECK(n == 1);
+	char line[512];
+	lt.statsLine(line, sizeof(line));
+	CHECK(strstr(line, "continent-only plots kept 2") != nullptr);
+	// a new load starts again: its baseline has the new art, nothing kept
+	lt.onField(Load(8, g, t5, Constants(W, H + 4, 0)), t5);
+	CHECK(lt.counters().continentKept == 0);
+}
+
 int main(int argc, char** argv)
 {
 	wchar_t tmp[MAX_PATH];
@@ -1514,7 +1586,8 @@ int main(int argc, char** argv)
 	             {"journal_merged", TestJournalMerged}, {"bundle_text", TestBundleText}, {"map_seed", TestMapSeed},
 	             {"land_water", TestLandWater}, {"coast_degenerate", TestCoastDegenerate}, {"land_water_off", TestLandWaterOff},
 	             {"coast_counts", TestCoastCounts}, {"river_edges", TestRiverEdges},
-	             {"river_band_mark", TestRiverBandMark}, {"unknown_wonder_pass", TestUnknownWonderPass}};
+	             {"river_band_mark", TestRiverBandMark}, {"unknown_wonder_pass", TestUnknownWonderPass},
+	             {"continent_only", TestContinentOnly}};
 	const char* only = argc > 1 ? argv[1] : nullptr;
 	bool matched = false;
 	for(const Case& c : cases)

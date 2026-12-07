@@ -331,6 +331,10 @@ bool ServerHook_ICvGame2_Read(ICvGame2* self, vpipc::Reader& args, vpipc::Writer
 		}
 		SrvSaveMods::BeginLoad(file.c_str(), bHash ? reinterpret_cast<const unsigned char*>(head.data()) + 4 : NULL, version,
 		                       head);
+		// Ticket 5245 (fork #59): a read past the end of this load's body ends the server (SrvRt::End, exit 6); the fatal
+		// record then looks for the save by the bytes the DLL read and names a cut file (srv_remote_savemods.h OverrideFatal)
+		SrvRt::MarkLoadStream(s);
+		SrvSaveMods::SetLoadBytesFn(&SrvRt::PulledBytes);
 	}
 	if(saved <= 0)
 		SrvRemote::Report("save variant: \"%s\": count unknown (%s); the DLL reads the save unchecked (ticket 0354)",

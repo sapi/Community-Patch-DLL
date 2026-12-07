@@ -46,6 +46,9 @@ bool CaseAfterWalkFeed()
 	// on (the default), mode exe: the work an automated worker's MOVE_TO + BUILD post with the move waits for the arrival
 	{
 		AfterWalkRig r(true, true);
+		// ticket 5225: this case gives two kind 12s (m2, m3) one arrival with no grid to place it: under the walk's legs
+		// (setWalkLegs, on) that arrival ends the first leg only. The case tests 5065's order at main's walk rule
+		r.core.setWalkLegs(false);
 		EXPECT(Kinds(r.f) == "create:1001" && r.af.ordersAfterWalk() && r.af.holdsAfterWalk(SrvFeed::kUnitWork) &&
 		       r.af.holdsAfterWalk(SrvFeed::kUnitFortify) && !r.af.holdsAfterWalk(SrvFeed::kUnitSetDamage));
 		r.port.units[0] = Rec(0, 1001, 7, 25, 1, cu::kFlagVisible, 0, 100, 3);

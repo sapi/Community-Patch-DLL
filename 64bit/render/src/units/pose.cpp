@@ -643,6 +643,27 @@ PoseStatus ModulePose::clipFor(const PoseModel& pm, const std::string& clip, uin
     return st;
 }
 
+PoseStatus ModulePose::usableClip(const PoseModel& pm, const std::string& clip, uint32_t skeleton, bool fortified,
+                                  const CachedClip*& out, bool& swapped) {
+    swapped = false;
+    PoseStatus st = clipFor(pm, clip, skeleton, out);
+    if (st.ok() || !out || !out->undecodable) return st;
+    // 5215 (D377): a dropped clip; the member's default clip in its place (the fortify idle when fortified, else, or
+    // when that one is dropped too, the idle A). bindAll refused every member whose idle cannot stand in.
+    const int32_t picks[2] = {defaultClipIndex(pm, fortified), pm.idle};
+    for (int32_t i : picks) {
+        if (i < 0 || static_cast<size_t>(i) >= pm.animations.size()) continue;
+        const CachedClip* fb = nullptr;
+        if (clipFor(pm, pm.animations[static_cast<size_t>(i)].file, skeleton, fb).ok()) {
+            out = fb;
+            swapped = true;
+            ++dropped_requests_;
+            return PoseStatus();
+        }
+    }
+    return st;
+}
+
 UnitStatus ModulePose::memoRows(const PoseModel& pm, const PoseRequest& req, const std::string* clip, float t,
                                 bool loop, const unitanim::PoseProgram* prog, Float4 out[kPaletteBones * 3]) {
     // the checks of poseFigure (clip) or poseFigureProgram (prog, more than one node), in their order
@@ -657,10 +678,13 @@ UnitStatus ModulePose::memoRows(const PoseModel& pm, const PoseRequest& req, con
     const PoseModel::MeshBind& mb = pm.meshes[req.mesh->index];
     if (mb.skeleton < 0) return UnitStatus::Ok();   // no bindings: identity rows, no clip asked (as poseFigure)
     // the skeleton's world transforms: from the memo, else sampled and kept
+    const bool fortified = req.unit && (req.unit->flags & kFlagFortified);
     const CachedClip* cc = nullptr;
     if (!prog) {
-        st = clipFor(pm, *clip, static_cast<uint32_t>(mb.skeleton), cc);
+        bool swapped = false;
+        st = usableClip(pm, *clip, static_cast<uint32_t>(mb.skeleton), fortified, cc, swapped);
         if (!st.ok()) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+        if (swapped) loop = true;   // 5215: the default clip in a dropped clip's place loops, as the default clip does
     }
     uint32_t tb = 0;
     std::memcpy(&tb, &t, sizeof tb);
@@ -677,7 +701,10 @@ UnitStatus ModulePose::memoRows(const PoseModel& pm, const PoseRequest& req, con
     } else {
         std::vector<Mat4> w;
         if (prog) {
-            auto get = [&](const std::string& c, uint32_t s, const CachedClip*& o) { return clipFor(pm, c, s, o); };
+            auto get = [&](const std::string& c, uint32_t s, const CachedClip*& o) {
+                bool swapped = false;   // 5215: a dropped clip's Sample samples the default clip (clamped, as any Sample)
+                return usableClip(pm, c, s, fortified, o, swapped);
+            };
             st = programWorld(get, pm, *prog, mb.skeleton, w);
         } else {
             st = sampleWorld(pm, mb.skeleton, *cc, t, loop, w);
@@ -739,13 +766,71 @@ UnitStatus ModulePose::bindAll(const MemberArt& member, const UnitModel& m) {
         if (!mb.unresolved.empty()) return UnitStatus::fail(UnitCode::BadModel, pm->key + ": " + mb.unresolved);
         if (mb.skeleton >= 0) skels.insert(mb.skeleton);
     }
-    for (size_t a = 0; a < pm->animations.size(); ++a)
+    // 5215 (D377): a clip whose file is there but cannot be read, decoded or bound is dropped (one entry per file);
+    // any other failure refuses the member as before.
+    struct Dropped {
+        size_t anim;
+        PoseStatus st;
+        float file_duration;
+    };
+    std::vector<Dropped> dropped;
+    std::set<std::string> droppedFiles;   // lower-case basenames
+    for (size_t a = 0; a < pm->animations.size(); ++a) {
+        const std::string file = c5m::basename_lower(pm->animations[a].file);
+        if (droppedFiles.count(file)) continue;
         for (int32_t s : skels) {
             const CachedClip* cc = nullptr;
             PoseStatus st = cache_.get(*pm, pm->animations[a].file, static_cast<uint32_t>(s), cc);
-            if (!st.ok()) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+            if (st.ok()) continue;
+            if (!cc || !cc->undecodable) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+            droppedFiles.insert(file);
+            dropped.push_back(Dropped{a, st, cc->file_duration});
+            break;
         }
-    return UnitStatus::Ok();
+    }
+    if (dropped.empty()) return UnitStatus::Ok();
+    auto name = [&](size_t a) {
+        const c5m::FxsAnimation& fa = pm->animations[a];
+        return fa.file + " (ec " + (fa.ec_text.empty() ? std::string("none") : fa.ec_text) + ")";
+    };
+    const Dropped& first = dropped[0];
+    const UnitCode code = poseErrUnitCode(first.st.code);
+    size_t usable = 0;
+    for (const c5m::FxsAnimation& fa : pm->animations)
+        if (!droppedFiles.count(c5m::basename_lower(fa.file))) ++usable;
+    if (usable == 0)
+        return UnitStatus::fail(code, pm->key + ": no usable clip: every clip the .fxsxml names cannot be decoded (" +
+                                          std::to_string(dropped.size()) + " files; first: clip " + name(first.anim) +
+                                          ": " + first.st.str() + ")");
+    const int32_t idle = defaultClipIndex(*pm, false);
+    if (idle < 0)
+        return UnitStatus::fail(code, pm->key + ": clip " + name(first.anim) + " cannot be decoded and the member has no "
+                                          "idle clip (ec 1000) to draw in its place: " + first.st.str());
+    const std::string idleFile = c5m::basename_lower(pm->animations[static_cast<size_t>(idle)].file);
+    for (const Dropped& d : dropped)
+        if (c5m::basename_lower(pm->animations[d.anim].file) == idleFile)
+            return UnitStatus::fail(poseErrUnitCode(d.st.code),
+                                    pm->key + ": the idle clip (ec 1000) " + pm->animations[d.anim].file +
+                                        ", drawn in place of every dropped clip, cannot be decoded: " + d.st.str());
+    // the idle's duration (its binding to the first skeleton that the loop above bound)
+    float idleDuration = 0;
+    for (int32_t s : skels) {
+        const CachedClip* cc = nullptr;
+        if (cache_.get(*pm, pm->animations[static_cast<size_t>(idle)].file, static_cast<uint32_t>(s), cc).ok()) {
+            idleDuration = cc->duration;
+            break;
+        }
+    }
+    UnitStatus ok;
+    for (const Dropped& d : dropped) {
+        // the controller's duration for the dropped file (ClipCache::durations): its own when it was read, else the idle's
+        cache_.noteDropped(c5m::basename_lower(pm->animations[d.anim].file),
+                           d.file_duration > 0 ? d.file_duration : idleDuration);
+        ok.warnings.push_back("ClipUndecodable: clip " + name(d.anim) + ": " + d.st.str() +
+                              "; the clip is dropped: its states draw the idle clip " +
+                              pm->animations[static_cast<size_t>(idle)].file + " (the fortify idle when fortified)");
+    }
+    return ok;
 }
 
 UnitStatus ModulePose::rowsProgram(const PoseRequest& req, const unitanim::PoseProgram& prog,

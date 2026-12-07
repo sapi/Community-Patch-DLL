@@ -127,8 +127,18 @@ def main():
     ap.add_argument('--scratch', required=True, type=Path)
     ap.add_argument('--no-asan', action='store_true')
     ap.add_argument('-v', action='store_true')
+    # 5238: the failing-first run builds this test against other proxy sources (a copy of an older commit's proxy/src)
+    # with the checks of 5238's new functions left out (route_s_test.cpp VP5238_OLD_API)
+    ap.add_argument('--src', type=Path, help='the proxy sources to test (default: proxy/src)')
+    ap.add_argument('--old-api', action='store_true', help='define VP5238_OLD_API (sources before 5238)')
     a = ap.parse_args()
     VERBOSE = a.v
+    if a.src:
+        src = a.src.resolve()
+        SOURCES[1:] = [src / p.name for p in SOURCES[1:]]
+        INCS[0] = src
+    if a.old_api:
+        DEFS.append('VP5238_OLD_API')
     s = a.scratch.resolve()
     s.mkdir(parents=True, exist_ok=True)
     test_proxy_toolchain(s)

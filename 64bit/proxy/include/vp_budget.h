@@ -40,7 +40,7 @@ enum Class
 	kOutEngine = 8,  // ICvEngineUtility1-4 except the saves
 	kOutFile = 9,    // FIFileSystem, FILogFile, FILogFileMgr
 	kOutDb = 10,     // kRtE_DbOps, kRtE_DbFingerprint, kRtE_DbSnapshot (the engine's copy of the game database)
-	kOutStream = 11, // kRtE_StreamRead (pull sessions of a load)
+	kOutStream = 11, // kRtE_StreamRead (pull sessions of a load), kRtE_StreamWrite (push sessions of a save, 5248)
 	kOutSave = 12,   // ICvEngineUtility*::AutoSave, SaveGame, QuickSave
 	kOutOther = 13,  // every other DLL -> engine method (kRtH_*, unknown)
 	kClassCount = 14
@@ -85,7 +85,7 @@ inline int ClassOfRuntime(uint32_t method)
 		if (VPB_IS(kRtE_LuaGetGlobal) || VPB_IS(kRtE_LuaCall) || VPB_IS(kRtE_LuaRelease) || VPB_IS(kRtE_LuaRunChunk))
 			return kOutScript;
 		if (VPB_IS(kRtE_DbOps) || VPB_IS(kRtE_DbFingerprint) || VPB_IS(kRtE_DbSnapshot)) return kOutDb;
-		if (VPB_IS(kRtE_StreamRead)) return kOutStream;
+		if (VPB_IS(kRtE_StreamRead) || VPB_IS(kRtE_StreamWrite)) return kOutStream;
 		return kOutOther;
 	}
 #undef VPB_IS

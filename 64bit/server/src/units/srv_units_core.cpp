@@ -757,6 +757,31 @@ bool UnitsCore::onBatch(const SrvFeed::Batch& b, double tMs)
 				continue;
 			}
 			m_lastSeq = e.seq;
+			if(m_posExe && m_walkLegs && !m_pos.empty())
+			{
+				// ticket 5225: the EXE plays a fight between the walks before and after it (its queue keeps the DLL's order:
+				// walk, fight, walk), so an open walk's legs never span a combat that names the unit: a later kind 12 of the
+				// walk is not a leg (legFought), and the walk ends at the arrival of the walk before the fight, as on main
+				// (5219's coreless walk end takes the walk after it). Spanning it held the fight behind a walk whose last
+				// leg the EXE plays only after the fight (5219's walkopen_second_walk cases, 2026-12-05).
+				const SrvFeed::CombatRecord& cr = b.combats[(size_t)e.a[2]];
+				auto mark = [&](int32_t owner, int32_t id) {
+					if(owner < 0 || id < 0)
+						return;
+					auto ps = m_pos.find(UnitKeyOf(owner, id));
+					if(ps != m_pos.end() && ps->second.walking)
+						ps->second.legFought = true;
+				};
+				mark(cr.attackerOwner, cr.attackerUnit);
+				mark(cr.defenderOwner, cr.defenderUnit);
+				if(cr.nMembers && (size_t)cr.firstMember + cr.nMembers <= b.combatMembers.size())
+					for(uint32_t i = 0; i < cr.nMembers; ++i)
+					{
+						const SrvFeed::CombatMember& m = b.combatMembers[(size_t)cr.firstMember + i];
+						if(!(m.flags & 1))   // not INFO_FLAG_IS_CITY
+							mark(m.player, m.id);
+					}
+			}
 			if(m_posExe && m_holdVisuals && !m_pos.empty())
 			{
 				// ticket 0973: a unit this combat names gets its queued visual events now, and its later ones pass during this
@@ -1030,12 +1055,142 @@ void UnitsCore::endWalk(int64_t key, PosState& s, const char* why, uint32_t seq,
 		return;
 	s.walking = false;
 	s.walkHasPos = false;
+	s.positionsAtEnd = s.exePositions;   // ticket 5219: exeSinceWalkEnd counts from here
+	s.arrivalsAtEnd = s.exeArrivals;
+	s.walkEnds++;
 	s.fromPlot = -1;
 	s.moveTurn = -1;
 	s.walkFought = false;   // ticket 5171
+	s.legs = 0;             // ticket 5225
+	s.legGap = false;
+	s.legFought = false;
+	s.legMoved = false;     // ticket 5237
+	s.still = 0;
+	s.stood = false;
+	s.stoodFrame = -1;
 	closeLedger(s, why, seq);
 	if(giveArrive && m_anim)
 		m_anim->arrive((int32_t)(key >> 32), (int32_t)(uint32_t)key);
+}
+
+// Ticket 5225 (unit-server-scene.md 23): the EXE plays every kind 12 as its own walk (SerialEventUnitMoveToHexes) and posts
+// one arrival record (UnitMoveQueueChanged false) at its end [L: the units totals of 9 recorded runs, idle arrivals = the
+// kind 12s that continued an open walk + the walks F9 or a teleport ended]. A kind 12 taken while the unit's walk is open
+// (a second order given during the walk, an AI unit's second move) is one more leg of that walk. Its predecessor's arrival
+// ends that leg only: no arrive (the controller keeps the move), the root kept where the EXE has the unit (no snap to the
+// table's plot, which is already the last leg's end), and the next leg waits for its first position under the frame bound
+// kWalkStartQuietFrames (moveTurn -1: a leg that never starts is ended by F9 within frames, not game turns; the one position
+// the EXE posts right after its arrival record, unit-feed-contract.md F7, counts as the next leg's, so F9's bound is then
+// kWalkQuietFrames, as after any position). Only the last leg's arrival (or any other end: F9, a place, a removal, a
+// creation, a load) ends the walk. Off (setWalkLegs(false)): the first arrival ends the walk, main's rule byte for byte.
+// The rule's two parts: arrivalAtTablePlot (an arrival that ends the walk whatever the count) and legEnd (below it).
+//
+// Ticket 5225: true when the arrival record (its x, y: the unit's last position; or the newest root when the bridge knew none) lies
+// within kEmbarkReachUnits of the centre of the plot the table holds for the unit, which is the last leg's end. Then the
+// EXE played the walk's kind 12s as one walk (one arrival record for several kind 12s: seen once in 9 recorded runs,
+// 0687's run of 2026-11-22, `w=2 mv=3 a=2`) and this arrival ends the walk. False without the grid's geometry (the rule
+// is then the count alone) or a plot the table cannot place.
+bool UnitsCore::arrivalAtTablePlot(const SrvFeed::UnitRecord& r, float x, float y, PosState& s)
+{
+	if(x == 0.0f && y == 0.0f && s.have)
+	{
+		x = s.x;   // the bridge's arrival with no known position (arrivalsNoPosition): the newest root
+		y = s.y;
+	}
+	if(!nearTablePlot(r, x, y))
+		return false;
+	m_pc.legsMerged++;
+	return true;
+}
+
+// Ticket 5225 (5237: shared with the stop's facing): x, y within kEmbarkReachUnits of the centre of the table's plot of r
+// (x by the wrap). False without the grid's geometry or a plot the table cannot place.
+bool UnitsCore::nearTablePlot(const SrvFeed::UnitRecord& r, float x, float y) const
+{
+	if(!m_geoOk || r.plot < 0 || !m_width || (uint32_t)r.plot >= m_width * m_height)
+		return false;
+	float cx = 0, cy = 0;
+	if(!cu::plotCentre(m_geo, r.plot % (int32_t)m_width, r.plot / (int32_t)m_width, cx, cy).ok())
+		return false;
+	float dx = x - cx;
+	if(m_wrap > 0)
+		dx -= m_wrap * std::round(dx / m_wrap);   // the nearest wrap copy
+	const float dy = y - cy;
+	return std::sqrt(dx * dx + dy * dy) <= kEmbarkReachUnits;
+}
+
+// Ticket 5225: an arrival that ends one leg; the walk goes on (the rule above).
+void UnitsCore::legEnd(int64_t key, PosState& s, uint32_t seq)
+{
+	(void)key;
+	(void)seq;   // the ledger keeps one record per walk (its moves count the legs); its end is the walk's
+	s.legs--;
+	m_pc.legEnds++;
+	s.walkHasPos = false;
+	s.legGap = true;   // the next leg's first position is not the walk's (the ledger's and F7's first-position counts)
+	s.moveTurn = -1;
+	s.fresh = true;   // F9's clock for the next leg's first position counts from the next noted frame
+	s.legMoved = false;   // ticket 5237: the next leg's stop needs a step of its own (a stood walk stays stood until it)
+	s.still = 0;
+}
+
+// Ticket 5237 (srv_units_core.h kRootStillUnits): an in-walk position at x, y, before it becomes the root (s.x, s.y the one
+// before when s.have).
+void UnitsCore::rootStep(int64_t key, PosState& s, float x, float y, uint32_t seq)
+{
+	(void)seq;
+	if(!m_walkStops)
+		return;   // main's rule
+	const uint64_t mark = m_pc.lastExeFrame;
+	const bool newFrame = m_pc.frameMarks == 0 || mark != s.stillMark;   // no marks (a test feed): every position counts
+	s.stillMark = mark;
+	if(!s.have)
+		return;   // the walk's first position after a snap: nothing to measure from
+	float dx = x - s.x;
+	if(m_wrap > 0)
+		dx -= m_wrap * std::round(dx / m_wrap);
+	const float dy = y - s.y;
+	const int32_t owner = (int32_t)(key >> 32), id = (int32_t)(uint32_t)key;
+	if(!(std::sqrt(dx * dx + dy * dy) <= kRootStillUnits))
+	{
+		s.legMoved = true;
+		s.still = 0;
+		if(s.stood)
+		{
+			s.stood = false;
+			s.stoodFrame = -1;
+			m_pc.rootResumes++;
+			if(m_anim)
+				m_anim->rootMoved(owner, id);
+		}
+		return;
+	}
+	if(!s.legMoved || s.stood || !newFrame)
+		return;   // a still position before this leg moved, after the stop, or a second one in the same EXE frame
+	if(++s.still < kRootStillPositions)
+		return;
+	s.stood = true;
+	s.stoodFrame = m_frameId;
+	m_pc.rootStops++;
+	SrvFeed::UnitRecord r;
+	// the last leg (or the walk's kind 12s played as one walk: the root stands on the table's plot, as 5225's merged arrival)
+	const bool lastLeg = s.legs <= 1 || (record(owner, id, r) && nearTablePlot(r, x, y));
+	if(!lastLeg)
+		m_pc.rootStopsLeg++;
+	if(m_anim)
+		m_anim->rootStopped(owner, id, lastLeg);
+}
+
+// Ticket 5237: an arrival record (a leg's or the walk's end) of a walk whose root stood: the drawn frames since the stop.
+void UnitsCore::stopArrival(PosState& s)
+{
+	if(!s.stood || s.stoodFrame < 0)
+		return;
+	const uint64_t d = m_frameId > s.stoodFrame ? (uint64_t)(m_frameId - s.stoodFrame) : 0;
+	m_pc.stopArrivals++;
+	m_pc.stopFramesSum += d;
+	m_pc.stopFramesMax = (std::max)(m_pc.stopFramesMax, d);
+	s.stoodFrame = -1;   // a leg's end keeps the walk stood (the figures stand until the next leg moves): counted once
 }
 
 // A kind-6 (position, arrival) or kind-7 (frame mark) record of the proxy's bridge (SrvFeed::kUiMirror).
@@ -1093,11 +1248,20 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 			return;
 		}
 		m_pc.arrivals++;
+		s.exeArrivals++;   // ticket 5219 (before endWalk: a walk's own arrival is not counted after its end)
 		if(s.held)
 			endHold(key, s, m_pc.teleByArrival, false, &m_pc.visByArrival);   // ticket 0971 (0973: with its queue)
 		else if(!s.queue.empty())
 			giveVisuals(key, s, m_pc.visByArrival, false);   // ticket 0973
 		s.noHold = false;
+		if(s.walking)
+			stopArrival(s);   // ticket 5237
+		if(m_walkLegs && s.walking && s.legs > 1 && !arrivalAtTablePlot(r, x, y, s))
+		{
+			legEnd(key, s, e.seq);   // ticket 5225: a later kind 12 of this walk is still to play: the walk goes on
+			eraseGone();             // ticket 0973 (s is not used after this)
+			return;
+		}
 		s.have = false;   // the arrival snaps the unit to its plot centre
 		if(s.walking)
 		{
@@ -1118,15 +1282,16 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 		return;
 	}
 	m_pc.positions++;
+	s.exePositions++;   // ticket 5219
 	if(s.walking)
 	{
 		m_pc.inWalk++;
-		if(!s.walkHasPos && s.ledger >= 0 && (size_t)s.ledger < m_ledger.size())
+		if(!s.walkHasPos && !s.legGap && s.ledger >= 0 && (size_t)s.ledger < m_ledger.size())
 		{
 			m_ledger[(size_t)s.ledger].firstPosSeq = e.seq;
 			m_ledger[(size_t)s.ledger].firstPosFrame = m_frameId;
 		}
-		if(!s.walkHasPos)
+		if(!s.walkHasPos && !s.legGap)   // ticket 5225: a later leg's first position is not the walk's
 		{
 			const int64_t d = m_frameId - s.moveFrame;   // drawn frames from the kind 12's stamp to this position's
 			m_pc.firstPosFramesMax = (std::max)(m_pc.firstPosFramesMax, d);
@@ -1134,6 +1299,8 @@ void UnitsCore::posRecord(const SrvFeed::Event& e)
 				m_pc.firstPosOver2++;
 		}
 		s.walkHasPos = true;
+		s.legGap = false;
+		rootStep(key, s, x, y, e.seq);   // ticket 5237: before the position becomes the root (s.x, s.y the one before)
 	}
 	else
 	{
@@ -1451,7 +1618,7 @@ void UnitsCore::noteGeometry(const CullCamera* cam, const c5r::heightfield::Heig
 {
 	if(cam && cam->valid && std::isfinite(cam->wrap) && cam->wrap > 0)
 		m_wrap = cam->wrap;
-	if(!grid || !m_holdWalkEmbarks || !m_posExe)
+	if(!grid || !m_posExe || !(m_holdWalkEmbarks || m_walkLegs))   // ticket 5225: its arrival test needs the plot centres too
 		return;
 	if(m_geoOk && m_geo.mapW == grid->mapW && m_geo.mapH == grid->mapH && m_geo.sx == grid->sx && m_geo.sy == grid->sy &&
 	   m_geo.ox == grid->ox && m_geo.oy == grid->oy && !memcmp(m_geo.hexToWorld, grid->hexToWorld, sizeof(m_geo.hexToWorld)))
@@ -1544,6 +1711,9 @@ bool UnitsCore::embarkArrival(int64_t key, PosState& s, uint32_t seq)
 	        (int32_t)(key >> 32), (int32_t)(uint32_t)key, s.embPlot, d, (long long)m_frameId, seq, n);
 	m_pc.arrivals++;
 	m_pc.ewWalkGoesOn++;
+	if(s.legs > 1)
+		s.legs--;   // ticket 5225: the arrival on the embark plot is the end of the leg before the embark (not a legEnd:
+		            // the walk's positions go on as 5171 keeps them; the counters stay 5171's)
 	giveFront(key, s, n, m_pc.ewByArrival);
 	return true;
 }
@@ -1754,9 +1924,21 @@ void UnitsCore::posEvent(const SrvFeed::Event& e, const std::map<int64_t, int32_
 			s.fromPlot = s.held && !s.have && s.heldPlot >= 0 ? s.heldPlot : op != oldPlots.end() ? op->second : -1;
 			s.posFrame = s.moveFrame = m_frameId;   // the quiet rule counts from the kind 12 until the first position
 			s.fresh = true;
+			s.legs = 1;   // ticket 5225
+			s.legGap = false;
+			s.legFought = false;
+			s.legMoved = false;   // ticket 5237
+			s.still = 0;
+			s.stood = false;
+			s.stoodFrame = -1;
 		}
-		else if(s.ledger >= 0 && (size_t)s.ledger < m_ledger.size())
-			m_ledger[(size_t)s.ledger].moves++;
+		else
+		{
+			if(!s.legFought)
+				s.legs++;   // ticket 5225: one more EXE walk of this walk, with its own arrival record (not after a fight)
+			if(s.ledger >= 0 && (size_t)s.ledger < m_ledger.size())
+				m_ledger[(size_t)s.ledger].moves++;
+		}
 		s.moveSeq = e.seq;
 		if(!s.walkHasPos)
 			s.moveTurn = e.turn >= 0 ? e.turn : m_pc.lastTurn;   // ticket 0974: F9's start bound counts from the newest kind 12

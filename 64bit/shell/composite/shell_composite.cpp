@@ -854,6 +854,10 @@ static SRWLOCK g_bbViewLock = SRWLOCK_INIT;
 static BbView g_bbViews[8];
 static int g_nBbViews;
 static ID3D11Resource* g_bbViewsRes;      // the back buffer (identity only) the listed views belong to
+// Ticket 5246 (fork #50 on 0.1b7): the back buffer's description as one record under g_bbViewLock (RefreshBackBuffer writes
+// it with the identity), so a reader on an EXE worker thread never pairs a new back buffer with the old one's size
+struct BbDesc { ID3D11Resource* res; UINT w, h, samples; DXGI_FORMAT fmt; };
+static BbDesc g_bbDesc;
 static volatile LONG g_bbViewHits;        // binds answered from the list
 
 static void BbViewsClear()
@@ -3567,6 +3571,26 @@ static bool IsBackBuffer(ID3D11RenderTargetView* rtv)
 	return is;
 }
 
+// Ticket 5246 (fork #50 on 0.1b7; unit_filter.h): the model filter's target size for a view of the back buffer, from the
+// record above, so that its draw detour never takes a reference on the back buffer (whose reference count is the swap
+// chain's, in dxgi, which RTSS rewrites during the game: the 0895 race, an access violation at dxgi+<function>+2 on an EXE
+// worker thread). IsBackBuffer answers a listed view without GetResource; the deferred contexts' OMSetRenderTargets
+// handler lists a back-buffer view at its first bind, before any draw into it.
+int Shell_BackBufferTarget(ID3D11RenderTargetView* rtv, uint32_t out4[4])
+{
+	ID3D11Resource* const bb = g_bbRes;
+	if (!rtv || !bb || !IsBackBuffer(rtv)) return 0;
+	int r = -1;
+	AcquireSRWLockShared(&g_bbViewLock);
+	if (g_bbDesc.res == bb && g_bbDesc.w && g_bbDesc.h)
+	{
+		out4[0] = g_bbDesc.w; out4[1] = g_bbDesc.h; out4[2] = g_bbDesc.samples; out4[3] = (uint32_t)g_bbDesc.fmt;
+		r = 1;
+	}
+	ReleaseSRWLockShared(&g_bbViewLock);
+	return r;
+}
+
 // ---- issue 3304: the insertion on the source path ----
 static ID3D11DepthStencilView* g_insDsv;     // the DSV the scene-clear list cleared (tag_rule=after), set around one insertion
 static ID3D11DepthStencilView* g_dsvChecked; static UINT g_dsvCheckedW, g_dsvCheckedH; static bool g_dsvOk;
@@ -5575,6 +5599,9 @@ static void RefreshBackBuffer(IDXGISwapChain* sc)
 			D3D11_TEXTURE2D_DESC td; t->GetDesc(&td);
 			g_bbW = td.Width; g_bbH = td.Height; g_bbFormat = td.Format; g_bbSamples = td.SampleDesc.Count;
 			t->Release();
+			AcquireSRWLockExclusive(&g_bbViewLock);   // ticket 5246: the record Shell_BackBufferTarget answers from
+			g_bbDesc.res = r; g_bbDesc.w = td.Width; g_bbDesc.h = td.Height; g_bbDesc.samples = td.SampleDesc.Count; g_bbDesc.fmt = td.Format;
+			ReleaseSRWLockExclusive(&g_bbViewLock);
 		}
 		r->Release();
 	}

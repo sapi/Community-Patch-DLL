@@ -696,3 +696,175 @@ static bool WalkOpenLaterCombatFirst(bool on)
 }
 bool CaseWalkOpenLaterCombatFirst() { return WalkOpenLaterCombatFirst(true); }
 bool CaseWalkOpenLaterCombatFirstOff() { return WalkOpenLaterCombatFirst(false); }
+
+// Ticket 5219 (fork #49, 0.1b6h2, 2026-12-04: fight event 146681 never started, the shell's outer bound after 88 s, route S
+// disarmed; unit-combat-server.md 18.96): one AI burst in which A (0, 1001) walks (W1), attacks D (1, 2001) (c1), walks
+// again (W2) and attacks D again (c2). The core keeps ONE walk per unit (W2's kind 12 continues the walk W1 opened); the
+// feed holds W2 behind c1 (5066 (a): A's later ops wait behind its waiting combat, then the fights' hold) and opens A's
+// walk for W2 only at c1's end, after the core's walk has ended at W1's EXE arrival. The EXE's positions and arrival for
+// W2 then find no core walk (noWalk, arrivalsIdle), no arrive reaches the feed, and c2 waits behind that walk for ever
+// (the EXE meanwhile waits behind the held c2). Shapes: kBurst, c1 a fight, all four in one drain (W2 opens at c1's end);
+// kLate, the same but c2 comes in a later drain, after W1's EXE arrival (it waits behind W2, which the fights' hold keeps);
+// kNoFight, c1 not visualised (no fight: W2 opens at the give-back, and the EXE's W2 positions and arrival come before the
+// feed opens it); kQuiet, as kBurst but the EXE posts W2's positions and no arrival (F9's frame rule ends it).
+// on: AnimFeed::setCorelessWalkEnds (the fix, default on); off: the rule before 5219, c2 never starts (failing-first on
+// main 9f5ef9d85's code: server/evidence/5219/results/failfirst-main.txt).
+enum SecondWalkShape { kSwBurst, kSwLate, kSwNoFight, kSwQuiet };
+static bool WalkOpenSecondWalk(SecondWalkShape shape, bool on)
+{
+	g_log.clear();
+	MergeRig r;
+	EXPECT(r.af.corelessWalkEnds());   // the default (allb5219.sh's off phase flips it: every second_walk case fails here)
+	r.af.setCorelessWalkEnds(on);
+	const bool visualised = shape != kSwNoFight;
+	const uint16_t fl = kFightFlags & ~SrvFeed::kCombatAttackerAdvances;
+	r.port.units[0] = Rec(0, 1001, 7, 34, 0, cu::kFlagVisible, 0, 100, r.seq);
+	const uint32_t w1 = r.seq, c1 = r.seq + 1, w2 = r.seq + 2;
+	uint32_t c2 = r.seq + 3;
+	r.fp.length[c1] = 3;
+	{
+		SrvFeed::Batch b = BatchOf({});
+		AddMove(b, w1, 0, 1001, {33});
+		AddCombat(b, c1, 0, 1001, 1, 2001, visualised ? fl : (uint16_t)(fl & ~SrvFeed::kCombatVisualize), 950 + c1, 0, 10);
+		AddMove(b, w2, 0, 1001, {34});
+		if(shape != kSwLate)
+		{
+			r.fp.length[c2] = 2;
+			AddCombat(b, c2, 0, 1001, 1, 2001, fl, 950 + c2, 0, 20);
+			r.seq += 4;
+		}
+		else
+			r.seq += 3;
+		r.step(&b);
+	}
+	EXPECT(r.fp.started.empty() && r.af.counters().fightWalkHeld >= 1 && r.core.walksOpen() == 1);
+	EXPECT(r.core.posCounters().walks == 1 && r.core.posCounters().moves == 2);   // one core walk for both kind 12s
+	// the EXE walks W1 and arrives
+	r.pos(100, 100);
+	r.pos(105, 108);
+	r.pos(110, 117, true);
+	EXPECT(r.core.walksOpen() == 0 && r.core.posCounters().arrived == 1);
+	if(shape == kSwLate)
+	{
+		// the unit's next attack, in a later drain
+		c2 = r.seq;
+		r.fp.length[c2] = 2;
+		SrvFeed::Batch b = BatchOf({});
+		AddCombat(b, c2, 0, 1001, 1, 2001, fl, 950 + c2, 0, 20);
+		r.seq++;
+		r.step(&b);
+	}
+	const auto has = [&](const std::vector<uint32_t>& v, uint32_t s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+	if(visualised)
+	{
+		// c1 comes back and plays; at its end the fights' hold gives W2 back and the feed opens A's walk for it
+		for(int k = 0; k < 30 && !has(r.fp.ended, c1); ++k)
+			r.step();
+		EXPECT(has(r.fp.started, c1) && has(r.fp.ended, c1) && !has(r.fp.started, c2));
+		r.step();
+		EXPECT(r.af.walksOpen() == 1 && !has(r.fp.started, c2));   // the EXE has not walked W2 yet: c2 still waits
+	}
+	// the EXE walks W2 (after c1's OwnerEnd when c1 is a fight; at once when it is not) and arrives (kQuiet: no arrival)
+	r.pos(120, 117);
+	r.pos(125, 117);
+	r.pos(130, 117, shape != kSwQuiet);
+	for(int k = 0; k < kWalkQuietFrames + 30 && !has(r.fp.started, c2); ++k)
+		r.step();
+	const AnimCounters& ac = r.af.counters();
+	printf("walkopen_second_walk (shape %d, fix %s): c1 started %s, c2 started %s; feed walks open %zu, ops waiting %zu; core "
+	       "walks %llu arrived %llu idle %llu; coreless walks %llu arrived %llu quiet %llu adopted %llu\n",
+	       (int)shape, on ? "on" : "off", has(r.fp.started, c1) ? "yes" : "no", has(r.fp.started, c2) ? "yes" : "no",
+	       r.af.walksOpen(), r.af.afterWalkWaiting(), (unsigned long long)r.core.posCounters().walks,
+	       (unsigned long long)r.core.posCounters().arrived, (unsigned long long)r.core.posCounters().arrivalsIdle,
+	       (unsigned long long)ac.corelessWalks, (unsigned long long)ac.corelessArrived, (unsigned long long)ac.corelessQuiet,
+	       (unsigned long long)ac.corelessAdopted);
+	if(on)
+	{
+		EXPECT(has(r.fp.started, c2) && r.af.walksOpen() == 0 && r.af.afterWalkWaiting() == 0);
+		EXPECT(ac.corelessWalks == 1 && ac.corelessArrived == (shape == kSwQuiet ? 0u : 1u) &&
+		       ac.corelessQuiet == (shape == kSwQuiet ? 1u : 0u));
+	}
+	else
+		EXPECT(!has(r.fp.started, c2) && r.af.walksOpen() == 1 && r.af.afterWalkWaiting() >= 1 && ac.corelessWalks == 0);
+	return true;
+}
+bool CaseWalkOpenSecondWalk() { return WalkOpenSecondWalk(kSwBurst, true); }
+bool CaseWalkOpenSecondWalkOff() { return WalkOpenSecondWalk(kSwBurst, false); }
+bool CaseWalkOpenSecondWalkLate() { return WalkOpenSecondWalk(kSwLate, true); }
+bool CaseWalkOpenSecondWalkLateOff() { return WalkOpenSecondWalk(kSwLate, false); }
+bool CaseWalkOpenSecondWalkNoFight() { return WalkOpenSecondWalk(kSwNoFight, true); }
+bool CaseWalkOpenSecondWalkNoFightOff() { return WalkOpenSecondWalk(kSwNoFight, false); }
+bool CaseWalkOpenSecondWalkQuiet() { return WalkOpenSecondWalk(kSwQuiet, true); }
+bool CaseWalkOpenSecondWalkQuietOff() { return WalkOpenSecondWalk(kSwQuiet, false); }
+
+// Ticket 5219, the second cause (beta 7's live record on c5h-55-d, 2026-12-04: event 28407's fight started and ended on the
+// server with owner 0, the shell's outer bound after 44 s, route S disarmed; unit-combat-server.md 18.96 "The second
+// record"): A (0, 1001) walks 23 -> 33 -> 34 and attacks D (1, 2001) in one drain; the combat's record comes without the
+// EXE's event id (kCombatReturnedKnown clear: the forwarded call returned after the Drain) and the id comes as a late
+// result (16.10, Batch::lateResults). close() runs holdBehindWalks() (the combat waits behind A's walk: its record is
+// copied into m_afterWalkCombats) before fightsFrame()'s applyLate(). Shapes: same close, the late result's Drain comes
+// before the close that takes the record (two render passes per drawn frame: two Drains); next close, it comes one close
+// later (the record is then only in m_afterWalkCombats). Then the EXE walks A and arrives; the combat comes back and plays.
+// on: AnimFeed::setLateEveryCopy (the fix, default on): the fight ends with the id. off: the rule before the fix; in the
+// same-close shape the id went into the m_combats copy the close drops, and the fight ends with owner 0 (ownerZeroEnds 1:
+// the shell cannot pass that OwnerEnd to its hold). The next-close shape passes on both arms (the path that always worked).
+static bool WalkOpenLateResult(bool sameClose, bool on)
+{
+	g_log.clear();
+	MergeRig r;
+	EXPECT(r.af.lateEveryCopy());   // the default
+	r.af.setLateEveryCopy(on);
+	r.af.keepFightEnds(true);
+	const uint32_t kId = 777;
+	const uint16_t fl = (uint16_t)(kFightFlags & ~SrvFeed::kCombatAttackerAdvances & ~SrvFeed::kCombatReturnedKnown);
+	r.port.units[0] = Rec(0, 1001, 7, 34, 0, cu::kFlagVisible, 0, 100, r.seq);
+	r.port.units[1] = Rec(1, 2001, 7, 24, 4, cu::kFlagVisible, 30, 100, r.seq + 2);
+	SrvFeed::Batch b = BatchOf({});
+	AddMove(b, r.seq, 0, 1001, {33, 34});
+	const uint32_t cs = r.seq + 1;
+	r.fp.length[cs] = 2;
+	AddCombat(b, cs, 0, 1001, 1, 2001, fl, 0, 0, 30);
+	b.events.push_back(Ev(r.seq + 2, SrvFeed::kUnitSetDamage, 1, 2001, 30, 0));
+	r.seq += 3;
+	SrvFeed::Batch late = BatchOf({});
+	late.lateResults.push_back(SrvFeed::LateCombatResult{cs, kId});
+	if(sameClose)
+	{
+		r.core.onBatch(b, r.t);   // the record's Drain
+		r.step(&late);            // the next Drain (the late id), then the close
+	}
+	else
+	{
+		r.step(&b);
+		EXPECT(r.af.afterWalkWaiting() >= 1 && r.af.counters().lateResults == 0);
+		r.step(&late);
+	}
+	const AnimCounters& ac = r.af.counters();
+	EXPECT(r.af.afterWalkWaiting() >= 1 && r.fp.started.empty() && ac.fightWalkHeld == 1);
+	EXPECT(ac.lateResults == 1 && ac.lateToRecord == 1 && ac.lateToFight == 0 && ac.lateNoFight == 0);
+	// the EXE walks A and arrives: the combat comes back and plays to its end
+	r.pos(100, 100);
+	r.pos(110, 117, true);
+	WalkOpenToEnd(r, cs);
+	const auto has = [&](const std::vector<uint32_t>& v, uint32_t s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+	int64_t owner = -1;
+	for(const FightEndRecord& e : r.af.fightEnds())
+		if(e.end.seq == cs)
+			owner = (int64_t)e.end.owner;
+	printf("walkopen_late_result (%s close, fix %s): started %s, ended %s, its OwnerEnd owner %lld; late %llu to record %llu to "
+	       "fight %llu no fight %llu; owner unknown at add %llu, owner-0 ends %llu\n",
+	       sameClose ? "same" : "next", on ? "on" : "off", has(r.fp.started, cs) ? "yes" : "no", has(r.fp.ended, cs) ? "yes" : "no",
+	       (long long)owner, (unsigned long long)ac.lateResults, (unsigned long long)ac.lateToRecord,
+	       (unsigned long long)ac.lateToFight, (unsigned long long)ac.lateNoFight,
+	       (unsigned long long)r.af.fights()->counters().ownerUnknown, (unsigned long long)ac.ownerZeroEnds);
+	EXPECT(has(r.fp.started, cs) && has(r.fp.ended, cs) && r.af.afterWalkWaiting() == 0);
+	if(on || !sameClose)
+		EXPECT(owner == (int64_t)kId && ac.ownerZeroEnds == 0 && r.af.fights()->counters().ownerUnknown == 0);
+	else
+		EXPECT(owner == 0 && ac.ownerZeroEnds == 1 && r.af.fights()->counters().ownerUnknown == 1);
+	return true;
+}
+bool CaseWalkOpenLateResult() { return WalkOpenLateResult(true, true); }
+bool CaseWalkOpenLateResultOff() { return WalkOpenLateResult(true, false); }
+bool CaseWalkOpenLateResultNext() { return WalkOpenLateResult(false, true); }
+bool CaseWalkOpenLateResultNextOff() { return WalkOpenLateResult(false, false); }

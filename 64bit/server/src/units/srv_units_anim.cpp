@@ -60,6 +60,7 @@ void AnimFeed::take(const SrvFeed::Event& e, const SrvFeed::Batch& b)
 	o.a2 = e.a[2];
 	o.a3 = e.a[3];
 	o.seq = e.seq;   // issue 4774
+	o.flags = e.flags;   // ticket 5222
 	m_lastTakenSeq = e.seq;
 	if(e.kind == SrvFeed::kUnitMoved && e.a[2] >= 0 && (size_t)e.a[2] < b.paths.size())
 	{
@@ -100,6 +101,101 @@ void AnimFeed::arrive(int32_t owner, int32_t id)
 	o.id = id;
 	o.seq = m_lastTakenSeq;   // issue 4774: the order of a held arrive among the fight's ops
 	m_ops.push_back(o);
+}
+
+// ---- ticket 5237: the figures stop with the EXE's root (the header: rootStopped) ---------------------------------------
+void AnimFeed::rootStopped(int32_t owner, int32_t id, bool lastLeg)
+{
+	if(!m_started || !m_posExe)
+		return;
+	auto it = m_walks.find(UnitKeyOf(owner, id));
+	if(it == m_walks.end())
+	{
+		m_c.standsDropped++;
+		return;
+	}
+	it->second.stopWanted = lastLeg ? 1 : 2;
+	it->second.resumeWanted = false;
+}
+
+void AnimFeed::rootMoved(int32_t owner, int32_t id)
+{
+	if(!m_started || !m_posExe)
+		return;
+	auto it = m_walks.find(UnitKeyOf(owner, id));
+	if(it == m_walks.end())
+		return;
+	if(it->second.stopWanted)
+		it->second.stopWanted = 0;   // stopped and moved on within one close: nothing to give
+	else if(it->second.stood)
+		it->second.resumeWanted = true;
+}
+
+// At the close's end, before the walks' turns: the stops and moves the core asked for in this close's batches.
+void AnimFeed::walkStops(const UnitsCore& core, ca::TimelineFrame& out)
+{
+	for(auto& kv : m_walks)
+	{
+		Walk& w = kv.second;
+		if(!w.stopWanted && !w.resumeWanted)
+			continue;
+		const int32_t owner = (int32_t)(kv.first >> 32), id = (int32_t)(uint32_t)kv.first;
+		const int want = w.stopWanted;
+		const bool resume = w.resumeWanted;
+		w.stopWanted = 0;
+		w.resumeWanted = false;
+		const bool taken = m_hold.named(owner, id) || m_returning.count(std::make_pair(owner, id)) || !m_held.count(kv.first);
+		SrvFeed::UnitRecord r;
+		const int rec = core.record(owner, id, r) && r.facing >= 0 && r.facing <= 5 ? r.facing : -1;
+		auto fc = m_face.find(kv.first);
+		const int cur = fc != m_face.end() && fc->second >= 0 && fc->second <= 5 ? fc->second : -1;
+		if(want)
+		{
+			// the last leg: the record's end facing (the arrival's); an earlier leg: the facing the walk has now
+			const int facing = want == 1 ? (rec >= 0 ? rec : cur) : (cur >= 0 ? cur : rec);
+			if(taken || !w.heldMoves.empty() || facing < 0 || w.stood)
+			{
+				m_c.standsDropped++;
+				continue;
+			}
+			ca::TimelineEvent ar;
+			ar.kind = ca::EventKind::Arrive;
+			ar.player = owner;
+			ar.id = id;
+			ar.a = facing;
+			out.events.push_back(ar);
+			m_c.events++;
+			m_c.stands++;
+			m_face[kv.first] = (int8_t)facing;   // issue 4772's rule follows the arrive event (WalkFacings::follow)
+			w.stood = true;
+			w.stoodFacing = (int8_t)facing;
+			continue;
+		}
+		if(!resume || !w.stood)
+			continue;
+		w.stood = false;
+		if(taken)
+			continue;   // a fight or a walk back has the figures: they take the unit's requests
+		m_c.resumes++;
+		if(!w.heldMoves.empty())
+		{
+			for(const ca::TimelineEvent& ev : w.heldMoves)
+			{
+				out.events.push_back(ev);
+				m_c.events++;
+			}
+			w.heldMoves.clear();
+			continue;
+		}
+		ca::TimelineEvent mv;
+		mv.kind = ca::EventKind::Move;
+		mv.player = owner;
+		mv.id = id;
+		mv.a = rec >= 0 ? rec : cur;
+		mv.b = 0;
+		out.events.push_back(mv);
+		m_c.events++;
+	}
 }
 
 void AnimFeed::start()
@@ -471,10 +567,18 @@ void AnimFeed::giveHeldMoves(const UnitsCore& core, ca::TimelineFrame& out, std:
 		uint64_t* by = nullptr;
 		if(fought.count(kv.first))
 			by = &m_c.movesByFight;
-		else if(core.walkHasPos(owner, id) && !m_hold.named(owner, id) && !m_returning.count(std::make_pair(owner, id)))
-			by = &m_c.movesGiven;
+		else if(core.walkHasPos(owner, id) && !core.stood(owner, id) && !m_hold.named(owner, id) &&
+		        !m_returning.count(std::make_pair(owner, id)))
+			by = &m_c.movesGiven;   // ticket 5237: not while the walk's root stands (its moves wait for the root to move)
 		if(!by)
 			continue;
+		if(w.stood)
+		{
+			w.stood = false;   // ticket 5237: the root moved on (these moves are the resume), or a fight takes the unit
+			w.resumeWanted = false;
+			if(by == &m_c.movesGiven)
+				m_c.resumes++;
+		}
 		for(const ca::TimelineEvent& ev : w.heldMoves)
 		{
 			out.events.push_back(ev);
@@ -483,6 +587,40 @@ void AnimFeed::giveHeldMoves(const UnitsCore& core, ca::TimelineFrame& out, std:
 		*by += w.heldMoves.size();
 		w.heldMoves.clear();
 		movedNow.insert(kv.first);
+	}
+}
+
+// ---- ticket 5219: a walk the core does not follow (the header: setCorelessWalkEnds) ---------------------------------------
+void AnimFeed::endCorelessWalks(const UnitsCore& core, int64_t frameId)
+{
+	if(!m_corelessWalkEnds)
+		return;
+	for(auto& kv : m_walks)
+	{
+		Walk& w = kv.second;
+		if(!w.coreless)
+			continue;
+		const int32_t owner = (int32_t)(kv.first >> 32), id = (int32_t)(uint32_t)kv.first;
+		if(core.walking(owner, id))
+		{
+			w.coreless = false;   // a kind 12 opened a core walk for the unit: its arrival or F9's end gives the arrive
+			m_c.corelessAdopted++;
+			continue;
+		}
+		uint32_t positions = 0, arrivals = 0;
+		int64_t posFrame = -1;
+		if(!core.exeSinceWalkEnd(owner, id, positions, arrivals, posFrame))
+			continue;   // no core walk has ended for it (a kind 12 the core never took): left to the walk's other ends
+		const bool arrived = arrivals > 0;
+		const bool quiet = !arrived && positions > 0 && posFrame >= 0 && frameId - posFrame > kWalkQuietFrames;
+		if(!arrived && !quiet)
+			continue;
+		w.coreless = false;   // one arrive per such walk; it takes the walk's end through the walk holds as any arrive
+		if(arrived)
+			m_c.corelessArrived++;
+		else
+			m_c.corelessQuiet++;
+		arrive(owner, id);
 	}
 }
 
@@ -510,8 +648,10 @@ void AnimFeed::applyLate()
 				inRecord = true;
 				break;
 			}
-		// ticket 5066 (a): a combat waiting behind a walk takes its late result into its kept record
-		auto wc = inRecord ? m_afterWalkCombats.end() : m_afterWalkCombats.find(l.seq);
+		// ticket 5066 (a): a combat waiting behind a walk takes its late result into its kept record. Ticket 5219 (the second
+		// cause): holdBehindWalks ran before this in the close and copied a record that waits from now on, so the m_combats
+		// entry found above may be a copy this close drops; the waiting copy takes the id too (off: as before, skipped)
+		auto wc = (inRecord && !m_lateEveryCopy) ? m_afterWalkCombats.end() : m_afterWalkCombats.find(l.seq);
 		if(wc != m_afterWalkCombats.end())
 		{
 			wc->second.rec.returned = l.returned;
@@ -875,6 +1015,34 @@ void AnimFeed::endWalk(int64_t key)
 	m_walks.erase(it);
 }
 
+std::string AnimFeed::workArgument(int32_t build) const
+{
+	// 0439: a build index with no Builds row gets the EXE's tool for an unknown build (the hammer) through a Type no row has
+	auto it = m_builds.find(build);
+	return it != m_builds.end() ? it->second : "BUILD_UNKNOWN_INDEX_" + std::to_string(build);
+}
+
+// Ticket 5222 (unit-controller.md 21): a worker on Route To gets its work once, at the mission's start; the DLL builds
+// each later plot without a kind 18, and the arrive asks 1000. While the unit's kind 12s carry kEventHeadRoute and no
+// stop came, its build is given again after each arrive, as the EXE's own worker digs there (its shovel's dust) [L,
+// stock, 21.4]. With Quick Movement the steps come as kind 13 (a Place); a marked one gives the build again after it.
+void AnimFeed::routeWorkAfterArrive(int32_t owner, int32_t id, ca::TimelineFrame& out)
+{
+	const int64_t key = UnitKeyOf(owner, id);
+	auto it = m_routeBuild.find(key);
+	if(it == m_routeBuild.end() || !m_routeWalk.count(key))
+		return;
+	ca::TimelineEvent ev;
+	ev.kind = ca::EventKind::Action;
+	ev.action = ca::ActionKind::Work;
+	ev.player = owner;
+	ev.id = id;
+	ev.argument = workArgument(it->second);
+	out.events.push_back(ev);
+	m_c.events++;
+	m_c.routeWorkAgain++;
+}
+
 // Issue 4772: per open walk, the step from its last sample to the unit's newest position record (header: the rule).
 void AnimFeed::walkHeadings(const UnitsCore& core, ca::TimelineFrame& out)
 {
@@ -1044,6 +1212,8 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		m_heldEmbarked[key] = (ev.unit.flags & cu::kFlagEmbarked) != 0;
 		owners.insert(owner);
 		m_face[key] = ev.unit.facing;   // issue 4772
+		m_routeBuild.erase(key);        // ticket 5222
+		m_routeWalk.erase(key);
 		endWalk(key);
 		return true;
 	};
@@ -1057,6 +1227,8 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		}
 		m_heldEmbarked.erase(key);
 		m_face.erase(key);   // issue 4772
+		m_routeBuild.erase(key);   // ticket 5222
+		m_routeWalk.erase(key);
 		endWalk(key);
 	};
 	if(m_startPending)
@@ -1066,6 +1238,8 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 			doCreate(r.owner, r.id);
 	}
 	m_frameId = frameId;
+	if(m_posExe && !m_walks.empty())
+		endCorelessWalks(core, frameId);   // ticket 5219: before the walk holds see this close's ops (its arrive goes with them)
 	holdBehindWalks();        // ticket 5065: before any routing (the fights' hold included), as the EXE's queue holds them
 	std::set<int64_t> movedNow;     // units given a move in this frame
 	if(m_posExe && !m_walks.empty())
@@ -1096,6 +1270,9 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 			SrvFeed::UnitRecord r;
 			const bool haveRec = core.record(o.owner, o.id, r);
 			const int facing = haveRec && r.facing >= 0 && r.facing <= 5 ? r.facing : -1;
+			// ticket 5237: the walk stood at its root's stop with this facing: its arrive event was given then
+			auto sw = m_walks.find(key);
+			const int stoodFacing = sw != m_walks.end() && sw->second.stood ? sw->second.stoodFacing : -2;
 			if(facing < 0)
 			{
 				// no record: the unit left the table (its removal or a load is in this batch and takes its figures)
@@ -1108,6 +1285,14 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				// Idle (the same 1000) without one; the walk ends as at any arrive
 				auto fc = m_face.find(key);
 				const int last = fc != m_face.end() && fc->second >= 0 && fc->second <= 5 ? fc->second : -1;
+				if(last >= 0 && last == stoodFacing)
+				{
+					m_c.arrivesNoFacing++;
+					m_c.arrivesStood++;
+					endWalk(key);
+					routeWorkAfterArrive(o.owner, o.id, out);
+					continue;
+				}
 				ca::TimelineEvent st;
 				st.player = o.owner;
 				st.id = o.id;
@@ -1125,18 +1310,25 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				m_c.events++;
 				m_c.arrivesNoFacing++;
 				endWalk(key);
+				routeWorkAfterArrive(o.owner, o.id, out);   // ticket 5222
 				continue;
 			}
-			ca::TimelineEvent ar;
-			ar.kind = ca::EventKind::Arrive;
-			ar.player = o.owner;
-			ar.id = o.id;
-			ar.a = facing;
-			out.events.push_back(ar);
-			m_c.events++;
+			if(facing == stoodFacing)
+				m_c.arrivesStood++;   // ticket 5237: the stand gave this arrive event already (1000, this facing)
+			else
+			{
+				ca::TimelineEvent ar;
+				ar.kind = ca::EventKind::Arrive;
+				ar.player = o.owner;
+				ar.id = o.id;
+				ar.a = facing;
+				out.events.push_back(ar);
+				m_c.events++;
+			}
 			m_c.arrives++;
 			m_face[key] = (int8_t)facing;   // issue 4772: the end facing rule; the walk ends
 			endWalk(key);
+			routeWorkAfterArrive(o.owner, o.id, out);   // ticket 5222: a route's work again after its walk
 			continue;
 		}
 		if(o.kind == SrvFeed::kLoadBegin)
@@ -1166,6 +1358,27 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 			m_c.droppedNotHeld++;
 			continue;
 		}
+		// ticket 5222 (unit-controller.md 21): the route's build. A kind 18 with a build sets it, the stop (-1) and a fortify
+		// erase it, a kind 12 keeps it only when the unit's head mission was the route at its push (kEventHeadRoute)
+		// and the walk's arrive gives it again only when that walk's kind 12 was marked (m_routeWalk): a kind 18 that comes
+		// after a plain kind 12 (an order after a move, 5065's afterwalk_worker_host) is not a route's work. A kind 13 (a
+		// teleport: Quick Movement shows each step so, live 2026-12-05, 21.5) counts as a kind 12 here; its Place is
+		// followed by the route's work at once (below), as the EXE's worker digs after it
+		const bool step = o.kind == SrvFeed::kUnitMoved || o.kind == SrvFeed::kUnitTeleported;
+		if(o.kind == SrvFeed::kUnitWork)
+		{
+			if(o.a2 >= 0)
+				m_routeBuild[key] = o.a2;
+			else
+				m_routeBuild.erase(key);
+		}
+		else if(o.kind == SrvFeed::kUnitFortify || (step && !(o.flags & SrvFeed::kEventHeadRoute)))
+		{
+			m_routeBuild.erase(key);
+			m_routeWalk.erase(key);
+		}
+		if(step && (o.flags & SrvFeed::kEventHeadRoute))
+			m_routeWalk.insert(key);
 		if(o.kind == SrvFeed::kUnitDestroyed)
 		{
 			doRemove(o.owner, o.id);
@@ -1201,12 +1414,29 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 					m_c.movesHeld++;
 					continue;
 				}
+				if(m_posExe)
+				{
+					auto sw = m_walks.find(key);
+					if(sw != m_walks.end() && sw->second.stood && !o.released)
+					{
+						// ticket 5237: the walk's root stands (a second order given while it stood): the move waits for
+						// the root to move (giveHeldMoves / walkStops give it), so the figures do not run in place
+						sw->second.heldMoves.push_back(ev);
+						m_c.movesWhileStood++;
+						continue;
+					}
+				}
 				out.events.push_back(ev);
 				m_c.events++;
 				movedNow.insert(key);
 				if(m_posExe)
 				{
-					m_walks[key];   // issue 4772: a walk opens (a kind 12 of a walking unit continues it, its samples kept)
+					Walk& nw = m_walks[key];   // issue 4772: a walk opens (a kind 12 of a walking unit continues it, its samples kept)
+					if(m_corelessWalkEnds && !core.walking(o.owner, o.id) && !nw.coreless)
+					{
+						nw.coreless = true;   // ticket 5219: the core's walk has ended (or never opened): no arrive will come from it
+						m_c.corelessWalks++;
+					}
 					continue;       // issue 4755: mode exe: the arrive comes with the EXE's arrival (arrive())
 				}
 				ca::TimelineEvent ar;   // mode own: the destination at once (header) [I]
@@ -1216,6 +1446,7 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				ar.a = facing;
 				out.events.push_back(ar);
 				m_c.events++;
+				routeWorkAfterArrive(o.owner, o.id, out);   // ticket 5222 (mode own: after the arrive the move carries)
 				continue;
 			}
 			const int32_t plot = o.kind == SrvFeed::kUnitTeleported ? o.a2 : o.a3;
@@ -1284,14 +1515,9 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				m_c.workStops++;
 				break;
 			}
-			auto it = m_builds.find(o.a2);
-			if(it == m_builds.end())
-			{
+			if(!m_builds.count(o.a2))
 				m_c.workUnknown++;
-				ev.argument = "BUILD_UNKNOWN_INDEX_" + std::to_string(o.a2);
-				break;
-			}
-			ev.argument = it->second;
+			ev.argument = workArgument(o.a2);
 			break;
 		}
 		default: continue;
@@ -1312,6 +1538,8 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		}
 		out.events.push_back(ev);
 		m_c.events++;
+		if(o.kind == SrvFeed::kUnitTeleported && (o.flags & SrvFeed::kEventHeadRoute))
+			routeWorkAfterArrive(o.owner, o.id, out);   // ticket 5222: a route step shown as a teleport (Quick Movement)
 	}
 	m_ops.swap(carry);   // issue 4755: the deferred arrives (none in mode own)
 	if(m_resync)
@@ -1372,6 +1600,8 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 				m_c.rereads++;
 		}
 	}
+	if(m_posExe && !m_walks.empty())
+		walkStops(core, out);      // ticket 5237: the roots' stops and moves on, before the turns
 	if(m_posExe && !m_walks.empty())
 		walkHeadings(core, out);   // issue 4772: after the frame's moves, arrives and places
 	// ticket 5065: a unit whose ops wait while no walk of it is open (its kind 12 opened none: dropped, or no facing) and no

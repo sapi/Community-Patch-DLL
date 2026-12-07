@@ -101,6 +101,14 @@ struct FxsAnimation {
 struct FxsTimedTrigger {
     std::string file, state, model;   // state "3" or "0,1,2"; "" if absent
 };
+// Ticket 5261 (fork #63): an entry that only adds an optional reference and has no usable file attribute (absent or
+// empty), skipped by parse_fxsxml instead of refusing the model.
+struct FxsSkipped {
+    std::string element;   // "TimedTrigger", "DecisionTree", "AnimGraph" or "Texture"
+    int line = 0;          // its line in the .fxsxml
+    // "line 36: <TimedTrigger> without a file attribute"
+    std::string text() const;
+};
 struct FxsAsset {
     std::string mesh;                             // the one <Mesh file>
     int mesh_count = 0;                           // <Mesh> elements seen (1 in every game file)
@@ -112,9 +120,12 @@ struct FxsAsset {
     std::vector<std::string> anim_graphs;         // <AnimGraph file> (.dge)
     std::vector<std::string> state_machines;      // <StateMachine file> (.fsmxml)
     std::map<std::string, int> unknown;           // element name -> count, for elements not listed above
+    std::vector<FxsSkipped> skipped;              // 5261: optional entries without a usable file, in document order
 };
-// Root must be <Asset>; Err::Xml otherwise, or when a known element lacks its `file` attribute, or an ec is not
-// a list of integers.
+// Root must be <Asset>; Err::Xml otherwise, or when <Mesh>, <Animation> or <StateMachine> lacks its `file` attribute
+// (absent or empty), or an ec is not a list of integers. A <TimedTrigger>, <DecisionTree>, <AnimGraph> or <Texture>
+// without a usable `file` only adds an optional reference: it is left out and listed in FxsAsset::skipped (ticket 5261,
+// fork #63: a mod's hydra.fxsxml, which the stock game loads [I], ended the game through the units pre-check).
 bool parse_fxsxml(const char* data, size_t size, FxsAsset& out, Error* err);
 
 // ---------------------------------------------------------------------------------------------- wonders
@@ -249,6 +260,7 @@ struct ResolvedArt {
     std::vector<std::string> bones;
     std::map<std::string, int> unknown_elements;
     std::vector<std::string> problems;    // human-readable: missing files and data quirks (not fatal)
+    std::vector<FxsSkipped> skipped;      // 5261: the .fxsxml's optional entries without a file (FxsAsset::skipped)
 
     bool fxsxml_ok() const { return fxsxml.found; }
     size_t missing_animations() const;

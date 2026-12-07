@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -586,8 +587,9 @@ class PlaceUiArtTests(unittest.TestCase):
         return d, log.read_text(encoding='utf-8-sig', errors='replace')
 
     def test_rename_retries_only_while_the_file_is_held(self):
-        # P64MoveRetry (P64PlaceFile, P64WriteRecord): a destination held open (as an antivirus scan holds it) is tried
-        # again 40 times; a permanent error (a folder that does not exist) returns at once
+        # P64MoveFileRetry (P64PlaceFile, P64WriteRecord; ticket 5233): a destination held open (as an antivirus scan
+        # holds it) is tried again 25 times, 200 ms apart; a permanent error (a folder that does not exist) returns at
+        # once; a read-only destination is refused at once, not retried
         root = self.tmp / ('move ' + ODD)
         root.mkdir()
         d, log = self.move(root / 'a.tmp', root / 'a.txt')
@@ -595,14 +597,26 @@ class PlaceUiArtTests(unittest.TestCase):
         self.assertEqual((root / 'a.txt').read_bytes(), b'moved')
         d, log = self.move(root / 'b.tmp', root / 'no such folder' / 'b.txt')
         self.assertEqual((d['move'], d['code']), ('False', '3'), log[-2000:])
-        self.assertNotIn('cannot rename yet', log)
+        self.assertNotIn('rename refused', log)
         held = root / 'held.txt'
         held.write_bytes(b'held')
         with open(held, 'rb'):   # no FILE_SHARE_DELETE: the rename over it is refused while it is open
             d, log = self.move(root / 'c.tmp', held)
         self.assertEqual(d['move'], 'False', log[-2000:])
         self.assertIn(d['code'], ('5', '32'))
-        self.assertEqual(log.count('cannot rename yet'), 40)
+        self.assertEqual(log.count('LOUD: rename refused (error'), 25, log[-2000:])
+        self.assertIn('retry 25 of 25 in 200 ms', log)
+        self.assertEqual(log.count('LOUD: rename still refused after 25 retries'), 1)
+        ro = root / 'read-only.txt'
+        ro.write_bytes(b'ro')
+        os.chmod(ro, stat.S_IREAD)
+        try:
+            d, log = self.move(root / 'd.tmp', ro)
+        finally:
+            os.chmod(ro, stat.S_IREAD | stat.S_IWRITE)
+        self.assertEqual((d['move'], d['code']), ('False', '5'), log[-2000:])
+        self.assertIn('not retried: the target is read-only', log)
+        self.assertNotIn('LOUD: rename refused', log)
 
 
 # ------------------------------------------------------------------------------------------------- UiArtSizes

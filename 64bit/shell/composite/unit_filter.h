@@ -88,6 +88,14 @@ void UnitFilter_DrawAuto(PFN_UfDrawAuto tr, ID3D11DeviceContext* c);
 // RestoreState FALSE) or the context is new (a deferred context at a possibly reused address): its tracked shaders are cleared.
 void UnitFilter_OnStateReset(ID3D11DeviceContext* c);
 
+// Ticket 5246 (fork #50 on 0.1b7), provided by shell_composite.cpp: the 2D texture behind a render-target view when the view
+// is the swap chain's back buffer's, from the composite's own record of the back buffer (no GetResource: the back buffer's
+// reference count is the swap chain's, in dxgi, whose functions an overlay such as RTSS rewrites while the game runs; a call
+// from an EXE worker thread can run into the half-written jump, research/05-graphics-composition/unit-draw-filter.md 9).
+// 1: out4 = width, height, sample count, format; 0: not a back-buffer view (its own resource may be asked); -1: a back-buffer
+// view whose record is not ready (a resize in progress): do not ask the view's resource.
+int Shell_BackBufferTarget(ID3D11RenderTargetView* rtv, uint32_t out4[4]);
+
 struct UnitFilterEnv
 {
 	ID3D11Device* dev;            // the target's device (the EXE's)

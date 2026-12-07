@@ -612,10 +612,11 @@ class PStream(P):
         self.out = out
 
     def caller_enc(self, side):
-        return [] if self.out else ['ProxyRt::StreamInArg(vp_w, %s);' % self.n]
+        # ticket 5248: an out stream carries the proxy's push token for the engine stream (vp_wire.h stream parameters)
+        return ['ProxyRt::%s(vp_w, %s);' % ('StreamOutArg' if self.out else 'StreamInArg', self.n)]
 
     def callee_dec(self, side):
-        return ['FDataStream& %s = SrvRt::%s;' % (self.a, 'StreamOut()' if self.out else 'StreamIn(args)')]
+        return ['FDataStream& %s = SrvRt::%s(args);' % (self.a, 'StreamOut' if self.out else 'StreamIn')]
 
     def callee_out(self, side):
         return ['SrvRt::%s(ret, %s);' % ('StreamOutRet' if self.out else 'StreamInRet', self.a)]

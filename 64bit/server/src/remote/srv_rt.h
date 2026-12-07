@@ -47,8 +47,19 @@ void EngineForget(vpipc::Handle h);
 // ---- FDataStream& parameters (vp_wire.h "stream parameters") -------------------------------------------------
 FDataStream& StreamIn(vpipc::Reader& args);             // the session stream, positioned at the offset
 void StreamInRet(vpipc::Writer& ret, FDataStream& s);   // writes the bytes consumed by this call
-FDataStream& StreamOut();                               // a fresh memory stream for this call (per thread)
-void StreamOutRet(vpipc::Writer& ret, FDataStream& s);  // writes its bytes
+FDataStream& StreamOut(vpipc::Reader& args);            // a fresh memory stream for this call (per thread); reads
+                                                        // the proxy's push token (ticket 5248)
+void StreamOutRet(vpipc::Writer& ret, FDataStream& s);  // pushes a body above 64 KiB (ticket 5248), writes the
+                                                        // rest and the pushed count
+// Ticket 5245: a save load's body stream (the pull session ICvGame1::Read reads, at the body's start) is marked; every
+// later Read of the load opens its own pull session (proxy-design.md 27.3), only the newest kKeepSessions are kept, and
+// a freed session of the marked load leaves its byte count (and the first one its first 64 KiB).
+void MarkLoadStream(FDataStream& s);
+// Ticket 5245: what the DLL has read so far of the marked load's body: returns the byte count of all its pull sessions,
+// *prefix gets the first maxPrefix bytes of its first one; without a mark, the newest pull session's. 0 and "" without a
+// pull session. For the fatal record after a read past the stream's end (srv_remote_savemods.h OverrideFatal); a
+// session's buffer grows only on the thread that reads it, which is the thread that ends the server there.
+size_t PulledBytes(std::string* prefix, size_t maxPrefix);
 
 // ---- serving calls from the proxy (engine -> DLL) ------------------------------------------------------------
 bool DispatchFail(vpipc::Channel& ch, vpipc::Writer& ret, uint32_t status, const char* message);

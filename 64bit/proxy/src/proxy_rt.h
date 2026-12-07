@@ -94,7 +94,8 @@ const CvString& InternCv(const char* s);
 // ---- FDataStream& parameters (vp_wire.h "stream parameters") -------------------------------------------------
 void StreamInArg(vpipc::Writer& w, FDataStream& s);   // opens or reuses a session, writes session id + offset
 void StreamInRet(vpipc::Reader& r, FDataStream& s);   // reads the consumed count, advances the engine stream
-void StreamOutRet(vpipc::Reader& r, FDataStream& s);  // reads the bytes and writes them into the engine stream
+void StreamOutArg(vpipc::Writer& w, FDataStream& s);  // ticket 5248: the engine stream's push token
+void StreamOutRet(vpipc::Reader& r, FDataStream& s);  // writes what was not pushed, checks the pushed count
 
 // ---- serving calls from the server (DLL -> engine) -----------------------------------------------------------
 // Each served CALL runs inside a DispatchScope (the runtime's channel handler creates it); WrapTemp wrappers die
