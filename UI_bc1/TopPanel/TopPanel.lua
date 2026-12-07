@@ -2692,6 +2692,23 @@ Controls.TopPanelBarL:SetHide( g_isSmallScreen )
 Controls.TopPanelBarR:SetHide( g_isSmallScreen )
 Controls.TopPanelMask:SetHide( true )
 
+-- VP64 UI scaling and window resizes re-lay out with ScreenResize: redo the small screen bars on the next frame (the
+-- mask shows only with a popup up)
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+	g_isSmallScreen = UIManager:GetScreenSizeVal() < (civ5bnw_mode and 1900 or 1600)
+	Controls.TopPanelBar:SetHide( not g_isSmallScreen )
+	Controls.TopPanelBarL:SetHide( g_isSmallScreen )
+	Controls.TopPanelBarR:SetHide( g_isSmallScreen )
+	Controls.TopPanelMask:SetHide( not g_isPopupUp or g_isSmallScreen )
+end
+Events.SystemUpdateUI.Add( function( eType )
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove( OnScreenResizeDone )
+		Events.LocalMachineAppUpdate.Add( OnScreenResizeDone )
+	end
+end )
+
 ContextPtr:SetUpdate(
 function()
 --	if IsGameCoreBusy() then

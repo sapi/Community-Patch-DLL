@@ -433,7 +433,7 @@
     <File md5="9E9413423E76DAA8D884CC45D0516E72" import="0">Core Files/New Lua/GlobalCityBombardRange.lua</File>
     <File md5="537D623D706E211308873BC810D24382" import="0">Core Files/New UI/CameraView.lua</File>
     <File md5="EC9F55158D08EF43FA8D3190C7E36AEA" import="0">Core Files/New UI/CameraView.xml</File>
-    <File md5="97236346F4E5B7F3B305A77B4BDAFB53" import="0">Core Files/New UI/WorkerPlanner.lua</File>
+    <File md5="EF17AF4B8F46E653C8753B88B305EE37" import="0">Core Files/New UI/WorkerPlanner.lua</File>
     <File md5="2E2D64E8C7BDF6F7A2DAA4011C6BC1B0" import="0">Core Files/New UI/WorkerPlanner.xml</File>
     <File md5="8DB02794585A5628766B14DFBAACC708" import="0">Core Files/New UI/CityEventPopup.lua</File>
     <File md5="DB148EB48CB0FC537C7B3ED852F8ED14" import="0">Core Files/New UI/CityEventPopup.xml</File>
@@ -456,7 +456,13 @@
     <File md5="5CE8AADCD96BC892206D0738E4879395" import="1">Core Files/New UI/RecentEventsInfo.lua</File>
     <File md5="B9265F59D7CFB7857DD3D8C308F5D7D0" import="1">Core Files/New UI/RecentEventsInfo.xml</File>
     <File md5="497C88F23A27ABE7555B765DF05CD44E" import="1">Core Files/Overrides/ActionInfoPanel.lua</File>
-    <File md5="5DF39EDCFB6CB0EE7C69AC07461DFE5A" import="1">Core Files/Overrides/ChoosePantheonPopup.lua</File>
+    <File md5="0813FF7583D9816CAF44C3DC3A6A1EA1" import="1">Core Files/Overrides/ChooseAdmiralNewPort.lua</File>
+    <File md5="E1E62CFD2DF8E0E1BDAFA01AB9BC4439" import="1">Core Files/Overrides/ChooseAdmiralNewPort.xml</File>
+    <File md5="8A2036817D4F52526A8CC5D144167571" import="1">Core Files/Overrides/ChooseArchaeologyPopup.lua</File>
+    <File md5="E80D535D51295EF80D628E0546FEEEEB" import="1">Core Files/Overrides/ChooseArchaeologyPopup.xml</File>
+    <File md5="68C61E49A3D6BBB5896D138803066860" import="1">Core Files/Overrides/ChooseIdeologyPopup.lua</File>
+    <File md5="431D06E0A82B98F0B0BC7F5350E98F59" import="1">Core Files/Overrides/ChooseIdeologyPopup.xml</File>
+    <File md5="7FA977CE4659CDBFC027E3F1DAAF4138" import="1">Core Files/Overrides/ChoosePantheonPopup.lua</File>
     <File md5="4F974C77D09B75A2FC35D43BEAE186AA" import="1">Core Files/Overrides/ChoosePantheonPopup.xml</File>
     <File md5="09A3F7EDA681054428C87C0345B2F16C" import="1">Core Files/Overrides/ChooseReligionPopup.lua</File>
     <File md5="34BB77BABB7A3A27FFF37AEAADD97547" import="1">Core Files/Overrides/CultureOverview.lua</File>
@@ -480,12 +486,12 @@
     <File md5="3F0909308CAEA0B4F8CD7073E4DF6047" import="1">Core Files/Overrides/HappinessInfo.xml</File>
     <File md5="4835BCD74F2D08517B7002E4B6069624" import="1">Core Files/Overrides/Includes/FLuaVector.lua</File>
     <File md5="F895A7F41B80EB2C70B5C94E4FF3BFCE" import="1">Core Files/Overrides/InGame.lua</File>
-    <File md5="7DF4AF6E9D5F16CD06D0CD576615869F" import="1">Core Files/Overrides/LeagueOverview.lua</File>
+    <File md5="46E7922B24B4A1BA3AABC608F694844F" import="1">Core Files/Overrides/LeagueOverview.lua</File>
     <File md5="D1B2B6362725A779E49BAD0C8366DE6A" import="1">Core Files/Overrides/LeagueOverview.xml</File>
     <File md5="99176B0EF37831FBA5FAB418337C2CA2" import="1">Core Files/Overrides/MiniMapPanel.lua</File>
     <File md5="A4B7AAE9AEB100FEBEDC9C952300F3C6" import="1">Core Files/Overrides/MiniMapPanel.xml</File>
-    <File md5="125DBB3FDF354092B6DA2FADB20C5849" import="1">Core Files/Overrides/MPList.lua</File>
-    <File md5="2BFE0E6D6EAE4917F5068B6084CF75A2" import="1">Core Files/Overrides/MPTurnPanel.lua</File>
+    <File md5="669E99CA7823E69E9E1C266160F71A10" import="1">Core Files/Overrides/MPList.lua</File>
+    <File md5="1E432D57456725776F84AD4E1D3F5397" import="1">Core Files/Overrides/MPTurnPanel.lua</File>
     <File md5="A9FEDE41B8D28348DDD9FD51E905C096" import="1">Core Files/Overrides/NaturalWonderPopup.lua</File>
     <File md5="4B2B36C7909BF259362FF99F0C6FE1D2" import="1">Core Files/Overrides/NotificationLogPopup.lua</File>
     <File md5="BA1523FEFB7311F26F130D63CE0DC79C" import="1">Core Files/Overrides/NotificationLogPopup.xml</File>
@@ -796,17 +802,17 @@
     <File md5="3377B347687C3915177BFE3C72B72F99" import="1">LUA/CityBannerManager.xml</File>
     <File md5="ED8CCC7A358D1EDDCFE7444E11D45CAF" import="1">LUA/CityStateDiploPopup.lua</File>
     <File md5="C17B724D01DF1DCFF71B5ACD743A81DF" import="1">LUA/CityView_small.xml</File>
-    <File md5="D049B20C7901E74A89B02798EA1CBF83" import="1">LUA/CityView.lua</File>
+    <File md5="8821AA8F1544F07E7BC3A23390064EA2" import="1">LUA/CityView.lua</File>
     <File md5="163BED38D266239B5FF3BF79697F3828" import="1">LUA/CityView.xml</File>
     <File md5="1E770418B097C3F64CED3A451288298D" import="1">LUA/DiploCorner.lua</File>
     <File md5="7B7789E13EC6018565BBEC5092F4C10E" import="1">LUA/DiploCorner.xml</File>
-    <File md5="6AA9DB940EBEEDE516278F42EACF4F5E" import="1">LUA/DiploList.lua</File>
+    <File md5="7938CD4D0E83A401D2F2D72B2BB35D85" import="1">LUA/DiploList.lua</File>
     <File md5="116434E9D679618C75F98E0926619FD9" import="1">LUA/LeaderHeadRoot.lua</File>
     <File md5="F54B1EA651FC8C87A6BBB648F9D4CB0F" import="1">LUA/LeaderHeadRoot.xml</File>
-    <File md5="372493C23E5E290ED50D148809915718" import="1">LUA/NotificationPanel.lua</File>
+    <File md5="76782042EDFD163FCCA050685BCA05E9" import="1">LUA/NotificationPanel.lua</File>
     <File md5="F19F8CBF1D8F8A6825ECDE6773DF63E3" import="1">LUA/NotificationPanel.xml</File>
     <File md5="B80241C769A1022CEA95BB7C06C92CC8" import="1">LUA/PlotHelpManager.lua</File>
-    <File md5="670DAA9F56BAB609C2676080F76E5332" import="1">LUA/ProductionPopup.lua</File>
+    <File md5="84D4F4D7E32E2077464210BE3CDA9D59" import="1">LUA/ProductionPopup.lua</File>
     <File md5="224694AFECE179EE829B76924522CA36" import="1">LUA/ProductionPopup.xml</File>
     <File md5="B525703839C50B1E9ECDA8E2FF1E833C" import="1">LUA/TechPopup.lua</File>
     <File md5="3AAA908EF0F872EE6C75586CF74E1AEB" import="1">LUA/TechPopup.xml</File>

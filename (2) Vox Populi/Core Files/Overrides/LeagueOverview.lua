@@ -55,11 +55,29 @@ g_strWorldCongressImage = "WorldCongress.dds";
 g_strUnitedNationsImage = "WonderConceptUN_small.dds";
 
 
-local _, screenSizeY = UIManager:GetScreenSizeVal();
-if(screenSizeY <= 768) then
-	local offsetX, offsetY = Controls.MainFrame:GetOffsetVal();
-	Controls.MainFrame:SetOffsetVal(offsetX, offsetY + 30);
+-- Lower the frame on small screens, again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay
+-- out with ScreenResize)
+local iMainFrameOffsetX, iMainFrameOffsetY = Controls.MainFrame:GetOffsetVal();
+local function FitToScreen()
+	local _, screenSizeY = UIManager:GetScreenSizeVal();
+	if(screenSizeY <= 768) then
+		Controls.MainFrame:SetOffsetVal(iMainFrameOffsetX, iMainFrameOffsetY + 30);
+	else
+		Controls.MainFrame:SetOffsetVal(iMainFrameOffsetX, iMainFrameOffsetY);
+	end
 end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 
 

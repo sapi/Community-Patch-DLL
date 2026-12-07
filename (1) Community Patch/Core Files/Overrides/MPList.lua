@@ -15,8 +15,24 @@ local g_TeamData = {};
 local TOP_COMPENSATION = 120;
 local CHAT_COMPENSATION = 170;
 local MINIMAP_GUESS = 250;
-local _, screenY = UIManager:GetScreenSizeVal();
-Controls.MPListScroll:SetSizeY( screenY - MINIMAP_GUESS - TOP_COMPENSATION - CHAT_COMPENSATION );
+-- Fitted again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with ScreenResize)
+local function FitToScreen()
+	local _, screenY = UIManager:GetScreenSizeVal();
+	Controls.MPListScroll:SetSizeY( screenY - MINIMAP_GUESS - TOP_COMPENSATION - CHAT_COMPENSATION );
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+	Controls.MPListScroll:CalculateInternalSize();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 local SEPARATOR_MARGIN = 10;
 

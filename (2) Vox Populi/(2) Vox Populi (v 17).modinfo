@@ -1072,14 +1072,14 @@
     <File md5="5931374F09F2627F11BECB1EB69351DE" import="0">Core Files/New UI/VassalageOverview.lua</File>
     <File md5="6AEDA70A3D08A83C280329B2BCB289BE" import="0">Core Files/New UI/VassalageOverview.xml</File>
     <File md5="E20362C69B4E759A0324BAA15F4B797E" import="1">Core Files/Overrides/AssignStartingPlots.lua</File>
-    <File md5="FFE3EACD6A5F007D90AF95EC7E7E7DF0" import="1">Core Files/Overrides/ChooseInternationalTradeRoutePopup.lua</File>
+    <File md5="C8A79221EA93B6137CA7960F7E1C2F73" import="1">Core Files/Overrides/ChooseInternationalTradeRoutePopup.lua</File>
     <File md5="2DB0554E1E472DCB81904C7B0050BD7A" import="1">Core Files/Overrides/ChooseInternationalTradeRoutePopup.xml</File>
     <File md5="8F9687C985560D7DB4A8972058E706DD" import="1">Core Files/Overrides/ChooseMayaBonus.lua</File>
-    <File md5="2DB53C324F540C139A641E42EE04945D" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.lua</File>
+    <File md5="B47CCA7B0FD7CCA9AE71C26F965EC3D8" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.lua</File>
     <File md5="BD9B995CADF4C24C8DB41AD7FE7CB22F" import="1">Core Files/Overrides/ChooseTradeUnitNewHome.xml</File>
     <File md5="615A39DB4592928D3D0F33EBA4C4A985" import="1">Core Files/Overrides/CityList.lua</File>
     <File md5="46FF699BA0B84969AF9316F8781E6F69" import="1">Core Files/Overrides/CityList.xml</File>
-    <File md5="42935832C4C83286241085195A6F2E22" import="1">Core Files/Overrides/CivilopediaScreen.lua</File>
+    <File md5="F6211922BBD1A63A518D2FE74CA69BB1" import="1">Core Files/Overrides/CivilopediaScreen.lua</File>
     <File md5="860DB8685590019698366F30596845D6" import="1">Core Files/Overrides/CivilopediaScreen.xml</File>
     <File md5="04D36FDF800A59042A7795D25AFCFEBD" import="1">Core Files/Overrides/CultureOverview.lua</File>
     <File md5="4C4B2BE722402BEAEC13E8262DE8F54D" import="1">Core Files/Overrides/CultureOverview.xml</File>
@@ -1102,7 +1102,7 @@
     <File md5="B12E739314E3C06185B3872698E62F60" import="1">Core Files/Overrides/GoodyHutPopup.lua</File>
     <File md5="6ED1D23095547C9812B5D2CBA6D4EC3E" import="1">Core Files/Overrides/GPList.lua</File>
     <File md5="252CF7B30C29EDDB13DE924B209CA71F" import="1">Core Files/Overrides/GPList.xml</File>
-    <File md5="6D5F67979B18C4C6B38CA4B305C30F4E" import="1">Core Files/Overrides/LeagueOverview.lua</File>
+    <File md5="A480FB6C490F5210E51DD34B7F6204C4" import="1">Core Files/Overrides/LeagueOverview.lua</File>
     <File md5="D1B2B6362725A779E49BAD0C8366DE6A" import="1">Core Files/Overrides/LeagueOverview.xml</File>
     <File md5="41B419AEC098239C22DA17AC56B70952" import="1">Core Files/Overrides/MilitaryOverview.lua</File>
     <File md5="A6967D1B10962A1A2F425DF9ADE2FEBC" import="1">Core Files/Overrides/MilitaryOverview.xml</File>
@@ -1368,14 +1368,14 @@
     <File md5="A23646BECF67B6CEC1F027F426EEAC32" import="1">LUA/CityStateGreetingPopup.lua</File>
     <File md5="54A274DCE10B48B9583FB6C939F1F46F" import="1">LUA/CityStateGreetingPopup.xml</File>
     <File md5="D7FB21B13C79660CFFC66925D5DCA5E8" import="1">LUA/CityStateStatusHelper.lua</File>
-    <File md5="DB4760E989199CEA1C62FE3EDACCBB31" import="1">LUA/DiploList.lua</File>
+    <File md5="D59BE59B993E31ACAD4902D6E2E4AF67" import="1">LUA/DiploList.lua</File>
     <File md5="67F4F6A874C0519432E97C82B8E999A0" import="1">LUA/HappinessInfo.lua</File>
     <File md5="EB1DABE644906CD1AA3312C36CE166AE" import="1">LUA/HappinessInfo.xml</File>
     <File md5="187A9F0C5DB88126F9D672849F1FE7D7" import="1">LUA/LeaderHeadRoot.lua</File>
     <File md5="F78BC96D218E6401821E6A8E5422E199" import="1">LUA/LeaderHeadRoot.xml</File>
     <File md5="F9AC7419E0A0B039C072CC95098DD73A" import="1">LUA/LoadScreen.lua</File>
     <File md5="682F9C799CF8109B56AA3C345C296FBF" import="1">LUA/LoadScreen.xml</File>
-    <File md5="34AC93D11F3AEE31F5FE062307A7FC2B" import="1">LUA/NotificationPanel.lua</File>
+    <File md5="3BD706FBAEED1C6FD0C69050447C6CA6" import="1">LUA/NotificationPanel.lua</File>
     <File md5="F19F8CBF1D8F8A6825ECDE6773DF63E3" import="1">LUA/NotificationPanel.xml</File>
     <File md5="71A3DA4BC2B84441F5942EA53BE5605D" import="1">LUA/SocialPolicyPopup.lua</File>
     <File md5="832EDED992BD95DCFA1A062AD4FBD8A5" import="1">LUA/SocialPolicyPopup.xml</File>

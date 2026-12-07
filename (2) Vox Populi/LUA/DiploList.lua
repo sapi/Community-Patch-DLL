@@ -40,14 +40,31 @@ local DiploRequestInProgressStr = Locale.ConvertTextKey( "TXT_KEY_DIPLO_REQUEST_
 local TOP_COMPENSATION = Controls.OuterGrid:GetOffsetY();
 local PANEL_OFFSET = Controls.ScrollPanel:GetOffsetY() + 48;
 local BOTTOM_COMPENSATION = 226;
-local _, screenY = UIManager:GetScreenSizeVal();
-local MAX_SIZE = screenY - (TOP_COMPENSATION + BOTTOM_COMPENSATION);
+-- Fitted again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with ScreenResize)
+local MAX_SIZE;
+local function FitToScreen()
+	local _, screenY = UIManager:GetScreenSizeVal();
+	MAX_SIZE = screenY - (TOP_COMPENSATION + BOTTOM_COMPENSATION);
 
-Controls.OuterGrid:SetSizeY( MAX_SIZE );
-Controls.ScrollPanel:SetSizeY( MAX_SIZE - PANEL_OFFSET );
+	Controls.OuterGrid:SetSizeY( MAX_SIZE );
+	Controls.ScrollPanel:SetSizeY( MAX_SIZE - PANEL_OFFSET );
 
-Controls.ScrollPanel:CalculateInternalSize();
-Controls.OuterGrid:ReprocessAnchoring();
+	Controls.ScrollPanel:CalculateInternalSize();
+	Controls.OuterGrid:ReprocessAnchoring();
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+	RecalcPanelSize();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 
 ----------------------------------------------------------------

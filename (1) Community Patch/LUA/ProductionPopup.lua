@@ -250,12 +250,27 @@ local g_bProductionMode = true;
 local g_eOrder = -1;
 local g_eFinishedItem = -1;
 
-local _, iScreenSizeY = UIManager:GetScreenSizeVal();
-Controls.ScrollBar:SetSizeY(iScreenSizeY - 400);
-Controls.DownButton:SetOffsetY(iScreenSizeY - 414);
-Controls.ScrollPanel:SetSizeY(iScreenSizeY - 396);
-Refresh(Controls.ScrollPanel);
-Controls.Backdrop:SetSizeY(iScreenSizeY - 300);
+-- Fitted again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with ScreenResize)
+local function FitToScreen()
+	local _, iScreenSizeY = UIManager:GetScreenSizeVal();
+	Controls.ScrollBar:SetSizeY(iScreenSizeY - 400);
+	Controls.DownButton:SetOffsetY(iScreenSizeY - 414);
+	Controls.ScrollPanel:SetSizeY(iScreenSizeY - 396);
+	Refresh(Controls.ScrollPanel);
+	Controls.Backdrop:SetSizeY(iScreenSizeY - 300);
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 ---------------------------------------------------------------
 --- Shorthand for setting a custom tooltip and adjusting its size

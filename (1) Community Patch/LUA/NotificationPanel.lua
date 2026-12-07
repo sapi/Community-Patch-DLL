@@ -12,9 +12,26 @@ local g_Instances = {};
 -- details for dynamically sizing the small notification stack
 -------------------------------------------------------------------------------
 local DIPLO_SIZE_GUESS = 120;
-local _, screenY = UIManager:GetScreenSizeVal();
+-- Fitted again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with ScreenResize)
 local _, offsetY = Controls.OuterStack:GetOffsetVal();
-local g_SmallScrollMax = screenY - offsetY - DIPLO_SIZE_GUESS;
+local g_SmallScrollMax;
+local function FitToScreen()
+	local _, screenY = UIManager:GetScreenSizeVal();
+	g_SmallScrollMax = screenY - offsetY - DIPLO_SIZE_GUESS;
+end
+FitToScreen();
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+	ProcessStackSizes();
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
 
 
 

@@ -1939,6 +1939,22 @@ for strSectionName, tSection in pairs(tRightSideSections) do
 end
 
 ---------------------------------------------------------------
+-- VP64 UI scaling and window resizes re-lay out with ScreenResize: follow the new screen height on the next frame
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	iScreenHeight = select(2, UIManager:GetScreenSizeVal());
+	if not ContextPtr:IsHidden() then
+		UpdateTypes.FULLVIEW.ScheduleFunc();
+	end
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
+
+---------------------------------------------------------------
 -- 'Active' (local human) player has changed
 Events.GameplaySetActivePlayer.Add(function ()
 	eActivePlayer = Game.GetActivePlayer();

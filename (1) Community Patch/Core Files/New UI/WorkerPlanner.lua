@@ -1269,15 +1269,29 @@ local function BuildLegend(legend, stacks)
 	end
 	Refresh(unpack(stacks))
 end
--- Use extra screen height for the improvement list (designed for 768 px)
-local _, iScreenY = UIManager:GetScreenSizeVal()
-local iExtraHeight = math.max(0, math.min(iScreenY - 160, 1000) - 740)
-if iExtraHeight > 0 then
+-- Use extra screen height for the improvement list (designed for 768 px), again on the frame after a ScreenResize
+-- (VP64 UI scaling and window resizes re-lay out with ScreenResize)
+local function FitToScreen()
+	local _, iScreenY = UIManager:GetScreenSizeVal()
+	local iExtraHeight = math.max(0, math.min(iScreenY - 160, 1000) - 740)
 	Controls.MainPanel:SetSizeY(740 + iExtraHeight)
 	Controls.OptionsScrollPanel:SetSizeY(190 + iExtraHeight)
 	Controls.OptionsScrollBar:SetSizeY(154 + iExtraHeight)
 	Controls.MainPanel:ReprocessAnchoring()
 end
+FitToScreen()
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone)
+	FitToScreen()
+	Refresh(Controls.OptionsStack, Controls.OptionsScrollPanel)
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone)
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone)
+	end
+end)
 
 BuildLegend(STATUS_LEGEND, { Controls.LegendStackLeft, Controls.LegendStackRight })
 BuildLegend(ROUTE_LEGEND, { Controls.RouteLegendStackLeft, Controls.RouteLegendStackRight })

@@ -18,12 +18,19 @@ local g_SortTable = {};
 local UNITPANEL_GUESS = 400;		 -- estimated size of the unit panel
 local MINIMAP_GUESS = 400;			 -- estimated size of the minimap panel
 local TURNQUEUE_MINMARGIN = 0; -- combined minimum required margin size between the turn queue and the unit/minimap panels.
-local screenX, _ = UIManager:GetScreenSizeVal();
-if(screenX > 1440) then
-	-- unit panel is much bigger at the higher resolutions
-	UNITPANEL_GUESS = 650;
+-- The wrap width, again on the frame after a ScreenResize (VP64 UI scaling and window resizes re-lay out with
+-- ScreenResize)
+local function FitToScreen()
+	local screenX, _ = UIManager:GetScreenSizeVal();
+	local unitPanelGuess = UNITPANEL_GUESS;
+	if(screenX > 1440) then
+		-- unit panel is much bigger at the higher resolutions
+		unitPanelGuess = 650;
+	end
+	Controls.TurnQueueStack:SetWrapWidth( screenX - unitPanelGuess - MINIMAP_GUESS - TURNQUEUE_MINMARGIN);
 end
-Controls.TurnQueueStack:SetWrapWidth( screenX - UNITPANEL_GUESS - MINIMAP_GUESS - TURNQUEUE_MINMARGIN);
+FitToScreen();
+local screenX, _ = UIManager:GetScreenSizeVal();
 
 local g_iconSizes = {};
 g_iconSizes["Standard"]	= { mainSize = {x = 64, y = 64}, iconSize = {x = 48, y = 48} };
@@ -143,6 +150,40 @@ function SetupIconSize(controlTable)
 	controlTable.Icon:NormalizeTexture();
 end
 
+-- Size the Turn Queue grid to its stack and make it visible
+local function SizeTurnQueue()
+	Controls.TurnQueueStack:CalculateSize();
+	Controls.TurnQueueStack:ReprocessAnchoring();
+
+	local turnQueueSizeX;
+	local turnQueueSizeY;
+	turnQueueSizeX = Controls.TurnQueueStack:GetSizeX();
+	turnQueueSizeY = Controls.TurnQueueStack:GetSizeY();
+	Controls.TurnQueueGrid:SetSizeX(turnQueueSizeX);
+	Controls.TurnQueueGrid:SetSizeY(turnQueueSizeY);
+	Controls.TurnQueueGridFrame:SetSizeX(turnQueueSizeX);
+	Controls.TurnQueueGridFrame:SetSizeY(turnQueueSizeY);
+	Controls.TurnQueueGrid:SetHide(false);
+
+	-- Resize overall multiplayer hud elements stack
+	Controls.MultiplayerStack:CalculateSize();
+	Controls.MultiplayerStack:ReprocessAnchoring();
+end
+
+local function OnScreenResizeDone()
+	Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+	FitToScreen();
+	if not Controls.TurnQueueGrid:IsHidden() then
+		SizeTurnQueue();
+	end
+end
+Events.SystemUpdateUI.Add(function (eType)
+	if eType == SystemUpdateUIType.ScreenResize then
+		Events.LocalMachineAppUpdate.Remove(OnScreenResizeDone);
+		Events.LocalMachineAppUpdate.Add(OnScreenResizeDone);
+	end
+end);
+
 function BuildTurnQueue()
 	-- print("BuildTurnQueue Start");
 	if(not PreGame.IsMultiplayerGame()) then
@@ -184,23 +225,7 @@ function BuildTurnQueue()
     -- sort players based on turn order
     Controls.TurnQueueStack:SortChildren( TurnQueueSort );
     
-    Controls.TurnQueueStack:CalculateSize(); 
-    Controls.TurnQueueStack:ReprocessAnchoring();
-    
-    -- Size the Turn Queue grid and make it visible.
-    local turnQueueSizeX;
-    local turnQueueSizeY;
-    turnQueueSizeX = Controls.TurnQueueStack:GetSizeX();
-    turnQueueSizeY = Controls.TurnQueueStack:GetSizeY();
-    Controls.TurnQueueGrid:SetSizeX(turnQueueSizeX);
-    Controls.TurnQueueGrid:SetSizeY(turnQueueSizeY);
-    Controls.TurnQueueGridFrame:SetSizeX(turnQueueSizeX);
-    Controls.TurnQueueGridFrame:SetSizeY(turnQueueSizeY);
-    Controls.TurnQueueGrid:SetHide(false);
-    
-    -- Resize overall multiplayer hud elements stack
-    Controls.MultiplayerStack:CalculateSize(); 
-    Controls.MultiplayerStack:ReprocessAnchoring();
+    SizeTurnQueue();
 
 end
 
