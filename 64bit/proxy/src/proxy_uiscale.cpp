@@ -53,6 +53,11 @@ int Choose(Core& c, int index, uint32_t clientH)
 	return kOk;
 }
 
+void CountLoadScreenClose(Core& c)
+{
+	c.block.loadScreenCloses++;
+}
+
 void Write(VPShellUiScale* dst, const VPShellUiScale& src)
 {
 	const size_t from = offsetof(VPShellUiScale, version), to = offsetof(VPShellUiScale, clientW);
@@ -222,6 +227,16 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 		            st == Vp64Opt::kSetBadValue ? "bad value" : st == Vp64Opt::kSetUnreadable ? "unreadable" : "write failed",
 		            err);
 	return kOk;
+}
+
+unsigned long LoadScreenClosed(const Vp64Opt::Options& o)
+{
+	Lock l;
+	Boot(o, NULL);
+	CountLoadScreenClose(g.core);
+	g.dirty = true;
+	Publish();
+	return g.core.block.loadScreenCloses;
 }
 
 namespace Test

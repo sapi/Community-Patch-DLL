@@ -53,6 +53,45 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads)
 	return view;
 }
 
+bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool hasCount, uint32_t closes, uint32_t changes)
+{
+	s->loadSeq = gridSeq;
+	s->released = 0;
+	// no valid grid (the front end, or a load before its grid): the next valid grid is a new game, its load screen up
+	if (!grid) { s->loadClosed = false; s->held = false; }
+	if (!hasCount)   // no proxy block yet, or an older proxy's: no hold (as before Task 31), nothing kept for later
+	{
+		s->pending = 0;
+		if (grid && !s->loadClosed) { s->loadClosed = true; s->released = 1; }
+		return s->loadClosed;
+	}
+	uint8_t seen = 0;
+	if (closes < s->seenCloses || changes < s->seenChanges)
+	{
+		// the counts went back: a new proxy (a game DLL reload) counting from 0 again. Not a close; a release kept from
+		// before was the old game DLL's. What it counted past 0 already is new.
+		s->restarts++;
+		s->pending = 0;
+		if (closes) seen |= 1;
+		if (changes) seen |= 2;
+	}
+	else
+	{
+		if (closes != s->seenCloses) seen |= 1;    // the game closed a load screen
+		if (changes != s->seenChanges) seen |= 2;  // a size set in the game's Options (never under the load screen)
+	}
+	s->seenCloses = closes;
+	s->seenChanges = changes;
+	s->pending |= seen;
+	if (grid && s->pending)
+	{
+		if (!s->loadClosed) s->released = s->pending;
+		s->loadClosed = true;
+		s->pending = 0;
+	}
+	return s->loadClosed;
+}
+
 static volatile LONG g_uiScaleApplied;
 LONG UiScale_AppliedPct() { return g_uiScaleApplied; }
 void UiScale_ResetApplied() { InterlockedExchange(&g_uiScaleApplied, 0); }
@@ -60,7 +99,7 @@ static UiScaleAct Applied(UiScaleAct a, const UiScaleIn& in)
 {
 	LONG pct = 0;
 	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.nh > 0) pct = (LONG)(100.0 * in.ch / in.nh + 1e-6);
-	if (a != UISA_NONE) InterlockedExchange(&g_uiScaleApplied, pct);
+	if (a != UISA_NONE && a != UISA_HELD) InterlockedExchange(&g_uiScaleApplied, pct);
 	return a;
 }
 static UiScaleAct Decide(UiScaleState* s, const UiScaleIn& in, const char** why);
@@ -73,6 +112,13 @@ static UiScaleAct Decide(UiScaleState* s, const UiScaleIn& in, const char** why)
 	const bool ours = s->active && in.ui == s->ui && in.w == s->ww && in.h == s->wh;   // our layout is still there
 	// Start on the map camera (OK: the map is drawn, so the in-game UI and its add-in exist); keep through the Strategic
 	// View; back to full size once the view is gone or the scale is turned off.
+	// Task 31: not while the load screen is up (it was laid out at the full size): the first write waits for its close
+	if (!s->active && in.on && in.view && in.camOk && full && !in.loadClosed)
+	{
+		if (s->held) return UISA_NONE;
+		s->held = true;
+		return UISA_HELD;
+	}
 	if (!s->active && in.on && in.view && in.camOk && full) { s->active = true; s->ui = in.ui; s->ww = in.nw; s->wh = in.nh; return UISA_WRITE; }
 	if (s->active && (!in.view || !in.on))
 	{

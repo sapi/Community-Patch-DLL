@@ -50,6 +50,10 @@ void Init(Core& c, const Vp64Opt::Options& o, DWORD pid, char* line, size_t cap)
 bool Fits(int index, uint32_t clientH);
 // The checks of a size chosen in the game; on kOk the block's pct and index are set and changes counts one.
 int Choose(Core& c, int index, uint32_t clientH);
+// Task 31: one load screen closed (Events.LoadScreenClose, from UIScaleWatch.lua): the block's loadScreenCloses counts one.
+// The composite holds a new game's layout at the full size until the count moves (the load screen laid itself out at the
+// full size and is drawn so).
+void CountLoadScreenClose(Core& c);
 // Writes the proxy half (bytes 4 .. 31) under the seqlock; the composite's half is left as it is.
 void Write(VPShellUiScale* dst, const VPShellUiScale& src);
 
@@ -67,8 +71,10 @@ uint32_t ClientHeight();
 // *saved false when the file could not be written (the size still changes now; *why says why). *why (may be NULL) gets
 // one clause for a refusal or a failed save.
 int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap);
+// Task 31: the game closed a load screen (VP64UIScale.LoadScreenClosed): CountLoadScreenClose, publish. Returns the count.
+unsigned long LoadScreenClosed(const Vp64Opt::Options& o);
 
-// From proxy_lua.cpp's RegisterScriptLibraries hook: sets the global table VP64UIScale (GetChoices, Get, Set;
+// From proxy_lua.cpp's RegisterScriptLibraries hook: sets the global table VP64UIScale (GetChoices, Get, Set, LoadScreenClosed;
 // proxy_uiscale_lua.cpp) into L and boots as OnUpdate does. o must live as long as the proxy (ProxyOptions()).
 void RegisterLua(lua_State* L, const Vp64Opt::Options& o, LineFn log);
 

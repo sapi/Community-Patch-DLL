@@ -102,8 +102,8 @@ int main(int argc, char** argv)
 	Check("no VP64UIScale before RegisterLua", Run(L, "return tostring(VP64UIScale)") == "nil");
 	ProxyUiScale::RegisterLua(L, o, Line);
 	std::string r = Run(L, "return type(VP64UIScale) .. ' ' .. type(VP64UIScale.GetChoices) .. ' ' .. "
-	                       "type(VP64UIScale.Get) .. ' ' .. type(VP64UIScale.Set)");
-	Check("RegisterLua: the table and its three functions", r == "table function function function", r.c_str());
+	                       "type(VP64UIScale.Get) .. ' ' .. type(VP64UIScale.Set) .. ' ' .. type(VP64UIScale.LoadScreenClosed)");
+	Check("RegisterLua: the table and its four functions", r == "table function function function function", r.c_str());
 	Check("RegisterLua: the boot line logged, the block published (200 %)", g_lines.find("ui scale: UIScale: 2x in force") == 0 &&
 	      blk.pct == 200 && blk.seqP == 2, g_lines.c_str());
 	ProxyUiScale::RegisterLua(L, o, Line);   // a second state (the front end, then a game): no second boot line
@@ -152,6 +152,16 @@ int main(int argc, char** argv)
 	r = Run(L, "local ok, why = VP64UIScale.Set(2) return tostring(ok) .. ' ' .. tostring(why)");
 	Check("Set(2) with an unwritable file: true and a note", r.find("true ") == 0 &&
 	      r.find("not saved for the next start") != std::string::npos && blk.pct == 150, r.c_str());
+
+	// Task 31: the load screen closed (UIScaleWatch.lua on Events.LoadScreenClose)
+	g_lines.clear();
+	const uint32_t seq = blk.seqP;
+	r = Run(L, "return tostring(VP64UIScale.LoadScreenClosed())");
+	Check("LoadScreenClosed(): 1, published, logged", r == "1" && blk.loadScreenCloses == 1 && blk.seqP == seq + 2 &&
+	      g_lines == "ui scale: the game closed a load screen (1 since the start): the composite may write the interface size now\n",
+	      g_lines.c_str());
+	r = Run(L, "return tostring(VP64UIScale.LoadScreenClosed())");
+	Check("LoadScreenClosed() again: 2, the size untouched", r == "2" && blk.loadScreenCloses == 2 && blk.pct == 150, r.c_str());
 
 	lua_close(L);
 	if (g_expectFail) Check("the deliberate failure of --expect-fail (FAIL line)", false, "expected");

@@ -4,6 +4,10 @@
 // never loaded into the game, nothing of the EXE read. Sections:
 //   layout     UiScaleLayout (the scale, rounding, the 768-high cap), UiScaleOrtho (corners to NDC, m22/m32 kept),
 //              UiScaleWrite (layout, projection, g_Viewport W/H only);
+//   load screen (Task 31) UiScaleLoadClosed and the hold: the first write of each game waits for the game's close of
+//              its load screen (or a size set in the game), on the first load and on a load from inside a game; HELD once
+//              per game; a close with no grid kept; a grid seq bump and a game DLL reload (counts back to 0) lose nothing
+//              and release nothing early; the size changed in the game unaffected;
 //   state      UiScaleView / UiScaleDecide over game sequences: the first write waits for the map camera, kept through the
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
@@ -136,13 +140,199 @@ static void TestLayout()
 
 // =========================================================================================================================
 struct Tick { bool camView, camOk, grid; LONG unloads; void* ui; int32_t w, h; };
-static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160)
+// Task 31: the proxy's half of the UI scale block as the composite reads it each tick (UiScaleBlockTick): whether it carries
+// the counts (a version 2 block), the load screens closed and the sizes set in the game since the proxy started
+struct Blk { bool has; uint32_t closes, changes; };
+static const Blk kNoCount = { false, 0, 0 };   // no block yet, or a version 1 block (an older proxy): never held
+static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct = 200, int32_t cw = 3840, int32_t ch = 2160,
+                       const Blk& blk = kNoCount, uint32_t seq = 1)
 {
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
 	int32_t nw = cw, nh = ch;
 	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100 };
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
 	return UiScaleDecide(s, in, why);
+}
+// Task 31: a tick at 3840 x 2160 with the proxy's block p (version 2); closed: the game closed a load screen just before it
+// (the proxy's count moves on), changed: the size was set in the game's Options (the block's changes move on); grid seq seq
+static UiScaleAct LoadTick(UiScaleState* s, Blk* p, const Tick& t, bool closed, uint32_t seq, const char** why, int pct = 200,
+                           bool changed = false)
+{
+	p->has = true;
+	if (closed) p->closes++;
+	if (changed) p->changes++;
+	return Step(s, t, why, pct, 3840, 2160, *p, seq);
+}
+
+// Task 31 (live run 3): the load screen lays itself out at the size it finds when it opens. The scale was written as
+// soon as the map camera came up under it, 2 s after the grid (16:12:14 in the owner's log): the load screen drawn at 2x,
+// its Continue button off screen. Now the first write of each game waits for the game's close of its load screen, or a
+// size set in the game (fix round 1: the Options cannot open under the load screen, so a missed close never leaves the
+// scale off for the game).
+static void TestLoadScreen()
+{
+	int a = 0;
+	void* ui = &a;
+	const char* why = nullptr;
+	const Tick menu = { true, true, false, 0, ui, 3840, 2160 }, map = { true, true, true, 0, ui, 3840, 2160 };
+	const Tick ours = { true, true, true, 0, ui, 1920, 1080 }, gone = { true, true, false, 0, ui, 1920, 1080 };
+	// the first load from the main menu: the front end (no grid), the grid valid under the load screen, the camera OK
+	// under it (load stage 8) -> held at the full size, once logged; Continue (Events.LoadScreenClose) -> written
+	{
+		UiScale_ResetApplied();
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, menu, false, 1, &why) == UISA_NONE);   // the main menu
+		CHECK(LoadTick(&s, &p, { false, false, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_NONE);  // loading: no camera yet
+		CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_HELD && !s.active);
+		CHECK(UiScale_AppliedPct() == 0);
+		for (int i = 0; i < 50; ++i)   // the load screen waits for the player: nothing written, HELD not repeated
+			CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_NONE && !s.active);
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(LoadTick(&s, &p, map, true, 3, &why) == UISA_WRITE && s.active && s.ww == 1920 && (s.released & 1));
+		CHECK(UiScale_AppliedPct() == 200);
+		// the game goes on: no further close changes nothing
+		CHECK(LoadTick(&s, &p, ours, false, 3, &why) == UISA_NONE && s.active && !s.released);
+		CHECK(LoadTick(&s, &p, { true, false, true, 0, ui, 3840, 2160 }, false, 3, &why) == UISA_WRITE_AGAIN);   // the EXE's own write
+		// the size changed in the game's Options (the pulldown): rescaled at once
+		CHECK(LoadTick(&s, &p, ours, false, 3, &why, 150, true) == UISA_RESCALE && s.ww == 2560);
+		// off and on again in the game: written on the next tick with the map camera
+		CHECK(LoadTick(&s, &p, { true, true, true, 0, ui, 2560, 1440 }, false, 3, &why, 0, true) == UISA_FULL_BACK);
+		CHECK(LoadTick(&s, &p, map, false, 3, &why, 200, true) == UISA_WRITE && s.ww == 1920);
+		// a load from inside the game: the grid goes (the full size back), a new grid seq, the camera still OK from the
+		// last game while the load screen is up -> held again, once; Continue -> written
+		CHECK(LoadTick(&s, &p, gone, false, 4, &why) == UISA_FULL_BACK && why && strstr(why, "map grid is gone"));
+		CHECK(LoadTick(&s, &p, menu, false, 5, &why) == UISA_NONE);
+		CHECK(LoadTick(&s, &p, map, false, 6, &why) == UISA_HELD && !s.active);
+		for (int i = 0; i < 50; ++i) CHECK(LoadTick(&s, &p, map, false, 6, &why) == UISA_NONE);
+		CHECK(UiScale_AppliedPct() == 0);
+		CHECK(LoadTick(&s, &p, map, true, 6, &why) == UISA_WRITE && s.active);
+		UiScale_ResetApplied();
+	}
+	// fix round 1: the grid seq bumped on a valid grid (the camera's re-check every 600 frames: the same game) loses nothing
+	{
+		// a close on the tick of a seq bump releases the hold of that game
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_HELD);
+		CHECK(LoadTick(&s, &p, map, true, 4, &why) == UISA_WRITE && s.active);
+		// a close seen, then seq bumps while the scale is off: turned on again in the game -> written, not held
+		CHECK(LoadTick(&s, &p, ours, false, 4, &why, 0, true) == UISA_FULL_BACK);
+		CHECK(LoadTick(&s, &p, map, false, 5, &why, 0) == UISA_NONE);
+		CHECK(LoadTick(&s, &p, map, false, 6, &why, 0) == UISA_NONE && s.loadClosed);
+		CHECK(LoadTick(&s, &p, map, false, 6, &why, 200, true) == UISA_WRITE);
+		// even with no count moving at all (the size from shell_composite.ini, a developer override): still written
+		UiScaleState t = {};
+		Blk q = {};
+		CHECK(LoadTick(&t, &q, map, true, 7, &why) == UISA_WRITE);
+		CHECK(LoadTick(&t, &q, ours, false, 8, &why, 0) == UISA_FULL_BACK);
+		CHECK(LoadTick(&t, &q, map, false, 9, &why, 0) == UISA_NONE);
+		CHECK(LoadTick(&t, &q, map, false, 9, &why, 200) == UISA_WRITE);
+	}
+	// fix round 1: a close that comes while no grid is valid (multiplayer and hotseat close the load screen by themselves,
+	// UI_bc1 LoadScreen.lua) is kept for the next valid grid: never held then
+	{
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, menu, false, 1, &why) == UISA_NONE);
+		CHECK(LoadTick(&s, &p, menu, true, 2, &why) == UISA_NONE && !s.loadClosed && s.pending);
+		CHECK(LoadTick(&s, &p, menu, false, 2, &why) == UISA_NONE && s.pending);
+		CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_WRITE && s.active && !s.pending && (s.released & 1));
+		// the same on a load from inside a game: the close on the very tick the grid goes is kept, not dropped
+		CHECK(LoadTick(&s, &p, gone, true, 3, &why) == UISA_FULL_BACK && !s.loadClosed && s.pending);
+		CHECK(LoadTick(&s, &p, map, false, 4, &why) == UISA_WRITE);
+	}
+	// fix round 1: a size set in the game releases the hold (the Options cannot open under the load screen): a missed close
+	// never leaves the scale off for the whole game
+	{
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_HELD);
+		for (int i = 0; i < 50; ++i) CHECK(LoadTick(&s, &p, map, false, 3, &why) == UISA_NONE);   // the close was missed
+		CHECK(LoadTick(&s, &p, map, false, 3, &why, 150, true) == UISA_WRITE && s.active && s.ww == 2560 && s.released == 2);
+		// the same size chosen again counts too (the block's changes move on whatever the size)
+		UiScaleState t = {};
+		Blk q = {};
+		CHECK(LoadTick(&t, &q, map, false, 3, &why) == UISA_HELD);
+		CHECK(LoadTick(&t, &q, map, false, 3, &why, 200, true) == UISA_WRITE);
+		// the scale off during the whole load and turned on in the game: that change releases it
+		UiScaleState u = {};
+		Blk r = {};
+		CHECK(LoadTick(&u, &r, map, false, 3, &why, 0) == UISA_NONE && !u.held);   // off: no hold logged
+		CHECK(LoadTick(&u, &r, map, false, 3, &why, 200, true) == UISA_WRITE);
+	}
+	// fix round 1: a game DLL reload (exit to the main menu, then a load): the new proxy publishes counts of 0 again. That
+	// N -> 0 is no close (nothing released early, a close kept from before dropped), and the next close counts
+	{
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, map, true, 3, &why, 200, true) == UISA_WRITE);   // game 1: closes 1, changes 1
+		CHECK(LoadTick(&s, &p, ours, true, 3, &why) == UISA_NONE);              // closes 2
+		// exit to the main menu: the grid goes, then the game DLL is unloaded and the new proxy starts at 0
+		CHECK(Step(&s, gone, &why, 200, 3840, 2160, p, 3) == UISA_FULL_BACK);
+		const uint32_t restarts = s.restarts;
+		p.closes = 0; p.changes = 0;
+		CHECK(Step(&s, { true, true, false, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, p, 4) == UISA_NONE);
+		CHECK(s.restarts == restarts + 1 && !s.pending && !s.loadClosed);
+		CHECK(Step(&s, { true, true, false, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, p, 4) == UISA_NONE);   // the main menu
+		// the next load: held (not released by the reset), until its close (0 -> 1)
+		CHECK(Step(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, p, 5) == UISA_HELD);
+		for (int i = 0; i < 50; ++i) CHECK(Step(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, p, 5) == UISA_NONE);
+		p.closes = 1;
+		CHECK(Step(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200, 3840, 2160, p, 5) == UISA_WRITE && s.active);
+	}
+	// the reset read with the grid still valid (the protection no longer rests on the grid being gone at the proxy's boot)
+	{
+		UiScaleState s = {};
+		Blk p = { true, 3, 2 };
+		CHECK(Step(&s, map, &why, 200, 3840, 2160, p, 3) == UISA_WRITE);   // the composite started late in a game: 0 -> 3 counts
+		CHECK(Step(&s, gone, &why, 200, 3840, 2160, p, 3) == UISA_FULL_BACK);
+		CHECK(Step(&s, map, &why, 200, 3840, 2160, p, 4) == UISA_HELD);
+		p.closes = 0; p.changes = 0;   // the reset seen only now, on the valid grid
+		for (int i = 0; i < 20; ++i) CHECK(Step(&s, map, &why, 200, 3840, 2160, p, 4) == UISA_NONE && !s.active);
+		p.closes = 1;
+		CHECK(Step(&s, map, &why, 200, 3840, 2160, p, 4) == UISA_WRITE);
+		// a close kept with no grid, then the proxy restarts: dropped (it belonged to the old game DLL)
+		UiScaleState t = {};
+		Blk q = { true, 1, 0 };
+		CHECK(Step(&t, menu, &why, 200, 3840, 2160, q, 1) == UISA_NONE && t.pending);
+		q.closes = 0;
+		CHECK(Step(&t, menu, &why, 200, 3840, 2160, q, 1) == UISA_NONE && !t.pending);
+		CHECK(Step(&t, map, &why, 200, 3840, 2160, q, 2) == UISA_HELD);
+	}
+	// no block yet (the proxy not booted) or a version 1 block: never held, and nothing kept for later: once the version 2
+	// block is there, the next load is held as usual
+	{
+		UiScaleState s = {};
+		CHECK(Step(&s, menu, &why, 200, 3840, 2160, kNoCount, 1) == UISA_NONE && !s.pending);
+		CHECK(Step(&s, map, &why, 200, 3840, 2160, kNoCount, 2) == UISA_WRITE);   // an older proxy: as before Task 31
+		CHECK(Step(&s, gone, &why, 200, 3840, 2160, kNoCount, 2) == UISA_FULL_BACK);
+		const Blk p = { true, 0, 0 };
+		CHECK(Step(&s, menu, &why, 200, 3840, 2160, p, 2) == UISA_NONE);
+		CHECK(Step(&s, map, &why, 200, 3840, 2160, p, 3) == UISA_HELD);
+	}
+	// the hold and a game DLL unload: the unload's wait comes first (nothing held until the new grid's camera)
+	{
+		UiScaleState s = {};
+		Blk p = {};
+		CHECK(LoadTick(&s, &p, map, true, 3, &why) == UISA_WRITE);
+		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 1920, 1080 }, false, 3, &why) == UISA_FULL_BACK);
+		CHECK(LoadTick(&s, &p, { true, true, false, 1, ui, 3840, 2160 }, false, 4, &why) == UISA_NONE);
+		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, false, 5, &why) == UISA_HELD);
+		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, true, 5, &why) == UISA_WRITE);
+	}
+	// UiScaleLoadClosed on its own
+	{
+		UiScaleState s = {};
+		CHECK(!UiScaleLoadClosed(&s, true, 1, true, 0, 0) && UiScaleLoadClosed(&s, true, 1, true, 1, 0) && UiScaleLoadClosed(&s, true, 1, true, 1, 0));
+		CHECK(UiScaleLoadClosed(&s, true, 2, true, 1, 0));                   // a seq bump keeps it
+		CHECK(!UiScaleLoadClosed(&s, false, 2, true, 1, 0) && !UiScaleLoadClosed(&s, true, 3, true, 1, 0));   // the grid went
+		CHECK(UiScaleLoadClosed(&s, true, 3, true, 1, 1) && s.released == 2);   // a change in the game
+		CHECK(UiScaleLoadClosed(&s, true, 3, false, 0, 0));                  // no count: shown on a valid grid
+		CHECK(!UiScaleLoadClosed(&s, false, 3, false, 0, 0));
+	}
+	printf("ui_scale_test: load screen: done\n");
 }
 
 static void TestState()
@@ -1681,6 +1871,7 @@ int wmain(int argc, wchar_t** argv)
 
 	TestLayout();
 	TestState();
+	TestLoadScreen();
 	TestClipMath();
 	TestScan();
 	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); }

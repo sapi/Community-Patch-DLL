@@ -5,6 +5,10 @@
 -- on ScreenResize, and the compositor has no Lua, so this add-in fires it once the reported size has differed from the
 -- size of the last ScreenResize for a few frames. Without VP64 it does nothing: the engine's own size changes come with
 -- their own ScreenResize, which is recorded here before the wait runs out.
+--
+-- It also tells VP64 when the game closes its load screen (Events.LoadScreenClose). The load screen lays itself out once,
+-- at the size it finds, so VP64 keeps a new game's interface at the full size until then and scales it after (the proxy's
+-- VP64UIScale.LoadScreenClosed). Without VP64, or with a VP64 that has no such function, nothing is done.
 
 local WAIT_FRAMES = 10
 
@@ -32,3 +36,9 @@ Events.LocalMachineAppUpdate.Add(function()
 		Events.SystemUpdateUI(SystemUpdateUIType.ScreenResize)
 	end
 end)
+
+if VP64UIScale and VP64UIScale.LoadScreenClosed then
+	Events.LoadScreenClose.Add(function()
+		VP64UIScale.LoadScreenClosed()
+	end)
+end

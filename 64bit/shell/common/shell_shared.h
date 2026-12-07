@@ -987,8 +987,11 @@ static_assert(sizeof(VPShellExeBox) == 128, "layout");
 // size wanted (its own ini's ui_scale, when not 0, wins: a developer override); the proxy's Lua control reads clientH (the
 // sizes that fit) and appliedPct. Added in unused, zero-filled bytes between VPShellMinimapLive (704 + 256) and the camera
 // block (1024): VPSHELL_VERSION stays 3 (a zero block reads as "never written": no scale).
+// Version 2 (Task 31): loadScreenCloses, the load screens the game closed (VP64UIScale.LoadScreenClosed, called by
+// UIScaleWatch.lua on Events.LoadScreenClose); the compositor holds each new game's layout at the full size until it moves.
+// A version 1 block (an older proxy) has no count there: the compositor reads it as before, without the hold.
 #define VPSHELL_UISCALE_OFFSET 960u
-#define VPSHELL_UISCALE_VERSION 1u
+#define VPSHELL_UISCALE_VERSION 2u
 
 #pragma pack(push, 8)
 struct VPShellUiScale   // in the main section at VPSHELL_UISCALE_OFFSET
@@ -1001,7 +1004,7 @@ struct VPShellUiScale   // in the main section at VPSHELL_UISCALE_OFFSET
 	uint32_t index;              // VP64Options.ini UIScale's index of it (0 = off, 1 .. 5)
 	uint32_t offeredMask;        // bit i - 1 set: size index i offered (UIScaling = 1 and its line 1)
 	uint32_t changes;            // the sizes set by the game's control since the proxy started
-	uint32_t reserved0;
+	uint32_t loadScreenCloses;   // version 2: the load screens closed since the proxy started (0 in a version 1 block)
 	// ---- compositor, single 32-bit stores ----
 	volatile uint32_t clientW, clientH;   // the game window's client size at the compositor's last UI tick (0: not known)
 	volatile uint32_t appliedPct;         // UiScale_AppliedPct(): the scale written into the layout, 0 while none
@@ -1016,6 +1019,7 @@ static_assert(VPSHELL_MMLIVE_OFFSET + sizeof(VPShellMinimapLive) <= VPSHELL_UISC
 static_assert(VPSHELL_UISCALE_OFFSET + sizeof(VPShellUiScale) <= VPSHELL_CAMERA_OFFSET, "UI scale block overlaps the camera block");
 static_assert(VPSHELL_UISCALE_OFFSET % 8 == 0, "UI scale block alignment");
 static_assert(offsetof(VPShellUiScale, pct) == 12, "layout");
+static_assert(offsetof(VPShellUiScale, loadScreenCloses) == 28, "layout");
 static_assert(offsetof(VPShellUiScale, clientW) == 32, "layout");
 static_assert(offsetof(VPShellUiScale, appliedPct) == 40, "layout");
 static_assert(sizeof(VPShellUiScale) == 64, "layout");
