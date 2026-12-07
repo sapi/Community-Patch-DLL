@@ -214,8 +214,25 @@ C5R_TEST(refusals) {
     expectFail(pose, f.req, p, UnitCode::BadModel, "different file bases", __LINE__);
     p.nodes[1].clip = "Unit_Nothing.gr2";
     expectFail(pose, f.req, p, UnitCode::ClipNotFound, "Unit_Nothing", __LINE__);
-    p.nodes[1].clip = "Unit_Bad.gr2";
-    expectFail(pose, f.req, p, UnitCode::CurveUnsupported, "", __LINE__);
+    p.nodes[1].clip = "Unit_Bad.gr2";   // 5215 (D377): an undecodable clip is dropped, the idle sampled in its place
+    {
+        Float4 got[kPaletteBones * 3], want[kPaletteBones * 3];
+        PoseProgram q = p;
+        q.nodes[1].clip = "Unit_IdleA.gr2";
+        CHECK(pose.rowsProgram(f.req, p, got).ok() && pose.rowsProgram(f.req, q, want).ok());
+        CHECK(std::memcmp(got, want, sizeof got) == 0);
+    }
+    {   // 5215: still refused under D377: a member with no usable clip to stand in (its idle and fortify idle undecodable)
+        PoseRequest r = f.req;
+        MemberArt noUsable = f.member;
+        noUsable.files.fxsxml.name = "NoUsable.fxsxml";   // its own pose model
+        noUsable.files.animations[0].file.name = "Unit_Bad.gr2";      // ec 1000
+        noUsable.files.animations[1].file.name = "Unit_Broken.gr2";   // ec 1520
+        r.member = &noUsable;
+        PoseProgram s;
+        s.nodes = {sample("Unit_Bad.gr2", 1000, 1)};
+        expectFail(pose, r, s, UnitCode::CurveUnsupported, "unit_bad.gr2", __LINE__);
+    }
     p.nodes[1].clip = "Unit_FidgetA.gr2";
     PoseRequest r = f.req;
     r.scale = NAN;

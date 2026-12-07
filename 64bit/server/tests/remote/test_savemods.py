@@ -31,6 +31,21 @@ on a hidden desktop (COMMON rule 14). Cases:
   fit            (b) UseFatalRecord: exit codes equal -> used (1); a running server -> used; an exception death
                  (0xC0000005, 0xE06D7363, 0x80000003) with the record's pid = the server's -> used by pid (2); no pid,
                  another pid, an unknown server pid, 0xC000013A, exit 1 or 6 -> not used (0) with the reason
+  cut            (ticket 5245, fork #59) a load of a CUT save (our own synthetic .Civ5Save, written here: header, pregame,
+                 u32 2 and only the first full 65,536-byte piece of its zlib stream, no sync flush; in the Documents
+                 folder's ModdedSaves\single\auto) ends by a read past the end (exit 6, kRtE_StreamRead): server-fatal.txt
+                 code save-incomplete, the player's words, the reason names the file, "1 compressed piece", "NOT ending
+                 on the zlib sync flush" and "what ended the server (code engine-exception)"; server.log one LOUD
+                 "save cut:" line. Failing first: before ticket 5245 the record kept engine-exception
+  cut-whole      (negative) the same end with the COMPLETE save (every piece, the last ending on 00 00 FF FF): the code
+                 stays engine-exception, server.log says "not cut"
+  cut-more       (negative) the cut save, but the DLL read one byte more than its body holds: not the loaded save, the
+                 code stays engine-exception
+  cut-other      (negative) the cut save, but the end is an exception in ICvPlayer1::Read: no search, engine-exception
+  cut-nofn       (negative, direct mode) no load-bytes function set: no search, engine-exception
+  cut-nosave     (negative) no save in the Documents folder: the code stays engine-exception, server.log says the save
+                 was not found
+The unit links server/src/srv_civ5save.cpp and zlib 1.2.3 (civ5save_bundle.py) since ticket 5245.
 --asan: the cases once more with an MSVC /fsanitize=address build (x64) after a canary is caught; no ASan report.
 Exit 0 when every check passes. Outputs only under --out. Start it through perf/quietlock/quietlock.py run.
 """
@@ -58,6 +73,74 @@ SRCS = [HERE / 'savemods_unit.cpp', REPO / 'server' / 'src' / 'remote' / 'srv_re
 # their objects are compiled by server/tests/feed/sqlite_bundle.py and linked with SRCS.
 sys.path.insert(0, str(REPO / 'server' / 'tests' / 'feed'))
 import sqlite_bundle  # noqa: E402
+# Ticket 5245: the real save container (srv_civ5save.cpp) and zlib, for the cut cases
+sys.path.insert(0, str(HERE))
+import civ5save_bundle  # noqa: E402
+CUT_SUMMARY = ('This save file is incomplete: the game stopped while it was writing this save, so the file holds only the '
+               'start of the game\'s data, and no version of the game can load it, with or without the 64-bit patch. Load '
+               'an earlier save.')
+CUT_NAME = 'AutoSave_0010 BC-3600.Civ5Save'
+
+
+def _civ5save(body, cut):
+    """Ticket 5245: our own synthetic .Civ5Save (srv_civ5save.h's layout): a header Civ5ParseHeader accepts, a pregame
+    without the marker, u32 2, then the body deflated as the game does (level 6, Z_NO_FLUSH, one Z_SYNC_FLUSH) in pieces
+    of 65,536 bytes; cut: only the first piece (the game stopped while writing)."""
+    import struct
+    import zlib
+
+    def s(t):
+        b = t.encode('utf-8')
+        return struct.pack('<I', len(b)) + b
+    hdr = b'CIV5' + struct.pack('<I', 8) + s('1.0.3.279 (403694)') + s('403694') + struct.pack('<I', 10) + b'\x00'
+    for t in ('CIVILIZATION_ROME', 'HANDICAP_PRINCE', 'ERA_ANCIENT', 'ERA_ANCIENT', 'GAMESPEED_STANDARD',
+              'WORLDSIZE_TINY', 'Assets\\Maps\\Continents.lua'):
+        hdr += s(t)
+    hdr += struct.pack('<I', 0) + struct.pack('<I', 0)   # no DLC, no mods
+    hdr += s('') + s('') + s('PLAYERCOLOR_ROME') + bytes(16) + s('1.0.0')
+    hdr += bytes([0x2c, 0x15, 0x41, 0x0d, 0x8e, 0x94, 0x8f, 0x49, 0x8c, 0xdf, 0x69, 0x9d, 0x04, 0xc9, 0x8a, 0x95])
+    hdr += struct.pack('<I', 0)
+    co = zlib.compressobj(6, zlib.DEFLATED, 15, 8)
+    z = co.compress(body) + co.flush(zlib.Z_SYNC_FLUSH)
+    assert z.endswith(b'\x00\x00\xff\xff') and len(z) > 2 * 65536, len(z)
+    pieces = [z[i:i + 65536] for i in range(0, len(z), 65536)]
+    if cut:
+        pieces = pieces[:1]
+    out = hdr + b'P' * 300 + struct.pack('<I', 2)
+    for p in pieces:
+        out += struct.pack('<I', len(p)) + p
+    return out
+
+
+def _body():
+    """A body that compresses about as a game's does (several pieces): the version fields, then pseudo-random records
+    of small values (fixed seed)."""
+    import random
+    import struct
+    r = random.Random(5245)
+    b = struct.pack('<I', 0) + bytes(range(16)) + struct.pack('<I', 16) + b'Release-5.5-unit'
+    recs = []
+    for i in range(60000):
+        recs.append(struct.pack('<iiHHi', i // 100, r.randrange(12), r.randrange(180), r.randrange(94), r.randrange(-1, 64)))
+        if r.random() < 0.05:
+            recs.append(('City %d is founded.' % r.randrange(5000)).encode())
+    return b + b''.join(recs)
+
+
+def _cut_docs(s, tag, name, which):
+    """A Documents folder for a cut case: which = 'cut', 'whole' or None (no save)."""
+    docs = s / tag / 'cases' / name / 'docs'
+    auto = docs / 'My Games' / "Sid Meier's Civilization 5" / 'ModdedSaves' / 'single' / 'auto'
+    auto.mkdir(parents=True, exist_ok=True)
+    body = _body()
+    save = auto / CUT_NAME
+    data = _civ5save(body, which != 'whole')
+    if which is not None:
+        save.write_bytes(data)
+    else:   # the unit still needs a save to read its body from: outside the Documents folder
+        save = s / tag / 'cases' / name / CUT_NAME
+        save.write_bytes(data)
+    return docs, save
 SUMMARY = ('This save was made with a different set of mods (or mod versions) than the mods active now, so the game '
            'could not load it; this is not a failure of the 64-bit patch, and the same save fails in Vox Populi without '
            'the patch too. Load the save with the mods it was made with.')
@@ -84,6 +167,20 @@ def _run_case(s, unit, name, tag, env_base):
     docs.mkdir(parents=True, exist_ok=True)
     rc, out = ecr.run_on_desk(unit, ['case', name, run], d / 'out.txt', ecr.safe_env({'C5_DOCUMENTS': str(docs)}, env_base),
                               cwd=d, timeout=60)
+    rc = rc & 0xFFFFFFFF if rc is not None else None
+    m = re.search(r'(?m)^PID (\d+)\r?$', out)
+    slog = ecr.text(run / 'server.log') if (run / 'server.log').exists() else ''
+    return rc, out, record(run), (m.group(1) if m else None), slog
+
+
+def _run_cut_case(s, unit, case, label, which, tag, env_base):
+    """Ticket 5245: a cut case (savemods_unit.cpp) with its own Documents folder (_cut_docs) and the save's path."""
+    d = s / tag / 'cases' / label
+    run = d / 'run'
+    run.mkdir(parents=True, exist_ok=True)
+    docs, save = _cut_docs(s, tag, label, which)
+    rc, out = ecr.run_on_desk(unit, ['case', case, run, save], d / 'out.txt', ecr.safe_env({'C5_DOCUMENTS': str(docs)},
+                                                                                          env_base), cwd=d, timeout=60)
     rc = rc & 0xFFFFFFFF if rc is not None else None
     m = re.search(r'(?m)^PID (\d+)\r?$', out)
     slog = ecr.text(run / 'server.log') if (run / 'server.log').exists() else ''
@@ -230,6 +327,49 @@ def cases(s, unit, tag='clang', env_base=None):
         '(the active mods: SQLite is not available: winsqlite3.dll not loadable from System32' in slog and
         m is not None and int(m.group(2)) >= 1 and m.group(3) == 'no', '%s %s' % (out[-600:], slog[-800:]))
 
+    # Ticket 5245 (fork #59): a load that ran off the end of a CUT save file (our own synthetic save)
+    stream_end = ('exe_exception: the engine threw a C++ exception in kRtE_StreamRead (exe_exception: rtE:StreamRead threw '
+                  'a C++ exception of unknown type)')
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut', 'cut', 'cut', tag, env_base)
+    r = (rec or {}).get('reason', '')
+    chk('cut (5245): a read past the end of a cut save: exit-6 record with this pid, code save-incomplete, the player\'s '
+        'words',
+        rc == 0 and 'RETURNED' in out and 'WROTE 1' in out and rec is not None and rec.get('exit') == '6' and
+        rec.get('pid') == pid and rec.get('code') == 'save-incomplete' and rec.get('summary') == CUT_SUMMARY,
+        '%s %s %s' % (rc, rec, out[-1200:]))
+    chk('cut (5245): the reason names the file, one full piece without the sync flush, and what ended the server',
+        r.startswith('save-incomplete: the save \'%s\' (found by the load\'s first ' % CUT_NAME) and
+        '1 compressed piece, 65536 bytes, the last one 65536 bytes long (a full piece), NOT ending on the zlib sync flush '
+        '00 00 FF FF (the game stopped while writing it)' in r and
+        r.endswith('; what ended the server (code engine-exception): ' + stream_end), r)
+    chk('cut (5245): server.log has one LOUD "save cut:" line naming code save-incomplete',
+        slog.count('save cut: LOUD: ') == 1 and 'code save-incomplete (ticket 5245)' in slog and
+        'server-fatal.txt written (exit 6, code save-incomplete)' in slog, slog[-1500:])
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut', 'cut-whole', 'whole', tag, env_base)
+    chk('cut-whole (negative, 5245): the same end with the complete save: the record keeps engine-exception, the log '
+        'says not cut',
+        rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and rec.get('reason') == stream_end and
+        'ending on the zlib sync flush 00 00 FF FF (the game finished writing it)' in slog and
+        '; not cut: the end keeps its code (ticket 5245)' in slog and 'save cut: LOUD' not in slog,
+        '%s %s' % (rec, slog[-1200:]))
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut-more', 'cut-more', 'cut', tag, env_base)
+    chk('cut-more (negative, 5245): the DLL read more than the cut file holds: not the loaded save, engine-exception',
+        rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and
+        'the DLL read more than this file holds, so it is not the loaded save' in slog, '%s %s' % (rec, slog[-1200:]))
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut-other', 'cut-other', 'cut', tag, env_base)
+    chk('cut-other (negative, 5245): an end that is not a stream read: no search, engine-exception',
+        rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and 'save cut:' not in slog,
+        '%s %s' % (rec, slog[-1200:]))
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut-nofn', 'cut-nofn', 'cut', tag, env_base)
+    chk('cut-nofn (negative, 5245): no load-bytes function (direct mode): no search, engine-exception',
+        rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and 'save cut:' not in slog,
+        '%s %s' % (rec, slog[-1200:]))
+    rc, out, rec, pid, slog = _run_cut_case(s, unit, 'cut', 'cut-nosave', None, tag, env_base)
+    chk('cut-nosave (negative, 5245): no save in the Documents folder: engine-exception, the log says not found',
+        rc == 0 and rec is not None and rec.get('code') == 'engine-exception' and
+        'its save was not found (no save under ModdedSaves or Saves begins with the loaded body' in slog,
+        '%s %s' % (rec, slog[-1200:]))
+
     # (b) the proxy's rule
     d = s / tag / 'fit'
     d.mkdir(parents=True, exist_ok=True)
@@ -265,8 +405,10 @@ def test_asan(s):
              '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(REPO / 'server' / 'src')]
     try:
         sobjs = sqlite_bundle.objects('asan', cl, env, s, crt='/MT')   # ticket 5172 (this build: the static CRT)
+        sobjs += civ5save_bundle.objects('asan', cl, env, s, crt='/MT')   # ticket 5245
     except RuntimeError as e:
-        check('asan: the bundled SQLite compiled with MSVC /fsanitize=address (x64)', False, str(e))
+        check('asan: the bundled SQLite, the save container and zlib compiled with MSVC /fsanitize=address (x64)', False,
+              str(e))
         return
     for exe, srcs, fl, libs in (('canary.exe', [d / 'canary.cpp'], ['/nologo', '/Zi', '/Od', '/fsanitize=address'], []),
                                 ('savemods_unit.exe', SRCS + sobjs, flags, ecr.LIBS)):
@@ -300,10 +442,13 @@ def main():
         unit = s / 'clang' / 'savemods_unit.exe'
         try:   # ticket 5172: the bundled SQLite's objects
             sobjs = sqlite_bundle.objects('clang', rt.tc.CLANG, rt.vcvars_env('x64'), s)
+            # ticket 5245: the save container and zlib
+            sobjs += civ5save_bundle.objects('clang', rt.tc.CLANG, rt.vcvars_env('x64'), s)
             ok, txt = ecr.build_clang(unit, SRCS + sobjs)
         except RuntimeError as e:
             ok, txt = False, str(e)
-        if check('build: savemods_unit.cpp + srv_remote_savemods.cpp + srv_exe_crash.cpp (clang-cl x64, /W3 /WX)', ok,
+        if check('build: savemods_unit.cpp + srv_remote_savemods.cpp + srv_exe_crash.cpp + srv_civ5save.cpp (clang-cl x64, '
+                 '/W3 /WX)', ok,
                  txt[-2500:]):
             cases(s, unit)
         if a.asan:

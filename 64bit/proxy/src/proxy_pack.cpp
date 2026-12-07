@@ -469,8 +469,25 @@ Status ParseManifest(const std::string& text, Manifest& m, std::string& why)
 		why = "manifest.json: \"release\" is empty";
 		return kBadField;
 	}
+	// ticket 5212: "files" (optional; pack.py's other x64 files): entries with a plain name and a 64-hex value only
+	for (JMap::const_iterator f = j.lower_bound("files."); f != j.end() && f->first.compare(0, 6, "files.") == 0; ++f)
+	{
+		const std::string name = f->first.substr(6);
+		if (f->second.type == 's' && IsHex64(f->second.text) && IsPlainName(name))
+		{
+			m.fileNames.push_back(name);
+			m.fileShas.push_back(Lower(f->second.text));
+		}
+	}
 	why = "manifest.json format 1, release " + m.release;
 	return kOk;
+}
+
+std::string FileSha(const Manifest& m, const std::string& name)
+{
+	for (size_t i = 0; i < m.fileNames.size() && i < m.fileShas.size(); ++i)
+		if (_stricmp(m.fileNames[i].c_str(), name.c_str()) == 0) return m.fileShas[i];
+	return std::string();
 }
 
 bool Sha256File(const std::string& path, std::string& hex, std::string& why, HANDLE* keep)

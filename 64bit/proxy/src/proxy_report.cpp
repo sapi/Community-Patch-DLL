@@ -8,6 +8,7 @@
 #include "../../shell/common/vp_build_origin.h"  // ticket 0953: "DLL build: official | local (...)" (header only, by path)
 #include "proxy_pack.h"
 #include "proxy_session.h"
+#include "proxy_u8.h"  // ticket 5212: PackFileState's wide file call
 #include <stdio.h>
 #include <string.h>
 
@@ -534,6 +535,65 @@ std::string ServerReason(const std::string& text, size_t maxLen)
 	return std::string();
 }
 
+// ================================================================================================ ticket 5212
+PackFile PackFileState(const std::string& path, const std::string& expected, std::string* got)
+{
+	if (got) got->clear();
+	const DWORD at = U8::Attributes(path);
+	if (at == INVALID_FILE_ATTRIBUTES)
+	{
+		const DWORD e = GetLastError();
+		return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? kPackFileGone : kPackFileUnknown;
+	}
+	if (at & FILE_ATTRIBUTE_DIRECTORY) return kPackFileChanged;  // a folder where the file belongs
+	if (expected.empty()) return kPackFileUnknown;
+	std::string hex, why;
+	if (!ProxyPack::Sha256File(path, hex, why, NULL)) return kPackFileUnknown;
+	if (got) *got = hex;
+	return hex == expected ? kPackFileOk : kPackFileChanged;
+}
+
+const char* PackFileName(PackFile st)
+{
+	switch (st)
+	{
+	case kPackFileOk: return "ok";
+	case kPackFileGone: return "gone";
+	case kPackFileChanged: return "changed";
+	case kPackFileBlocked: return "blocked";
+	default: return "unknown";
+	}
+}
+
+std::string ShownName(const std::string& path)
+{
+	const size_t f = path.find_last_of("\\/");
+	if (f == std::string::npos) return path;
+	const size_t d = f == 0 ? std::string::npos : path.find_last_of("\\/", f - 1);
+	const std::string folder = path.substr(d == std::string::npos ? 0 : d + 1, f - (d == std::string::npos ? 0 : d + 1));
+	return folder.empty() || folder.find(':') != std::string::npos ? path.substr(f + 1)
+	                                                                : folder + "\\" + path.substr(f + 1);
+}
+
+std::string PackFileAdvice(const std::string& shown, PackFile st)
+{
+	static const char kWhere[] = "Windows Security > Virus & threat protection > Protection history (or your antivirus "
+	                             "program's quarantine)";
+	switch (st)
+	{
+	case kPackFileGone:
+		return shown + " is missing. Antivirus programs sometimes remove it: check " + kWhere +
+		       ", restore the file and allow it, or run the VP64 patch installer again.";
+	case kPackFileChanged:
+		return shown + " is not the file the VP64 patch installer put there. Run the installer again; if an antivirus "
+		       "program changed or replaced the file, check " + kWhere + " and allow it.";
+	case kPackFileBlocked:
+		return "Windows or an antivirus program stopped " + shown + " from starting. Check " + kWhere +
+		       ", allow the file, or run the VP64 patch installer again.";
+	default: return std::string();
+	}
+}
+
 bool Root(std::wstring* out)
 {
 	std::wstring cfg;
@@ -765,6 +825,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	else
 		r += "\nThe 64-bit part of the patch failed. At the start of a game the game went on as the stock game (the 32-bit\n"
 		     "DLL); in a game the server's end ended the game. Please send this folder in (the popup says where).\n";
+	if (!in.advice.empty()) r += "\nWhat to do: " + in.advice + "\n";   // ticket 5212: the likely cause and the remedy
 	r += "\n[failure]\n";
 	r += "stage: " + in.stage + "\n";
 	r += "code: " + in.code + "\n";

@@ -3,8 +3,10 @@
 // skeleton of a mesh's model entry; every track group; clip look-up forms; the default clip; the clip cache; the
 // module's PoseSource (96 rows, identity padding). Negative: one per status, each asserting code, message and output.
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "c5r/units/pose.h"
@@ -441,14 +443,18 @@ C5R_TEST(module_pose_source) {
     }
     CHECK_EQ(pose.models(), static_cast<size_t>(1));
     CHECK_EQ(pose.samples(), static_cast<size_t>(1));
-    // bindAll: every clip of the member against skeletons 0 and 1; the bad, missing and broken clips refuse it
+    // bindAll: every clip of the member against skeletons 0 and 1. 5215 (D377): the bad clip (format 19) is dropped,
+    // the missing one (a file in no source) still refuses it; the failed bindings of both are kept.
     UnitStatus all = pose.bindAll(member, um);
-    CHECK(all.code == UnitCode::CurveUnsupported);
+    CHECK(all.code == UnitCode::ModelNotFound);
+    CHECK_EQ(pose.cache().stats().failed_entries, static_cast<size_t>(2));
     member.files.animations.resize(5);
     MemberArt m2 = member;
     m2.files.fxsxml.name = "Unit2.fxsxml";
-    CHECK(pose.bindAll(m2, um).ok());
-    CHECK_EQ(pose.cache().stats().failed_entries, static_cast<size_t>(1));
+    UnitStatus five = pose.bindAll(m2, um);
+    CHECK(five.ok());
+    CHECK(five.warnings.empty());
+    CHECK_EQ(pose.cache().stats().failed_entries, static_cast<size_t>(2));
 }
 
 // ---------------------------------------------------------------------------------------------- 4466: the memo
@@ -710,17 +716,31 @@ C5R_TEST(memo_errors_as_before) {
     both(__LINE__, UnitCode::ClipNotFound, "names no clip \"Unit_Run\"");   // not memoized: asked again, same answer
     req.mesh = &um.meshes[3];
     both(__LINE__, UnitCode::Ok, "");
-    // a clip that fails to bind: the failed binding is kept, the second ask gives the same answer without a read
+    // a clip that fails to bind: the failed binding is kept, the second ask gives the same answer without a read.
+    // 5215 (D377): the module drops a clip it cannot decode (Unit_Bad: format 19; Unit_Broken: not a granny file) and
+    // poses the request with the member's default clip, looped: the rows of clip "" at the same t, byte for byte. The
+    // reference (poseFigure, pre-5215) still refuses the clip itself.
     req.mesh = &um.meshes[0];
-    req.clip = "Unit_Bad";
-    both(__LINE__, UnitCode::CurveUnsupported, "track Spine");
+    auto dropped = [&](int line, const char* clip, const char* refFragment) {
+        req.clip = clip;
+        const UnitStatus got = pose.rows(req, a);
+        const PoseStatus refBad = refRows(refCache, ref, req, b);
+        if (refBad.ok() || refBad.msg.find(refFragment) == std::string::npos)
+            test::fail(__FILE__, line, std::string("reference: want ") + refFragment + ", got " + refBad.str());
+        req.clip = "";
+        const PoseStatus want = refRows(refCache, ref, req, b);
+        expectSame(got, want, a, b, std::string("dropped ") + clip, line);
+        if (!got.ok()) test::fail(__FILE__, line, std::string("dropped ") + clip + ": " + got.text);
+    };
+    const size_t droppedBefore = pose.droppedRequests();
+    dropped(__LINE__, "Unit_Bad", "track Spine");
     const int reads = lm.calls;
-    both(__LINE__, UnitCode::CurveUnsupported, "track Spine");
+    dropped(__LINE__, "Unit_Bad", "UnsupportedFormat");
     CHECK_EQ(lm.calls, reads);
     req.clip = "Unit_Missing";
-    both(__LINE__, UnitCode::ModelNotFound, "in no source");
-    req.clip = "Unit_Broken";
-    both(__LINE__, UnitCode::BadModel, "BadMagic");
+    both(__LINE__, UnitCode::ModelNotFound, "in no source");   // a file in no source is not dropped here (4460, 4770)
+    dropped(__LINE__, "Unit_Broken", "BadMagic");
+    CHECK_EQ(pose.droppedRequests(), droppedBefore + 3);
     // a mesh binding a bone no skeleton has
     req.clip = "";
     {
@@ -818,6 +838,153 @@ C5R_TEST(memo_errors_as_before) {
             test::fail(__FILE__, __LINE__, std::string("program: want ") + frags[i] + ", got " + got.text);
         if (!same96(a, id)) test::fail(__FILE__, __LINE__, "program rows not identity on failure");
     }
+}
+
+// ---------------------------------------------------------------------------------------------- 5215: dropped clips
+
+// D377 (the owner, 2026-12-04): a clip the module cannot decode (a curve format beyond the reader, a file the reader
+// refuses) is left out of that member with a warning, the member's other clips draw, and a request for the dropped clip
+// is posed with the member's default clip. The pre-check still fails for a model it cannot read and for a member with no
+// usable clip (no idle to fall back to, the idle itself dropped, every clip dropped).
+namespace {
+
+c5m::FxsAnimation fxsAnim(const char* file, int ec, const char* name = "") {
+    c5m::FxsAnimation a;
+    a.file = file;
+    a.ec = {ec};
+    a.ec_text = std::to_string(ec);
+    a.name = name;
+    return a;
+}
+
+bool hasText(const std::string& s, const char* fragment) { return s.find(fragment) != std::string::npos; }
+
+}  // namespace
+
+C5R_TEST(dropped_clip_member_draws_its_other_clips) {
+    Loader lm, lr;
+    ModulePose pose(lm.fn());
+    ClipCache refCache(lr.fn());
+    const std::vector<c5m::FxsAnimation> list = {fxsAnim("Unit_IdleA.gr2", 1000), fxsAnim("Units\\Unit_Fortify_Idle.gr2", 1520),
+                                                 fxsAnim("Unit_FidgetA.gr2", 1040, "Fidget"), fxsAnim("Unit_Bad.gr2", 3002),
+                                                 fxsAnim("Unit_Broken.gr2", 3004)};
+    MemberArt member = memoMember("Drop.fxsxml", list);
+    UnitModel um = memoModel("unit.gr2", false);
+    PoseModel ref;
+    CHECK(buildPoseModel(makeModel(false), list, "unit.gr2|drop.fxsxml", ref).ok());
+    // the pre-check's clip binding: Ok, one warning per dropped clip naming the clip, its ec and the reason
+    const UnitStatus all = pose.bindAll(member, um);
+    if (!all.ok()) test::fail(__FILE__, __LINE__, "bindAll: " + all.text);
+    CHECK_EQ(all.warnings.size(), static_cast<size_t>(2));
+    if (all.warnings.size() == 2) {
+        const std::string& w0 = all.warnings[0];
+        const std::string& w1 = all.warnings[1];
+        std::printf("warning %s\nwarning %s\n", w0.c_str(), w1.c_str());
+        CHECK(w0.rfind("ClipUndecodable: clip Unit_Bad.gr2 (ec 3002): CurveUnsupported: ", 0) == 0);
+        CHECK(hasText(w0, "track Spine") && hasText(w0, "dropped") && hasText(w0, "Unit_IdleA.gr2"));
+        CHECK(w1.rfind("ClipUndecodable: clip Unit_Broken.gr2 (ec 3004): BadModel: ", 0) == 0);
+        CHECK(hasText(w1, "BadMagic") && hasText(w1, "dropped"));
+    }
+    // the controller's durations (taken from this cache by the server): the dropped clips are there, so the state that
+    // names one binds; the file's own duration when it was read (Unit_Bad, 2 s), else the idle's (Unit_Broken, 6 s)
+    std::map<std::string, float> durs;
+    pose.cache().durations(durs);
+    CHECK(durs.count("unit_bad.gr2") == 1 && durs["unit_bad.gr2"] == 2.0f);
+    CHECK(durs.count("unit_broken.gr2") == 1 && durs["unit_broken.gr2"] == 6.0f);
+    CHECK(durs.count("unit_fidgeta.gr2") == 1 && durs["unit_fidgeta.gr2"] == 3.0f);
+
+    UnitInput unit;
+    PoseRequest req;
+    req.unit = &unit;
+    req.member = &member;
+    req.model = &um;
+    req.mesh = &um.meshes[0];
+    req.scale = 0.14f;
+    std::memcpy(req.T, kT, sizeof kT);
+    Float4 a[kPaletteBones * 3], b[kPaletteBones * 3];
+    // its other clips draw as before (byte-equal to the reference)
+    req.clip = "Fidget";
+    req.t = 1.0f;
+    {
+        const UnitStatus got = pose.rows(req, a);
+        const PoseStatus want = refRows(refCache, ref, req, b);
+        expectSame(got, want, a, b, "fidget", __LINE__);
+        CHECK(got.ok());
+    }
+    // a dropped clip: the default clip in its place (idle A; the fortify idle for a fortified unit)
+    for (int fort = 0; fort < 2; ++fort) {
+        unit.flags = fort ? kFlagFortified : 0;
+        for (const char* clip : {"Unit_Bad", "unit_broken.gr2", "ec:3002"}) {
+            req.clip = clip;
+            req.t = 7.25f;   // past the idle's 6 s: looped as the default clip is
+            const UnitStatus got = pose.rows(req, a);
+            req.clip = "";
+            const PoseStatus want = refRows(refCache, ref, req, b);
+            expectSame(got, want, a, b, std::string("dropped ") + clip, __LINE__);
+            if (!got.ok()) test::fail(__FILE__, __LINE__, std::string(clip) + ": " + got.text);
+        }
+    }
+    unit.flags = 0;
+    // programs: a dropped Sample is the default clip's Sample (clamped as every program Sample)
+    {
+        unitanim::PoseProgram bad = sampleProgram("Unit_Bad", 1.5f), idle = sampleProgram("Unit_IdleA.gr2", 1.5f);
+        const UnitStatus g1 = pose.rowsProgram(req, bad, a);
+        const UnitStatus g2 = pose.rowsProgram(req, idle, b);
+        CHECK(g1.ok() && g2.ok());
+        CHECK(same96(a, b));
+        unitanim::PoseProgram bl = blendProgram(0.1f, 0.2f, 0.5f, true), bl2 = bl;
+        bl.nodes[1].clip = "Unit_Broken.gr2";   // the fidget's place: now a dropped clip
+        bl2.nodes[1].clip = "Unit_IdleA.gr2";
+        const UnitStatus g3 = pose.rowsProgram(req, bl, a);
+        const UnitStatus g4 = pose.rowsProgram(req, bl2, b);
+        CHECK(g3.ok() && g4.ok());
+        CHECK(same96(a, b));
+    }
+    CHECK(pose.droppedRequests() >= static_cast<size_t>(8));
+    // a clip the .fxsxml does not name is still refused (not a dropped clip)
+    req.clip = "Unit_Run";
+    CHECK(pose.rows(req, a).code == UnitCode::ClipNotFound);
+}
+
+C5R_TEST(dropped_clip_no_usable_clip_still_fails) {
+    Loader lm;
+    ModulePose pose(lm.fn());
+    UnitModel um = memoModel("unit.gr2", false);
+    struct Case {
+        const char* fxs;
+        std::vector<c5m::FxsAnimation> list;
+        UnitCode code;
+        const char* fragment;
+    };
+    const Case cases[] = {
+        // the idle is the fallback of every dropped clip: dropped itself, the member has no usable resting clip
+        {"IdleBad.fxsxml", {fxsAnim("Unit_Bad.gr2", 1000), fxsAnim("Unit_FidgetA.gr2", 1040)}, UnitCode::CurveUnsupported,
+         "the idle clip (ec 1000) Unit_Bad.gr2"},
+        // nothing to fall back to
+        {"NoIdle.fxsxml", {fxsAnim("Unit_FidgetA.gr2", 1040), fxsAnim("Unit_Broken.gr2", 3004)}, UnitCode::BadModel,
+         "no idle clip (ec 1000)"},
+        // every clip dropped
+        {"AllBad.fxsxml", {fxsAnim("Unit_Bad.gr2", 1000), fxsAnim("Unit_Broken.gr2", 1040)}, UnitCode::CurveUnsupported,
+         "no usable clip"},
+        // a clip file in no source is no dropped clip (the pre-check strips those first, 4460)
+        {"Missing.fxsxml", {fxsAnim("Unit_IdleA.gr2", 1000), fxsAnim("Unit_Missing.gr2", 1040)}, UnitCode::ModelNotFound,
+         "in no source"},
+    };
+    for (const Case& c : cases) {
+        MemberArt m = memoMember(c.fxs, c.list);
+        const UnitStatus s = pose.bindAll(m, um);
+        std::printf("%s: %s\n", c.fxs, s.str().c_str());
+        if (s.code != c.code || !hasText(s.text, c.fragment))
+            test::fail(__FILE__, __LINE__, std::string(c.fxs) + ": want " + unitCodeName(c.code) + " with \"" + c.fragment +
+                                               "\", got " + s.str());
+        CHECK(s.warnings.empty());
+    }
+    // a model the module cannot read at all still fails (no parsed .gr2)
+    MemberArt m = memoMember("Drop2.fxsxml", {fxsAnim("Unit_IdleA.gr2", 1000), fxsAnim("Unit_Bad.gr2", 3002)});
+    UnitModel noFile;
+    noFile.gr2 = "unread.gr2";
+    const UnitStatus s = pose.bindAll(m, noFile);
+    CHECK(s.code == UnitCode::BadModel && hasText(s.text, "no parsed .gr2"));
 }
 
 // ---------------------------------------------------------------------------------------------- negative

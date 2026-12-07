@@ -18,7 +18,8 @@
 // refused); every take-side layout check (size, visualise byte, counter not 0, a bad walk, the index, the critical
 // section's shape) and every arm refusal (unknown build, a build without a verified layout - nothing read, a symbol not
 // carried, unreadable memory) with one report per load; the queue's lock respected; 64 holds and the 65th; Disarm; the
-// chained frame hook; three threads (posts and takes, OwnerEnds, frames and pumps) racing over 600 fights.
+// chained frame hook; three threads (posts and takes, OwnerEnds, frames and pumps) racing over 600 fights; the take
+// gate of ticket 5238 (closed: no hold; a hold of a closed or older opening released without the watchdog sink).
 // With VP_COMBAT_HOLD_BINDING also the binding against a fake image header and the build table (old build only).
 // Exit code 0 when every check passes, 1 otherwise; "--expect-fail" adds one check that must fail.
 #include "proxy_combat_hold.h"
@@ -414,6 +415,77 @@ void CaseNotPlayed()
 	CHECK(CounterOf(501) == 0 && CH::Test::NotPlayed() == 1 && CH::Test::DropsEnd() == 1);
 	CHECK(LogHas("LOUD: combat hold: drop id 501 by OwnerEnd (the server could not play this fight)") && g_loud == 1);
 	CHECK(CH::CurrentState() == CH::kActive);
+}
+
+// Ticket 5238 (fork #55): the take gate. Closed: a carried combat call takes no hold (counted), the record passes at
+// once. Open: held as before. A hold still held when the gate closes, or taken under an older opening (a take racing the
+// close and a reopen), is released at the next frame without the watchdog sink (route S is not disarmed). A hold of the
+// current opening still goes to the watchdog sink at its bound (the server took route S and lost the fight).
+int g_wdCalls = 0;
+uint32_t g_wdId = 0;
+void WdSink(uint32_t id, DWORD, bool)
+{
+	++g_wdCalls;
+	g_wdId = id;
+}
+void CaseTakeGate()
+{
+	Fresh();
+	g_wdCalls = 0;
+	CH::SetWatchdogSink(WdSink);
+	CHECK(CH::Arm(GoodTarget()));
+	CHECK(CH::TakeGateOpen());   // open by default: the hold alone holds every visualised fight
+	CH::SetTakeGate(false);
+	CHECK(!CH::TakeGateOpen());
+	Fight(1101, 40);
+	CHECK(CounterOf(1101) == 0 && CH::Test::Takes() == 0 && CH::Test::Held() == 0 && CH::Test::NotTaken() == 1);
+	CHECK(LogHas("combat hold: id 1101 not held: the server has not taken route S for its generation yet") && g_loud == 0);
+	CHECK(Pump() == 2);
+	Pump();
+	CHECK(Find(1101) == NULL);   // dispatched and collected at once: the EXE's own way
+	// open: held
+	CH::SetTakeGate(true);
+	Fight(1103, 41);
+	CHECK(CounterOf(1103) == 1 && CH::Test::Held() == 1);
+	// closed while held (a new generation, not taken yet): released at the next frame, not by the watchdog
+	CH::SetTakeGate(false);
+	CHECK(CounterOf(1103) == 1);
+	CH::OnFrame();
+	CHECK(CounterOf(1103) == 0 && CH::Test::Held() == 0 && CH::Test::ReleasedNotTaken() == 1);
+	CHECK(CH::Test::DropsWatchdog() == 0 && CH::Test::Released() == 0 && g_wdCalls == 0 && g_loud == 0);
+	CHECK(LogHas("drop id 1103 by route S not taken for the server's current generation (released, route S stays armed)"));
+	// a take of an older opening: closed and reopened before the hold's next frame
+	CH::SetTakeGate(true);
+	Fight(1105, 42);
+	CHECK(CounterOf(1105) == 1);
+	CH::SetTakeGate(false);
+	CH::SetTakeGate(true);
+	CHECK(CH::TakeGateOpen());
+	CH::OnFrame();
+	CHECK(CounterOf(1105) == 0 && CH::Test::ReleasedNotTaken() == 2 && g_wdCalls == 0);
+	// open again with no close: the same opening, its hold is kept and ends by OwnerEnd
+	Fight(1107, 43);
+	CH::SetTakeGate(true);
+	CH::OnFrame();
+	CHECK(CounterOf(1107) == 1 && CH::Test::Held() == 1);
+	CH::OwnerEnd(1107, true);
+	CH::OnFrame();
+	CHECK(CounterOf(1107) == 0 && CH::Test::DropsEnd() == 1);
+	// a hold of the current opening never started: the outer bound and the watchdog sink, as before 5238
+	Fight(1109, 44);
+	g_now += CH::kLimitAirMs + CH::kGraceMs;
+	CH::OnFrame();
+	CHECK(CounterOf(1109) == 0 && CH::Test::DropsWatchdog() == 1 && CH::Test::DropsOuter() == 1);
+	CHECK(g_wdCalls == 1 && g_wdId == 1109);
+	char line[700];
+	CH::CountersLine(line, sizeof(line));
+	CHECK(strstr(line, "not held before route S was taken 1 (gate open, released not taken 2)") != NULL);
+	CHECK(strstr(line, "drops 4 (OwnerEnd 1, watchdog 1, released 0") != NULL);
+	CH::SetWatchdogSink(NULL);
+	// the gate is open again after a Reset
+	CH::SetTakeGate(false);
+	Fresh();
+	CHECK(CH::TakeGateOpen());
 }
 
 // Ticket 4783 (W24 #8726, MC #8731): a burst of 9 fights taken in one frame and played by the server one after another
@@ -899,6 +971,7 @@ int main(int argc, char** argv)
 	CaseNotVisualisedAndMiss();
 	CaseWatchdog();
 	CaseNotPlayed();
+	CaseTakeGate();
 	CaseBurst();
 	CaseLoadDuringFight();
 	CaseCounterTakenAway();

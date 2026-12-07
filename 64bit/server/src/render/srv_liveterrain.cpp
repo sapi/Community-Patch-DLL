@@ -265,6 +265,7 @@ void LiveTerrain::onField(LoadIn&& in, const std::vector<SrvFeed::PlotRecord>& b
 	m_loadSeq = in.loadSeq;
 	m_waitLines = 0;
 	m_waitsThisLoad = 0;
+	m_continentNoted = false;
 	// the filter's baseline is the table the producer is made from (a change after it is posted behind the create job)
 	m_last = baseline;
 	m_prodTable = baseline;
@@ -277,6 +278,7 @@ void LiveTerrain::onField(LoadIn&& in, const std::vector<SrvFeed::PlotRecord>& b
 		std::lock_guard<std::mutex> lk(m_mu);
 		m_c.loads++;
 		m_c.fieldGeneration = 0;
+		m_c.continentKept = 0;
 		m_ready = false;
 	}
 	m_j = Journal();
@@ -391,6 +393,41 @@ void LiveTerrain::onTable(const std::vector<SrvFeed::PlotRecord>& recs, uint32_t
 			continue;
 		}
 		sent[i] = m_prodTable[i];
+	}
+	// Ticket 5227 (live-terrain.md 11.12): the continent art is a producer input (its pattern cells carry it: buildCells in
+	// render/src/liveterrain/producer.cpp) that FieldRelevantChange does not look at. VP changes it during play whenever a farm
+	// is built (CvPlot::setImprovementType, "New Farm Resources"). Sent as it is, such a plot posted no job of its own, sat in
+	// every later table and made the next real change's window span the map (TooLarge), so that every later change of the
+	// load waited for the reload; the held-plot rule released it at once (its change is not relevant). So a
+	// plot whose record differs from the producer's only there keeps the producer's art: stock keeps the load's terrain
+	// until a reload too. A plot with a relevant change takes its new art with it, as the reload does.
+	int64_t kept = 0;
+	size_t firstKept = 0;
+	for(size_t i = 0; i < sent.size(); ++i)
+	{
+		if(sent[i].artType == m_prodTable[i].artType || FieldRelevantChange(m_prodTable[i], sent[i]))
+			continue;
+		if(!kept)
+			firstKept = i;
+		sent[i].artType = m_prodTable[i].artType;
+		kept++;
+	}
+	if(kept)
+	{
+		bool note = false;
+		{
+			std::lock_guard<std::mutex> lk(m_mu);
+			m_c.continentKept = std::max(m_c.continentKept, kept);
+		}
+		if(!m_continentNoted)
+		{
+			m_continentNoted = true;
+			note = true;
+		}
+		if(note)
+			logf("live terrain: load seq %u: %lld plot(s) changed only their continent art (first %u,%u; VP's farm art): the "
+			     "producer keeps the load's art for them until a relevant change or the reload, as stock (ticket 5227)",
+			     m_loadSeq, (long long)kept, (unsigned)(firstKept % W), (unsigned)(firstKept / W));
 	}
 	int64_t relevant = 0;
 	for(size_t i = 0; i < sent.size(); ++i)
@@ -767,11 +804,11 @@ void LiveTerrain::statsLine(char* out, size_t n) const
 	_snprintf_s(out, n, _TRUNCATE,
 	            "live terrain: loads %lld, producers %lld (errors %lld, last %.0f ms), changes posted %lld (merged %lld), live %lld "
 	            "(applied %lld, apply errors %lld), waits %lld, no change %lld, errors %lld, stale %lld, generation %u, max change "
-	            "%.1f ms, max apply %.1f ms",
+	            "%.1f ms, max apply %.1f ms, continent-only plots kept %lld",
 	            (long long)c.loads, (long long)c.creates, (long long)c.createErrors, c.createMsLast, (long long)c.changesPosted,
 	            (long long)c.changesMerged, (long long)c.live, (long long)c.applied, (long long)c.applyErrors, (long long)c.waits,
 	            (long long)c.noChange, (long long)c.changeErrors, (long long)c.staleResults, c.fieldGeneration, c.changeMsMax,
-	            c.applyMsMax);
+	            c.applyMsMax, (long long)c.continentKept);
 }
 
 // ---- The scene bundle's text form of the journal ----------------------------------------------------------------------

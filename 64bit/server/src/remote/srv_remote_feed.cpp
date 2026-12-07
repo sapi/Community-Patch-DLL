@@ -39,6 +39,14 @@
 //   ICvCombatInfo1::GetDamageInflicted (pure-methods.tsv 'conditional': it fires the Lua GameEvent BattleDamageDelta when
 //   EVENTS_BATTLES and EVENTS_BATTLES_DAMAGE are on) is called ONLY while the DLL's CustomModOptions has that event off
 //   (SrvDbBattleDamageEvents, read once per load), i.e. only while it is a plain read.
+// Ticket 5222 (2026-12-04): ICvUnit1::GetHeadMissionData, ICvMissionData1::GetMissionType and Destroy, and
+// ICvGameContext1::GetInfoTypeForString("MISSION_ROUTE_TO", true), in OnUnitMoved for kind 12's kEventHeadRoute (and,
+// 2026-12-05, in OnUnitPlot for kind 13's: Quick Movement shows a route step as a teleport). Audited
+// here, server-only (proxy/model/pure-methods.tsv is not changed; as 5062's GetX / GetY), at the x64 pin d351d20b3:
+// CvDllUnit.cpp 186-190 wraps the unit's head MissionData in a new CvDllMissionData (refcount 1, nothing of the unit
+// changed) or returns NULL; CvDllMissionData.cpp 94-97 returns m_pMissionData->eMissionType; Destroy (59-62) drops the
+// wrapper's reference; CvDllContext.cpp 346-349 is GC.getInfoTypeForString (a lookup in the type table, hideAssert true:
+// no assert dialog).
 #include "srv_remote.h"
 #include "srv_remote_feed.h"
 #include "feed/srv_feed.h"
@@ -965,6 +973,22 @@ namespace
 		r.era = bRow ? I16(pr.era) : (int16_t)-1;
 	}
 
+	// Ticket 5222: true when the unit's head mission is MISSION_ROUTE_TO (pure getters, audited in the header). The type
+	// index is looked up at each call: a map lookup, and it follows a database reload.
+	bool HeadMissionIsRoute(ICvUnit1* u)
+	{
+		ICvGameContext1* pCtx = SrvRemote::Context();
+		if(!pCtx)
+			return false;
+		ICvMissionData1* m = u->GetHeadMissionData();
+		if(!m)
+			return false;
+		const int iType = (int)m->GetMissionType();
+		m->Destroy();
+		const int iRoute = pCtx->GetInfoTypeForString("MISSION_ROUTE_TO", true);
+		return iRoute >= 0 && iType == iRoute;
+	}
+
 	SrvFeed::Event UnitEvent(uint16_t uKind, const SrvFeed::UnitRecord& r)
 	{
 		SrvFeed::Event e = MakeEvent(uKind, r.plot);
@@ -1502,8 +1526,10 @@ void OnUnitMoved(ICvUnit1* pUnit, const int* piPlots, uint32_t n)
 		}
 		SrvFeed::UnitRecord r;
 		ReadUnit(pUnit, r);
-		SrvFeed::PushUnitPath(UnitEvent(SrvFeed::kUnitMoved, r), &r, SrvFeed::UnitOp::kUpsert,
-		                      reinterpret_cast<const int32_t*>(piPlots), piPlots ? n : 0);
+		SrvFeed::Event e = UnitEvent(SrvFeed::kUnitMoved, r);
+		if(HeadMissionIsRoute(pUnit))
+			e.flags = (uint16_t)(e.flags | SrvFeed::kEventHeadRoute);   // ticket 5222
+		SrvFeed::PushUnitPath(e, &r, SrvFeed::UnitOp::kUpsert, reinterpret_cast<const int32_t*>(piPlots), piPlots ? n : 0);
 	}
 	catch(...)
 	{
@@ -1530,6 +1556,10 @@ void OnUnitPlot(uint16_t uKind, ICvUnit1* pUnit, ICvPlot1* pFrom, ICvPlot1* pTo)
 		SrvFeed::Event e = UnitEvent(uKind, r);
 		e.a[2] = a2;
 		e.a[3] = a3;
+		// ticket 5222 (2026-12-05 live, unit-controller.md 21.5): with Quick Movement the DLL shows a move as a teleport
+		// (CvUnit::move -> SetPosition -> GameplayUnitTeleported), so a Route To's steps come as kind 13: marked as kind 12's
+		if(uKind == SrvFeed::kUnitTeleported && HeadMissionIsRoute(pUnit))
+			e.flags = (uint16_t)(e.flags | SrvFeed::kEventHeadRoute);
 		SrvFeed::PushUnit(e, &r, SrvFeed::UnitOp::kUpsert);
 	}
 	catch(...)

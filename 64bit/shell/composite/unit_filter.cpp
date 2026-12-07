@@ -382,6 +382,9 @@ static char g_capStageNote[96];             // ticket 0925: a CONFIG ERROR line 
 static bool g_copyMove;
 static uint32_t g_readSpin;
 static volatile LONG g_copyMoves, g_skinPendReads;
+// ticket 5246: the model draws' target probes (a context's RTV/DSV changed): by GetResource (not the back buffer), answered
+// as the back buffer from the composite's record, and refused while that record was not ready (the draw passed)
+static volatile LONG g_tgtProbe, g_tgtBb, g_tgtBbWait;
 static volatile LONG g_mActive;            // any of the three
 static uint32_t g_filterState2 = 0xFFFFFFFFu;
 static volatile LONGLONG g_mDrawQpc, g_mPubQpc;   // the tap's time in the draws and in the publication
@@ -2403,9 +2406,22 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (s->lastRtv != (void*)g.rtv || s->lastDsv != (void*)g.dsv || !s->lastTargetOk)
 		{
 			memset(s->lastTarget, 0, sizeof(s->lastTarget));
+			s->lastTargetOk = 0;
 			ID3D11Resource* rr = nullptr; ID3D11Texture2D* t2 = nullptr; D3D11_TEXTURE2D_DESC td;
-			if (g.rtv) { g.rtv->GetResource(&rr); if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2)
-				{ t2->GetDesc(&td); s->lastTarget[0] = td.Width; s->lastTarget[1] = td.Height; s->lastTarget[2] = td.SampleDesc.Count; s->lastTarget[3] = td.Format; t2->Release(); t2 = nullptr; } }
+			// Ticket 5246 (fork #50 on 0.1b7: "EXCEPTION 0xC0000005 in the draw detour at dxgi.dll+0x44462" on an EXE worker
+			// thread, RTSS in the game): a view of the swap chain's back buffer (the scene's target at MSAASamples 1) is
+			// answered from the composite's record, never by GetResource: the back buffer's AddRef, QueryInterface and Release
+			// are the swap chain's, in dxgi, and RTSS writes its jump over them while the game runs (0895's race).
+			const int bbAns = g.rtv ? Shell_BackBufferTarget(g.rtv, s->lastTarget) : 0;
+			if (bbAns < 0) { InterlockedIncrement(&g_tgtBbWait); memset(s->lastTarget, 0, sizeof(s->lastTarget)); s->mc[MC_BOUND]++; break; }
+			if (bbAns > 0) InterlockedIncrement(&g_tgtBb);
+			else if (g.rtv)
+			{
+				InterlockedIncrement(&g_tgtProbe);
+				g.rtv->GetResource(&rr);
+				if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2)
+					{ t2->GetDesc(&td); s->lastTarget[0] = td.Width; s->lastTarget[1] = td.Height; s->lastTarget[2] = td.SampleDesc.Count; s->lastTarget[3] = td.Format; t2->Release(); t2 = nullptr; }
+			}
 			if (rr) { rr->Release(); rr = nullptr; }
 			g.dsv->GetResource(&rr);
 			if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t2)) && t2) { t2->GetDesc(&td); s->lastTarget[4] = td.Width; s->lastTarget[5] = td.Height; t2->Release(); }
@@ -4320,6 +4336,16 @@ void UnitFilter_StatsLine(void (*log)(const char* fmt, ...), double elapsedMs)
 	for (size_t i = 0; i < sizeof(UfSum) / 4; ++i) o[i] = a[i] - b[i];
 	LogSum(log, "1s", d, elapsedMs);
 	LogSum(log, "totals", cur, elapsedMs);
+	{
+		// ticket 5246: the draw detour's target probes, logged only in a stats tick in which they changed
+		static LONG s_tgt[3];
+		const LONG p = g_tgtProbe, b = g_tgtBb, w = g_tgtBbWait;
+		if (p != s_tgt[0] || b != s_tgt[1] || w != s_tgt[2])
+		{
+			log("modelfilter target totals: probes=%ld bb_record=%ld bb_wait=%ld", p, b, w);
+			s_tgt[0] = p; s_tgt[1] = b; s_tgt[2] = w;
+		}
+	}
 	prev = cur;
 	ModelStatsLines(log, elapsedMs, cur, d);
 }

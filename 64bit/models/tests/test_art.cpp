@@ -126,6 +126,99 @@ void test_fxsxml() {
     }
 }
 
+// Ticket 5261 (fork #63): an entry that only adds an optional reference (<TimedTrigger>, <DecisionTree>, <AnimGraph>,
+// <Texture>) and has no usable file attribute (absent or empty) is skipped and counted, and the model loads; before 5261
+// one such entry failed the whole model (Err::Xml), and the units pre-check ended the game (a mod's hydra.fxsxml line 36,
+// "<TimedTrigger> without a file attribute"). <Mesh>, <Animation> and <StateMachine> without a file still fail.
+void test_fxsxml_entry_without_file() {
+    struct Case {
+        const char* element;
+        const char* entry;   // the entry without a usable file, on line 4
+    };
+    const Case cases[] = {
+        {"TimedTrigger", "<TimedTrigger state=\"3\"/>"},
+        {"TimedTrigger", "<TimedTrigger file=\"\" state=\"0,1,2\"/>"},
+        {"DecisionTree", "<DecisionTree/>"},
+        {"AnimGraph", "<AnimGraph file=\"\"/>"},
+        {"Texture", "<Texture source=\"Max\"/>"},
+    };
+    for (const Case& c : cases) {
+        const std::string s = std::string("<Asset>\n") +
+                              "\t<Mesh file=\"Hydra.gr2\"/>\n"
+                              "\t<Animation file=\"Hydra_IdleA.gr2\" ec=\"1000\"/>\n"
+                              "\t" + c.entry + "\n"
+                              "\t<TimedTrigger file=\"FX_Triggers_Hydra.ftsxml\" state=\"3\"/>\n"
+                              "\t<Texture file=\"Hydra_DIFF.dds\"/>\n"
+                              "\t<DecisionTree file=\"Tree.ddtxml\"/>\n"
+                              "\t<AnimGraph file=\"IDLE_GRAPH.dge\"/>\n"
+                              "\t<StateMachine file=\"1_OMNI_STATE_01.fsmxml\"/>\n"
+                              "</Asset>\n";
+        FxsAsset a;
+        Error e;
+        const bool ok = parse_fxsxml(s.data(), s.size(), a, &e);
+        std::printf("fxsxml entry without file %s: %s%s\n", c.entry, ok ? "Ok" : "refused: ", ok ? "" : e.what.c_str());
+        CHECK(ok);
+        CHECK_EQ(a.mesh, std::string("Hydra.gr2"));
+        CHECK_EQ(a.animations.size(), (size_t)1);
+        // the entries with a file are all kept; the one without is not
+        CHECK(a.timed_triggers.size() == 1 && a.timed_triggers[0].file == "FX_Triggers_Hydra.ftsxml");
+        CHECK(a.textures.size() == 1 && a.textures[0] == "Hydra_DIFF.dds");
+        CHECK(a.decision_trees.size() == 1 && a.decision_trees[0] == "Tree.ddtxml");
+        CHECK(a.anim_graphs.size() == 1 && a.anim_graphs[0] == "IDLE_GRAPH.dge");
+        CHECK_EQ(a.state_machines.size(), (size_t)1);
+        CHECK(a.unknown.empty());
+        // the skipped entry is counted with its element and line
+        CHECK_EQ(a.skipped.size(), (size_t)1);
+        if (a.skipped.size() == 1) {
+            CHECK_EQ(a.skipped[0].element, std::string(c.element));
+            CHECK_EQ(a.skipped[0].line, 4);
+            CHECK_EQ(a.skipped[0].text(), "line 4: <" + std::string(c.element) + "> without a file attribute");
+        }
+        // resolve_fxsxml carries it into ResolvedArt (for the units pre-check) and names it in problems
+        FakeProvider fp;
+        fp.put("Hydra.fxsxml", s, "mod:Assets/Units/Hydra/");
+        fp.put("Hydra.gr2", "x");
+        ResolvedArt r;
+        Error re;
+        CHECK(resolve_fxsxml(fp, "Assets/Units/Hydra/Hydra.fxsxml", r, &re));
+        CHECK(r.mesh.found);
+        CHECK(r.skipped.size() == 1 && r.skipped[0].line == 4 && r.skipped[0].element == c.element);
+        size_t named = 0;
+        for (auto& p : r.problems)
+            named += p == "skipped entry of hydra.fxsxml: line 4: <" + std::string(c.element) + "> without a file attribute";
+        CHECK_EQ(named, (size_t)1);
+    }
+    // two entries without a file: both counted, in document order; a file with none skips nothing
+    {
+        const std::string s =
+            "<Asset>\n<Mesh file=\"x.gr2\"/>\n<TimedTrigger/>\n<Texture file=\"\"/>\n<TimedTrigger file=\"t.ftsxml\"/>\n</Asset>\n";
+        FxsAsset a;
+        Error e;
+        CHECK(parse_fxsxml(s.data(), s.size(), a, &e));
+        CHECK(a.skipped.size() == 2 && a.skipped[0].element == "TimedTrigger" && a.skipped[0].line == 3 &&
+              a.skipped[1].element == "Texture" && a.skipped[1].line == 4);
+        CHECK(a.timed_triggers.size() == 1 && a.textures.empty());
+        FxsAsset w;
+        const std::string ws = kWarriorFxs;
+        CHECK(parse_fxsxml(ws.data(), ws.size(), w, &e));
+        CHECK(w.skipped.empty());
+    }
+    // still refused: the model cannot be drawn (or animated) without these
+    const char* bad[] = {
+        "<Asset>\n<Mesh file=\"x.gr2\"/>\n<Animation ec=\"1000\"/>\n</Asset>",             // animation without file
+        "<Asset>\n<Mesh file=\"x.gr2\"/>\n<Animation file=\"\" ec=\"1000\"/>\n</Asset>",   // empty file
+        "<Asset>\n<Mesh file=\"\"/>\n<TimedTrigger state=\"3\"/>\n</Asset>",                // mesh with an empty file
+        "<Asset>\n<Mesh file=\"x.gr2\"/>\n<StateMachine/>\n</Asset>",                       // state machine without file
+    };
+    for (const char* b : bad) {
+        FxsAsset ba;
+        Error be;
+        CHECK(!parse_fxsxml(b, std::strlen(b), ba, &be));
+        CHECK(be.code == Err::Xml);
+        CHECK(be.what.find("without a file attribute") != std::string::npos);
+    }
+}
+
 const char* kWonders1 =
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<WonderArtInfos>\n"
     "  <!-- WONDER STONEHENGE -->\n"
@@ -423,6 +516,7 @@ int main() {
     test_basename();
     test_xml_scanner();
     test_fxsxml();
+    test_fxsxml_entry_without_file();
     test_wonder_parser();
     test_tsv();
     test_chains();

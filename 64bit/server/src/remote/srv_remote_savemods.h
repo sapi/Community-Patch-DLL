@@ -52,6 +52,16 @@ std::string HashText(const unsigned char* p16);
 std::string DescribeMods(const std::vector<Mod>& header, bool headerKnown, const std::vector<Mod>& active, bool activeKnown);
 // The player's summary line for a failed load after a mismatch (one sentence; the popup's summary).
 std::string PlayerSummary();
+// Ticket 5245 (fork #59): how a .Civ5Save's body ends. The game's save writer deflates the save's data as the DLL's Write
+// calls hand it over (Z_NO_FLUSH) and writes a full piece of 65,536 bytes each time its output buffer fills; only when
+// every object is written does it flush with Z_SYNC_FLUSH, which ends the zlib stream on the empty stored block
+// 00 00 FF FF, and write the rest as the last, shorter piece. A body whose last piece does not end on those four bytes
+// was cut: the writer stopped (the process ended) between two pieces, and no build can load the file.
+// file: the whole file; pieces: offset and length of each compressed piece in it (Civ5Split). True when cut. *pDetail
+// (when given) describes the pieces either way.
+bool BodyCut(const std::string& file, const std::vector<std::pair<size_t, size_t> >& pieces, std::string* pDetail);
+// The player's summary line for a load that ran off the end of a cut save (the popup's summary).
+std::string CutSummary();
 
 // ---- the module ----
 // A save's read begins: szSaveFile its path (NULL or "" when unknown), pHash16 the body's bytes 4..19 (NULL when not
@@ -73,7 +83,19 @@ void EndLoad(bool bOk, const char* szWhy);
 // (a): after a deserialization error a render-* end is the misread's damage too. The mismatch stays armed for the whole
 // session: the DLL itself says a mismatched load may corrupt the game, and the server has no "load ended" mark in remote
 // mode. Returns true when it changed them.
+// Ticket 5245 (fork #59), checked first: an end with the code engine-exception whose reason names kRtE_StreamRead (the
+// engine's save stream threw: a read past its end) after BeginLoad, when the load's bytes are known (SetLoadBytesFn):
+// the save is looked for by its first bytes (as above: newest first, at most 400 files and 6 s); when that file's body
+// is cut (BodyCut) and the DLL read no more than the file's body holds, the code becomes save-incomplete, the summary
+// CutSummary() and the reason names the file, its pieces and "what ended the server (code engine-exception)". One
+// "save cut:" line in server.log either way. Otherwise nothing changes here and the mismatch rules apply.
 bool OverrideFatal(std::string* pToken, std::string* pSummary, std::string* pReason);
+// Ticket 5245: the bytes the DLL has read so far from the load's engine stream (remote mode: SrvRt::PulledBytes, set by
+// srv_remote_savevariant.cpp; NULL, the default: none, the cut check is skipped). Returns their count; *prefix gets the
+// first maxPrefix of them.
+typedef size_t (*LoadBytesFn)(std::string* prefix, size_t maxPrefix);
+void SetLoadBytesFn(LoadBytesFn pfn);
+const char* const kCutCode = "save-incomplete";   // the fatal record's code of a cut save (the proxy's stage of the same name)
 // Ticket 0744: the end at the DLL's first deserialization error of a load (one that BeginLoad began). The hook must not
 // return (remote mode: SrvRemote::ReportAndExit); NULL (the default, direct mode): no end, the load reads on as before.
 typedef void (*EndFn)(int code, const char* szWhy);

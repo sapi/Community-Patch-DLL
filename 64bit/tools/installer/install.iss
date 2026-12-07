@@ -33,11 +33,15 @@ const
   // waiting this long before each try: about 2 s in all
   P64DeleteRetries = 20;
   P64DeleteWaitMs = 100;
-  // the same for P64MoveRetry's renames (P64PlaceFile's checked copy over its destination, P64PlaceIniModeOff's,
-  // P64WriteRecord's record): an antivirus scan of the file just written, or of the file it replaces, refusing with
-  // error 5 or 32: this many more tries, this long apart, about 10 s in all
-  P64MoveRetries = 40;
-  P64MoveWaitMs = 250;
+  // ticket 5233: a rename or replace refused with one of these two codes (another process, a real-time antivirus scan or
+  // the search indexer, has the source or the target open for an instant) is tried again this many times, waiting this
+  // long before each try: about 5 s in all. Not when the target is read-only (that refusal is permanent).
+  P64ErrAccessDenied = 5;
+  P64ErrSharingViolation = 32;
+  P64MoveRetries = 25;
+  P64MoveWaitMs = 200;
+  P64AttrReadOnly = $1;
+  P64AttrInvalid = -1;   // INVALID_FILE_ATTRIBUTES as a signed 32-bit value
   // ticket 0574: the release's option set in the payload (configuration i3), lines "Section<TAB>Key<TAB>Value"
   P64OptionsSetName = 'VP64\release-options.txt';
   P64OptionsFileName = 'VP64Options.ini';
@@ -123,6 +127,9 @@ function P64SetFileAttributes(lpFileName: String; dwFileAttributes: Cardinal): B
 // ticket 5162: the delete itself, so that DLLGetLastError gives its error code for the retry's log line
 function P64DeleteFileW(lpFileName: String): BOOL;
   external 'DeleteFileW@kernel32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import)
+// ticket 5233: a read-only target is not retried by P64MoveFileRetry
+function P64GetFileAttributes(lpFileName: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';  // export-check: allow=e-mail (an Inno Setup import)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Small helpers
@@ -216,30 +223,48 @@ begin
   if Result then P64Log('deleted ' + FileName) else P64Log('cannot delete ' + FileName);
 end;
 
-// MoveFileEx(Src, Dest, Flags). As P64DeleteOwn (ticket 5162), a rename refused with ERROR_ACCESS_DENIED (5) or
-// ERROR_SHARING_VIOLATION (32) is tried again P64MoveRetries times, P64MoveWaitMs apart, one log line per retry: an
-// antivirus scan of a file just written can hold it for a moment (seen as "Access is denied" on record.partial in
-// the art step's whole-installer tests). Any other error returns at once. False after the last try; Code its error.
-function P64MoveRetry(const Src, Dest: String; Flags: Cardinal; var Code: Integer): Boolean;
+// Ticket 5233: MoveFileEx(Src, Dest, Flags), tried again when it is refused with ERROR_ACCESS_DENIED or
+// ERROR_SHARING_VIOLATION: another process (a real-time antivirus scan or the search indexer) may hold the file just
+// written, or the target, for an instant (an install failed at step 40 on c5h-new-b, 2026-12-05: the 40th rewrite of
+// record.partial refused with Access is denied). Up to P64MoveRetries more tries, P64MoveWaitMs apart (about 5 s), with
+// one LOUD log line per retry. No retry when the target is read-only (permanent) or for any other code. Code is the
+// error code of the last try (0 on success), for the caller's message, which is the same as before 5233.
+function P64MoveFileRetry(const Src, Dest: String; Flags: Cardinal; var Code: Integer): Boolean;
 var
   Tries: Integer;
+  A: Integer;
 begin
-  Tries := 0;
   Code := 0;
+  Tries := 0;
   repeat
     Result := P64MoveFileEx(Src, Dest, Flags);
-    if Result then Exit;
+    if Result then Break;
     Code := DLLGetLastError;
-    if ((Code <> 5) and (Code <> 32)) or (Tries >= P64MoveRetries) then Exit;
+    if (Code <> P64ErrAccessDenied) and (Code <> P64ErrSharingViolation) then Break;
+    if Code = P64ErrAccessDenied then begin
+      A := P64GetFileAttributes(Dest);
+      if (A <> P64AttrInvalid) and ((A and P64AttrReadOnly) <> 0) then begin
+        P64Log('rename refused (error ' + IntToStr(Code) + '), not retried: the target is read-only: ' + Dest);
+        Break;
+      end;
+    end;
+    if Tries >= P64MoveRetries then begin
+      P64Log('LOUD: rename still refused after ' + IntToStr(P64MoveRetries) + ' retries (error ' + IntToStr(Code) +
+        ': ' + SysErrorMessage(Code) + '): ' + Src + ' -> ' + Dest);
+      Break;
+    end;
     Tries := Tries + 1;
-    P64Log('cannot rename yet (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '), retry ' + IntToStr(Tries) +
-      ' of ' + IntToStr(P64MoveRetries) + ' in ' + IntToStr(P64MoveWaitMs) + ' ms: ' + Src + ' -> ' + Dest);
+    P64Log('LOUD: rename refused (error ' + IntToStr(Code) + ': ' + SysErrorMessage(Code) + '; another process ' +
+      'holds the file for a moment, an antivirus scan or the indexer?), retry ' + IntToStr(Tries) + ' of ' +
+      IntToStr(P64MoveRetries) + ' in ' + IntToStr(P64MoveWaitMs) + ' ms: ' + Src + ' -> ' + Dest);
     Sleep(P64MoveWaitMs);
   until False;
+  if Result and (Tries > 0) then
+    P64Log('LOUD: rename done at retry ' + IntToStr(Tries) + ': ' + Src + ' -> ' + Dest);
 end;
 
 // Copies Src to Dest+'.p64tmp', checks the copy's SHA-256 against WantSha, then renames it over Dest (MoveFileEx,
-// replace existing, write through; P64MoveRetry). Dest is never left half written.
+// replace existing, write through; P64MoveFileRetry). Dest is never left half written.
 function P64PlaceFile(const Src, Dest, WantSha: String; var Err: String): Boolean;
 var
   Tmp, H: String;
@@ -261,7 +286,7 @@ begin
     Err := 'the copy ' + Tmp + ' has SHA-256 ' + H + ', expected ' + WantSha;
     Exit;
   end;
-  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+  if not P64MoveFileRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
@@ -358,7 +383,7 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+  if not P64MoveFileRetry(Tmp, Dest, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     Err := 'cannot rename ' + Tmp + ' to ' + Dest + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
@@ -581,7 +606,7 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveRetry(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+  if not P64MoveFileRetry(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
@@ -752,6 +777,7 @@ end;
 procedure P64BackupBytes(const Sha: String; const Data: AnsiString; const What: String);
 var
   B, Tmp: String;
+  Code: Integer;
 begin
   B := AddBackslash(P64BackupDir(P64Head.MyGames)) + Sha;
   if P64Sha(B) = Sha then begin
@@ -765,9 +791,9 @@ begin
     P64DeleteOwn(Tmp);
     RaiseException('backup of ' + What + ': ' + Tmp + ' does not have the SHA-256 ' + Sha);
   end;
-  if not P64MoveFileEx(Tmp, B, P64MoveReplace or P64MoveWriteThrough) then begin
+  if not P64MoveFileRetry(Tmp, B, P64MoveReplace or P64MoveWriteThrough, Code) then begin
     P64DeleteOwn(Tmp);
-    RaiseException('backup of ' + What + ': cannot rename ' + Tmp + ' to ' + B + ': ' + SysErrorMessage(DLLGetLastError));
+    RaiseException('backup of ' + What + ': cannot rename ' + Tmp + ' to ' + B + ': ' + SysErrorMessage(Code));
   end;
   P64Log('placed ' + B + ' (' + Sha + ', ' + What + ')');
   P64Step('backup', B, Sha, '');
@@ -1101,7 +1127,7 @@ procedure P64TerrainCapStaleOff(const MyGames: String);
 var
   Side, Gfx, Tmp, Tr: String;
   S, T, Rec, Line, Body, Res, CrLf: AnsiString;
-  i, j, k, p, n: Integer;
+  i, j, k, p, n, Code: Integer;
   InSec, Done, Changed: Boolean;
 begin
   Side := AddBackslash(MyGames) + P64GfxSideName;
@@ -1173,7 +1199,7 @@ begin
     Tmp := Gfx + P64TmpSuffix;
     Changed := SaveStringToFile(Tmp, Res, False);
     if Changed then
-      if not P64MoveFileEx(Tmp, Gfx, P64MoveReplace or P64MoveWriteThrough) then Changed := False;
+      if not P64MoveFileRetry(Tmp, Gfx, P64MoveReplace or P64MoveWriteThrough, Code) then Changed := False;
     if not Changed then begin
       P64DeleteOwn(Tmp);
       P64Note('cannot write ' + Gfx + ' (read-only?); your own Terrain64Chunks value (' + Rec + ') stays in ' + Side);
@@ -2001,7 +2027,7 @@ function P64WriteOptions(const FileName, Release: String; const Secs, Keys, Vals
 var
   Outp, Eol: AnsiString;
   L: TArrayOfString;
-  i: Integer;
+  i, Code: Integer;
   Tmp: String;
 begin
   Result := False;
@@ -2023,8 +2049,8 @@ begin
     Err := 'cannot write ' + Tmp;
     Exit;
   end;
-  if not P64MoveFileEx(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough) then begin
-    Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(DLLGetLastError);
+  if not P64MoveFileRetry(Tmp, FileName, P64MoveReplace or P64MoveWriteThrough, Code) then begin
+    Err := 'cannot rename ' + Tmp + ' to ' + FileName + ': ' + SysErrorMessage(Code);
     P64DeleteOwn(Tmp);
     Exit;
   end;

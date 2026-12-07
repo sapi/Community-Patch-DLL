@@ -130,6 +130,44 @@ std::string PlayerSummary()
 	       "could not load it; this is not a failure of the 64-bit patch, and the same save fails in Vox Populi without "
 	       "the patch too. Load the save with the mods it was made with.";
 }
+
+// Ticket 5245 (fork #59): see the header. The game's last piece ends on the empty stored block of its Z_SYNC_FLUSH.
+bool BodyCut(const std::string& file, const std::vector<std::pair<size_t, size_t> >& pieces, std::string* pDetail)
+{
+	static const unsigned char kSync[4] = {0x00, 0x00, 0xFF, 0xFF};
+	size_t total = 0, lastAt = 0, lastLen = 0;
+	bool have = false;
+	for(size_t i = 0; i < pieces.size(); ++i)
+	{
+		if(pieces[i].second == 0 || pieces[i].first > file.size() || pieces[i].second > file.size() - pieces[i].first)
+			continue;   // an empty piece, or one past the file's end (Civ5Split gives neither)
+		total += pieces[i].second;
+		lastAt = pieces[i].first;
+		lastLen = pieces[i].second;
+		have = true;
+	}
+	bool synced = have && lastLen >= 4;
+	for(size_t i = 0; synced && i < 4; ++i)
+		synced = (unsigned char)file[lastAt + lastLen - 4 + i] == kSync[i];
+	if(pDetail)
+	{
+		char sz[256];
+		snprintf(sz, sizeof(sz), "%zu compressed piece%s, %zu bytes, the last one %zu bytes long%s, %s", pieces.size(),
+		         pieces.size() == 1 ? "" : "s", total, lastLen, lastLen == 65536 ? " (a full piece)" : "",
+		         !have ? "no piece in the file"
+		               : synced ? "ending on the zlib sync flush 00 00 FF FF (the game finished writing it)"
+		                        : "NOT ending on the zlib sync flush 00 00 FF FF (the game stopped while writing it)");
+		*pDetail = sz;
+	}
+	return have && !synced;
+}
+
+std::string CutSummary()
+{
+	return "This save file is incomplete: the game stopped while it was writing this save, so the file holds only the "
+	       "start of the game's data, and no version of the game can load it, with or without the 64-bit patch. Load an "
+	       "earlier save.";
+}
 }  // namespace SrvSaveMods
 // END 0681 PURE
 
@@ -162,6 +200,9 @@ int s_nSentinel = 0;              // "Deserialization Error" lines since BeginLo
 std::string s_strPrefix;          // the body's first bytes (to find the save in remote mode)
 EndFn s_pfnEnd = NULL;            // ticket 0744: the end at the first deserialization error (remote mode); NULL: none
 bool s_bEnding = false;           // ticket 0744: that end is under way (its fatal record names it)
+LoadBytesFn s_pfnLoadBytes = NULL;  // ticket 5245: the load's bytes read so far (remote mode); NULL: no cut check
+const size_t kCutPrefix = 65536;  // ticket 5245: the load's first bytes the save is looked for by (game bodies compress
+                                  // 4 to 20 times, so a first piece of 65,536 compressed bytes inflates to more)
 
 // Ticket 0920: the system's ANSI code page (the EXE's CP_ACP); this process's own CP_ACP is UTF-8 (its manifest).
 UINT SystemAnsiCodePage()
@@ -544,8 +585,76 @@ void EndLoad(bool bOk, const char* szWhy)
 	       bOk ? "ended" : "FAILED", szWhy && *szWhy ? ": " : "", szWhy ? szWhy : "", n);
 }
 
+namespace
+{
+// Ticket 5245 (fork #59): an end by a read past the end of the load's engine stream, when the loaded save is a cut file
+// (see OverrideFatal in the header). Read-only; runs only on that end, never on a healthy load.
+bool OverrideCut(std::string* pToken, std::string* pSummary, std::string* pReason)
+{
+	if(!pToken || *pToken != "engine-exception" || !pReason || pReason->find("kRtE_StreamRead") == std::string::npos)
+		return false;
+	AcquireSRWLockShared(&s_lock);
+	const bool loading = s_tLoad >= 0;
+	const LoadBytesFn bytes = s_pfnLoadBytes;
+	ReleaseSRWLockShared(&s_lock);
+	if(!loading || !bytes)
+		return false;
+	const double t0 = SrvNow();
+	std::string prefix;
+	const size_t read = bytes(&prefix, kCutPrefix);
+	if(prefix.size() < 64)
+	{
+		SrvLog("save cut: the load's stream ended after %zu bytes, too few to find its save by (ticket 5245)", read);
+		return false;
+	}
+	std::wstring path;
+	std::string fw;
+	if(!FindSaveByBody(prefix, path, fw))
+	{
+		SrvLog("save cut: the load's stream ended after %zu bytes; its save was not found (%s); the end keeps its code "
+		       "(ticket 5245)", read, fw.c_str());
+		return false;
+	}
+	const std::string name = Utf8(path.substr(path.find_last_of(L"\\/") + 1));
+	std::string data, w, body, detail;
+	Civ5SaveParts parts;
+	if(!Civ5ReadFile(Utf8(path).c_str(), data) || !Civ5Split(data, parts, w))
+	{
+		SrvLog("save cut: the load's save '%s' could not be read again (%s); the end keeps its code (ticket 5245)",
+		       name.c_str(), w.empty() ? "read failed" : w.c_str());
+		return false;
+	}
+	const bool cut = BodyCut(data, parts.pieces, &detail);
+	// The body the file holds: the DLL of a load of THIS file cannot have read more (inflating a cut stream gives what
+	// its whole blocks hold; the engine's stream gives no more)
+	const bool inflated = Civ5Inflate(data, parts, body, w);
+	char sz[400];
+	snprintf(sz, sizeof(sz), "the save '%s' (found by the load's first %zu bytes among the saves in %.2f s; %zu bytes): "
+	         "%s; its body inflates to %zu bytes%s, the DLL read %zu of them before the read past the end",
+	         name.c_str(), prefix.size(), SrvNow() - t0, data.size(), detail.c_str(), body.size(),
+	         inflated ? "" : " (inflate stopped early)", read);
+	if(!cut || read > body.size())
+	{
+		SrvLog("save cut: %s; %s: the end keeps its code (ticket 5245)", sz,
+		       !cut ? "not cut" : "the DLL read more than this file holds, so it is not the loaded save");
+		return false;
+	}
+	SrvLog("save cut: LOUD: %s: the save file is incomplete, the game stopped while writing it; code %s (ticket 5245)", sz,
+	       kCutCode);
+	const std::string was = *pToken;
+	*pToken = kCutCode;
+	if(pSummary)
+		*pSummary = CutSummary();
+	*pReason = std::string(kCutCode) + ": " + sz + ": the save file is incomplete (the game stopped while it was writing "
+	           "it), so no build can load it; what ended the server (code " + was + "): " + *pReason;
+	return true;
+}
+}  // namespace
+
 bool OverrideFatal(std::string* pToken, std::string* pSummary, std::string* pReason)
 {
+	if(OverrideCut(pToken, pSummary, pReason))
+		return true;
 	AcquireSRWLockShared(&s_lock);
 	const bool armed = s_bArmed;
 	std::string d = s_strDetail;
@@ -589,6 +698,13 @@ void SetEndHook(EndFn pfn)
 {
 	AcquireSRWLockExclusive(&s_lock);
 	s_pfnEnd = pfn;
+	ReleaseSRWLockExclusive(&s_lock);
+}
+
+void SetLoadBytesFn(LoadBytesFn pfn)
+{
+	AcquireSRWLockExclusive(&s_lock);
+	s_pfnLoadBytes = pfn;
 	ReleaseSRWLockExclusive(&s_lock);
 }
 

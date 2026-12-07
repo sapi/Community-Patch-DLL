@@ -118,7 +118,8 @@ bool Cell(const PlotInfo& a, bool aNeutral, const PlotInfo& b, bool bNeutral)
 {
 	return a.base.terrain != b.base.terrain || a.base.hills != b.base.hills || a.base.mountain != b.base.mountain ||
 	       a.base.featureType != b.base.featureType || a.base.naturalWonder != b.base.naturalWonder ||
-	       (UnknownWonder(a) && !aNeutral) != (UnknownWonder(b) && !bNeutral);
+	       (UnknownWonder(a) && !aNeutral) != (UnknownWonder(b) && !bNeutral) ||
+	       a.continentArt != b.continentArt;   // STUB (5227): the real producer's cells carry the continent (buildCells)
 }
 uint16_t OwnHeight(const PlotInfo& p, bool neutral)
 {
@@ -129,9 +130,11 @@ uint16_t OwnHeight(const PlotInfo& p, bool neutral)
 }  // namespace
 
 Producer::Options Producer::s_lastOptions;
+PlotTable Producer::s_lastAfter;
 
 Status Producer::change(const PlotTable& after, ChangeResult& out, const Options& opt)
 {
+	s_lastAfter = after;   // STUB (5227)
 	s_lastOptions = opt;   // STUB (0717)
 	m_neutralNext = opt.neutralUnknownWonders;   // STUB (0613)
 	const Status st = change(after, out);

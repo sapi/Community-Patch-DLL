@@ -99,6 +99,8 @@ struct Hold
 	DWORD startedAt;           // ... at this clock
 	LONG position;             // 4783: the holds still held and not ended at its take (its place in the server's queue)
 	LONG frames;               // frames seen while held
+	LONG epoch;                // 5238: the take gate's epoch at the take (its opening the take was made under)
+	bool notTaken;             // 5238: released because the gate closed or reopened after the take (no watchdog sink)
 };
 
 CRITICAL_SECTION g_cs;  // the table (never held while the EXE's critical section is entered, nor the other way round)
@@ -127,6 +129,12 @@ volatile LONG g_held = 0;
 volatile LONG g_takes = 0, g_notVis = 0, g_misses = 0, g_noSlot = 0, g_dropsEnd = 0, g_dropsWatchdog = 0, g_notPlayed = 0,
               g_gone = 0, g_unknownEnd = 0, g_counterRefused = 0, g_reports = 0, g_frames = 0, g_refusedTakes = 0,
               g_released = 0, g_starts = 0, g_unknownStart = 0, g_dropsOuter = 0;
+// 5238 (fork #55): the take gate (SetTakeGate). Open by default; each opening starts a new epoch. Opening writes the epoch
+// before the gate, a take reads the epoch before the gate: a take that sees the gate open carries an epoch no newer than
+// the opening it saw, so a take racing a close and a reopen is released, never kept under the newer opening.
+volatile LONG g_gateOpen = 1;
+volatile LONG g_epoch = 1;
+volatile LONG g_notTaken = 0, g_releasedNotTaken = 0;
 void (*g_chained)() = NULL;
 
 void EnsureInit()
@@ -608,6 +616,16 @@ void AfterCombatCall(uint32_t eventId)
 			Log(true, "LOUD: combat hold: a combat call returned the event id 0: no hold (%ld times)", (long)n);
 		return;
 	}
+	// 5238 (fork #55): no hold before the server has taken route S for its generation. The epoch first, then the gate.
+	const LONG epoch = InterlockedCompareExchange(&g_epoch, 0, 0);
+	if (InterlockedCompareExchange(&g_gateOpen, 0, 0) == 0)
+	{
+		const LONG n = InterlockedIncrement(&g_notTaken);
+		if (n <= 3 || (n % 100) == 0)
+			Log(false, "combat hold: id %lu not held: the server has not taken route S for its generation yet, the fight "
+			           "plays the EXE's own way (%ld times)", (unsigned long)eventId, (long)n);
+		return;
+	}
 	const int slot = Reserve();
 	if (slot < 0)
 	{
@@ -638,6 +656,7 @@ void AfterCombatCall(uint32_t eventId)
 		h.due = now + (g_limitMs + kGraceMs) * (DWORD)(position + 1);
 		h.testEnd = g_testEndMs != 0;
 		h.testEndAt = now + g_testEndMs;
+		h.epoch = epoch;
 		h.phase = kHeld;
 		InterlockedIncrement(&g_held);
 		LeaveCriticalSection(&g_cs);
@@ -714,8 +733,8 @@ void FightStarted(uint32_t eventId)
 	{
 		const LONG n = InterlockedIncrement(&g_unknownStart);
 		if (n <= 3 || (n % 100) == 0)
-			Log(false, "combat hold: the server started fight %lu, which has no hold (not visualised, or taken before route "
-			           "S armed): nothing done (%ld times)", (unsigned long)eventId, (long)n);
+			Log(false, "combat hold: the server started fight %lu, which has no hold (not visualised, or taken before the "
+			           "server took route S): nothing done (%ld times)", (unsigned long)eventId, (long)n);
 		return;
 	}
 	if (already) return;
@@ -756,6 +775,9 @@ void OnFrame()
 		return;
 	}
 	const DWORD now = g_clock();
+	// 5238: the gate as it is now (a close and reopen between the two reads shows the newer epoch: the older holds go)
+	const bool gateOpen = InterlockedCompareExchange(&g_gateOpen, 0, 0) != 0;
+	const LONG epoch = InterlockedCompareExchange(&g_epoch, 0, 0);
 	int n = 0;
 	EnterCriticalSection(&g_cs);
 	for (int i = 0; i < kMaxHolds; ++i)
@@ -767,6 +789,15 @@ void OnFrame()
 		{
 			h.ended = true;
 			h.played = true;
+		}
+		// 5238: a hold whose opening of the gate is over (the gate closed: a new generation not taken yet; or reopened since
+		// its take) has no server that will end it: released now, not by the watchdog, so route S is not disarmed
+		if (!h.ended && (!gateOpen || h.epoch != epoch))
+		{
+			h.ended = true;
+			h.played = false;
+			h.released = true;
+			h.notTaken = true;
 		}
 		if (h.ended || (LONG)(now - h.due) >= 0)
 		{
@@ -783,12 +814,16 @@ void OnFrame()
 		const char* where = "-";
 		const char* why = "";
 		const DropResult r = Drop(h, &before, &where, &why);
-		const char* cause = h.released ? "route S's disarm (released)"
+		const char* cause = h.notTaken ? "route S not taken for the server's current generation (released, route S stays "
+		                                 "armed)"
+		                    : h.released ? "route S's disarm (released)"
 		                    : h.ended  ? (h.testEnd ? "OwnerEnd (TEST)" : "OwnerEnd")
 		                    : h.started ? "the watchdog (started by the server, no OwnerEnd within the fight's bound)"
 		                                : "the outer bound (never started by the server)";
 		const DWORD after = now - h.taken;
-		if (h.released)
+		if (h.notTaken)
+			InterlockedIncrement(&g_releasedNotTaken);
+		else if (h.released)
 			InterlockedIncrement(&g_released);
 		else if (h.ended)
 			InterlockedIncrement(&g_dropsEnd);
@@ -800,7 +835,7 @@ void OnFrame()
 		if (h.ended && !h.played && !h.released) InterlockedIncrement(&g_notPlayed);
 		if (r == kDropped)
 		{
-			const bool loud = !h.ended || !h.played;
+			const bool loud = (!h.ended || !h.played) && !h.notTaken;   // 5238: a new generation's release is expected
 			char st[96] = "";
 			if (h.started)
 				_snprintf_s(st, sizeof(st), _TRUNCATE, " (the server started it %lu ms after the take; queue position %ld)",
@@ -847,12 +882,29 @@ void CountersLine(char* out, size_t cap)
 	_snprintf_s(out, cap, _TRUNCATE,
 	            "combat hold: state %s, takes %ld (not visualised %ld, misses %ld, no slot %ld, refused %ld), drops %ld "
 	            "(OwnerEnd %ld, watchdog %ld, released %ld, not played %ld), gone %ld, counter refused %ld, unknown OwnerEnd "
-	            "%ld, held now %ld, frames %ld, started by the server %ld (without a hold %ld), outer-bound drops %ld",
+	            "%ld, held now %ld, frames %ld, started by the server %ld (without a hold %ld), outer-bound drops %ld, not held "
+	            "before route S was taken %ld (gate %s, released not taken %ld)",
 	            st >= 0 && st <= 2 ? kNames[st] : "?", (long)g_takes, (long)g_notVis, (long)g_misses, (long)g_noSlot,
-	            (long)g_refusedTakes, (long)(g_dropsEnd + g_dropsWatchdog + g_released), (long)g_dropsEnd,
-	            (long)g_dropsWatchdog, (long)g_released, (long)g_notPlayed, (long)g_gone, (long)g_counterRefused,
-	            (long)g_unknownEnd, (long)g_held, (long)g_frames, (long)g_starts, (long)g_unknownStart, (long)g_dropsOuter);
+	            (long)g_refusedTakes, (long)(g_dropsEnd + g_dropsWatchdog + g_released + g_releasedNotTaken),
+	            (long)g_dropsEnd, (long)g_dropsWatchdog, (long)g_released, (long)g_notPlayed, (long)g_gone,
+	            (long)g_counterRefused, (long)g_unknownEnd, (long)g_held, (long)g_frames, (long)g_starts,
+	            (long)g_unknownStart, (long)g_dropsOuter, (long)g_notTaken, g_gateOpen ? "open" : "closed",
+	            (long)g_releasedNotTaken);
 }
+
+void SetTakeGate(bool open)
+{
+	if (!open)
+	{
+		InterlockedExchange(&g_gateOpen, 0);
+		return;
+	}
+	if (InterlockedCompareExchange(&g_gateOpen, 0, 0) != 0) return;   // already open: the same epoch
+	InterlockedIncrement(&g_epoch);   // the epoch before the gate (see g_gateOpen)
+	InterlockedExchange(&g_gateOpen, 1);
+}
+
+bool TakeGateOpen() { return InterlockedCompareExchange(&g_gateOpen, 0, 0) != 0; }
 
 namespace Test
 {
@@ -871,6 +923,9 @@ void Reset()
 	g_held = 0;
 	g_takes = g_notVis = g_misses = g_noSlot = g_dropsEnd = g_dropsWatchdog = g_notPlayed = g_gone = g_unknownEnd =
 	    g_counterRefused = g_reports = g_frames = g_refusedTakes = g_released = g_starts = g_unknownStart = g_dropsOuter = 0;
+	g_gateOpen = 1;
+	g_epoch = 1;
+	g_notTaken = g_releasedNotTaken = 0;
 	g_chained = NULL;
 }
 void SetClock(ClockFn clock) { g_clock = clock ? clock : TickClock; }
@@ -889,6 +944,8 @@ long Released() { return g_released; }
 long Starts() { return g_starts; }
 long UnknownStarts() { return g_unknownStart; }
 long DropsOuter() { return g_dropsOuter; }
+long NotTaken() { return g_notTaken; }
+long ReleasedNotTaken() { return g_releasedNotTaken; }
 int Held() { return (int)g_held; }
 }  // namespace Test
 

@@ -726,6 +726,24 @@ public:
 				snprintf(out + used3, n - used3, " fight_walk=%llu/%llu/%llu", (unsigned long long)ac.fightWalkHeld,
 				         (unsigned long long)ac.fightWalkBehind, (unsigned long long)ac.fightWalkDropped);
 		}
+		{
+			// ticket 5222: the route's work given again after a marked walk's arrive (unit-controller.md 21)
+			const size_t used5 = strlen(out);
+			if(used5 < n)
+				snprintf(out + used5, n - used5, " route_work=%llu", (unsigned long long)m_animFeed.counters().routeWorkAgain);
+			// ticket 5237: the figures' stops with the EXE's root (only while on: off, the line as before)
+			const size_t used6 = strlen(out);
+			if(m_core.walkStops() && m_opt.positionsExe && used6 < n)
+			{
+				const PosCounters& p = m_core.posCounters();
+				const AnimCounters& ac = m_animFeed.counters();
+				snprintf(out + used6, n - used6, " stops=%llu/%llu/%llu stands=%llu/%llu/%llu/%llu stop_frames=%llu/%llu/%llu",
+				         (unsigned long long)p.rootStops, (unsigned long long)p.rootStopsLeg, (unsigned long long)p.rootResumes,
+				         (unsigned long long)ac.stands, (unsigned long long)ac.standsDropped, (unsigned long long)ac.resumes,
+				         (unsigned long long)ac.arrivesStood, (unsigned long long)p.stopArrivals,
+				         (unsigned long long)p.stopFramesSum, (unsigned long long)p.stopFramesMax);
+			}
+		}
 		if(m_animFeed.airCap() > 0 && m_animFeed.fights())   // ticket 4988: only with the cap on (off: the line as before)
 		{
 			const size_t used4 = strlen(out);
@@ -1522,7 +1540,10 @@ void UnitsHost::evaluate()
 			}
 			++warn;
 			warnKinds[w.substr(0, w.find(':'))]++;
-			say("units: pre-check warning (the unit is drawn): " + s.art_row + ": " + w);
+			// ticket 5215 (D377): a clip the server cannot decode is dropped from that unit, LOUD; the game goes on
+			const bool dropped = w.compare(0, 16, "ClipUndecodable:") == 0;
+			say(std::string(dropped ? "LOUD: units: pre-check: a unit clip cannot be decoded and is dropped (the unit draws its other clips): "
+			                        : "units: pre-check warning (the unit is drawn): ") + s.art_row + ": " + w);
 		}
 	}
 	std::string kinds;

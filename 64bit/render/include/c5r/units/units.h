@@ -8,7 +8,8 @@
 // reach, without drawing. The module reads no EXE memory and assumes nothing of the EXE's unit system (D144, D147).
 //
 // Failure behaviour: every unit gets one UnitStatus (status.h); a unit that is not Ok is not drawn at all and the
-// frame's other units are. prepare() and draw() return a frame-level Status only for what stops the whole frame
+// frame's other units are. 5215 (D377): a clip the module's pose step cannot decode is dropped, not a unit failure (the
+// pre-check's ClipUndecodable warning; the pose step draws the member's default clip in its place). prepare() and draw() return a frame-level Status only for what stops the whole frame
 // (the renderer not opened, a device call failing).
 #pragma once
 #include <d3d11.h>
@@ -53,7 +54,9 @@ public:
     // identity). Codes: ClipNotFound, CurveUnsupported, BadModel.
     virtual UnitStatus rows(const PoseRequest& req, Float4 out[kPaletteBones * 3]) = 0;
     // For the pre-check: every clip the member names binds to the model (ClipNotFound, CurveUnsupported, BadModel).
-    // Default: Ok (the module's source overrides it with pose.h's bindAll).
+    // Default: Ok (the module's source overrides it with pose.h's bindAll). 5215 (D377): an Ok status may carry
+    // warnings "<Kind>: <text>" (bindAll's ClipUndecodable: a dropped clip); precheck() puts the art row and the member
+    // after the kind and keeps them on the row.
     virtual UnitStatus checkClips(const MemberArt& member, const UnitModel& model) {
         (void)member;
         (void)model;

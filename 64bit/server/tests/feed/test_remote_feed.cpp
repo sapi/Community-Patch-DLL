@@ -100,9 +100,35 @@ struct Plot : Stand_ICvPlot1
 	void Destroy() override { ++g_destroys; }
 };
 
+// ticket 5222: the head mission's wrapper (CvDllMissionData), released by Destroy. Written by hand, not generated:
+// gen_standins.py's class list has no ICvMissionData1 (its five getters and ICvUnknown's two); every getter but the
+// type reports itself as an unmodelled call, as the generated stand-ins do
+struct Mission : ICvMissionData1
+{
+	int type = 0;
+	void* DLLCALL QueryInterface(GUID) override { StandHit("ICvMissionData1::QueryInterface"); return nullptr; }
+	void DLLCALL Destroy() override { ++g_destroys; }
+	int DLLCALL GetData1() const override { StandHit("ICvMissionData1::GetData1"); return 0; }
+	int DLLCALL GetData2() const override { StandHit("ICvMissionData1::GetData2"); return 0; }
+	int DLLCALL GetFlags() const override { StandHit("ICvMissionData1::GetFlags"); return 0; }
+	int DLLCALL GetPushTurn() const override { StandHit("ICvMissionData1::GetPushTurn"); return 0; }
+	MissionTypes DLLCALL GetMissionType() const override { return (MissionTypes)type; }
+};
+static const int kTestRouteTo = 17;   // ticket 5222: MISSION_ROUTE_TO's index in the stand-in context
+
 struct Unit : Stand_ICvUnit1
 {
 	int owner = 1, id = 1001, type = 7, domain = 2, facing = 3, damage = 20, maxHP = 100;
+	int mission = -1;               // ticket 5222: the head mission's type, -1 none
+	mutable Mission missionData;
+	ICvMissionData1* GetHeadMissionData() const override
+	{
+		called.insert("GetHeadMissionData");
+		if (mission < 0) return nullptr;
+		++g_wrappers;
+		missionData.type = mission;
+		return &missionData;
+	}
 	bool embarked = false, garrisoned = false, invisible = false, delayed = false, throws = false;
 	Plot plot;
 	mutable std::set<std::string> called;
@@ -294,6 +320,10 @@ struct Ctx : Stand_ICvGameContext1
 		return map;
 	}
 	ICvFeatureInfo1* GetFeatureInfo(FeatureTypes) override { return nullptr; }   // ticket 4914: no natural wonder
+	int GetInfoTypeForString(const char* szType, bool) const override   // ticket 5222: only the route's mission
+	{
+		return szType && strcmp(szType, "MISSION_ROUTE_TO") == 0 ? kTestRouteTo : -1;
+	}
 	int GetNumImprovementInfos() override { return 0; }   // ticket 4914: the snapshot's farm ids (none here)
 	int GetNumResourceInfos() override { return 0; }
 	ICvTeam1* GetTeam(TeamTypes t) override   // issue 0439
@@ -469,6 +499,68 @@ static void TestMoved()
 	SrvFeed::UnitRecord r;
 	CHECK(Rec(1, 1001, r) && r.plot == 12);
 	Balanced("kind-12");
+}
+
+// ticket 5222: kind 12 carries kEventHeadRoute when the unit's head mission is MISSION_ROUTE_TO (another mission, no
+// mission or no context: not); the mission's wrapper is released; no other event kind asks for the mission
+static void TestRouteMark()
+{
+	g_test = "kind-12-route-mark";
+	Fresh();
+	Unit u;
+	u.plot.idx = 10;
+	u.mission = kTestRouteTo;
+	SrvRemoteFeed::OnUnit(SrvFeed::kUnitCreated, &u, 0, 0);
+	SrvRemoteFeed::OnUnit(SrvFeed::kUnitWork, &u, 0, 0);
+	CHECK(u.called.count("GetHeadMissionData") == 0);
+	const int path[] = {10, 11};
+	u.plot.idx = 11;
+	SrvRemoteFeed::OnUnitMoved(&u, path, 2);   // the route
+	u.mission = kTestRouteTo + 1;
+	SrvRemoteFeed::OnUnitMoved(&u, path, 2);   // another mission
+	u.mission = -1;
+	SrvRemoteFeed::OnUnitMoved(&u, path, 2);   // no mission
+	u.mission = kTestRouteTo;
+	g_ctx = nullptr;
+	SrvRemoteFeed::OnUnitMoved(&u, path, 2);   // no context: not asked
+	g_ctx = &g_context;
+	SrvFeed::Batch b = Drained();
+	CHECK(b.events.size() == 6 && b.events[1].kind == SrvFeed::kUnitWork && !(b.events[1].flags & SrvFeed::kEventHeadRoute));
+	CHECK(b.events.size() == 6 && b.events[2].kind == SrvFeed::kUnitMoved && (b.events[2].flags & SrvFeed::kEventHeadRoute) &&
+	      !(b.events[3].flags & SrvFeed::kEventHeadRoute) && !(b.events[4].flags & SrvFeed::kEventHeadRoute) &&
+	      !(b.events[5].flags & SrvFeed::kEventHeadRoute));
+	CHECK(u.called.count("GetHeadMissionData") == 1);
+	Balanced("kind-12-route-mark");
+}
+
+// ticket 5222 (live 2026-12-05, unit-controller.md 21.5): with Quick Movement a route step is a teleport, so kind 13
+// carries the mark as kind 12 does (another mission, no mission: not); a rebase (kind 30) never asks for the mission
+static void TestRouteMarkTeleport()
+{
+	g_test = "kind-13-route-mark";
+	Fresh();
+	Unit u;
+	u.plot.idx = 10;
+	u.mission = kTestRouteTo;
+	SrvRemoteFeed::OnUnit(SrvFeed::kUnitCreated, &u, 0, 0);
+	Plot to, from;
+	to.idx = 11; from.idx = 10;
+	u.plot.idx = 11;
+	SrvRemoteFeed::OnUnitPlot(SrvFeed::kUnitTeleported, &u, nullptr, &to);   // the route
+	u.mission = kTestRouteTo + 1;
+	SrvRemoteFeed::OnUnitPlot(SrvFeed::kUnitTeleported, &u, nullptr, &to);   // another mission
+	u.mission = -1;
+	SrvRemoteFeed::OnUnitPlot(SrvFeed::kUnitTeleported, &u, nullptr, &to);   // no mission
+	u.mission = kTestRouteTo;
+	SrvRemoteFeed::OnUnitPlot(SrvFeed::kUnitRebased, &u, &from, &to);        // a rebase: not asked
+	SrvFeed::Batch b = Drained();
+	CHECK(b.events.size() == 5 && b.events[1].kind == SrvFeed::kUnitTeleported &&
+	      (b.events[1].flags & SrvFeed::kEventHeadRoute));   // failed before (21.5): no mark on kind 13
+	CHECK(b.events.size() == 5 && !(b.events[2].flags & SrvFeed::kEventHeadRoute) &&
+	      !(b.events[3].flags & SrvFeed::kEventHeadRoute) && b.events[4].kind == SrvFeed::kUnitRebased &&
+	      !(b.events[4].flags & SrvFeed::kEventHeadRoute));
+	CHECK(u.called.count("GetHeadMissionData") == 1);
+	Balanced("kind-13-route-mark");
 }
 
 // kinds 13 and 30: the plots of the call
@@ -2037,6 +2129,8 @@ int main()
 {
 	TestCreated();
 	TestMoved();
+	TestRouteMark();   // ticket 5222
+	TestRouteMarkTeleport();   // ticket 5222 (Quick Movement)
 	TestPlots();
 	TestDestroyed();
 	TestSimpleKinds();

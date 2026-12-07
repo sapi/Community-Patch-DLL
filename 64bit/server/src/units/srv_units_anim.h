@@ -148,6 +148,22 @@ struct AnimCounters
 	uint64_t movesByFight = 0;   // given before a fight that names the unit (main's order: the move, then the fight)
 	uint64_t movesByOrder = 0;   // given before a later event of the unit that reaches the controller (main's order)
 	uint64_t movesDropped = 0;   // dropped: the walk ended with no position (arrival / F9, place, removal, creation, load)
+	// ticket 5219 (mode exe, AnimFeed::setCorelessWalkEnds): walks the feed opened for a unit the core was not walking (a
+	// kind 12 held behind a fight or a walk, given back after the core's walk had ended), and how they ended
+	uint64_t corelessWalks = 0;     // opened so
+	uint64_t corelessArrived = 0;   // ended by an EXE arrival of the unit since the core's walk ended
+	uint64_t corelessQuiet = 0;     // ended by F9's frame rule on the unit's positions since then (no arrival)
+	uint64_t corelessAdopted = 0;   // the core opened a walk for the unit meanwhile: that walk's end gives the arrive
+	// ticket 5222 (unit-controller.md 21): the route's work given again after the arrive of a walk whose kind 12 carried
+	// SrvFeed::kEventHeadRoute (the units totals line's route_work=)
+	uint64_t routeWorkAgain = 0;
+	// ticket 5237 (mode exe, UnitsCore::setWalkStops): a walk's figures stop when the EXE's root stops, before its arrival
+	uint64_t stands = 0;            // arrive events given at a root's stop (the walk stays open)
+	uint64_t standsDropped = 0;     // stops not given: no open walk here, a fight or a walk back holds the unit, its move
+	                                // still kept (5176), no facing
+	uint64_t resumes = 0;           // move events given again when a stood walk's root moved on (its kept moves, or a move)
+	uint64_t arrivesStood = 0;      // of arrives, those whose event the stand already gave (no second arrive event)
+	uint64_t movesWhileStood = 0;   // kind 12 moves of a stood walk kept until its root moves (given by the resume)
 };
 
 // ---- Issue 4772 (epic 0042): the walk's facing in mode exe (unit-server-scene.md 19) -------------------------------------
@@ -331,6 +347,17 @@ public:
 	void setFightAfterWalk(bool on);
 	bool fightAfterWalk() const { return m_fightAfterWalk; }
 	void arrive(int32_t owner, int32_t id);
+	// Ticket 5237 (UnitsCore::setWalkStops; srv_units_core.h kRootStillUnits): the EXE's root of the unit's open walk has
+	// stopped. At this close's end (before the walk's turns) the figures get an `arrive` (1000): lastLeg with the record's end
+	// facing, otherwise (a later leg of a re-ordered walk is still to play) with the facing the walk has now. The walk stays
+	// open: the ops behind it (5065, 5066 (a)) wait for its end as before, and its arrive (the EXE's arrival record) then
+	// gives no second arrive event when the facing is the same. Not given (standsDropped): no open walk, a fight names the
+	// unit, it walks back after a fight, its move is still kept (5176), no facing. A kind 12 of a stood walk keeps its move
+	// (movesWhileStood) until the root moves.
+	void rootStopped(int32_t owner, int32_t id, bool lastLeg);
+	// Ticket 5237: the stood walk's root moved again (the next leg, the walk on after a pause): its kept moves, or a move with
+	// the record's facing, at this close's end.
+	void rootMoved(int32_t owner, int32_t id);
 	// The controller starts: the next close() creates every unit of the table first; events taken so far are dropped.
 	void start();
 	bool started() const { return m_started; }
@@ -385,6 +412,29 @@ public:
 	// options-file key).
 	void setMoveWaitsFirstPos(bool on) { m_moveWaitsFirstPos = on; }
 	bool moveWaitsFirstPos() const { return m_moveWaitsFirstPos; }
+	// Ticket 5219 (fork #49; research unit-combat-server.md 18.96): in mode exe the core keeps one walk per unit (a kind 12
+	// while its walk is open continues it), but this feed may hold a later kind 12 of the unit (behind its waiting combat,
+	// 5066 (a), then the fights' hold) and open a walk for it only after the core's walk has ended at the first walk's EXE
+	// arrival; no arrive then ever reaches that walk, and a combat waiting behind it never starts (the EXE waits behind that
+	// held combat: the AI turn stops until the shell's outer bound disarms route S). On: such a walk (opened while
+	// UnitsCore::walking is false) takes the EXE's records the core counted for the unit since its walk ended
+	// (UnitsCore::exeSinceWalkEnd): an arrival ends it as an arrive does (at the next close, or at once when it came first);
+	// positions with no arrival end it by F9's frame rule (no position for kWalkQuietFrames frames after one); a core walk
+	// opened for the unit meanwhile takes it over (its arrival or F9's end gives the arrive). Nothing ends it on a clock of
+	// its own: it follows the EXE's records (D242). Off: the rule before 5219, byte for byte. Default on; a fault fix (D255:
+	// no player, host or options-file key).
+	void setCorelessWalkEnds(bool on) { m_corelessWalkEnds = on; }
+	bool corelessWalkEnds() const { return m_corelessWalkEnds; }
+	// Ticket 5219, the second cause (beta 7's live record, event 28407; unit-combat-server.md 18.96 "The second record"):
+	// close() runs holdBehindWalks() before fightsFrame()'s applyLate(), so a combat that waits behind a walk in this close
+	// (5066 (a)) has its record COPIED into m_afterWalkCombats while its m_combats entry stays until the close's end. A late
+	// event id (16.10) taken in the same close then went into the m_combats copy only (counted lateToRecord) and the waiting
+	// copy kept kCombatReturnedKnown clear: its fight later started and ended with owner 0, which the shell cannot match, so
+	// its hold ran to the outer bound and route S disarmed. On: the id goes into every copy of the record (the m_combats
+	// entry and the waiting one). Off: the rule before this fix, byte for byte. Default on; a fault fix (D255: no key). No
+	// clock of its own: only the id the EXE already returned (D242).
+	void setLateEveryCopy(bool on) { m_lateEveryCopy = on; }
+	bool lateEveryCopy() const { return m_lateEveryCopy; }
 	size_t movesWaiting() const;   // ticket 5176: move events kept now
 	void heldWalkUnits(std::vector<int64_t>& out) const;   // ticket 5176: the units (UnitKeyOf) whose move is kept now
 	// Issue 4774: the fights run on this runner's controller (its FightPlayer, its view of held units); null: none. Without
@@ -425,6 +475,7 @@ private:
 		uint16_t kind = 0;
 		int32_t owner = -1, id = -1, a2 = 0, a3 = 0, pathLen = 0;
 		uint32_t seq = 0;          // issue 4774: the event's seq (0 for an arrive)
+		uint16_t flags = 0;        // ticket 5222: the event's EventFlagBits (kind 12's kEventHeadRoute)
 		int32_t dest = -1;         // issue 4774: kind 12, the path's last plot
 		int32_t combat = -1;       // issue 4774: kinds 25 / 28, the index in m_combats
 		bool released = false;     // issue 4774: given back by the hold this frame (not held again)
@@ -437,7 +488,14 @@ private:
 		float lastX = 0, lastY = 0;   // the walk's last sample (the root a heading was last measured from)
 		bool headed = false;          // a step gave a heading (counted walksNoHeading at the end when false)
 		std::vector<c5r::unitanim::TimelineEvent> heldMoves;   // ticket 5176: move events waiting for the first position
+		bool coreless = false;        // ticket 5219: opened while the core had no walk of the unit (no arrive asked yet)
+		// ticket 5237 (rootStopped / rootMoved)
+		int8_t stopWanted = 0;        // 1: a stop on the last leg asked, 2: on an earlier leg (given at the close's end)
+		bool resumeWanted = false;    // a move asked again (given at the close's end)
+		bool stood = false;           // the stand's arrive was given; its facing:
+		int8_t stoodFacing = -1;
 	};
+	void walkStops(const UnitsCore& core, c5r::unitanim::TimelineFrame& out);   // ticket 5237
 	// issue 4774
 	struct CombatIn
 	{
@@ -504,12 +562,24 @@ private:
 	std::map<int64_t, bool> m_heldEmbarked;
 	std::map<int64_t, uint32_t> m_unformed;
 	std::map<int32_t, std::string> m_builds;
+	std::string workArgument(int32_t build) const;   // the work action's argument for a build index (unknown: the hammer)
+	// ticket 5222 (unit-controller.md 21): per held unit the build of its last kind 18 with a build, kept while its kind 12s
+	// carry kEventHeadRoute; erased by the stop (-1), a fortify, an unmarked kind 12, the unit's removal or creation. The
+	// arrive of a marked walk gives it again (Action Work) after the arrive. m_routeWalk: the units whose last kind 12 carried
+	// kEventHeadRoute (an unmarked kind 12, a fortify, a removal or creation erases it); a kind 18 after a plain move is no
+	// route's work (5065's order after a walk)
+	std::map<int64_t, int32_t> m_routeBuild;
+	std::set<int64_t> m_routeWalk;
+	void routeWorkAfterArrive(int32_t owner, int32_t id, c5r::unitanim::TimelineFrame& out);
 	std::map<int32_t, std::string> m_playerKey;   // the last PlayerInput given per player (colour|style|era)
 	bool m_started = false, m_startPending = false, m_haveFrame = false, m_resync = false;
 	bool m_posExe = false;   // issue 4755
 	bool m_fightAfterWalk = true;   // ticket 5066 (setFightAfterWalk)
 	bool m_moveEndStands = true;    // ticket 5165 (setMoveEndStands)
 	bool m_moveWaitsFirstPos = true;   // ticket 5176 (setMoveWaitsFirstPos)
+	bool m_corelessWalkEnds = true;    // ticket 5219 (setCorelessWalkEnds)
+	bool m_lateEveryCopy = true;       // ticket 5219, the second cause (setLateEveryCopy)
+	void endCorelessWalks(const UnitsCore& core, int64_t frameId);   // ticket 5219: the start of close()
 	// ticket 5176: the close's start: kept moves of walks that now have a position, or whose unit a fight in m_ops names
 	void giveHeldMoves(const UnitsCore& core, c5r::unitanim::TimelineFrame& out, std::set<int64_t>& movedNow);
 	static const uint16_t kOpArrive = 0xFF01;   // issue 4755: an Op that is no feed kind (arrive())

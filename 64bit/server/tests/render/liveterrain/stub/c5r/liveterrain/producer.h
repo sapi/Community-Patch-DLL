@@ -120,6 +120,7 @@ public:
 
 	// ---- STUB test seams ----
 	static Options s_lastOptions;   // STUB (0717): the options of the last change(after, out, opt)
+	static PlotTable s_lastAfter;   // STUB (5227): the table of the last change(after, out, opt)
 	static int s_createDelayMs;
 	static int s_changeDelayMs;
 	static Err s_failCreate;

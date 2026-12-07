@@ -11,7 +11,7 @@
 ; starts the record with one 'replaced' line (H1 'a'*64, H2 'b'*64), which the step must keep as it is ("entry|" lines
 ; then carry H2 as a fifth field).
 ; /GENLOG=<file> runs P64UiArtCopyLog on that file first (the lines land in the Setup log, /LOG=).
-; /MOVESRC=<file> /MOVEDST=<file> /RES=<file> only: writes MOVESRC and renames it over MOVEDST with P64MoveRetry (replace, write through), then
+; /MOVESRC=<file> /MOVEDST=<file> /RES=<file> only: writes MOVESRC and renames it over MOVEDST with P64MoveFileRetry (replace, write through), then
 ; writes "move|True|False" and "code|<error>" (the retries are lines in the Setup log); nothing else runs.
 ; InitializeSetup returns False, so that nothing else runs and nothing is installed.
 ; SPDX-License-Identifier: GPL-3.0-or-later
@@ -59,7 +59,7 @@ begin
   SetArrayLength(Out_, 0);
   if ExpandConstant('{param:MOVEDST|}') <> '' then begin
     SaveStringToFile(ExpandConstant('{param:MOVESRC|}'), 'moved', False);
-    Ok := P64MoveRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDST|}'),
+    Ok := P64MoveFileRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDST|}'),
       P64MoveReplace or P64MoveWriteThrough, i);
     if Ok then AddOut(Out_, 'move|True') else AddOut(Out_, 'move|False');
     AddOut(Out_, 'code|' + IntToStr(i));

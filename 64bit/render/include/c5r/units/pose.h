@@ -114,6 +114,12 @@ struct CachedClip {
     Basis basis;                    // the clip file's basis
     c5m::BoundClip bound;
     size_t bytes = 0;               // decoded knots and controls and the track tables, bytes
+    // 5215 (D377): the clip file was found but could not be read, decoded or bound (status BadModel or
+    // CurveUnsupported): ModulePose drops such a clip and poses its requests with the member's default clip. False for
+    // a file in no source (ModelNotFound) and for a cache without a loader.
+    bool undecodable = false;
+    // 5215: animation 0's duration as the file states it, when the file was read (a failed bind included); 0 if not.
+    float file_duration = 0;
 };
 
 class ClipCache {
@@ -134,10 +140,18 @@ public:
     // 0441 (additive): the duration of every clip file bound here without a failure and with a positive finite
     // duration (animation 0's, as read from the file), by the file's lower-case basename (CachedClip::file); entries
     // already in `out` are kept. Returns how many it added.
+    // 5215 (D377): also every clip file ModulePose::bindAll dropped, with the duration it noted for it (the file's own
+    // when it could be read, else the member's idle clip's), so that the controller's graphs bind and time the state
+    // that names the dropped clip while the pose step draws the default clip in its place.
     size_t durations(std::map<std::string, float>& out) const;
+    // 5215: a dropped clip file (lower-case basename) and the duration the controller is to use for it (> 0, finite;
+    // the first note of a file wins).
+    void noteDropped(const std::string& file, float duration);
+    size_t droppedFiles() const { return dropped_.size(); }
 private:
     ClipFileLoader loader_;
     std::map<std::string, CachedClip> map_;      // key: model key | animation index | skeleton
+    std::map<std::string, float> dropped_;       // 5215: dropped clip file -> duration for the controller
     Stats stats_;
 };
 
@@ -176,7 +190,15 @@ public:
     explicit ModulePose(ClipFileLoader loader);
     UnitStatus rows(const PoseRequest& req, Float4 out[kPaletteBones * 3]) override;
     // Binds every clip of the member's .fxsxml to every skeleton its meshes use (the pre-check's clip binding).
+    // 5215 (D377): a clip whose file is found but cannot be read, decoded or bound is dropped, not a failure: the
+    // status stays Ok with one warning per dropped clip file, "ClipUndecodable: clip <file> (ec <ec>): <reason>; ...".
+    // Still a failure (the dropped clip's code): the member has no idle clip (ec 1000) to fall back to, its idle clip
+    // is itself dropped, or every clip is dropped. A missing clip file, a model without a parsed .gr2 and a mesh no
+    // skeleton binds fail as before.
     UnitStatus bindAll(const MemberArt& member, const UnitModel& model);
+    // 5215: requests (rows, rowsProgram) that asked for a dropped clip and were posed with the member's default clip
+    // instead (the fortify idle for a fortified unit, else the idle A; the idle A when the fortify idle is dropped too).
+    size_t droppedRequests() const { return dropped_requests_; }
     // 4409 (additive): the request's rows from a pose program instead of (clip, t) (req.clip and req.t unused).
     UnitStatus rowsProgram(const PoseRequest& req, const unitanim::PoseProgram& prog, Float4 out[kPaletteBones * 3]);
     // 4409 (additive): the duration of a clip of the member (any skeleton its meshes use; the first that binds).
@@ -248,6 +270,11 @@ private:
     };
     std::map<ClipKey, const CachedClip*, ClipLess> clips_;
     PoseStatus clipFor(const PoseModel& pm, const std::string& clip, uint32_t skeleton, const CachedClip*& out);
+    // 5215: clipFor, and for a dropped clip (CachedClip::undecodable) the member's default clip in its place (`swapped`
+    // true); the dropped clip's own status when no default clip binds.
+    PoseStatus usableClip(const PoseModel& pm, const std::string& clip, uint32_t skeleton, bool fortified,
+                          const CachedClip*& out, bool& swapped);
+    size_t dropped_requests_ = 0;
 };
 
 }}  // namespace c5r::units

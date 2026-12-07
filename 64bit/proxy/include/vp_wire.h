@@ -164,8 +164,11 @@ const uint32_t kLuaMaxBytes = 4u * 1024u * 1024u;
 // FDataStream& parameters of generated methods (direction by method name: Read*/read* = in, Write*/write* = out):
 //   in:  args  u32 session id (from kRt_StreamOpen), u32 offset (bytes of the session already consumed)
 //        ret   (after the return value and the other out-parameters) u32 bytes consumed by this call
-//   out: args  nothing
-//        ret   (same place) bytes: what the DLL wrote; the proxy WriteIt()s them into the engine's stream
+//   out: args  u32 push token (ticket 5248; 0 = none): the proxy's token for the engine stream (vp_stream_push.h)
+//        ret   (same place) bytes: what the DLL wrote and the server did not push, then u32 bytes pushed; the proxy
+//              WriteIt()s the bytes into the engine's stream after the pushed pieces. A body above
+//              StreamPush::kPushMin (64 KiB) is pushed before the RETURN, in pieces of at most StreamPush::kPushPiece
+//              (248 KiB), each one served kRtE_StreamWrite, so the 32-bit EXE never holds the whole body (fork #59).
 // The proxy opens one session per engine stream and position (a load reads Game, Map, 64 teams, 64 players and the
 // supporting data from one stream: one transfer, decision D21 item 6) and reuses it while the stream's position equals
 // the session's start plus what was consumed.
@@ -191,6 +194,10 @@ enum ReturnStatus
 // issue 2500 (live): server -> proxy read of a pull session's engine stream. args: u32 token, u32 n. ret: bytes
 // (what the engine stream's ReadIt(n) gave). Outside the enum so appends there by other issues cannot collide.
 const uint32_t kRtE_StreamRead = 0xFFF10010u;
+// ticket 5248 (fork #59): server -> proxy, one piece of a stream-out body the server pushes into the engine stream of a
+// call in flight. args: u32 push token (the out parameter's, vp_stream_push.h), bytes (at most StreamPush::kPushPiece).
+// ret: nothing. The proxy WriteIt()s the piece at once, in 4 KB pieces.
+const uint32_t kRtE_StreamWrite = 0xFFF10011u;
 
 const uint32_t kRtTypeServerToProxyHuman = 0xFFF2u;
 enum RtHumanMethod

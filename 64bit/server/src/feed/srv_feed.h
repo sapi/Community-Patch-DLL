@@ -189,6 +189,13 @@ enum EventFlagBits : uint16_t
 	// record for such a unit either and ignores the call (unit-server-scene.md 12.1 [L]: a Visibility before the
 	// creation); a reader takes nothing from it (the scene sets no fade from it).
 	kEventNoRecord = 1u << 0,
+	// Ticket 5222: on kinds 12 and 13 only, the unit's head mission at the push was MISSION_ROUTE_TO
+	// (ICvUnit1::GetHeadMissionData, ICvMissionData1::GetMissionType; srv_remote_feed.cpp OnUnitMoved, OnUnitPlot). A worker
+	// on Route To gets one kind 18 at the mission's start and none for the later plots (CvUnitMission::StartMission;
+	// CvUnit::UnitRoadTo builds without one), so the render side gives the route's work again after each marked walk's
+	// arrive, or after a marked teleport (Quick Movement shows each step as kind 13: CvUnit::move -> SetPosition)
+	// (AnimFeed, unit-controller.md 21). Recordings made before 5222 never carry it and replay as recorded.
+	kEventHeadRoute = 1u << 1,
 };
 
 struct Event              // 32 bytes

@@ -60,8 +60,15 @@ struct Manifest
 	// It never fails the parse: a local build passes or fails the check on its hashes like any other.
 	std::string origin;
 	int buildOrigin;
+	// Ticket 5212: "files": {"<name>": "<sha256>", ...}, the pack's other x64 files (the server's program among them),
+	// optional. Only entries whose value is 64 hex digits are kept (hash lower-case); anything else is left out and never
+	// fails the parse. The check does not use them: the error report names the expected hash of the server's program.
+	std::vector<std::string> fileNames, fileShas;
 	Manifest() : format(0), buildOrigin(0) {}
 };
+
+// Ticket 5212: the manifest's "files" hash of the file named `name` (any case), "" when it names none.
+std::string FileSha(const Manifest& m, const std::string& name);
 
 // Parses a manifest's text: format first (kUnknownFormat for any number other than 1, kMissingField without one),
 // then the required fields (release, x86_dlls: a non-empty array of at most 16 objects {sha256, origin}, x64_dll.file,

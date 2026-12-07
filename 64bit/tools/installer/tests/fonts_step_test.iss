@@ -38,9 +38,9 @@ var
   Ok: Boolean;
 begin
   Result := False;
-  // /MOVESRC, /MOVEDEST: only P64MoveRetry (replace, write through), then exit
+  // /MOVESRC, /MOVEDEST: only P64MoveFileRetry (replace, write through), then exit
   if ExpandConstant('{param:MOVESRC|}') <> '' then begin
-    if P64MoveRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDEST|}'), P64MoveReplace or P64MoveWriteThrough, n) then
+    if P64MoveFileRetry(ExpandConstant('{param:MOVESRC|}'), ExpandConstant('{param:MOVEDEST|}'), P64MoveReplace or P64MoveWriteThrough, n) then
       SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|True', 'code|0'], False)
     else
       SaveStringsToUTF8File(ExpandConstant('{param:RES|}'), ['move|False', 'code|' + IntToStr(n)], False);

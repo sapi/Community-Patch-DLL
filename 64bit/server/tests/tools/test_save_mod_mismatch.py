@@ -117,6 +117,32 @@ int main()
 	check("summary: mods named, not a patch failure", has(p, "different set of mods") &&
 	      has(p, "not a failure of the 64-bit patch") && has(p, "fails in Vox Populi without the patch too") &&
 	      p.find('\n') == std::string::npos, p);
+
+	// ticket 5245 (fork #59): a body whose last piece does not end on the zlib sync flush 00 00 FF FF is cut
+	std::string f(16, 'h');
+	std::vector<std::pair<size_t, size_t> > pc;
+	std::string one(65536, '\x5a');
+	f += one;
+	pc.push_back(std::make_pair((size_t)16, (size_t)65536));
+	std::string det;
+	check("cut: one full piece, no sync flush", BodyCut(f, pc, &det) && has(det, "1 compressed piece, 65536 bytes") &&
+	      has(det, "(a full piece)") && has(det, "NOT ending on the zlib sync flush"), det);
+	std::string last = "abc";
+	last += std::string("\x00\x00\xff\xff", 4);
+	f += last;
+	pc.push_back(std::make_pair((size_t)16 + 65536, last.size()));
+	check("whole: the last piece ends on 00 00 FF FF", !BodyCut(f, pc, &det) && has(det, "2 compressed pieces") &&
+	      has(det, "the last one 7 bytes long, ending on the zlib sync flush"), det);
+	std::vector<std::pair<size_t, size_t> > bad = pc;
+	bad.push_back(std::make_pair(f.size() - 2, (size_t)10));   // past the end: ignored
+	bad.push_back(std::make_pair(f.size(), (size_t)0));        // empty: ignored
+	check("pieces past the end or empty are ignored", !BodyCut(f, bad, NULL), "");
+	check("no piece: not called cut", !BodyCut(f, std::vector<std::pair<size_t, size_t> >(), &det) &&
+	      has(det, "no piece in the file"), det);
+	const std::string cs = CutSummary();
+	check("cut summary: incomplete, any version, an earlier save", has(cs, "incomplete") &&
+	      has(cs, "with or without the 64-bit patch") && has(cs, "Load an earlier save") &&
+	      cs.find('\n') == std::string::npos, cs);
 	printf("%d failure(s)\n", g_fail);
 	return g_fail ? 1 : 0;
 }
@@ -156,7 +182,7 @@ class Hermetic(unittest.TestCase):
             print(cp.stdout)
             self.assertEqual(cp.returncode, 0, cp.stdout[-3000:])
             self.assertIn('0 failure(s)', cp.stdout)
-            self.assertEqual(cp.stdout.count('PASS'), 14, 'a check did not run')
+            self.assertEqual(cp.stdout.count('PASS'), 19, 'a check did not run')
             if os.environ.get('C5_0681_ASAN') == '1':
                 # COMMON rule 9: the native code once under MSVC /fsanitize=address, after a canary that must be caught
                 cl = shutil.which('cl', path=env.get('PATH', env.get('Path', '')))
@@ -174,7 +200,7 @@ class Hermetic(unittest.TestCase):
                 print('ASan:', cp.stdout.splitlines()[-1] if cp.stdout else '(no output)')
                 self.assertEqual(cp.returncode, 0, (cp.stdout + cp.stderr)[-3000:])
                 self.assertNotIn('AddressSanitizer', cp.stdout + cp.stderr)
-                self.assertEqual(cp.stdout.count('PASS'), 14)
+                self.assertEqual(cp.stdout.count('PASS'), 19)
         finally:
             shutil.rmtree(out, ignore_errors=True)
 

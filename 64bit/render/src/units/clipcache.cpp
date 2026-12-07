@@ -1,5 +1,7 @@
 // render/src/units/clipcache.cpp - the clip cache of the pose layer (epic 0041, issue 4353; c5r/units/pose.h).
 // Decoded control points kept per (model, clip, skeleton) on first use; a failed bind is kept as its status.
+// 5215 (D377): a failed entry of a file that was found is marked undecodable (ModulePose drops that clip), and the
+// durations ModulePose::bindAll notes for its dropped clips are handed on with the bound ones (durations()).
 #include <chrono>
 #include <cmath>
 #include <utility>
@@ -49,11 +51,19 @@ size_t ClipCache::durations(std::map<std::string, float>& out) const {
         if (!cc.status.ok() || cc.file.empty() || !std::isfinite(cc.duration) || !(cc.duration > 0)) continue;
         if (out.emplace(cc.file, cc.duration).second) ++n;
     }
+    for (const auto& kv : dropped_)   // 5215: after the bound ones (a file bound elsewhere keeps its own duration)
+        if (out.emplace(kv.first, kv.second).second) ++n;
     return n;
+}
+
+void ClipCache::noteDropped(const std::string& file, float duration) {
+    if (file.empty() || !std::isfinite(duration) || !(duration > 0)) return;
+    dropped_.emplace(file, duration);
 }
 
 void ClipCache::clear() {
     map_.clear();
+    dropped_.clear();
     stats_ = Stats();
 }
 
@@ -80,8 +90,10 @@ PoseStatus ClipCache::get(const PoseModel& pm, const std::string& clip, uint32_t
     if (!loader_ || !loader_(cc.file, fi, missing, why)) {
         cc.status = poseFail(missing ? PoseErr::ModelNotFound : PoseErr::BadModel,
                              pm.key + ": clip " + cc.file + ": " + (loader_ ? why : std::string("no loader")));
+        cc.undecodable = loader_ && !missing;   // 5215: found, but the reader refused it
     } else if (fi.animations.empty()) {
         cc.status = poseFail(PoseErr::BadModel, pm.key + ": clip " + cc.file + ": no animation in the file");
+        cc.undecodable = true;
     } else {
         PoseStatus bs;
         cc.basis = fileBasis(fi, &bs);
@@ -104,6 +116,10 @@ PoseStatus ClipCache::get(const PoseModel& pm, const std::string& clip, uint32_t
                 cc.bytes = bytes;
             }
         }
+        // 5215: the file was read; a failure past this point is the file's data (basis, curves, duration)
+        cc.undecodable = !cc.status.ok();
+        const float fd = fi.animations[0].duration;
+        if (std::isfinite(fd) && fd > 0) cc.file_duration = fd;
     }
     const auto t1 = std::chrono::steady_clock::now();
     stats_.bind_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();

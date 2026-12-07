@@ -240,6 +240,48 @@ def test_race_deferred_skinned_draws_and_immediate_maps(mf):
     assert all(x["fstate"] != cannot(R_EXCEPTION) for x in mf.uframes()), mf.uframes()
 
 
+def bb_worker_lines(mf):
+    """Ticket 5246: the host's "BB <f> draws= rel_worker= rel_main=" lines, as tuples."""
+    out = []
+    for ln in mf.run.log_lines("host"):
+        m = re.search(r"\] BB (\d+) draws=(\d+) rel_worker=(\d+) rel_main=(\d+)", ln)
+        if m:
+            out.append(tuple(int(g) for g in m.groups()))
+    return out
+
+
+def target_totals(mf):
+    got = [re.search(r"modelfilter target totals: probes=(\d+) bb_record=(\d+) bb_wait=(\d+)", ln) for ln in mf.lines()]
+    got = [m for m in got if m]
+    return tuple(int(g) for g in got[-1].groups()) if got else None
+
+
+def test_back_buffer_target_takes_no_reference_on_a_worker(mf):
+    """Ticket 5246 (fork #50 on 0.1b7: 'EXCEPTION 0xC0000005 in the draw detour at dxgi.dll+0x44462 (read of 0xFFFFFFFF)'
+    on an EXE worker thread, RTSS in the game). The model filter's draw detour asked a changed target's size by
+    GetResource on the render-target view; for a view of the swap chain's back buffer that runs the back buffer's AddRef,
+    QueryInterface and Release, which are the swap chain's, in dxgi, where RTSS writes its jump while the game runs (0895's
+    race). --bb-worker: a worker thread records the block cell 200 times into the back buffer and 200 times into the
+    offscreen target, alternating (every draw a target change), and the host counts the back buffer's Release per thread.
+    With the fix the back buffer is never released on the worker (at most once: the first sight of its view, as the
+    composite's bind handler does since 0895); the back-buffer targets are answered from the composite's record; no
+    exception; the frame's own drops and records as without the worker."""
+    mf.go("--frames", "8", "--word", "0:6", "--bb-worker", "200", seconds=240)
+    assert any("bb-worker: back buffer" in ln for ln in mf.run.log_lines("host")), mf.run.log_lines("host")[-5:]
+    bb = bb_worker_lines(mf)
+    assert len(bb) == 7 and bb[-1][1] == 7 * 400, bb   # every frame's worker ran all its draws
+    assert bb[-1][2] <= 1, ("the back buffer was released on the worker thread", bb[-1])
+    loud = [ln for ln in mf.lines() if "LOUD: EXCEPTION" in ln]
+    assert not loud, loud
+    tgt = target_totals(mf)
+    assert tgt is not None and tgt[1] >= 7 * 200 and tgt[2] == 0, tgt   # each change into the back buffer: from the record
+    assert tgt[0] >= 7 * 200, tgt                                         # each change into the offscreen target: probed
+    fr = mf.mframes()
+    check_drops(fr, 6, 3)
+    assert all(x["fs2"] == fs2(CAN, CAN) for x in fr[3:]), [hex(x["fs2"]) for x in fr]
+    assert all(x["fstate"] != cannot(R_EXCEPTION) for x in mf.uframes()), mf.uframes()
+
+
 def test_race_keys_unset_log_nothing(mf):
     """Ticket 5221: without the TEST ONLY keys the race counters are not logged (the product's lines are unchanged)."""
     mf.go("--frames", "4", "--word", "0:6", "--race", "50")

@@ -241,6 +241,18 @@ const int32_t kHoldTeleportTurns = 2;
 const float kEmbarkReachUnits = 4.0f;
 const float kEmbarkNearUnits = 32.0f;
 const float kEmbarkPassUnits = 1.0f;
+// Ticket 5237 (unit-server-scene.md 23.7): the figures stop when the EXE's root stops. Stock's root decelerates over about 3
+// frames at a walk's end and STANDS about 14 frames before the EXE's arrival record (5225's stock arm, 23.5 [L]); the
+// arrival record gave the arrive, so the server's figures ran on through those frames. In mode exe, per open walk: once
+// its root has moved in this leg (a step of more than kRootStillUnits from the position before), kRootStillPositions
+// positions in a row within kRootStillUnits of the one before, each in an EXE frame (frame mark) of its own, are a stop:
+// AnimFeed::rootStopped gives the figures their arrive (1000) at once; the walk stays open (5065's ops, 5066 (a)'s fights
+// and 5225's legs still wait for the arrival record, which then ends the walk without a second arrive). A later step of more
+// than kRootStillUnits in the same open walk (the next leg of a re-ordered walk, the walk on after an embark's pause) gives
+// the move again (AnimFeed::rootMoved). Only the EXE's position records decide (D242: no timer). Off (setWalkStops(false)):
+// main's rule, byte for byte.
+const float kRootStillUnits = 0.01f;
+const uint32_t kRootStillPositions = 2;
 // SrvFeed::kUiMirror's record kinds this scene takes (proxy_ui_bridge.h UiBridge::Kind 6 / 7).
 const uint16_t kUiKindUnitPosition = 6, kUiKindFrameMark = 7;
 
@@ -314,6 +326,17 @@ struct PosCounters
 	uint64_t ewByOther = 0;       // ... by a creation or a kOverflow
 	uint64_t ewDropped = 0;       // queued events dropped by a load
 	uint64_t ewFrames = 0;        // unit-frames drawn with an embark waiting
+	// ticket 5225: the walk's legs (setWalkLegs)
+	uint64_t legEnds = 0;         // arrival records that ended a leg of an open walk with a later leg to play (no arrive)
+	uint64_t legsMerged = 0;      // arrivals with legs left by the count that came on the table's plot: the walk ended (the
+	                              // EXE played its kind 12s as one walk)
+	// ticket 5237: the figures stop with the EXE's root (setWalkStops)
+	uint64_t rootStops = 0;       // open walks whose root stood (kRootStillPositions still positions after it moved)
+	uint64_t rootStopsLeg = 0;    // of them, stops before a later leg (the walk's current facing, not the end facing)
+	uint64_t rootResumes = 0;     // stood walks whose root moved again before their end (the next leg, a pause's end)
+	uint64_t stopFramesMax = 0;   // the most drawn frames from a stop to the arrival record that ended its walk or leg
+	uint64_t stopFramesSum = 0;   // their sum (with stopArrivals: the mean)
+	uint64_t stopArrivals = 0;    // arrival records (walk or leg ends) of a stood walk
 };
 
 // Issue 4755: one move of a unit as the ledger keeps it (unitfeed prints it; F7 and F9 are read from it). kind 12 a walk,
@@ -401,6 +424,15 @@ public:
 	// Ticket 5171: a walking unit's embark behind its walk (on by default; off: main's rule). Set before the first batch.
 	void setHoldWalkEmbarks(bool on) { m_holdWalkEmbarks = on; }
 	bool holdWalkEmbarks() const { return m_holdWalkEmbarks; }
+	// Ticket 5225: an arrival record ends one EXE walk (leg) of an open walk, not the walk, while a later kind 12 of that walk
+	// is still to play (on by default; off: main's rule). Set before the first batch. The rule: kWalkLegs below.
+	void setWalkLegs(bool on) { m_walkLegs = on; }
+	bool walkLegs() const { return m_walkLegs; }
+	// Ticket 5237: a walk's figures stop when the EXE's root stops (on by default; off: main's rule). Set before the first
+	// batch. The rule: kRootStillUnits above.
+	void setWalkStops(bool on) { m_walkStops = on; }
+	bool walkStops() const { return m_walkStops; }
+	bool stood(int32_t owner, int32_t id) const;   // ticket 5237: the unit's open walk has stood (its root stopped)
 	size_t walkEmbarksWaiting() const;   // ticket 5171: events queued behind walk embarks now
 	size_t walkEmbarkUnits() const;      // ticket 5171: units whose walk embark waits now
 	size_t visualsWaiting() const;   // ticket 0973: events queued behind holds now (ticket 5171: walk embarks not counted)
@@ -413,6 +445,11 @@ public:
 	// Ticket 5176: the unit's open walk has had an EXE position since its kind 12 (false: no walk open, or none yet). Mode
 	// exe only (mode own keeps no positions). Defined inline below, after UnitKeyOf.
 	bool walkHasPos(int32_t owner, int32_t id) const;
+	// Ticket 5219: for a unit with no walk open (mode exe), the EXE's position and arrival records taken since its last walk
+	// ended, and the frame clock of its newest position (F9's posFrame). False: no walk has ended for it, or a walk is open.
+	// The core keeps one walk per unit (a kind 12 while the walk is open continues it), so a kind 12 the feed held behind a
+	// fight or a walk may be walked by the EXE after the core's walk has ended; AnimFeed reads these to end such a walk.
+	bool exeSinceWalkEnd(int32_t owner, int32_t id, uint32_t& positions, uint32_t& arrivals, int64_t& posFrame) const;
 	// The move ledger (off by default; unitfeed turns it on): every walk / teleport / rebase taken in mode exe, in order.
 	void setLedger(bool on) { m_ledgerOn = on; }
 	const std::vector<WalkRecord>& ledger() const { return m_ledger; }
@@ -502,6 +539,18 @@ private:
 		float embBest = -1;           // the nearest a position came so far (-1 none)
 		bool walkFought = false;      // a combat named the unit during its open walk: its embarks pass
 		std::map<uint32_t, std::vector<int32_t>> paths;   // the path plots of each queued kind 12 (by seq)
+		// ticket 5225: the EXE walks (legs) of the open walk whose arrival record has not come: one per kind 12 taken
+		uint32_t legs = 0;
+		bool legGap = false;          // ticket 5225: a leg ended and the next has had no position yet
+		bool legFought = false;       // ticket 5225: a combat named the unit during its open walk: later kind 12s are not legs
+		// ticket 5237: the root's stop (kRootStillUnits)
+		bool legMoved = false;        // the root moved in this leg (a step of more than kRootStillUnits)
+		uint32_t still = 0;           // positions in a row within kRootStillUnits of the one before, after legMoved
+		uint64_t stillMark = 0;       // the EXE frame (PosCounters::lastExeFrame) of the newest of them
+		bool stood = false;           // the stop was given (AnimFeed::rootStopped); a step gives the move again
+		int64_t stoodFrame = -1;      // the drawn frame stamp of the stop
+		// ticket 5219: the EXE's position and arrival records of the unit, and their counts when its last walk ended
+		uint32_t exePositions = 0, exeArrivals = 0, positionsAtEnd = 0, arrivalsAtEnd = 0, walkEnds = 0;
 	};
 	// ticket 0973: the record bits a frozen unit keeps (visible, embarked, dead, delayed death)
 	static const uint8_t kVisualBits = c5r::units::kFlagVisible | c5r::units::kFlagEmbarked | c5r::units::kFlagDead |
@@ -510,6 +559,13 @@ private:
 	VisQueue queueVisual(const SrvFeed::Event& e, bool seedOk, uint32_t seed, const SrvFeed::Batch& b);
 	// ticket 5171: the walk-embark queue
 	bool m_holdWalkEmbarks = true;
+	bool m_walkLegs = true;           // ticket 5225
+	bool m_walkStops = true;          // ticket 5237
+	void rootStep(int64_t key, PosState& s, float x, float y, uint32_t seq);   // ticket 5237: an in-walk position's step
+	void stopArrival(PosState& s);    // ticket 5237: an arrival of a stood walk (the stop's frames counted)
+	void legEnd(int64_t key, PosState& s, uint32_t seq);   // ticket 5225: an arrival that ends a leg; the walk goes on
+	bool arrivalAtTablePlot(const SrvFeed::UnitRecord& r, float x, float y, PosState& s);   // ticket 5225
+	bool nearTablePlot(const SrvFeed::UnitRecord& r, float x, float y) const;               // ticket 5225 / 5237
 	c5r::heightfield::HeightGrid m_geo;   // the last build's grid geometry (hexToWorld, scale, size; one height sample)
 	bool m_geoOk = false;
 	float m_wrap = 0;                 // the last build's cull camera wrap period (0 none)
@@ -641,6 +697,23 @@ inline bool UnitsCore::walkHasPos(int32_t owner, int32_t id) const
 {
 	auto it = m_pos.find(UnitKeyOf(owner, id));
 	return it != m_pos.end() && it->second.walking && it->second.walkHasPos;
+}
+// Ticket 5237 (UnitsCore::stood)
+inline bool UnitsCore::stood(int32_t owner, int32_t id) const
+{
+	auto it = m_pos.find(UnitKeyOf(owner, id));
+	return it != m_pos.end() && it->second.walking && it->second.stood;
+}
+// Ticket 5219 (UnitsCore::exeSinceWalkEnd)
+inline bool UnitsCore::exeSinceWalkEnd(int32_t owner, int32_t id, uint32_t& positions, uint32_t& arrivals, int64_t& posFrame) const
+{
+	auto it = m_pos.find(UnitKeyOf(owner, id));
+	if(it == m_pos.end() || it->second.walking || it->second.walkEnds == 0)
+		return false;
+	positions = it->second.exePositions - it->second.positionsAtEnd;
+	arrivals = it->second.exeArrivals - it->second.arrivalsAtEnd;
+	posFrame = it->second.posFrame;
+	return true;
 }
 // The kinds the scene takes as unit events (11-25, 29-31 units, 32 load, 33 era; 26-28 city kinds are 0042's).
 bool IsUnitKind(uint16_t kind);

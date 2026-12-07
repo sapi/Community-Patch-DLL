@@ -69,6 +69,12 @@ bool g_wdStarted[kMaxIds];
 int g_wdN = 0;
 volatile LONG g_wdPending = 0;
 long g_asks = 0, g_gens = 0, g_watchdogs = 0, g_faults = 0, g_notTaken = 0, g_reports = 0, g_disarms = 0;
+// 5238 (fork #55): engaged = the server took route S for the generation asked: the hold's take gate open, the Combat bit
+// cleared. Only while armed; a new generation disengages until its own TAKEN_YES.
+bool g_engaged = false;
+uint32_t g_engagedGen = 0;
+DWORD g_genAt = 0;   // the clock at the current generation's question
+long g_engages = 0, g_disengages = 0;
 
 const char* const kPartName[kPartCount] = {"combat hold", "sound executor", "effect player"};
 
@@ -151,7 +157,9 @@ void CombatBack(char* text, size_t cap)
 
 void DisarmParts()
 {
+	g_engaged = false;
 	if (!g_haveParts) return;
+	g_parts.takeGate(g_parts.ctx, false);    // 5238: closed with the engagement
 	g_parts.disarm(g_parts.ctx, kHold);      // no new hold
 	g_parts.releaseHolds(g_parts.ctx);       // every hold dropped at the hold's next frame
 	g_parts.disarm(g_parts.ctx, kSound);
@@ -206,6 +214,9 @@ void StartArming()
 		Fallback("route-s-parts", "the parts are not bound");
 		return;
 	}
+	// 5238: the hold's take gate closed before the hold is armed: no hold until the server takes route S (Engage)
+	g_parts.takeGate(g_parts.ctx, false);
+	g_engaged = false;
 	InterlockedExchange(&g_state, kArming);
 	g_armStart = g_clock();
 	g_lastStep = g_armStart;
@@ -268,15 +279,16 @@ void StepArming()
 			Fallback("route-s-combat-hold", "a part refused");
 			return;
 		}
-		char combat[120] = "";
-		if (!g_parts.combat(g_parts.ctx, true, combat, sizeof(combat)))
+		// 5238: the bit is checked here and cleared only when the server takes route S (Engage): until then the hold takes
+		// nothing and a fight must play the EXE's own way, with its simulation
+		char combat[200] = "";
+		if (!g_parts.combatCheck(g_parts.ctx, combat, sizeof(combat)))
 		{
-			char cause[200];
+			char cause[300];
 			_snprintf_s(cause, sizeof(cause), _TRUNCATE, "the EXE's Combat bit cannot be cleared (%s)", combat);
 			Fallback("route-s-combat-bit", cause);
 			return;
 		}
-		g_combatOff = true;
 		InterlockedExchange(&g_state, kArmed);
 		char parts[1300];
 		PartsText(parts, sizeof(parts));
@@ -327,6 +339,44 @@ void StepArmed()
 		            cause);
 		return;
 	}
+}
+
+// 5238 (fork #55): the server took route S for generation g_gen: the Combat bit cleared and the hold's gate opened, in this
+// one frame on the main thread (the EXE tests the bit at the start of each fight's simulation, combat-choreography.md 4.1).
+void Engage()
+{
+	char combat[200] = "";
+	if (!g_parts.combat(g_parts.ctx, true, combat, sizeof(combat)))
+	{
+		char cause[300];
+		_snprintf_s(cause, sizeof(cause), _TRUNCATE, "the EXE's Combat bit cannot be cleared when the server took route S "
+		                                             "(%s)", combat);
+		DisarmAsOne("route-s-combat-bit", cause);
+		return;
+	}
+	g_combatOff = true;
+	g_parts.takeGate(g_parts.ctx, true);
+	g_engaged = true;
+	g_engagedGen = g_gen;
+	++g_engages;
+	Log(false, "route S: ENGAGED for generation %lu: the server took route S %lu ms after its question; fights are held "
+	           "from now (before this, %s); Combat bit %s",
+	    (unsigned long)g_gen, (unsigned long)(g_clock() - g_genAt),
+	    g_engages == 1 ? "fights played the EXE's own way" : "fights since the generation's question played the EXE's own way",
+	    combat);
+}
+
+// 5238: the generation's decision is not TAKEN (yet): no new hold, the bit as config.ini has it; a fight still held is
+// released by the hold at its next frame (ProxyCombatHold's gate rule), never by the watchdog: no disarm.
+void Disengage(const char* why)
+{
+	g_parts.takeGate(g_parts.ctx, false);
+	char combat[120];
+	CombatBack(combat, sizeof(combat));
+	g_engaged = false;
+	++g_disengages;
+	Log(false, "route S: not engaged (%s): no new hold, a fight still held is released; fights play the EXE's own way "
+	           "until the server takes route S again (Combat bit: %s)", why, combat);
 }
 
 // ---- the Combat bit (guarded leaf functions without stack objects: SEH and MSVC ASan, rt_tests' 4855 note) -------------
@@ -441,7 +491,25 @@ bool CombatBit(ULONG_PTR field, bool off, char* text, size_t cap)
 		return false;
 	}
 	g_bitClearedByUs = false;
-	_snprintf_s(text, cap, _TRUNCATE, "set back on as found at the arming: stock fights");
+	_snprintf_s(text, cap, _TRUNCATE, "set back on as found when route S cleared it: stock fights");
+	return true;
+}
+
+bool CombatCheck(ULONG_PTR field, char* text, size_t cap)
+{
+	DWORD v = 0;
+	if (!field || !ReadDword(field, &v))
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the app's DisableSystems mask cannot be read");
+		return false;
+	}
+	if (!LegalValue(v, text, cap)) return false;
+	if (!(v & kCombatBit))
+		_snprintf_s(text, cap, _TRUNCATE, "already off (config.ini has Combat off): nothing to write, fights as with Combat "
+		                                  "off while armed or not");
+	else
+		_snprintf_s(text, cap, _TRUNCATE, "on as config.ini has it: left on (stock fights) until the server takes route S, "
+		                                  "then cleared at run time");
 	return true;
 }
 
@@ -462,7 +530,8 @@ void SetSinks(LogFn log, ReportFn report, ClockFn clock)
 void Configure(const Parts& parts, uint32_t steamBuild, const char* buildLabel, bool supported)
 {
 	g_parts = parts;
-	g_haveParts = parts.arm && parts.answering && parts.disarm && parts.releaseHolds && parts.combat;
+	g_haveParts = parts.arm && parts.answering && parts.disarm && parts.releaseHolds && parts.combat && parts.combatCheck &&
+	              parts.takeGate;
 	g_build = steamBuild;
 	_snprintf_s(g_label, sizeof(g_label), _TRUNCATE, "%s", buildLabel ? buildLabel : "an unknown build");
 	g_supported = supported;
@@ -474,6 +543,7 @@ void Ask(uint32_t gen)
 	if (gen != g_gen)
 	{
 		g_gen = gen;
+		g_genAt = g_clock();
 		++g_gens;
 		if (g_state != kIdle)
 			Log(false, "route S: generation %lu asks; the answer stays as decided for this EXE process (state %d)",
@@ -494,7 +564,26 @@ void Step()
 
 void ServerDecision(uint32_t taken)
 {
-	if (taken != VPTRIG_TAKEN_NO_ANSWER && taken != VPTRIG_TAKEN_REFUSED) return;
+	// 5238 (fork #55): UNDECIDED is not taken (the server's units renderer is not drawing yet): engaged only on TAKEN_YES
+	if (taken == VPTRIG_TAKEN_YES)
+	{
+		if (g_state != kArmed || !g_haveParts) return;
+		if (g_engaged && g_engagedGen == g_gen) return;
+		if (g_engaged) Disengage("a new generation, taken before this frame saw it undecided");
+		Engage();
+		return;
+	}
+	if (taken != VPTRIG_TAKEN_NO_ANSWER && taken != VPTRIG_TAKEN_REFUSED)
+	{
+		if (g_engaged)
+		{
+			char why[160];
+			_snprintf_s(why, sizeof(why), _TRUNCATE, "the server has not taken route S for its generation %lu yet: a load "
+			                                         "or a restart", (unsigned long)g_gen);
+			Disengage(why);
+		}
+		return;
+	}
 	if (g_state != kArming && g_state != kArmed) return;
 	++g_notTaken;
 	const char* cause = taken == VPTRIG_TAKEN_NO_ANSWER ? "the server did not take route S (no answer at its first fight record)"
@@ -565,10 +654,13 @@ void CountersLine(char* out, size_t cap)
 	const LONG st = g_state;
 	_snprintf_s(out, cap, _TRUNCATE,
 	            "route S: state %s, asks %ld, generations %ld, watchdogs %ld, part faults %ld, server not taken %ld, "
-	            "disarms %ld, reports %ld, Combat bit %s by route S",
+	            "disarms %ld, reports %ld, Combat bit %s by route S, %s (engaged %ld, disengaged %ld)",
 	            st >= 0 && st <= 4 ? kNames[st] : "?", g_asks, g_gens, g_watchdogs, g_faults, g_notTaken, g_disarms,
-	            g_reports, g_combatOff ? "cleared" : "not cleared");
+	            g_reports, g_combatOff ? "cleared" : "not cleared",
+	            g_engaged ? "engaged: the server took route S" : "not engaged", g_engages, g_disengages);
 }
+
+bool Engaged() { return g_engaged; }
 
 namespace Test
 {
@@ -591,8 +683,14 @@ void Reset()
 	g_wdN = 0;
 	g_wdPending = 0;
 	g_asks = g_gens = g_watchdogs = g_faults = g_notTaken = g_reports = g_disarms = 0;
+	g_engaged = false;
+	g_engagedGen = 0;
+	g_genAt = 0;
+	g_engages = g_disengages = 0;
 }
 long Reports() { return g_reports; }
+long Engages() { return g_engages; }
+long Disengages() { return g_disengages; }
 long Watchdogs() { return g_watchdogs; }
 long Disarms() { return g_disarms; }
 const char* PartWhy(int part) { return part >= 0 && part < kPartCount ? g_why[part] : ""; }
@@ -775,7 +873,17 @@ bool PartsCombat(void*, bool off, char* text, size_t cap)
 	return CombatBit(cfg, off, text, cap);
 }
 
-// While armed: the bit stays cleared (a write by the EXE would bring its simulation back beside the server's fights).
+// 5238: the arming's check of the field, nothing written (the row and pattern checked as for the clear).
+bool PartsCombatCheck(void*, char* text, size_t cap)
+{
+	const ULONG_PTR cfg = CfgAddr(true, text, cap);
+	if (!cfg) return false;
+	return CombatCheck(cfg, text, cap);
+}
+
+void PartsTakeGate(void*, bool open) { ProxyCombatHold::SetTakeGate(open); }
+
+// While engaged: the bit stays cleared (a write by the EXE would bring its simulation back beside the server's fights).
 void KeepCombatOff()
 {
 	if (!CombatClearedByUs() || (g_frames % 30) != 0) return;
@@ -897,7 +1005,7 @@ void Init(void (*existingFrameHook)())
 	}
 	else
 		ProxyExe::UnknownBuild(label, sizeof(label), "", stamp, size);
-	Parts p = {NULL, PartsArm, PartsAnswering, PartsDisarm, PartsRelease, PartsCombat};
+	Parts p = {NULL, PartsArm, PartsAnswering, PartsDisarm, PartsRelease, PartsCombat, PartsCombatCheck, PartsTakeGate};
 	Configure(p, steam, label, g_buildId != kVpExeBuildUnknown && VpExeBuildProductReady(g_buildId));
 	{
 		// Read once here (not on the frame path): the legal value of the Combat bit's field (MC #8582 condition 2).
@@ -960,6 +1068,9 @@ void FrameHook()
 			}
 		}
 	}
+	// 5238: no question for the section's live generation (a new one before its question, or the server stopped): not
+	// taken, so not engaged
+	ServerDecision(VPTRIG_TAKEN_UNDECIDED);
 	Step();
 	if (g_state == kArmed) KeepCombatOff();
 }

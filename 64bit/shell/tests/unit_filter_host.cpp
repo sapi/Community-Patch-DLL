@@ -40,6 +40,10 @@
 // --directread ROUNDS [--tr-adapter N] (ticket 0878): only the direct maps' read cases (DirectReadBench), then exit.
 // --race N (ticket 5221, with --models): a worker thread records the skinned cells N times on a second deferred context
 // while this thread maps their ids on the immediate context (MRace); one "R <f> draws= maps=" line per frame.
+// --bb-worker N (ticket 5246, with --models): from frame 1 a worker thread records a model draw N times into the swap chain's
+// back buffer and N times into the offscreen model target, alternating, on a deferred context of its own (MBbWorker); the
+// back buffer's own Release is counted per thread (its vtable slot, BbRelease); one "BB <f> draws= rel_worker= rel_main="
+// line per frame.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -117,6 +121,7 @@ static struct
 	int cpuLate = 0;                 // ticket 0597: --cpu-late F: cell 1 is drawn only from frame F
 	int cpuPad = 0;                  // ticket 0597: --cpu-pad N: cell 1's vertex buffer is 60 + N bytes (3 vertices used)
 	int race = 0;                    // ticket 5221: --race N (with --models): see MRace
+	int bbWorker = 0;                // ticket 5246: --bb-worker N (with --models): see MBbWorker
 	bool cpuFrag = false;            // ticket 0597: --cpu-frag: cell 0's vertex buffer is 112 bytes, its last 16 chosen so that the
 	                                 // compositor copies it before the index buffer (lower table slot: unit_filter.cpp GeomSlot)
 	// ticket 0719 (the composite's cached map): --map-mode whole|split|noover: how the slot-1 instance buffer is written each
@@ -786,6 +791,101 @@ static bool MRace(int f)
 	return true;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Ticket 5246 (fork #50 on 0.1b7): --bb-worker N. The EXE draws its scene, cities and landmarks included, into the swap
+// chain's back buffer (MSAASamples 1) on deferred contexts recorded by its worker threads. The back buffer's reference
+// count is the swap chain's, in dxgi; an overlay (RTSS) rewrites dxgi's functions while the game runs, so a worker thread
+// that runs the back buffer's AddRef/Release can execute a half-written jump (0895's race, hooks-overlays-and-ceg.md 7).
+// This mode counts that exposure: the back buffer object gets a vtable copy of its own whose Release (slot 2) counts the
+// calls per thread (this host's main thread or another) and calls the runtime's. From frame 1, after the frame's own lists,
+// a worker thread records on a second deferred context of its own, N times, the block cell (0) into the back buffer (with
+// a depth view of its size) and into the offscreen model target, alternating, so that each draw is a target change for the
+// composite's model filter; the list is finished and released, never executed. Expected with the fix: no Release of the
+// back buffer on the worker (the composite answers a back-buffer view from its own record); before it, two per change.
+// ---------------------------------------------------------------------------------------------------------------------
+static ID3D11Texture2D* g_bbTex;
+static ID3D11RenderTargetView* g_bbRtv;
+static ID3D11Texture2D* g_bbDs;
+static ID3D11DepthStencilView* g_bbDsv;
+static void** g_bbVtOrig;
+static void* g_bbVt[64];
+static DWORD g_mainTid;
+static volatile LONG g_bbRelWorker, g_bbRelMain, g_bbDraws;
+typedef ULONG(STDMETHODCALLTYPE* PFN_Release)(IUnknown*);
+
+static ULONG STDMETHODCALLTYPE BbRelease(IUnknown* u)
+{
+	InterlockedIncrement(GetCurrentThreadId() == g_mainTid ? &g_bbRelMain : &g_bbRelWorker);
+	return ((PFN_Release)g_bbVtOrig[2])(u);
+}
+
+static bool MBbSetup()
+{
+	g_mainTid = GetCurrentThreadId();
+	if (FAILED(g_sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&g_bbTex)) || !g_bbTex) return false;
+	D3D11_TEXTURE2D_DESC td; g_bbTex->GetDesc(&td);
+	if (FAILED(g_dev->CreateRenderTargetView(g_bbTex, nullptr, &g_bbRtv))) return false;
+	td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; td.BindFlags = D3D11_BIND_DEPTH_STENCIL; td.Usage = D3D11_USAGE_DEFAULT; td.CPUAccessFlags = 0; td.MiscFlags = 0;
+	td.MipLevels = 1; td.ArraySize = 1; td.SampleDesc.Count = 1; td.SampleDesc.Quality = 0;
+	if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_bbDs)) || FAILED(g_dev->CreateDepthStencilView(g_bbDs, nullptr, &g_bbDsv))) return false;
+	// the back buffer's own vtable copy (the object's first pointer; every view's GetResource returns this object)
+	g_bbVtOrig = *(void***)g_bbTex;
+	memcpy(g_bbVt, g_bbVtOrig, sizeof(g_bbVt));
+	g_bbVt[2] = (void*)&BbRelease;
+	*(void***)g_bbTex = g_bbVt;
+	Log("bb-worker: back buffer %p %ux%u, its Release counted (vtable %p -> %p)", (void*)g_bbTex, td.Width, td.Height, (void*)g_bbVtOrig, (void*)g_bbVt);
+	return true;
+}
+
+static DWORD WINAPI MBbWorkerThread(void*)
+{
+	ID3D11DeviceContext* c = g_def2;
+	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	c->IASetInputLayout(nullptr);
+	ID3D11Buffer* cbs[2] = { g_mCb0, g_mCb1 };
+	c->VSSetConstantBuffers(0, 2, cbs);
+	c->PSSetConstantBuffers(1, 1, &g_mCb1);
+	ID3D11ShaderResourceView* env[3] = { g_mSrv[3], g_mSrv[4], g_mSrv[5] };
+	c->PSSetShaderResources(2, 3, env);
+	c->PSSetShaderResources(1, 1, &g_mSrv[2]);
+	D3D11_VIEWPORT vp = { 0, 0, (float)kCellPx, (float)kCellPx, 0, 1 };
+	const MCell& m = kMCellsT[0];   // the block cell
+	for (int k = 0; k < 2 * O.bbWorker; ++k)
+	{
+		const bool bb = (k & 1) == 0;
+		c->OMSetRenderTargets(1, bb ? &g_bbRtv : &g_mRtv, bb ? g_bbDsv : g_mDsv);
+		c->RSSetViewports(1, &vp);
+		c->VSSetShader(g_vsObj[MSH0 + m.vsM], nullptr, 0);
+		c->PSSetShader(g_psObj[MSH0 + m.psM], nullptr, 0);
+		c->IASetIndexBuffer(g_mIb[m.mesh], DXGI_FORMAT_R16_UINT, 0);
+		c->PSSetShaderResources(0, 1, &g_mSrv[m.tex0]);
+		const UINT stride0 = 16, off0 = 0, stride1 = 64, off1 = 0;
+		c->IASetVertexBuffers(0, 1, &g_mVb[m.mesh], &stride0, &off0);
+		c->IASetVertexBuffers(1, 1, &g_mInst, &stride1, &off1);
+		c->DrawIndexedInstanced(3, O.minst, 1, 0, 0);
+		InterlockedIncrement(&g_bbDraws);
+	}
+	ID3D11Buffer* nb[2] = {};
+	const UINT z[2] = {};
+	c->IASetVertexBuffers(0, 2, nb, z, z);
+	ID3D11RenderTargetView* nr = nullptr;
+	c->OMSetRenderTargets(1, &nr, nullptr);
+	ID3D11CommandList* cl = nullptr;
+	if (SUCCEEDED(c->FinishCommandList(FALSE, &cl)) && cl) cl->Release();
+	return 0;
+}
+
+// false: the worker could not be started
+static bool MBbWorker(int f)
+{
+	HANDLE t = CreateThread(nullptr, 0, MBbWorkerThread, nullptr, 0, nullptr);
+	if (!t) { Log("BB %d worker thread failed %u", f, GetLastError()); return false; }
+	WaitForSingleObject(t, INFINITE);
+	CloseHandle(t);
+	Log("BB %d draws=%ld rel_worker=%ld rel_main=%ld", f, g_bbDraws, g_bbRelWorker, g_bbRelMain);
+	return true;
+}
+
 static void MClassify(const uint8_t* row, int firstCell, char* out)
 {
 	for (int i = 0; i < kMCells; ++i)
@@ -1255,6 +1355,8 @@ static int Run()
 	// load comes after the composite), so their creations are hashed
 	if (O.models && ((!O.early && !MResources()) || !MMakeSet())) { Log("model resources or set section failed"); return 4; }
 	if (O.race && (!O.models || FAILED(g_dev->CreateDeferredContext(0, &g_def2)))) { Log("--race: needs --models and a second deferred context"); return 4; }   // ticket 5221
+	if (O.bbWorker && (!O.models || (!g_def2 && FAILED(g_dev->CreateDeferredContext(0, &g_def2))) || !MBbSetup()))   // ticket 5246
+		{ Log("--bb-worker: needs --models, a second deferred context and the back buffer's views"); return 4; }
 	if (O.models)
 	{
 		// one Present before frame 0, so the composite's control block exists and the server's set and want bits are in
@@ -1306,6 +1408,7 @@ static int Run()
 		// ticket 5221: after the frame's own lists are placed, so the race's records (never placed) take only the record
 		// budget the frame's cells left (Reserve: half the tap slot per Present); the frame's drops and checks stay as without it
 		if (O.race && f >= 1 && !MRace(f)) return 4;
+		if (O.bbWorker && f >= 1 && !MBbWorker(f)) return 4;   // ticket 5246
 		if (O.models && O.mapCheck) MCheckBuffers(f);   // ticket 0719
 		g_imm->CopyResource(g_stage, g_rt);
 		if (O.models) g_imm->CopyResource(g_mStage, g_mRt);
@@ -1641,6 +1744,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--map-pad")) { O.mapPad = _wtoi(v); ++i; if (O.mapPad < 0 || O.mapPad > (1 << 22) || (O.mapPad & 15)) return 2; }
 		else if (!wcscmp(a, L"--map-def")) O.mapDef = true;
 		else if (!wcscmp(a, L"--race")) { O.race = _wtoi(v); ++i; if (O.race < 1 || O.race > 100000) return 2; }   // ticket 5221
+		else if (!wcscmp(a, L"--bb-worker")) { O.bbWorker = _wtoi(v); ++i; if (O.bbWorker < 1 || O.bbWorker > 100000) return 2; }   // ticket 5246
 		else if (!wcscmp(a, L"--map-check")) O.mapCheck = true;
 		else if (!wcscmp(a, L"--tailread")) { O.tailRead = _wtoi(v); ++i; if (O.tailRead < 1 || O.tailRead > 100000) return 2; }
 		else if (!wcscmp(a, L"--directread")) { O.directRead = _wtoi(v); ++i; if (O.directRead < 1 || O.directRead > 100000) return 2; }

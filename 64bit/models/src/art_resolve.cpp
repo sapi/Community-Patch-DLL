@@ -193,6 +193,9 @@ bool resolve_fxsxml(FileProvider& files, const std::string& model_path, Resolved
     for (auto& g : a.anim_graphs) out.anim_graphs.push_back(lookup(files, g));
     out.bones = a.bones;
     out.unknown_elements = a.unknown;
+    // 5261: optional entries without a file, left out by the parser; named here (not fatal) and kept for the pre-check
+    for (auto& k : a.skipped) out.problems.push_back("skipped entry of " + key + ": " + k.text());
+    out.skipped = a.skipped;
     return true;
 }
 

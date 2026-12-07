@@ -21,7 +21,8 @@ CASES = ["table_and_filter", "apply_and_hash", "live_inline", "create_failures",
          "coast_counts",   # MC #9538 item 2
          "river_edges",   # ticket 0631
          "river_band_mark",   # ticket 0717
-         "unknown_wonder_pass"]   # ticket 0613
+         "unknown_wonder_pass",   # ticket 0613
+         "continent_only"]   # ticket 5227
 
 
 def exe():

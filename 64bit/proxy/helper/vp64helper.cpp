@@ -100,8 +100,9 @@
 //         the game goes on as the 32-bit game; after a server death in a game (server-death) the proxy ended the EXE
 //         (on_server_death=exit), so the line says the game had to end; the server refused a save of the other DLL
 //         variant (save-variant, ticket 0354): the save cannot be loaded with the installed version, so the game had
-//         to end; the EXE itself crashed (exe-crash, ticket 0418: the server wrote the report and started the popup):
-//         the game crashed, not the server; the DLL in the server stopped on a failed check (dll-fatal, ticket 0422: the
+//         to end; the loaded save is a cut file (save-incomplete, ticket 5245): the game stopped while it was writing
+//         that save, so it is incomplete and cannot be loaded; the EXE itself crashed (exe-crash, ticket 0418: the
+//         server wrote the report and started the popup): the game crashed, not the server; the DLL in the server stopped on a failed check (dll-fatal, ticket 0422: the
 //         server wrote the report and started the popup): the game stopped on an internal check in the game's DLL; the
 //         game was started in its DirectX 9 or Touch version (exe-not-dx11, ticket 0863): the patch runs only in the
 //         DirectX 11 version and stays on. Exit 0, 1 report folder missing, 2 usage.
@@ -164,6 +165,12 @@ const wchar_t* const kNotDx11Head =
 const wchar_t* const kSaveModsHead =
 	L"This save was made with a different set of mods than the mods active now, so the game could not load it; this is "
 	L"not a failure of the 64-bit patch, which stays on.";
+// Ticket 5245 (fork #59): the loaded save is a cut file (the server's code save-incomplete): the game stopped while it
+// was writing that save. The same layout as kSaveModsHead (the server's summary and then its reason follow).
+const char* const kStageSaveIncomplete = "save-incomplete";
+const wchar_t* const kSaveIncompleteHead =
+	L"This save file is incomplete, so the game could not load it: the game stopped while it was writing this save. The "
+	L"64-bit patch stays on.";
 const wchar_t* const kRemoveLabel = L"Remove 64bit patch";   // D240 (ticket 0682): the failed popup's opt-in off switch
 // D240 (ticket 0682, MC #10736): the exe-build stage keeps the switch-off, and its popup says why.
 const wchar_t* const kExeBuildHead =
@@ -1027,7 +1034,9 @@ void ReportLines(Popup& p, const std::wstring& reportArg, const std::wstring& op
 		// summary (the stage and code, e.g. "server-death: PeerDied") follows as the details.
 		const std::wstring why = ReportServerReason(p.report);
 		// Ticket 0681: a save made with other mods keeps its plain first line; the server's reason follows the summary
-		const bool saveMods = ReportStage(p.report) == kStageSaveMods;
+		// (ticket 5245: a cut save file, likewise)
+		const std::string st = ReportStage(p.report);
+		const bool saveMods = st == kStageSaveMods || st == kStageSaveIncomplete;
 		if (!why.empty() && !saveMods)
 		{
 			p.lines.insert(p.lines.begin(), std::wstring(kReasonHead) + why);
@@ -1303,9 +1312,11 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 		log(L"nothing restored, nothing set: the patch stays on (config.ini, VP64Options.ini and " + ini +
 		    L" as they are); the next start uses the 64-bit patch again");
 		// Ticket 0681: a save made with other mods: its own plain first line, then the same D240 choice
-		p.lines.push_back(std::wstring(stage == kStageSaveMods
-		                                   ? std::wstring(kSaveModsHead) + L" The game was ended; the next start uses the "
-		                                                                   L"64-bit patch again. \""
+		// (ticket 5245: a cut save file likewise, with its own first line)
+		const bool cutSave = stage == kStageSaveIncomplete;
+		p.lines.push_back(std::wstring(stage == kStageSaveMods || cutSave
+		                                   ? std::wstring(cutSave ? kSaveIncompleteHead : kSaveModsHead) +
+		                                         L" The game was ended; the next start uses the 64-bit patch again. \""
 		                                   : std::wstring(L"The 64-bit part of the patch failed, so the game was ended. The "
 		                                                  L"patch stays on: the next start uses the 64-bit patch again. \"")) +
 		                  kRemoveLabel + L"\" switches the patch off and puts your own game settings back, so that the next "
@@ -2447,6 +2458,9 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		// Ticket 0681: a save made with other mods (the server's code save-mod-mismatch); the server's summary follows
 		else if (stage == kStageSaveMods)
 			p.lines.push_back(kSaveModsHead);
+		// Ticket 5245: a cut save file (the server's code save-incomplete); the server's summary follows
+		else if (stage == kStageSaveIncomplete)
+			p.lines.push_back(kSaveIncompleteHead);
 		// Ticket 0354: the server refused a save of the other DLL variant (22 / 43 civilizations); the summary line under
 		// this one names both versions.
 		else if (stage == "save-variant")

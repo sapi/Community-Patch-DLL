@@ -8,8 +8,15 @@
 //
 //   - The question: the server asks in its trigger section (vp_trigger.h R9: routeSAsk = its generation). On the first
 //     question this module arms the sound executor and the effect player, waits until both readers are attached (at most
-//     kAnswerMs of step time, 4730), then arms the hold and clears the EXE's Combat bit at run time (below). The hold comes last, so no hold
+//     kAnswerMs of step time, 4730), then arms the hold and checks (does not write) the EXE's Combat bit (below). The hold comes last, so no hold
 //     is ever taken while the OwnerEnd carrier (the sound executor) is not attached.
+//   - Engaged only once taken (ticket 5238, fork #55; the reporter's analysis): ARMED is the shell's answer, not the
+//     server's readiness. The server decides TAKEN (routeSTaken) only once its units renderer draws (SectionSink::pollRouteS
+//     from UnitsHost::beginHead), seconds after its question on a load; a fight it gets before that is never started. So
+//     the hold's take gate stays closed and the Combat bit as config.ini has it (stock fights) until the server's decision
+//     for the generation asked is TAKEN_YES; then route S ENGAGES: the bit is cleared and the gate opened, in one frame.
+//     A new generation (a load: the question asked again, or the section stopped) disengages: the gate closed, the bit
+//     set back, a fight still held then released without the watchdog (no disarm); the next TAKEN_YES engages again.
 //   - The answer: ARMED when all three answered armed; NOT_ARMED when any refused or did not answer in time, and then
 //     NONE is armed (each part is disarmed again, the Combat bit is left or set back as config.ini has it). The answer is
 //     published in the reader block for every generation the server asks (R9) and logged in ONE line that names each
@@ -25,7 +32,7 @@
 //     LOUD and no report is written (the patch's own unknown-build path reports that build).
 //   - The Combat bit (the session keys of 4783): config.ini keeps Combat and Projectile ON (0368, D147: no product
 //     default changes), so a session that is not armed plays every fight the stock way (the EXE's simulation, its own
-//     timing, sounds and particles). ARMED clears the Combat bit 0x800 of the app's DisableSystems mask
+//     timing, sounds and particles). ENGAGED (was ARMED before 5238) clears the Combat bit 0x800 of the app's DisableSystems mask
 //     ([cam_app] + 0x940, the build table's cam_app); the EXE's simulation tests that bit at the start of each fight
 //     (research/05-graphics-composition/combat-choreography.md 4.1 [C]), so from then on every visualised fight runs as
 //     with Combat off (no simulation, no EXE combat sound or particle; the hold keeps its records until the server's
@@ -91,6 +98,11 @@ struct Parts
 	// Returns false when the bit cannot be read or written; text = what was done ("cleared", "already off in
 	// config.ini", "set back", "left off").
 	bool (*combat)(void* ctx, bool off, char* text, size_t textCap);
+	// 5238: at the arming, the bit's field checked as combat(true) would check it, nothing written; false = it could not
+	// be cleared (text: why), and route S is then not armed.
+	bool (*combatCheck)(void* ctx, char* text, size_t textCap);
+	// 5238: the hold's take gate (ProxyCombatHold::SetTakeGate): open only while engaged.
+	void (*takeGate)(void* ctx, bool open);
 };
 
 typedef void (*LogFn)(const char* line, bool loud);
@@ -107,9 +119,12 @@ void Configure(const Parts& parts, uint32_t steamBuild, const char* buildLabel, 
 void Ask(uint32_t gen);
 // Once per frame on the main thread, after the parts' own frame hooks.
 void Step();
-// The server's decision (vp_trigger.h VPTrigRouteSTaken) for the generation asked: NO_ANSWER or REFUSED while armed or
-// arming disarms as one.
+// The server's decision (vp_trigger.h VPTrigRouteSTaken) for the generation asked, every frame: NO_ANSWER or REFUSED while
+// armed or arming disarms as one; TAKEN_YES while armed engages (5238); UNDECIDED disengages. The glue passes UNDECIDED
+// when the section has no question for its live generation (a new generation before its question, the server stopped).
 void ServerDecision(uint32_t taken);
+// 5238: engaged now (the server took route S for the current generation: the gate open, the Combat bit cleared).
+bool Engaged();
 // The hold's watchdog dropped the hold of eventId after afterMs since its take (ProxyCombatHold's watchdog sink; the
 // main thread); started: by the fight's own bound after the server started it, else by the outer bound.
 void HoldWatchdog(uint32_t eventId, DWORD afterMs, bool started);
@@ -124,6 +139,9 @@ void SetIniMask(int read, uint32_t mask);
 // false); the bit cleared when set; already clear = nothing written, true. off = false: set back only when this module
 // cleared it (the value found at the arming). text = what was done. Main thread.
 bool CombatBit(ULONG_PTR field, bool off, char* text, size_t cap);
+// 5238: the check of CombatBit(field, true, ...) without the write: true when the bit could be cleared (or is already off
+// as config.ini has it). Main thread.
+bool CombatCheck(ULONG_PTR field, char* text, size_t cap);
 // While armed: the bit cleared again when something set it (true when it did). Main thread.
 bool CombatKeepOff(ULONG_PTR field);
 bool CombatClearedByUs();
@@ -154,6 +172,8 @@ void Reset();   // forgets everything (state, counters; sinks and parts stay)
 long Reports();
 long Watchdogs();
 long Disarms();
+long Engages();      // 5238: engagements (TAKEN_YES seen while armed)
+long Disengages();   // 5238: disengagements (a new generation not taken yet)
 const char* PartWhy(int part);   // the part's reason as reported ("" = none)
 }  // namespace Test
 }  // namespace ProxyRouteS

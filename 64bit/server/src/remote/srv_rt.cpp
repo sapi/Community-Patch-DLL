@@ -7,6 +7,7 @@
 #include "srv_budget.h"       // ticket 4652: the turn budget (VP64_TURN_BUDGET=1; off: one bool test per hook)
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
+#include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters
 #include <FireWorks/FMemoryStream.h>
 #include <stdio.h>
 #include <string.h>
@@ -79,6 +80,7 @@ namespace
 		case vpw::kRt_CoreLockYield: return "kRt_CoreLockYield";
 		case vpw::kRt_StreamOpenPull: return "kRt_StreamOpenPull";
 		case vpw::kRtE_StreamRead: return "kRtE_StreamRead";
+		case vpw::kRtE_StreamWrite: return "kRtE_StreamWrite";
 		case vpw::kRt_CoreLockResume: return "kRt_CoreLockResume";
 		case vpw::kRt_Canon: return "kRt_Canon";
 		case vpw::kRt_LockSync: return "kRt_LockSync";
@@ -254,6 +256,7 @@ namespace
 		bool AtEnd() const override { return false; }
 		unsigned int GetSizeLeft() const override { return 0x7FFFFFFFu; }
 		uint64_t Pulls() const { return m_pulls; }
+		const std::string& Bytes() const { return m_buf; }   // ticket 5245: every byte pulled so far
 
 	private:
 		void Ensure(unsigned int n)
@@ -294,13 +297,44 @@ namespace
 	std::map<uint32_t, Session*> s_sessions;
 	uint32_t s_uNextSession = 1;
 	const size_t kKeepSessions = 4;		// a load reads one session; older ones are freed
+	// Ticket 5245: the pull sessions of the newest save load (MarkLoadStream: the session ICvGame1::Read reads, the
+	// body's start). A freed session of that load leaves its byte count, and the load's first session its first bytes.
+	uint32_t s_uLoadSession = 0;		// 0: no load marked
+	std::string s_strLoadPrefix;		// the first kLoadPrefix bytes of the load's first session, once it is freed
+	uint64_t s_uLoadFreedBytes = 0;		// bytes of the load's pull sessions freed since the mark
+	const size_t kLoadPrefix = 65536;
+
+	// Frees the oldest sessions beyond kKeepSessions (under s_csStreams)
+	void TrimSessionsLocked()
+	{
+		while(s_sessions.size() > kKeepSessions)
+		{
+			const uint32_t id = s_sessions.begin()->first;
+			const Session* old = s_sessions.begin()->second;
+			if(s_uLoadSession && id >= s_uLoadSession && old->pull)
+			{
+				s_uLoadFreedBytes += old->pull->Bytes().size();
+				if(id == s_uLoadSession)
+					s_strLoadPrefix.assign(old->pull->Bytes(), 0, kLoadPrefix);
+			}
+			delete s_sessions.begin()->second;
+			s_sessions.erase(s_sessions.begin());
+		}
+	}
 	struct StreamUse
 	{
 		FDataStream* s;
 		uint32_t start;
 	};
 	thread_local std::vector<StreamUse> t_streamIn;
-	thread_local std::vector<FMemoryStream*> t_streamOut;
+	// Ticket 5248: the memory stream of an out parameter and the proxy's push token for its engine stream (0 = none).
+	struct StreamOutUse
+	{
+		FMemoryStream* s;
+		uint32_t token;
+	};
+	thread_local std::vector<StreamOutUse> t_streamOut;
+	long s_lPushes = 0, s_lPushFails = 0;
 	long s_lStreamProblems = 0;
 }
 
@@ -486,11 +520,7 @@ uint32_t StreamOpenPull(uint32_t token)
 	EnterCriticalSection(&s_csStreams);
 	const uint32_t id = s_uNextSession++;
 	s_sessions[id] = s;
-	while(s_sessions.size() > kKeepSessions)
-	{
-		delete s_sessions.begin()->second;
-		s_sessions.erase(s_sessions.begin());
-	}
+	TrimSessionsLocked();
 	LeaveCriticalSection(&s_csStreams);
 	SrvLog("remote: stream session %u: pull session over proxy stream token %u (engine stream of unknown size)", id, token);
 	return id;
@@ -504,11 +534,7 @@ uint32_t StreamOpen(const uint8_t* p, uint32_t n)
 	EnterCriticalSection(&s_csStreams);
 	const uint32_t id = s_uNextSession++;
 	s_sessions[id] = s;
-	while(s_sessions.size() > kKeepSessions)
-	{
-		delete s_sessions.begin()->second;
-		s_sessions.erase(s_sessions.begin());
-	}
+	TrimSessionsLocked();
 	LeaveCriticalSection(&s_csStreams);
 	return id;
 }
@@ -789,6 +815,58 @@ void Unregister(vpipc::Handle h)
 	ReleaseSRWLockExclusive(&s_lockH);
 }
 
+void MarkLoadStream(FDataStream& s)
+{
+	EnterCriticalSection(&s_csStreams);
+	s_uLoadSession = 0;
+	for(std::map<uint32_t, Session*>::iterator it = s_sessions.begin(); it != s_sessions.end(); ++it)
+		if(it->second->pull == &s)
+			s_uLoadSession = it->first;
+	s_strLoadPrefix.clear();
+	s_uLoadFreedBytes = 0;
+	LeaveCriticalSection(&s_csStreams);
+}
+
+size_t PulledBytes(std::string* prefix, size_t maxPrefix)
+{
+	uint64_t n = 0;
+	if(prefix)
+		prefix->clear();
+	EnterCriticalSection(&s_csStreams);
+	if(s_uLoadSession)
+	{
+		// the marked load: its first session's bytes (kept, or the prefix it left when freed), all its sessions' counts
+		n = s_uLoadFreedBytes;
+		bool first = false;
+		for(std::map<uint32_t, Session*>::iterator it = s_sessions.lower_bound(s_uLoadSession); it != s_sessions.end(); ++it)
+		{
+			if(!it->second->pull)
+				continue;
+			const std::string& b = it->second->pull->Bytes();
+			n += b.size();
+			if(it->first == s_uLoadSession && prefix)
+			{
+				prefix->assign(b, 0, b.size() < maxPrefix ? b.size() : maxPrefix);
+				first = true;
+			}
+		}
+		if(!first && prefix)
+			prefix->assign(s_strLoadPrefix, 0, s_strLoadPrefix.size() < maxPrefix ? s_strLoadPrefix.size() : maxPrefix);
+	}
+	else
+		for(std::map<uint32_t, Session*>::reverse_iterator it = s_sessions.rbegin(); it != s_sessions.rend(); ++it)
+			if(it->second->pull)
+			{
+				const std::string& b = it->second->pull->Bytes();
+				n = b.size();
+				if(prefix)
+					prefix->assign(b, 0, b.size() < maxPrefix ? b.size() : maxPrefix);
+				break;
+			}
+	LeaveCriticalSection(&s_csStreams);
+	return (size_t)n;
+}
+
 FDataStream& StreamIn(vpipc::Reader& args)
 {
 	const uint32_t id = args.u32();
@@ -833,32 +911,77 @@ void StreamInRet(vpipc::Writer& ret, FDataStream& s)
 	ret.u32(0);
 }
 
-FDataStream& StreamOut()
+FDataStream& StreamOut(vpipc::Reader& args)
 {
-	FMemoryStream* s = new FMemoryStream();
-	t_streamOut.push_back(s);
-	return *s;
+	StreamOutUse u;
+	u.token = args.u32();  // ticket 5248: the proxy's push token for the engine stream (0 = none)
+	u.s = new FMemoryStream();
+	t_streamOut.push_back(u);
+	return *u.s;
 }
 
+namespace
+{
+// Ticket 5248 (fork #59): one piece of a body pushed into the proxy's engine stream (served there as ServeStreamWrite).
+struct PushPiece
+{
+	uint32_t token;
+	bool operator()(const uint8_t* p, uint32_t n)
+	{
+		vpipc::Channel& ch = SrvRt::Chan();
+		vpipc::Writer& w = SrvRt::Begin(ch, vpw::kRtE_StreamWrite);
+		w.u32(token);
+		w.bytes(p, n);
+		vpipc::Reader r;
+		return SrvRt::End(ch, vpw::kRtE_StreamWrite, r);
+	}
+};
+}  // namespace
+
+// Before 5248 the whole body went into the RETURN, and the 32-bit EXE needed one block of its size (fork #59: the map's
+// 21,360,124 bytes did not fit). Now a body above vpw::StreamPush::kPushMin is pushed into the engine stream in pieces
+// of at most kPushPiece before the RETURN, which then carries only what was not pushed (normally nothing) and the pushed
+// count. A failed piece stops the push and the rest goes in the RETURN, after the pushed part, so the engine stream
+// still gets every byte in order; a failure the session cannot survive has already ended it inside End (exe_exception).
 void StreamOutRet(vpipc::Writer& ret, FDataStream& s)
 {
 	for(size_t i = t_streamOut.size(); i-- > 0;)
-		if(t_streamOut[i] == &s)
+		if(t_streamOut[i].s == &s)
 		{
-			FMemoryStream* m = t_streamOut[i];
+			FMemoryStream* m = t_streamOut[i].s;
+			const uint32_t token = t_streamOut[i].token;
 			t_streamOut.erase(t_streamOut.begin() + i);
 			const unsigned int n = m->GetEOF();
 			std::string buf(n, '\0');
 			m->Rewind();
 			if(n)
 				m->CopyToMem(&buf[0]);
-			ret.bytes(buf.data(), n);
 			delete m;
+			uint32_t pushed = 0;
+			if(token && n > vpw::StreamPush::kPushMin)
+			{
+				PushPiece f = {token};
+				pushed = vpw::StreamPush::ForEachPiece(reinterpret_cast<const uint8_t*>(buf.data()), n,
+				                                       vpw::StreamPush::kPushPiece, f);
+				const long k = InterlockedIncrement(&s_lPushes);
+				if(pushed < n)
+				{
+					InterlockedIncrement(&s_lPushFails);
+					SrvLog("remote: LOUD: stream push (ticket 5248): %u of %u bytes pushed, a piece failed; the rest goes in "
+					       "the RETURN", pushed, n);
+				}
+				else if(k <= 3)
+					SrvLog("remote: stream push (ticket 5248): %u bytes pushed in %u pieces (push %ld)", n,
+					       (n + vpw::StreamPush::kPushPiece - 1) / vpw::StreamPush::kPushPiece, k);
+			}
+			ret.bytes(buf.data() + pushed, n - pushed);
+			ret.u32(pushed);
 			return;
 		}
 	InterlockedIncrement(&s_lStreamProblems);
 	SrvLog("remote: LOUD: StreamOutRet for a stream StreamOut did not give out");
 	ret.bytes(NULL, 0);
+	ret.u32(0);
 }
 
 bool DispatchFail(vpipc::Channel& ch, vpipc::Writer& ret, uint32_t status, const char* message)

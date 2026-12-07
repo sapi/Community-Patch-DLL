@@ -5066,6 +5066,7 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_motion.inc"   // ticket 4724: the fights' figure motion (the motion_* cases)
 #include "test_scene_units_walkopen.inc" // ticket 5066: the walk home when the attacker's walk is open (walkopen_* cases)
 #include "test_scene_units_afterwalk.inc"   // ticket 5065: the hold behind an open walk (the afterwalk_* cases)
+#include "test_scene_units_routework.inc"   // ticket 5222: a worker on Route To keeps its work (the routework_* cases)
 #include "test_scene_units_moveend.inc"     // ticket 5165: a plain move whose arrive is dropped (the moveend_* cases)
 #include "test_scene_units_fogattack.inc"   // ticket 5129: an attack out of the fog (the fogattack_* cases)
 
@@ -5195,8 +5196,22 @@ const Case kCases[] = {
     {"walkopen_later_combat_first", CaseWalkOpenLaterCombatFirst, false},   // ticket 0742: a waiting combat comes back
                                                                              // below a later combat's seq (the owner's watchdog)
     {"walkopen_later_combat_first_off", CaseWalkOpenLaterCombatFirstOff, false},   // ticket 0742: fight after walk off
+    {"walkopen_second_walk", CaseWalkOpenSecondWalk, false},   // ticket 5219: walk, attack, walk, attack (fork #49's stall)
+    {"walkopen_second_walk_off", CaseWalkOpenSecondWalkOff, false},   // ticket 5219: the rule before the fix (c2 never starts)
+    {"walkopen_second_walk_late", CaseWalkOpenSecondWalkLate, false},   // ticket 5219: the next attack after W1's arrival
+    {"walkopen_second_walk_late_off", CaseWalkOpenSecondWalkLateOff, false},
+    {"walkopen_second_walk_nofight", CaseWalkOpenSecondWalkNoFight, false},   // ticket 5219: the first attack not visualised
+    {"walkopen_second_walk_nofight_off", CaseWalkOpenSecondWalkNoFightOff, false},
+    {"walkopen_second_walk_quiet", CaseWalkOpenSecondWalkQuiet, false},   // ticket 5219: W2's positions, no arrival (F9)
+    {"walkopen_second_walk_quiet_off", CaseWalkOpenSecondWalkQuietOff, false},
+    {"walkopen_late_result", CaseWalkOpenLateResult, false},   // ticket 5219, 2nd cause: a late event id in the close a combat waits
+    {"walkopen_late_result_off", CaseWalkOpenLateResultOff, false},   // ticket 5219, 2nd cause: the rule before the fix (owner 0)
+    {"walkopen_late_result_next", CaseWalkOpenLateResultNext, false},   // ticket 5219, 2nd cause: the id one close later
+    {"walkopen_late_result_next_off", CaseWalkOpenLateResultNextOff, false},
     {"afterwalk_feed", CaseAfterWalkFeed, false},               // ticket 5065: work / fortify wait behind an open walk
     {"afterwalk_worker_host", CaseAfterWalkWorkerHost, true},   // ticket 5065: the worker runs, then digs (product path)
+    {"routework_feed", CaseRouteWorkFeed, false},               // ticket 5222: the route's work again after each arrive
+    {"routework_host", CaseRouteWorkHost, true},                // ticket 5222: the route worker digs after each walk
     // ticket 5165 (fork #34's update): a plain move's arrive dropped for a held unit with no facing still ends its run
     {"moveend_arrive_no_facing", CaseMoveEndArriveNoFacing, false},
     {"moveend_arrive_no_facing_off", CaseMoveEndArriveNoFacingOff, false},   // setMoveEndStands(false): main's rule
@@ -5215,6 +5230,23 @@ const Case kCases[] = {
     {"moveheld_fight", CaseMoveHeldFight, false},       // a fight names the unit whose move waits
     {"moveheld_facing", CaseMoveHeldFacing, false},     // the drawn facing while the move waits
     {"moveheld_order", CaseMoveHeldOrder, false},       // a later event of the unit gives the move first
+    // ticket 5225 (the owner's 0.1b7 playtest): a second move order while the unit walks is one more leg of the walk
+    {"legs_second_order", CaseLegsSecondOrder, false},
+    {"legs_off", CaseLegsOff, false},                   // setWalkLegs(false): main's rule
+    {"legs_gap_bound", CaseLegsGapBound, false},
+    {"legs_same_batch", CaseLegsSameBatch, false},
+    {"legs_fortify", CaseLegsFortify, false},
+    {"legs_merged_at_plot", CaseLegsMergedAtPlot, false},   // with the grid: one arrival for two kind 12s on the table's plot
+    {"legs_teleport_resets", CaseLegsTeleportResets, false},
+    // ticket 5237: the figures stop when the EXE's root stops (before the arrival record), as in stock
+    {"stop_walk_end", CaseStopWalkEnd, false},
+    {"stop_same_frame", CaseStopSameFrame, false},
+    {"stop_legs", CaseStopLegs, false},
+    {"stop_order_while_stood", CaseStopOrderWhileStood, false},
+    {"stop_fortify", CaseStopFortify, false},
+    {"stop_pause_resume", CaseStopPauseResume, false},
+    {"stop_off", CaseStopOff, false},                   // setWalkStops(false): main's rule
+    {"legs_facing", CaseLegsFacing, false},   // ticket 5249 (fork #61): the drawn yaw through leg 2 (0.1b7's drift off)
     // ticket 5129 (fork #36): an attacker the active team does not see moves, attacks, kills and advances in one drain;
     // ticket 5138: it is drawn in its fight (the fog filter keeps a unit a running fight names; root_s rows: ticket 5137)
     {"fogattack_nopos", CaseFogAttackNoPos, true},

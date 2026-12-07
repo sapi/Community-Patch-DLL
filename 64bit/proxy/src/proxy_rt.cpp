@@ -29,6 +29,7 @@
 #include "proxy_thread_stop.h"   // ticket 0820: the vpipc monitor's stop under the loader lock
 #include "vp64_options.h"   // the options file's path for the report
 #include "proxy_u8.h"       // ticket 0920: every path here is UTF-8 and opened with the wide call
+#include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters (fork #59)
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -436,6 +437,7 @@ const char* RtName(uint32_t method)
 	case vpw::kRt_CoreLockYield: return "rt:CoreLockYield";
 	case vpw::kRt_StreamOpenPull: return "rt:StreamOpenPull";
 	case vpw::kRtE_StreamRead: return "rtE:StreamRead";
+	case vpw::kRtE_StreamWrite: return "rtE:StreamWrite";
 	case vpw::kRt_CoreLockResume: return "rt:CoreLockResume";
 	case vpw::kRt_Canon: return "rt:Canon";
 	case vpw::kRt_LockSync: return "rt:LockSync";
@@ -505,6 +507,7 @@ bool SaveVariantExit(DWORD code, int* pSave, int* pRun)
 }
 int g_failSaveMajors = 0, g_failRunMajors = 0;  // ticket 0354: set with the stage save-variant
 std::string g_failSummary;  // ticket 0588: the player's summary line when the failure wrote its own (stage exe-build)
+DWORD g_failCreateErr = 0;  // ticket 5212: CreateProcess's error at create-process (225, 226: refused as a threat)
 volatile LONG g_reported = 0;  // a report was claimed (InterlockedCompareExchange by the caller: once per proxy load)
 // pack=1: writes the report and starts the helper (popup in a stock session, failed --pid in a D33 one; proxy_session.h);
 // the caller then goes on: the fallback or on_server_death (stock), Fatal (D33). True when the helper was started.
@@ -813,6 +816,9 @@ struct Session
 };
 std::vector<Session> g_sessions;
 std::vector<FDataStream*> g_pullStreams;  // issue 2500: engine streams of pull sessions; token = index + 1
+// Ticket 5248 (fork #59): the engine streams of out-stream parameters of calls in flight, by push token (under g_lock).
+vpw::StreamPush::Table<FDataStream> g_pushStreams;
+LONG g_pushLogs = 0;
 
 // =============================================================================================== failure policy
 // A call that did not return Ok. Returns false (the generated caller returns the default) unless the process ends.
@@ -1028,6 +1034,41 @@ bool ServeStreamRead(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch
 	return true;
 }
 
+// Ticket 5248 (fork #59): the server pushes one piece (at most vpw::StreamPush::kPushPiece bytes) of a stream-out body
+// into the engine stream of the call in flight whose token it names; written at once, in 4 KB pieces as the RETURN path
+// writes. The engine stream's WriteIt may throw (the EXE's compressing save stream on an exhausted heap): the caller,
+// OnCall, catches it as for kRtE_StreamRead.
+struct EngineWriteFn
+{
+	FDataStream* s;
+	bool operator()(const uint8_t* p, uint32_t n)
+	{
+		s->WriteIt(n, p);
+		return true;
+	}
+};
+
+bool ServeStreamWrite(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
+{
+	const uint32_t token = args.u32();
+	uint32_t n = 0;
+	const uint8_t* p = args.bytes(&n);
+	FDataStream* s = NULL;
+	{
+		Lock l(g_lock);
+		s = g_pushStreams.Find(token);
+	}
+	if (!args.ok() || !s || (n && !p))
+		return ProxyRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRtE_StreamWrite: bad arguments or token");
+	EngineWriteFn f = {s};
+	vpw::StreamPush::ForEachPiece(p, n, vpw::StreamPush::kWritePiece, f);
+	{
+		Lock l(g_lock);
+		g_pushStreams.Add(token, n);
+	}
+	return true;
+}
+
 void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpipc::Writer& ret)
 {
 	ProxyRt::DispatchScope scope;
@@ -1062,6 +1103,8 @@ void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpi
 		{
 			if (method == vpw::kRtE_StreamRead)
 				handled = ServeStreamRead(args, ret, ch);
+			else if (method == vpw::kRtE_StreamWrite)
+				handled = ServeStreamWrite(args, ret, ch);
 			else if ((method >> 16) == vpw::kRtTypeServerToProxy)
 				handled = LuaServe(method, args, ret, ch);
 			else
@@ -1756,6 +1799,9 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		// Ticket 0681: the server saw the DLL's game data mismatch of the loaded save (srv_remote_savemods.h): a stage of
 		// its own, so that vp64helper's popup opens with the mods, not with a failure of the patch
 		if (g_failStage == "server-death" && sf.code == "save-mod-mismatch") g_failStage = "save-mods";
+		// Ticket 5245 (fork #59): the loaded save is a cut file (the game stopped while writing it): a stage of its own
+		// for the same reason
+		if (g_failStage == "server-death" && sf.code == "save-incomplete") g_failStage = "save-incomplete";
 	}
 	LogErr("report: the 64-bit path failed: stage %s, code %s; %s; writing the error report and starting vp64helper %s",
 	       g_failStage.c_str(), g_failCode.c_str(), sessionWhy.c_str(), d33 ? "failed" : "popup");
@@ -1768,7 +1814,8 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 	in.bootEnded = bootEnded;
 	in.summary = "The 64-bit part of the patch failed (" + g_failStage + ": " + g_failCode + "); " +
 	             (d33 ? std::string("the game was ended.")  // D240 (0682): what happens next is vp64helper's popup's
-	                  : std::string(g_failStage == "server-death" || g_failStage == "save-variant" || g_failStage == "save-mods"
+	                  : std::string(g_failStage == "server-death" || g_failStage == "save-variant" || g_failStage == "save-mods" ||
+	                                            g_failStage == "save-incomplete"   // ticket 5245
 	                                    ? "the game had to end."
 	                                    : "the game goes on as the stock game."));
 	if (g_failStage == "save-variant" && g_failSaveMajors && g_failRunMajors)
@@ -1782,9 +1829,54 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		            d33 ? "; the game was ended." : ", so the game had to end.");
 		in.summary = sv;
 	}
-	if (sf.have && (g_failStage == "server-death" || g_failStage == "save-mods"))
-		in.summary = sf.summary;  // ticket 0641: the server's own words (0681: save-mods too)
+	if (sf.have && (g_failStage == "server-death" || g_failStage == "save-mods" || g_failStage == "save-incomplete"))
+		in.summary = sf.summary;  // ticket 0641: the server's own words (0681: save-mods too; 5245: save-incomplete)
 	if (!g_failSummary.empty()) in.summary = g_failSummary;  // ticket 0588: the unknown EXE build's own line
+	// Ticket 5212: a file of the VP64 folder gone, changed or refused as a threat (most likely an antivirus program): the
+	// cause and the remedy in the player's words, after the summary and as report.txt's "What to do" line
+	{
+		const ProxyPack::Manifest& pm = g_pack.m;
+		std::vector<std::string> paths, wants;
+		if (g_failStage == "server-start" &&
+		    (g_failCode == "server-missing" || g_failCode == "create-process" || g_failCode == "server-exit" ||
+		     g_failCode == "attach-timeout"))
+		{
+			const size_t cut = g_cfg.serverExe.find_last_of("\\/");
+			paths.push_back(g_cfg.serverExe);
+			wants.push_back(ProxyPack::FileSha(pm, cut == std::string::npos ? g_cfg.serverExe : g_cfg.serverExe.substr(cut + 1)));
+		}
+		else if (g_failStage == "pack" && (g_failCode == "file-missing" || g_failCode == "hash-mismatch"))
+		{
+			if (!pm.x64File.empty())
+			{
+				paths.push_back(g_cfg.x64Dir + "\\" + pm.x64File);
+				wants.push_back(pm.x64Sha);
+			}
+			if (!pm.purityFile.empty())
+			{
+				paths.push_back(g_cfg.x64Dir + "\\" + pm.purityFile);
+				wants.push_back(pm.puritySha);
+			}
+		}
+		for (size_t i = 0; i < paths.size() && in.advice.empty(); ++i)
+		{
+			std::string got;
+			ProxyReport::PackFile st = ProxyReport::PackFileState(paths[i], wants[i], &got);
+			if (i == 0 && g_failCode == "create-process" && (g_failCreateErr == 225 ||  // ERROR_VIRUS_INFECTED
+			                                                g_failCreateErr == 226))    // ERROR_VIRUS_DELETED
+				st = ProxyReport::kPackFileBlocked;
+			const std::string shown = ProxyReport::ShownName(paths[i]);
+			in.advice = ProxyReport::PackFileAdvice(shown, st);
+			if (in.advice.empty()) continue;
+			in.details.push_back("file check: " + shown + " " + ProxyReport::PackFileName(st) +
+			                     (wants[i].empty() ? std::string(" (the manifest names no hash for it)")
+			                                       : " (the manifest's SHA-256 " + wants[i] + ")") +
+			                     (got.empty() ? std::string() : ", found " + got));
+			in.summary += " " + in.advice;
+			LogErr("report: file check: %s %s; the popup and the report give the likely cause and the remedy",
+			       shown.c_str(), ProxyReport::PackFileName(st));
+		}
+	}
 	{
 		char id[1024];
 		ProxyBuildIdText(g_hModule, id, sizeof(id));
@@ -1823,6 +1915,10 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		h = ProxyReport::Hashed();
 		h.label = "server.exe (server_exe)";
 		h.path = g_cfg.serverExe;
+		{
+			const size_t cut = g_cfg.serverExe.find_last_of("\\/");  // ticket 5212: the manifest's "files" hash of it
+			h.expected = ProxyPack::FileSha(m, cut == std::string::npos ? g_cfg.serverExe : g_cfg.serverExe.substr(cut + 1));
+		}
 		in.hashes.push_back(h);
 	}
 	in.copies.push_back(g_cfg.x64Dir + "\\" VP64PACK_MANIFEST);
@@ -2157,6 +2253,7 @@ ICvGameContext1* Boot()
 		_snprintf_s(d, sizeof(d), _TRUNCATE, "CreateProcess(%s): Win32 error %lu: %s", g_cfg.serverExe.c_str(), err,
 		            U8::FromAcp(text).c_str());
 		SetFail("server-start", "create-process", d);
+		g_failCreateErr = err;  // ticket 5212
 		SetLastError(err);
 		LogErr("boot FAILED: CreateProcess: error %u", (unsigned)GetLastError());
 		CloseAfterFailedBoot();
@@ -3112,15 +3209,39 @@ void StreamInRet(vpipc::Reader& r, FDataStream& s)
 // Issue 9036 (bug 0102): the body is written into the engine stream in small pieces, as the in-process DLL writes it
 // (item by item), not in one WriteIt of the whole body. Kept for that likeness only: the kept 12 MB buffers 9036 blamed on
 // the single WriteIt were the proxy's own RETURN ring (KeepReturn; issue 9041, proxy-design section 18.7).
-static const uint32_t kStreamOutPiece = 4096u;
+// Ticket 5248 (fork #59): a body above 64 KiB is no longer in the RETURN: the server pushes it before the RETURN
+// (ServeStreamWrite), so neither the channel's assembly of a chunked RETURN nor the RETURN ring ever holds it.
+static const uint32_t kStreamOutPiece = vpw::StreamPush::kWritePiece;
+
+void StreamOutArg(vpipc::Writer& w, FDataStream& s)
+{
+	uint32_t token;
+	{
+		Lock l(g_lock);
+		token = g_pushStreams.Open(&s);
+	}
+	w.u32(token);
+}
 
 void StreamOutRet(vpipc::Reader& r, FDataStream& s)
 {
 	uint32_t len = 0;
 	const uint8_t* p = r.bytes(&len);
-	if (!r.ok() || !p) return;
-	for (uint32_t off = 0; off < len; off += kStreamOutPiece)
-		s.WriteIt(len - off < kStreamOutPiece ? len - off : kStreamOutPiece, p + off);
+	const uint32_t pushed = r.u32();
+	uint32_t got = 0, pieces = 0;
+	{
+		Lock l(g_lock);
+		g_pushStreams.Close(&s, &got, &pieces);
+	}
+	if (r.ok() && p)
+		for (uint32_t off = 0; off < len; off += kStreamOutPiece)
+			s.WriteIt(len - off < kStreamOutPiece ? len - off : kStreamOutPiece, p + off);
+	if (!r.ok() || pushed != got)
+		LogErr("LOUD: stream push (ticket 5248): engine stream %p: the server pushed %u bytes, %u arrived in %u pieces%s", &s,
+		       pushed, got, pieces, r.ok() ? "" : " (RETURN malformed)");
+	else if (pushed && InterlockedIncrement(&g_pushLogs) <= 3)
+		Log("stream push (ticket 5248): engine stream %p: %u bytes in %u pieces, %u bytes in the RETURN", &s, pushed, pieces,
+		    len);
 }
 
 // ---- serving ----
