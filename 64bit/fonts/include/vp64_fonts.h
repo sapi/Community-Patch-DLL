@@ -33,16 +33,19 @@ using Pack = std::map<std::string, std::vector<uint8_t>>;
 bool ReadFpk(const std::wstring& path, Pack& out, std::string& err);
 
 // dds.cpp.
+// The little-endian u32 at d[p..p+3] (the caller checks the bounds), and its write; shared by fonts/ and uiart/.
+uint32_t U32(const std::vector<uint8_t>& d, size_t p);
+void PutU32(std::vector<uint8_t>& d, size_t p, uint32_t v);
+// A float pixel as a byte: rounded half to even (the default rounding mode), clipped to 0..255, NaN 0.
+uint8_t Q(float v);
 // n from the "BC0nn" block tag at offset 0x74 of a DDS file, 0 when there is none.
 int BlockTag(const std::vector<uint8_t>& dds);
 // The texture as the game sees it: an untagged DDS is its plain 8 or 16 bit surface; a block-tagged one is rebuilt from
 // its atlas tiles gathered by the 16-bit <name minus .dds>-index.dds, row-major, tiles per row = atlas width / n.
 bool LoadTexture(const Pack& pack, const std::string& name, Image& out, std::string& err);
-// An untagged A8 DDS with two levels: origHeader's first 128 bytes with height/width of lvl0, pitch 0, flags |= 0x20000,
-// mip count 2, caps |= 0x400008, bytes 0x74-0x7B zero; then lvl0 and lvl1 (half size), each rounded half-to-even and clipped to 0..255.
-std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1);
-// The same with any number of levels (the caller's, each normally half the one before): height/width of levels[0], mip count
-// levels.size(), the same flag, caps and tag changes; then every level in order. WriteA8WithMip(h, a, b) == WriteA8Levels(h, {&a, &b}).
+// An untagged A8 DDS with every level of levels (the caller's, each normally half the one before): origHeader's first 128 bytes
+// (padded when shorter) with height/width of levels[0], pitch 0, flags |= 0x20000, mip count levels.size(), caps |= 0x400008,
+// bytes 0x74-0x7B zero; then every level in order, each rounded half-to-even and clipped to 0..255 (Q).
 std::vector<uint8_t> WriteA8Levels(const std::vector<uint8_t>& origHeader, const std::vector<const Image*>& levels);
 // imageops.cpp.
 // scipy ndimage.zoom(order=3, mode='grid-constant', grid_mode=True): output pixel centres map to the input by (i+0.5)/U-0.5;

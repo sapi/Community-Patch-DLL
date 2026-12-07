@@ -304,14 +304,22 @@ Image Filled(int w, int h, float base)
 	return im;
 }
 
-void TestWriteA8WithMipHeaderAndLevels()
+// Two levels through WriteA8Levels (the two-level writer, only the tests called it, is gone: Task 32).
+Bytes WriteA8Two(const Bytes& orig, const Image& l0, const Image& l1)
+{
+	std::vector<const Image*> lv;
+	lv.push_back(&l0), lv.push_back(&l1);
+	return WriteA8Levels(orig, lv);
+}
+
+void TestWriteA8TwoLevelsHeaderAndLevels()
 {
 	Bytes orig = DdsHeader(4, 2, 8, "BC004");  // the game's tagged header: the writer must clear the tag
 	orig[0x79] = orig[0x7A] = orig[0x7B] = 0x55;  // bytes after the tag text are cleared too
 	const Image l0 = Filled(8, 4, 20.0f);
 	Image l1(4, 2);
 	for (size_t i = 0; i < l1.px.size(); ++i) l1.px[i] = (float)(i * 30);
-	const Bytes o = WriteA8WithMip(orig, l0, l1);
+	const Bytes o = WriteA8Two(orig, l0, l1);
 	CHECK(o.size() == 128 + (size_t)(8 * 4) + (size_t)(4 * 2));
 	bool hdrOk = o.size() >= 128;
 	for (size_t i = 0; hdrOk && i < 128; ++i)
@@ -341,10 +349,10 @@ void TestWriteA8WithMipHeaderAndLevels()
 	CHECK(lv1);
 	// A header shorter than 128 bytes is padded, not read past its end.
 	const Bytes shortHdr(40, 0);
-	CHECK(WriteA8WithMip(shortHdr, l0, l1).size() == 128 + 32 + 8);
+	CHECK(WriteA8Two(shortHdr, l0, l1).size() == 128 + 32 + 8);
 }
 
-void TestWriteA8WithMipRoundsHalfToEven()
+void TestWriteA8TwoLevelsRoundsHalfToEven()
 {
 	const Bytes orig = DdsHeader(2, 1, 8, "");
 	Image l0(4, 2);
@@ -353,7 +361,7 @@ void TestWriteA8WithMipRoundsHalfToEven()
 	Image l1(2, 1);
 	l1.px[0] = 2.5f;
 	l1.px[1] = 3.5f;
-	const Bytes o = WriteA8WithMip(orig, l0, l1);
+	const Bytes o = WriteA8Two(orig, l0, l1);
 	CHECK(o.size() == 128 + 8 + 2);
 	CHECK(o[128] == 2 && o[129] == 4 && o[130] == 0 && o[131] == 255);
 	CHECK(o[132] == 0 && o[133] == 2 && o[134] == 255 && o[135] == 255);
@@ -388,12 +396,14 @@ void TestWriteA8LevelsThreeLevels()
 	for (size_t i = 0; i < 32; ++i) lv1 = lv1 && o[256 + i] == (uint8_t)nearbyintf(20.5f + (float)(i % 7));  // half to even, as the 2-level writer
 	for (size_t i = 0; i < 8; ++i) lv2 = lv2 && o[288 + i] == (uint8_t)(i * 30);
 	CHECK(lv0 && lv1 && lv2);
-	// two levels: byte for byte the two-level writer (also with a short header)
+	// two levels: the first two levels' bytes of the three-level file under a two-level header (also with a short header)
 	std::vector<const Image*> two;
 	two.push_back(&l1), two.push_back(&l2);
-	CHECK(WriteA8Levels(orig, two) == WriteA8WithMip(orig, l1, l2));
+	const Bytes t2 = WriteA8Levels(orig, two);
+	CHECK(t2.size() == 128 + 32 + 8 && Get32(t2, 28) == 2 && Get32(t2, 12) == 4 && Get32(t2, 16) == 8 &&
+	      std::equal(t2.begin() + 128, t2.end(), o.begin() + 256));
 	const Bytes shortHdr(40, 0);
-	CHECK(WriteA8Levels(shortHdr, two) == WriteA8WithMip(shortHdr, l1, l2));
+	CHECK(WriteA8Levels(shortHdr, two).size() == 128 + 32 + 8);
 	CHECK(WriteA8Levels(shortHdr, lv).size() == 128 + 128 + 32 + 8);
 	CHECK(WriteA8Levels(orig, two) != WriteA8Levels(orig, lv));  // negative
 }
@@ -2713,8 +2723,8 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadTextureTaggedRebuildsTiles();
 	TestLoadTextureTaggedMissingIndexFails();
 	TestLoadTextureTaggedBoundsOutputSize();
-	TestWriteA8WithMipHeaderAndLevels();
-	TestWriteA8WithMipRoundsHalfToEven();
+	TestWriteA8TwoLevelsHeaderAndLevels();
+	TestWriteA8TwoLevelsRoundsHalfToEven();
 	TestWriteA8LevelsThreeLevels();
 	TestZoomCubicMatchesReference();
 	TestZoomCubicConstantStaysConstant();

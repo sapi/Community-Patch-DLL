@@ -138,11 +138,6 @@ bool SafeSrc(const std::string& s)
 	return true;
 }
 
-uint32_t U32(const std::vector<uint8_t>& d, size_t p)
-{
-	return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) | ((uint32_t)d[p + 2] << 16) | ((uint32_t)d[p + 3] << 24);
-}
-
 bool HasInk(const Image& im)
 {
 	for (size_t i = 0; i < im.px.size(); ++i)

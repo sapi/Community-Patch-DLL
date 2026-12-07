@@ -242,10 +242,7 @@ bool ReadGgxml(const GameFiles& fs, const std::string& name, Vp64Fonts::Font& f)
 	return fs.readCandidate(name, 0, b).ok() && ParseGgxmlBytes(b, f, err);
 }
 
-uint32_t U32(const std::vector<uint8_t>& d, size_t p)
-{
-	return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) | ((uint32_t)d[p + 2] << 16) | ((uint32_t)d[p + 3] << 24);
-}
+using Vp64Fonts::U32;   // fonts/src/dds.cpp
 
 // The name of an uncompressed format by its bit count, flags and masks; "" for 32-bit A8R8G8B8 (the masks LoadUiTexture takes).
 std::string MaskFormat(uint32_t bits, uint32_t flags, uint32_t r, uint32_t g, uint32_t b, uint32_t a)
