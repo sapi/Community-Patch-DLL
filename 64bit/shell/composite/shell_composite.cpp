@@ -4467,7 +4467,10 @@ static void UiScaleBlockTick()
 	if ((presents++ % 15) == 0 && g_targetHwnd)
 	{
 		RECT rc = {};
-		if (GetClientRect(g_targetHwnd, &rc)) { b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
+		// minimised (Task 32): the client is 0 x 0 then; the last good size is kept (the proxy's Fits takes 0 as unknown,
+		// which would let every size through)
+		if (!IsIconic(g_targetHwnd) && GetClientRect(g_targetHwnd, &rc) && rc.right > 0 && rc.bottom > 0)
+		{ b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
 	}
 	b->appliedPct = (uint32_t)UiScale_AppliedPct();
 	b->compositePid = GetCurrentProcessId();

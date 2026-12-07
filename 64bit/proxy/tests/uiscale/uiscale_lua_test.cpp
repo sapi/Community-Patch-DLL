@@ -163,6 +163,17 @@ int main(int argc, char** argv)
 	r = Run(L, "return tostring(VP64UIScale.LoadScreenClosed())");
 	Check("LoadScreenClosed() again: 2, the size untouched", r == "2" && blk.loadScreenCloses == 2 && blk.pct == 150, r.c_str());
 
+	// Task 32: no shared section open (VPSHELL_SECTION unset): saved, but not applied now; true and a note that says so
+	ProxyUiScale::Test::UseFile(file.c_str());
+	ProxyUiScale::Test::UseBlock(NULL);
+	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
+	g_lines.clear();
+	r = Run(L, "local ok, why = VP64UIScale.Set(3) return tostring(ok) .. ' ' .. tostring(why)");
+	Check("Set(3) with no shared section: true and a note (saved, not applied now)", r.find("true saved for the next start, but "
+	      "not applied now") == 0 && ReadText(file).find("\r\nUIScale = 3\r\n") != std::string::npos && blk.pct == 150, r.c_str());
+	Check("Set(3) with no shared section: logged with the note", g_lines.find("ui scale: the game set UIScale 3 (200 %); saved for "
+	      "the next start, but not applied now") == 0, g_lines.c_str());
+
 	lua_close(L);
 	if (g_expectFail) Check("the deliberate failure of --expect-fail (FAIL line)", false, "expected");
 	printf("uiscale_lua_test: %d/%d checks passed\n", g_passed, g_checks);

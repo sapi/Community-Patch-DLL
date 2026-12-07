@@ -3958,7 +3958,7 @@
 			<Text>Not changed: {1_Reason}.</Text>
 		</Row>
 		<Row Tag="TXT_KEY_VP64_UISCALE_NOT_SAVED">
-			<Text>Changed for now, but {1_Reason}.</Text>
+			<Text>Note: {1_Reason}.</Text>
 		</Row>
 	</Language_en_US>
 </GameData>

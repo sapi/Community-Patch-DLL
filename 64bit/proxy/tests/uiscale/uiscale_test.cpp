@@ -188,12 +188,26 @@ static void TestProduct(const std::wstring& scratch)
 	const long w1 = Test::Writes();
 	OnUpdate(o, NULL);
 	Check("no VPSHELL_SECTION: nothing written", Test::Writes() == w1);
+	// Task 32: Set with no shared section: saved, but not applied now, and it says so (no claim that the size changed)
+	r = Set(o, 2, &saved, why, sizeof(why));
+	text = ReadText(file);
+	Check("Set with no VPSHELL_SECTION: kOk, saved, not applied now", r == kOk && saved && Test::Writes() == w1 &&
+	      strstr(why, "saved for the next start, but not applied now") && text.find("\r\nUIScale = 2\r\n") != std::string::npos, why);
+	Test::UseFile(bad.c_str());
+	r = Set(o, 3, &saved, why, sizeof(why));
+	Check("Set with no VPSHELL_SECTION and an unwritable file: both said", r == kOk && !saved && Test::Writes() == w1 &&
+	      strstr(why, "not saved for the next start; not applied now"), why);
+	Test::UseFile(file.c_str());
 	wchar_t n1[64], n2[64];
 	swprintf_s(n1, 64, L"Local\\VP64UiScaleTest1_%lu", GetCurrentProcessId());
 	swprintf_s(n2, 64, L"Local\\VP64UiScaleTest2_%lu", GetCurrentProcessId());
 	SetEnvironmentVariableW(L"VPSHELL_SECTION", n1);
 	OnUpdate(o, NULL);
 	Check("VPSHELL_SECTION names no mapping yet: nothing written", Test::Writes() == w1);
+	r = Set(o, 3, &saved, why, sizeof(why));
+	Check("Set while VPSHELL_SECTION names no mapping: saved, not applied now", r == kOk && saved && Test::Writes() == w1 &&
+	      strstr(why, "not applied now"), why);
+	// the block published once the section opens carries the last size chosen (3: 2x)
 	HANDLE m1 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, n1);
 	HANDLE m2 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, n2);
 	char* v1 = m1 ? (char*)MapViewOfFile(m1, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;

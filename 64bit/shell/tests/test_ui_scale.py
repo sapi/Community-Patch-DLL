@@ -61,6 +61,27 @@ def _post_key(pid, vk):
     return len(posted)
 
 
+_u32.IsIconic.argtypes = [wintypes.HWND]
+WM_SYSCOMMAND, SC_MINIMIZE, SC_RESTORE = 0x0112, 0xF020, 0xF120
+
+
+def _syscommand(pid, sc):
+    """WM_SYSCOMMAND sc sent to the visible top-level windows of pid on the calling thread's desktop; their handles."""
+    found = []
+
+    def cb(hwnd, _):
+        owner = wintypes.DWORD()
+        _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and _u32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    _u32.EnumWindows(_WNDENUM(cb), 0)
+    for hwnd in found:
+        _u32.PostMessageW(hwnd, WM_SYSCOMMAND, sc, 0)
+    return found
+
+
 # ---- the unit program ---------------------------------------------------------------------------------------------------
 def run_unit(built, tmp_path, hidden_desktop, *args):
     exe = built / "ui_scale_test.exe"
@@ -374,6 +395,45 @@ def test_the_proxys_block_sets_the_size_and_the_ini_overrides_it(run):
         time.sleep(1.5)
         assert [x[:2] for x in layouts(run)[i:]] == [(1920, 1080)] * len(layouts(run)[i:]), layouts(run)[i:]
         assert not lines_matching(run, r"ui scale: EXCEPTION")
+    finally:
+        sec.close()
+    run.host.kill()
+
+
+def test_client_size_kept_while_minimised(run):
+    """Task 32 (the final review): the compositor writes the client size into the block every 15th Present; a minimised
+    window has a 0 x 0 client, which the proxy's Fits takes as unknown (every size fits). While minimised the last good
+    size is kept; restored, it is written again."""
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+    try:
+        write_uiscale(sec, 2, 0, 0)
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[:2] != (1920, 1080):
+            time.sleep(0.1)
+        assert read_uiscale_composite(sec)[:2] == (1920, 1080), read_uiscale_composite(sec)
+        hwnds = desktops.on_desktop(run.desktop, _syscommand, run.host.pid, SC_MINIMIZE, timeout=10)
+        assert len(hwnds) == 1, hwnds
+        t_end = time.time() + 10
+        while time.time() < t_end and not _u32.IsIconic(hwnds[0]):
+            time.sleep(0.1)
+        assert _u32.IsIconic(hwnds[0])
+        ticks = read_uiscale_composite(sec)[4]
+        seen = set()
+        t_end = time.time() + 2.0
+        while time.time() < t_end:
+            seen.add(read_uiscale_composite(sec)[:2])
+            time.sleep(0.02)
+        assert read_uiscale_composite(sec)[4] > ticks + 30, "no Presents while minimised"
+        assert seen == {(1920, 1080)}, seen
+        desktops.on_desktop(run.desktop, _syscommand, run.host.pid, SC_RESTORE, timeout=10)
+        t_end = time.time() + 10
+        while time.time() < t_end and _u32.IsIconic(hwnds[0]):
+            time.sleep(0.1)
+        time.sleep(1.0)
+        assert read_uiscale_composite(sec)[:2] == (1920, 1080), read_uiscale_composite(sec)
     finally:
         sec.close()
     run.host.kill()
