@@ -125,6 +125,8 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--standin-uiart']:
 
 sys.path.insert(0, str(INST))
 import build_installer as bi  # noqa: E402
+sys.path.insert(0, str(HERE))
+import rename_retry_header as rrh  # noqa: E402  (Task 25: the one rename retry, from the shared header)
 
 ISS = INST / 'patch64.iss'
 INSTALL_ISS = INST / 'install.iss'
@@ -588,8 +590,9 @@ class PlaceUiArtTests(unittest.TestCase):
 
     def test_rename_retries_only_while_the_file_is_held(self):
         # P64MoveFileRetry (P64PlaceFile, P64WriteRecord; ticket 5233): a destination held open (as an antivirus scan
-        # holds it) is tried again 25 times, 200 ms apart; a permanent error (a folder that does not exist) returns at
-        # once; a read-only destination is refused at once, not retried
+        # holds it) is tried again rrh.RETRIES times, rrh.WAIT_MS apart (common/include/vp64_rename_retry.h); a
+        # permanent error (a folder that does not exist) returns at once; a read-only destination is refused at once,
+        # not retried
         root = self.tmp / ('move ' + ODD)
         root.mkdir()
         d, log = self.move(root / 'a.tmp', root / 'a.txt')
@@ -604,9 +607,9 @@ class PlaceUiArtTests(unittest.TestCase):
             d, log = self.move(root / 'c.tmp', held)
         self.assertEqual(d['move'], 'False', log[-2000:])
         self.assertIn(d['code'], ('5', '32'))
-        self.assertEqual(log.count('LOUD: rename refused (error'), 25, log[-2000:])
-        self.assertIn('retry 25 of 25 in 200 ms', log)
-        self.assertEqual(log.count('LOUD: rename still refused after 25 retries'), 1)
+        self.assertEqual(log.count('LOUD: rename refused (error'), rrh.RETRIES, log[-2000:])
+        self.assertIn('retry %d of %d in %d ms' % (rrh.RETRIES, rrh.RETRIES, rrh.WAIT_MS), log)
+        self.assertEqual(log.count('LOUD: rename still refused after %d retries' % rrh.RETRIES), 1)
         ro = root / 'read-only.txt'
         ro.write_bytes(b'ro')
         os.chmod(ro, stat.S_IREAD)

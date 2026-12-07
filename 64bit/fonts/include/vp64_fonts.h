@@ -1,6 +1,9 @@
 // vp64_fonts.h - public types and entry points of vp64fonts (the 2x interface font generator of the VP64 installer).
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+// VP64's one rename retry (VP64_RENAME_RETRIES, VP64_RENAME_WAIT_MS; the installer uses the same two): relative to this
+// file, so every build of the fonts sources finds it without an include-path flag
+#include "../../common/include/vp64_rename_retry.h"
 #include <stdint.h>
 #include <functional>
 #include <map>
@@ -205,9 +208,11 @@ int RunGenerator(const GenArgs& a, std::string& log);
 // Renames the folder (or file) from to to (MoveFileEx, no replace). A refused rename is tried again up to tries times,
 // waitMs apart, with one line per retry in log ("cannot rename yet (error N: text), retry i of tries in waitMs ms"):
 // an antivirus scan of a file just written holds it for a moment, and Windows refuses to rename a folder while a file
-// in it is open without FILE_SHARE_DELETE. false after the last try, lastErr the last GetLastError.
-bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
-                     unsigned long& lastErr);
+// in it is open without FILE_SHARE_DELETE. false after the last try, lastErr the last GetLastError. tries and waitMs
+// default to VP64's one rename retry (common/include/vp64_rename_retry.h, the installer's too); the generator uses the
+// defaults, only the unit tests of this function pass smaller numbers.
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, std::string& log, unsigned long& lastErr,
+                     int tries = VP64_RENAME_RETRIES, int waitMs = VP64_RENAME_WAIT_MS);
 // vp64fonts.exe --game <dir> --out <dir> [--scale 2|4] [--threads N] [--log <file>]: false with a message in err on anything else (unknown or
 // repeated option, missing value, a scale other than 2 or 4, a thread count that is not a whole number >= 0, extra arguments, an empty
 // folder name).

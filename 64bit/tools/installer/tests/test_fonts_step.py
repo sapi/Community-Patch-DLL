@@ -37,6 +37,8 @@ INST = HERE.parent
 REPO = INST.parent.parent
 sys.path.insert(0, str(INST))
 import build_installer as bi  # noqa: E402
+sys.path.insert(0, str(HERE))
+import rename_retry_header as rrh  # noqa: E402  (Task 25: the one rename retry, from the shared header)
 
 ISS = INST / 'patch64.iss'
 INSTALL_ISS = INST / 'install.iss'
@@ -365,10 +367,11 @@ class PlaceFontsTests(unittest.TestCase):
         dest.write_bytes(b'old bytes')
         held = open(dest, 'rb')        # Python opens with read/write sharing only: no FILE_SHARE_DELETE
         # the hold ends once Setup has logged its first refused rename (Setup's own start, unpacking itself, can take
-        # longer than any fixed hold), or after 3 s at the latest: well inside the 25 x 200 ms window
+        # longer than any fixed hold), or after 3 s at the latest (at most 60 % of the rrh.RETRIES x rrh.WAIT_MS window,
+        # so that it ends well inside it)
 
         def release():
-            end = time.monotonic() + 3.0
+            end = time.monotonic() + min(3.0, 0.6 * rrh.RETRIES * rrh.WAIT_MS / 1000.0)
             while time.monotonic() < end:
                 try:
                     if 'rename refused' in log.read_text(encoding='utf-8-sig', errors='replace'):
@@ -392,7 +395,7 @@ class PlaceFontsTests(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), b'new bytes')
         self.assertFalse(src.exists())
         self.assertIn('LOUD: rename refused (error 5', text)
-        self.assertIn('retry 1 of 25 in 200 ms', text)
+        self.assertIn('retry 1 of %d in %d ms' % (rrh.RETRIES, rrh.WAIT_MS), text)
         self.assertIn('LOUD: rename done at retry ', text)
 
     def test_a_file_changed_after_placing_is_placed_again(self):

@@ -2343,26 +2343,29 @@ void TestRenameRetriesWhileAFileIsHeld()
 	std::string log;
 	DWORD err = 0;
 	// free: one try, nothing logged
-	CHECK(RenameWithRetry(root + L"\\held", root + L"\\free", 5, 10, log, err));
+	CHECK(RenameWithRetry(root + L"\\held", root + L"\\free", log, err, 5, 10));
 	CHECK(Exists(root + L"\\free\\a.dds") && log.empty());
 	CHECK(MoveFileExW((root + L"\\free").c_str(), (root + L"\\held").c_str(), 0) != 0);
-	// held for about 300 ms (as a scan does), then let go: the rename lands after a few retries, each logged
+	// held for about 300 ms (as a scan does), then let go: the rename lands after a few retries, each logged. With the
+	// defaults: VP64's one rename retry (common/include/vp64_rename_retry.h), as the generator's final rename and the
+	// installer use it
 	HANDLE h = CreateFileW(inner.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	CHECK(h != INVALID_HANDLE_VALUE);
 	CHECK(!MoveFileExW((root + L"\\held").c_str(), (root + L"\\out").c_str(), 0));   // the hold really blocks it
 	std::thread release([h] { Sleep(300); CloseHandle(h); });
 	log.clear();
-	const bool ok = RenameWithRetry(root + L"\\held", root + L"\\out", 40, 50, log, err);
+	const bool ok = RenameWithRetry(root + L"\\held", root + L"\\out", log, err);
 	release.join();
 	CHECK(ok);
 	CHECK(Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\held"));
-	CHECK(Contains(log, "retry 1 of 40") && Contains(log, "cannot rename yet"));
+	const std::string first = "retry 1 of " + std::to_string(VP64_RENAME_RETRIES) + " in " + std::to_string(VP64_RENAME_WAIT_MS) + " ms";
+	CHECK(Contains(log, first.c_str()) && Contains(log, "cannot rename yet"));
 	// held for longer than all the tries: false, the folder where it was, the last error given, every try logged
 	h = CreateFileW((root + L"\\out\\a.dds").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 	CHECK(h != INVALID_HANDLE_VALUE);
 	log.clear();
 	err = 0;
-	CHECK(!RenameWithRetry(root + L"\\out", root + L"\\never", 3, 10, log, err));
+	CHECK(!RenameWithRetry(root + L"\\out", root + L"\\never", log, err, 3, 10));
 	CloseHandle(h);
 	CHECK(err != 0 && Exists(root + L"\\out\\a.dds") && !Exists(root + L"\\never"));
 	CHECK(Contains(log, "retry 3 of 3") && !Contains(log, "retry 4"));

@@ -14,8 +14,6 @@ namespace Vp64Fonts
 {
 namespace
 {
-// the final rename (RenameWithRetry): 40 more tries, 250 ms apart
-const int kRenameTries = 40, kRenameWaitMs = 250;
 const char* kPackageName = "VP64_HiDPI_Fonts";
 const int kPoints[] = {14, 16, 18, 20, 22, 24};
 const int kSourcePt = 24;
@@ -390,9 +388,10 @@ int Run(const GenArgs& a, std::string& log)
 		w.File("files.txt", std::vector<uint8_t>(ft.begin(), ft.end()), false);
 
 		// 5. all of it or nothing
-		// (an antivirus scan of the files just written can hold them for a few seconds: about 10 s of retries)
+		// (an antivirus scan of the files just written can hold them for a moment: RenameWithRetry's default tries and
+		// wait, VP64's one rename retry in common/include/vp64_rename_retry.h, the installer's too)
 		DWORD renameErr = 0;
-		if (!RenameWithRetry(partial, out, kRenameTries, kRenameWaitMs, log, renameErr))
+		if (!RenameWithRetry(partial, out, log, renameErr))
 			throw Fail(kExitOutput, "cannot rename <out>.partial to the output folder (error " + std::to_string(renameErr) + ")");
 	}
 	catch (...)
@@ -429,8 +428,8 @@ static int RunGeneratorCore(const GenArgs& a, std::string& log)
 	}
 }
 
-bool RenameWithRetry(const std::wstring& from, const std::wstring& to, int tries, int waitMs, std::string& log,
-                     unsigned long& lastErr)
+bool RenameWithRetry(const std::wstring& from, const std::wstring& to, std::string& log, unsigned long& lastErr, int tries,
+                     int waitMs)
 {
 	for (int i = 0;; ++i)
 	{
