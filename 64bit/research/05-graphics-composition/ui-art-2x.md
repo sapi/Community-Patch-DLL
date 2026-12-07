@@ -182,3 +182,44 @@ atlases (BC1/BC2/BC3_TYPELESS) and mipped frame, scrollbar and slider art.
   substitute in pixel-shader slots 0-15 is logged once per hash: `ui art: non-ui draw <hash> <w>x<h>`; that texture belongs
   in the generator's name rule. Nothing is logged until a UI vertex shader is known. With `ui_art_misses=0` a draw costs
   one test of a flag. The live check is Task 19.
+
+## 9. The coverage fixes on the real install [L: 2026-12-07, Task 19, branch at b153bcbb2]
+
+The same install and mods as section 6; save at turn 91 with CP, VP and EUI; client 5114x2120; the game restarted for each
+of 1x, 1.5x and 2x, OFF and ON (`ui_art_misses=1`). The output, logs and pictures stay local (`c5-rc/vp64-work/t19`).
+Counts, sizes and times only.
+
+- **Generator:** exit 0 in 216 s (making 207 s), peak 6.3 GB working set. Most candidates were made; the exclusions
+  now include map art. No "block-compressed" exclusion is left: block-compressed originals, mipped ones among them, are
+  made.
+- **Per size:** as in section 6, most textures from the upscale and the rest from the game's larger copy; the mipped
+  textures' levels come from the area downscale, the game's own levels, the larger copy and the upscale.
+- **Report against log:** the `.tsv`'s rows, verdicts, reasons and per-size top-level methods add up to the log's
+  counts exactly. The `.tsv` gives one method per size (the top level's), not the method of each level that 5.8 names;
+  the level counts are in the log only.
+- **Disk:** the stores grew to several times their size in section 6. The full RGBA chains of the mipped and BC
+  originals (some of them large decals that should not be candidates at all) make most of the growth.
+- **Switch:** both stores load. At load, 2x switched 582 textures in 563 ms (3 not in the store: no
+  gain at 200), 1.5x 585 in 307 ms. The second switch after an in-game reload took 168 ms and 110 ms. 0 failed, 0 views
+  without a substitute, 0 loads stopped.
+- **Game end** (after an in-game reload): 718 textures recorded during the game, 157 alive; at the first bind 184
+  checked, 20 recorded, 58 refused by description, 0 queue full. Binds substituted: 4.36 M at 2x, 4.95 M at 1.5x, 0 at 1x
+  (0 switches).
+- **Owner's list, all enhanced at 1.5x and 2x:** the base icon font (top bar tourism and trade-route icons, every inline
+  icon of the city screen's left panel), the unit and process atlases (the tech tree's unlock icons), and the mipped
+  frames and scrollbars.
+- **Misses:** about 1,045 per ON session, against 1 in the comparison before. Accepting BC and mipped formats makes the
+  3D textures qualify; almost all of them are no candidate at all. One is a candidate with no gain at 150. The miss list
+  no longer singles out interface textures.
+- **Map-draw audit:** 22 textures across the 2x and 1.5x sessions. 12 are interface art (`grid9*` frames,
+  `scrollbar*`, `productionpanelmeter`) drawn in the city screen with a vertex shader the UI-draw test has not learned:
+  false positives of the test, not map art. 10 are map art the name rule missed: river and flood-plain decals and a
+  hex-contour overlay. They are candidates because rule 2 reads `.dds` names from every XML, not only interface XML
+  (`Assets/Overlays/Highlights.xml`, VP's `farm_types.xml`).
+- **Cost:** frame rate 120 fps (the display's refresh, v-synced) OFF and ON on the HUD, tech tree and city screen at
+  2x, worst frame 15-17 ms in both; process CPU time over 10 s is within run-to-run noise. A bind-hook cost below the
+  8.3 ms frame budget does not show here.
+- **Memory at 2x:** GPU dedicated memory 1,715 MB OFF, 2,778 MB ON (+1,063 MB; +665 MB at 1.5x, +95 MB at 1x). Process
+  memory unchanged (working set about 1.2 GB, private 1.5 GB both ways). Spec 6 estimated about 600 MB at 2x.
+- **1x identity:** the opaque top-bar segments differ by 0 px; the tech tree's unlock icons match; the remaining
+  differences are in translucent panels over the moving world, as between two OFF launches.
