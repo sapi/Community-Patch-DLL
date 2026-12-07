@@ -67,7 +67,7 @@ int LuaSet(lua_State* L)
 	const lua_Number v = lua_tonumber(L, 1);
 	const int index = (v >= 0 && v <= Vp64Opt::kUIScaleSizes && v == (lua_Number)(int)v) ? (int)v : -1;
 	bool saved = false;
-	char why[256];
+	char why[256] = "";
 	const int r = g_opts ? Set(*g_opts, index, &saved, why, sizeof(why)) : kBadIndex;
 	if (g_log)
 	{

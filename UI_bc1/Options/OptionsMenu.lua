@@ -303,8 +303,7 @@ end
 Controls.ResetTutorialButton:RegisterCallback( Mouse.eLClick, OnResetTutorial);
 
 ----------------------------------------------------------------
--- VP64: the interface size (64bit/research/05-graphics-composition/plan-ui-scale-option.md; the same choice as the
--- Community Patch's UIScalePanel.lua). Shown only in a game with VP64 (its proxy's table VP64UIScale) and a size offered
+-- VP64: the interface size (64bit/research/05-graphics-composition/plan-ui-scale-option.md). Shown only in a game with VP64 (its proxy's table VP64UIScale) and a size offered
 -- at the install. A pick is applied at once (not with the screen's Accept) and VP64 saves it for the next start. A size
 -- that does not fit the game window is greyed, its tooltip naming the height it needs.
 ----------------------------------------------------------------

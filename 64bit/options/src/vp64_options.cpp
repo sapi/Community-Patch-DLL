@@ -538,7 +538,7 @@ const Def kDefs[kCount] = {
 	 "Whether the patch can draw the game's interface larger on a high-resolution screen (1440p,\n"
 	 "4K), so that its text and buttons keep a readable size. The sizes it offers are the ones\n"
 	 "ticked below; the size in use (UIScale) is chosen in the game: in the game's Options,\n"
-	 "Interface tab (with EUI), or in the VP64 entry of the menu at the top right.\n"
+	 "Interface tab (with EUI).\n"
 	 "  1 = on (default): the offered sizes can be chosen.\n"
 	 "  0 = off: the interface keeps the game's own size.",
 	 kCatNone, NULL, "Scale the interface"},

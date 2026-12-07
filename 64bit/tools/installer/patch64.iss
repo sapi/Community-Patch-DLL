@@ -2534,7 +2534,7 @@ begin
 end;
 
 { True when the options file has the UI scaling page's keys ([Interface] UIScaling): without them the page has not
-  chosen anything (it is not in this installer, or the player's file has no such section). }
+  chosen anything (an options file from before UI scaling, with no such section). }
 function UiArtChosen(const OptionsIni: String): Boolean;
 var
   L: TArrayOfString;
