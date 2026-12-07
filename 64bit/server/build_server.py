@@ -286,17 +286,26 @@ def build_civ5save_tool(sdir, config, env, say, zsrc, zobjs):
     return exe
 
 
-def build_vp64fonts_tool(sdir, config, env, say):
-    """vp64fonts.exe (fonts/, the installer's 2x interface font generator): every fonts/src/*.cpp, compiled with the flags of
-    fonts/CMakeLists.txt (/W4 /WX), no library beyond the C runtime. The unit tests are built by CMake (test_fonts), not here."""
-    tdir = sdir / 'vp64fonts'
-    tdir.mkdir(parents=True, exist_ok=True)
+def vp64fonts_compile_args(config, sdir):
+    """The clang-cl arguments of every vp64fonts.exe unit (but the source and its outputs): /W4 /WX, so a clang-only
+    warning (-Wmissing-field-initializers, which MSVC /W4 lacks) fails the release build. Tested by
+    server/tests/test_ui_tools_warnings.py."""
     fdir = REPO / 'fonts'
     args = ['-m64', '/c', '/nologo', '/MD', '/GS', '/EHsc', '/Zi', '/FS', '/std:c++14', '/W4', '/WX', '/utf-8', '/fp:precise',
             '-fdiagnostics-absolute-paths', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_WIN32_WINNT=0x0601',
             '/D_CRT_SECURE_NO_WARNINGS', f'/I{fdir / "include"}']
     args += x64build.repro_cl_args((REPO, 'VPREPO'), (sdir.parent, 'VPOUT'))   # issue 0115
     args += ['/O2', '/DNDEBUG'] if config == 'release' else ['/Od']
+    return args
+
+
+def build_vp64fonts_tool(sdir, config, env, say):
+    """vp64fonts.exe (fonts/, the installer's 2x interface font generator): every fonts/src/*.cpp, compiled with the flags of
+    fonts/CMakeLists.txt (/W4 /WX), no library beyond the C runtime. The unit tests are built by CMake (test_fonts), not here."""
+    tdir = sdir / 'vp64fonts'
+    tdir.mkdir(parents=True, exist_ok=True)
+    fdir = REPO / 'fonts'
+    args = vp64fonts_compile_args(config, sdir)
     objs = []
     for cpp in sorted((fdir / 'src').glob('*.cpp')):
         obj = tdir / (cpp.stem + '.obj')
@@ -325,15 +334,9 @@ def build_vp64fonts_tool(sdir, config, env, say):
     return exe
 
 
-def build_vp64uiart_tool(sdir, config, env, say):
-    """vp64uiart.exe (uiart/, the installer's interface art generator), as uiart/CMakeLists.txt builds it: every
-    uiart/src/*.cpp and the fonts library (fonts/src/*.cpp but main.cpp) at /W4 /WX /utf-8; render's game file system
-    (render/src/common/status.cpp, render/src/gamefs/{fpk,civ5pkg,gamefiles,dds}.cpp) with render's own warning set
-    (-Wno-unused-parameter) and UNICODE; SQLite as deps/sqlite/c5sqlite.cmake compiles it (sqlite3.c at /W0 with
-    C5_SQLITE_DEFINES, server/src/common/sqlite_api.cpp at /W4 /WX); linked with d3d11. Units compile in parallel. The
-    unit tests are built by CMake (test_uiart), not here."""
-    tdir = sdir / 'vp64uiart'
-    tdir.mkdir(parents=True, exist_ok=True)
+def vp64uiart_compile_units(config, sdir):
+    """(arguments common to every unit, [(source, extra arguments)]) of vp64uiart.exe; the own units are /W4 /WX under
+    clang-cl (see vp64fonts_compile_args). Tested by server/tests/test_ui_tools_warnings.py."""
     udir, fdir, rdir = REPO / 'uiart', REPO / 'fonts', REPO / 'render'
     base = ['-m64', '/c', '/nologo', '/MD', '/GS', '/EHsc', '/Zi', '/FS', '/std:c++14', '/utf-8', '/fp:precise',
             '-fdiagnostics-absolute-paths', '/DWIN32_LEAN_AND_MEAN', '/DNOMINMAX', '/D_WIN32_WINNT=0x0601',
@@ -348,6 +351,20 @@ def build_vp64uiart_tool(sdir, config, env, say):
     units += [(rdir / 'src' / 'gamefs' / n, gamefs) for n in ('fpk.cpp', 'civ5pkg.cpp', 'gamefiles.cpp', 'dds.cpp')]
     units += [(REPO / 'deps' / 'sqlite' / 'sqlite3.c', ['/W0', '/DSQLITE_THREADSAFE=1', '/DSQLITE_OMIT_LOAD_EXTENSION=1']),
               (HERE / 'src' / 'common' / 'sqlite_api.cpp', ['/W4', '/WX', '-Wno-unused-parameter'])]
+
+    return base, units
+
+
+def build_vp64uiart_tool(sdir, config, env, say):
+    """vp64uiart.exe (uiart/, the installer's interface art generator), as uiart/CMakeLists.txt builds it: every
+    uiart/src/*.cpp and the fonts library (fonts/src/*.cpp but main.cpp) at /W4 /WX /utf-8; render's game file system
+    (render/src/common/status.cpp, render/src/gamefs/{fpk,civ5pkg,gamefiles,dds}.cpp) with render's own warning set
+    (-Wno-unused-parameter) and UNICODE; SQLite as deps/sqlite/c5sqlite.cmake compiles it (sqlite3.c at /W0 with
+    C5_SQLITE_DEFINES, server/src/common/sqlite_api.cpp at /W4 /WX); linked with d3d11. Units compile in parallel. The
+    unit tests are built by CMake (test_uiart), not here."""
+    tdir = sdir / 'vp64uiart'
+    tdir.mkdir(parents=True, exist_ok=True)
+    base, units = vp64uiart_compile_units(config, sdir)
 
     def compile_one(unit):
         src, extra = unit
