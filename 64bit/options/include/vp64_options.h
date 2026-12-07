@@ -506,10 +506,11 @@ unsigned Parse(const char* text, size_t len, Options& out, WarnFn warn, void* ct
 size_t DefaultFileText(char* buf, size_t cap);
 
 // One option's line set in an options file's text, every other byte kept (plan-ui-scale-option.md 5: the in-game control
-// saves UIScale). In order: every line that sets the key ("Key = ..." in any section, as Parse reads it) becomes
-// "Key = value"; else the key's commented line in its home section ("; Key = ...", as the default file has it) becomes
+// saves UIScale). In order: every line of the key's home section that sets it ("Key = ...", however many; the last one
+// counts when Parse reads it) becomes "Key = value"; else the key's commented line in its home section ("; Key = ...", as the default file has it) becomes
 // it; else the line goes at the end of the home section's first block; else a new "[Section]" block is added at the end.
-// The text's own line end (CRLF unless the text has only LF) is used. snprintf semantics: at most cap-1 bytes and a NUL
+// A line of the key in another section (or before any section) is left as it is (Parse still reads it, with a warning,
+// and the last line of the key in the file counts). The text's own line end (CRLF unless the text has only LF) is used. snprintf semantics: at most cap-1 bytes and a NUL
 // (when cap > 0); returns the full length. The value is not checked here (SetValueInFile checks it).
 size_t SetValueText(const char* text, size_t len, Id id, int value, char* buf, size_t cap);
 
@@ -541,13 +542,15 @@ enum SetStatus
 {
 	kSet = 0,             // written
 	kSetBadValue = 1,     // no such option (or a reserved row), or the value is outside its range: nothing written
-	kSetUnreadable = 2,   // the file exists but cannot be read, is larger than kMaxFileBytes or is UTF-16 big-endian
+	kSetUnreadable = 2,   // the file exists but cannot be read, is larger than kMaxFileBytes, is UTF-16 big-endian, or is
+	                      // UTF-16LE of an odd length (*error ERROR_INVALID_DATA)
 	kSetWriteFailed = 3   // the new file could not be written or moved over the old one: the old file is unchanged
 };
 // Sets one option in the file with SetValueText. A missing file is created first with DefaultFileText; a UTF-16LE file
 // (Notepad's "Unicode") is edited as UTF-8 and written back as UTF-16LE with its byte order mark; a UTF-8 BOM is kept.
 // Written to "<path>.tmp" and moved over the file (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), so a failure
-// leaves the old file. *error (may be NULL) gets GetLastError() for kSetUnreadable and kSetWriteFailed.
+// leaves the old file; a move refused with error 5, 32 or 33 (the file held for a moment) is tried again with VP64's one
+// rename retry (common/include/vp64_rename_retry.h), so it can take that long before kSetWriteFailed. *error (may be NULL) gets GetLastError() for kSetUnreadable and kSetWriteFailed.
 SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* error);
 
 // The file name and where it lives.
