@@ -4479,6 +4479,7 @@ static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
 static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 static void UiClipTick();
+static bool UiScaleTrackTick(bool* view);
 static volatile LONG g_uiBiasOn;   // 1 while the mip bias is set (UiBias_Set from the tick): the draw hooks call UiBias_Pre
 static bool UiBiasPre(ID3D11DeviceContext* c, UiBiasSave* s);
 static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s);
@@ -6260,6 +6261,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	SafeOnPresent(sc);
 	if (sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && sc == g_target) UiClipTick();   // UI scaling
+	else if (sc == g_target) { bool view; UiScaleTrackTick(&view); }   // the scale off: its tracking only (Task 32)
 	if (sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
@@ -6276,6 +6278,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	SafeOnPresent((IDXGISwapChain*)sc);
 	if ((IDXGISwapChain*)sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
+	else if ((IDXGISwapChain*)sc == g_target) { bool view; UiScaleTrackTick(&view); }   // the scale off: its tracking only (Task 32)
 	if ((IDXGISwapChain*)sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
@@ -6655,13 +6658,11 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 // write. A game is on while the camera block's map grid is valid and the camera shows a game view (UiScaleView); the first
 // write waits for the map camera (VPCAM_OK). s is capped so the layout stays at least 768 high.
 static UiScaleState g_uiScale;
-static void UiScaleApply(int32_t* w, int32_t* h)
+static void UiScaleApply(bool view, int32_t* w, int32_t* h)   // view: UiScaleGate's, this tick
 {
 	static uint32_t loggedSt = 0xFFFFFFFFu;
 	const uint32_t st = g_camLastStatus;
 	const bool grid = g_camBlk.gridValid == 1;   // a map is loaded (the last camera read's grid)
-	const bool camView = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;
-	const bool view = UiScaleView(&g_uiScale, camView, grid, UiMouse_GameUnloads());
 	if (st == VPCAM_OFF || st == VPCAM_REFUSED || st == VPCAM_EXCEPTION)
 	{
 		if (st != loggedSt) { Log("ui scale: off: the camera read is %s, so a game on screen cannot be told", VPCamStatusName(st)); loggedSt = st; }
@@ -6734,6 +6735,20 @@ static void UiScaleLoadTick()
 		    : "the size was set in the game (the load screen is not up)", g_camBlk.gridSeq);
 }
 
+// Task 32: every Present of the target, whatever the scale (from UiClipTick while the UI scaling runs, else on its own):
+// UiScaleGate, which keeps the game DLL unload and grid tracking current. Before, it ran only inside UiClipTick, which the
+// Present skips while the scale is off (with ui_clip_scale and ui_mouse_scale 0, as shipped), and inside it only with the
+// scale on: an exit to the main menu with the scale off was first seen by the next size set in a game, which then waited
+// all game for the grid to go. Returns whether the layout write runs (the scale wanted, or our size still written), with
+// *view for it. (UiScaleLoadTick stays in UiClipTick: run with the scale off, a grid valid before the proxy's block came
+// would count as shown, and the first load would not be held.)
+static bool UiScaleTrackTick(bool* view)
+{
+	const uint32_t st = g_camLastStatus;
+	const bool camView = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;
+	return UiScaleGate(&g_uiScale, UiScalePct() > 100, camView, g_camBlk.gridValid == 1, UiMouse_GameUnloads(), view);
+}
+
 static void UiClipTick()
 {
 	static DWORD lastResolve, lastLog;
@@ -6767,7 +6782,8 @@ static void UiClipTick()
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
 	UiScaleLoadTick();   // Task 31: the load screen
-	if (UiScalePct() > 100 || g_uiScale.active) UiScaleApply(&w, &h);   // active: to write the full size back after a turn-off
+	bool view = false;
+	if (UiScaleTrackTick(&view)) UiScaleApply(view, &w, &h);   // active: to write the full size back after a turn-off
 	UiClipFactor(bw, bh, w, h, &sx, &sy);
 	UiClip_SetLayout(w, h, bw, bh);
 	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);

@@ -154,6 +154,20 @@ static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct
 	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
 	return UiScaleDecide(s, in, why);
 }
+// Task 32: a tick as the composite's Present runs it (UiClipTick): UiScaleLoadClosed every tick, then the layout write only
+// when UiScaleGate says so (the scale wanted, or our size still written); UISA_NONE on a tick it does not run
+static UiScaleAct GatedStep(UiScaleState* s, const Tick& t, const char** why, int pct, const Blk& blk = kNoCount, uint32_t seq = 1)
+{
+	const int32_t cw = 3840, ch = 2160;
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
+	bool view = false;
+	*why = nullptr;
+	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
+	int32_t nw = cw, nh = ch;
+	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
+	return UiScaleDecide(s, in, why);
+}
 // Task 31: a tick at 3840 x 2160 with the proxy's block p (version 2); closed: the game closed a load screen just before it
 // (the proxy's count moves on), changed: the size was set in the game's Options (the block's changes move on); grid seq seq
 static UiScaleAct LoadTick(UiScaleState* s, Blk* p, const Tick& t, bool closed, uint32_t seq, const char** why, int pct = 200,
@@ -428,6 +442,41 @@ static void TestState()
 		CHECK(Step(&c, { true, true, true, 0, ui, 1920, 1080 }, &why, 200, 1920, 1080) == UISA_WRITE && c.wh == 768 && UiScale_AppliedPct() == 140);
 		CHECK(Step(&c, { true, true, true, 0, ui, 1365, 768 }, &why, 200, 3840, 2160) == UISA_RESCALE && c.ww == 1920 && c.wh == 1080 && UiScale_AppliedPct() == 200);
 		UiScale_ResetApplied();
+	}
+	// Task 32 (review): the composite's gate. Game 1 at 2x, turned off in it; the exit to the main menu (the game DLL
+	// unloaded, the grid gone) while the gate is shut; game 2 at 1x, then 2x picked in it: written. Before, the view was
+	// evaluated only behind the gate, so game 2 first saw the unload and waited all game for the grid to go.
+	{
+		UiScaleState s = {};
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK && !s.active);
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);    // the unload, grid still there
+		CHECK(GatedStep(&s, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);   // the main menu
+		CHECK(!s.waitNewGame && s.seenUnloads == 1);
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);    // game 2 at 1x
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_WRITE && s.ww == 1920);
+		// the same with the unload seen only after the grid went
+		UiScaleState t = {};
+		CHECK(GatedStep(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&t, { true, true, true, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK);
+		CHECK(GatedStep(&t, { true, true, false, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, true, 1, ui, 3840, 2160 }, &why, 150) == UISA_WRITE && t.ww == 2560);
+		// unchanged while the scale is on: an unload seen at 2x still waits for the grid to go and come back
+		UiScaleState u = {};
+		CHECK(GatedStep(&u, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 1920, 1080 }, &why, 200) == UISA_FULL_BACK && why && strstr(why, "game DLL was unloaded"));
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_NONE && u.waitNewGame);
+		CHECK(GatedStep(&u, { true, true, false, 1, ui, 3840, 2160 }, &why, 200) == UISA_NONE && !u.waitNewGame);
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		// the gate shut: no write, *view false
+		UiScaleState g = {};
+		bool view = true;
+		CHECK(!UiScaleGate(&g, false, true, true, 0, &view) && !view);
+		CHECK(UiScaleGate(&g, true, true, true, 0, &view) && view);
 	}
 	// UiScaleView on its own: the grid and the camera both needed
 	{

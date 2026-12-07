@@ -477,6 +477,44 @@ def test_mouse_hook_survives_the_game_dll_unload(run, tmp_path, built, host_clos
     finish(run)
 
 
+def test_size_set_after_an_exit_with_the_scale_off_is_written(run, tmp_path, built, host_closer):
+    """Task 32 (the final review): game 1 at 2x (the mouse hook and the loader notification installed), turned off in it;
+    the exit to the main menu (the game DLL unloaded, the grid gone and back) with the scale off; then 2x picked in game 2:
+    written. Before, the unload tracking ran only while the scale was on, so game 2 first saw the unload and waited all
+    game for the grid to go."""
+    game = tmp_path / "CvGameCore_Expansion2.dll"
+    shutil.copy2(built / "ui_peek_peer.dll", game)
+    unload, grid_off = tmp_path / "unload", tmp_path / "grid_off"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", "--fake-peek-peer", str(game), "--fake-peek-unload-on", str(unload),
+                   "--fake-grid-off-on", str(grid_off), seconds=120)
+    run.wait_log(r"ui mouse scale: the EXE's PeekMessageW import hooked \(it held [0-9A-Fa-f]+, in CvGameCore_Expansion2\.dll\)", timeout_s=30)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    # turned off in game 1
+    run.set_ini(ui_scale="0")
+    i, _ = wait_layout(run, 1920, 1080, after=i + 1)
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+    # the exit with the scale off: the game DLL unloaded, the grid gone, a new game's grid
+    unload.write_text("")
+    run.wait_log(r"CvGameCore_Expansion2\.dll unloaded at .* \(FreeLibrary 1; still loaded: 0\)", which="host", timeout_s=15)
+    time.sleep(0.5)
+    grid_off.write_text("")
+    run.wait_log(r"fake EXE: map grid not ready", which="host")
+    time.sleep(0.5)
+    grid_off.unlink()
+    run.wait_log(r"fake EXE: map grid ready again", which="host")
+    time.sleep(0.5)
+    # 2x picked in game 2: written
+    run.set_ini(ui_scale="200")
+    wait_layout(run, 1365, 768, after=i + 1)
+    assert len(lines_matching(run, r"ui scale: layout 1365x768 written \(client")) == 2
+    assert not lines_matching(run, r"ui scale: EXCEPTION")
+    time.sleep(1.0)
+    assert host_closer(run.host.pid) >= 1
+    finish(run)
+
+
 PROBE = re.compile(r"fake EXE: clip probe \((immediate|deferred)\): clip draw saw (\S+) (\S+) (\S+) (\S+), other draw saw (\S+) (\S+) (\S+) (\S+), "
                    r"buffer after the draws (.*)$")
 PROBE_RECT = {"immediate": (100.0, 500.0, 50.0, 300.0), "deferred": (120.0, 520.0, 60.0, 320.0)}

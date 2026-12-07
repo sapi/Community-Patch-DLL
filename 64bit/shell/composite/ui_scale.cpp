@@ -53,6 +53,16 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads)
 	return view;
 }
 
+bool UiScaleGate(UiScaleState* s, bool on, bool camView, bool grid, LONG unloads, bool* view)
+{
+	// the view every tick, also with the gate shut: an unload seen then waits for the grid to go and come back as it
+	// does with the scale on, rather than being found first by the next size set in the game (which then waited all game
+	// for a grid that stays valid: Task 32)
+	*view = UiScaleView(s, camView, grid, unloads);
+	if (!on && !s->active) { *view = false; return false; }
+	return true;
+}
+
 bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool hasCount, uint32_t closes, uint32_t changes)
 {
 	s->loadSeq = gridSeq;
