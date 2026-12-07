@@ -92,7 +92,13 @@
 //                              probes are posted: WM_MOUSEMOVE wParam 0xC5C5 at the client centre, whose pt the thunk sets to
 //                              that position (input as Windows makes it), and wParam 0xC5C6 at a quarter, whose pt it sets
 //                              37, 41 pixels off (a re-post); the window logs each probe position it receives when it changes
-//                              ("mouse probe: ...")
+//                              ("mouse probe: ..."). The fake image also imports USER32.dll!PostMessageA (slot = user32's)
+//   --fake-peek-fs-repost      with --fake-peek (Task 27): the EXE's re-post in full screen. The cursor probe stops after 1.5 s
+//                              (a cursor at rest makes no more moves), and every 200 ms the fake EXE re-posts the position it
+//                              last read (from the cursor probe or its own re-post) through the fake image's PostMessageA slot
+//                              as WM_MOUSEMOVE wParam 0xC5C7, whose pt the thunk sets to ClientToScreen(lParam): a posted mouse
+//                              message gets its lParam as pt, and in full screen the client is at the screen origin. The window
+//                              logs each position it receives when it changes ("mouse probe: fs-repost at ...")
 //   --fake-peek-peer PATH      the slot starts as PATH's PeerPeek instead (shell/tests/ui_peek_peer.dll, the same probe rule;
 //                              copied as CvGameCore_Expansion2.dll it stands in for the game DLL), loaded before the composite
 //   --fake-peek-unload-on PATH once PATH exists that module is unloaded (FreeLibrary), as the EXE unloads the game DLL when
@@ -302,12 +308,13 @@ static void ResizeWindowClient(UINT w, UINT h)
 
 // UI scaling (--fake-peek): the two mouse probes and the thunk's rule for their pt: the first's is its own position (input
 // as Windows makes it), the second's 37, 41 pixels off it (a re-post: its position is not where the cursor was)
-static const WPARAM kProbeCursor = 0xC5C5, kProbeRepost = 0xC5C6;
+static const WPARAM kProbeCursor = 0xC5C5, kProbeRepost = 0xC5C6, kProbeFsRepost = 0xC5C7;
+static LPARAM g_fakeRead = -1;   // --fake-peek-fs-repost: the position the fake EXE last read (what it re-posts)
 static void ProbeCursor(LPMSG m)
 {
-	if (m->message != WM_MOUSEMOVE || (m->wParam != kProbeCursor && m->wParam != kProbeRepost)) return;
+	if (m->message != WM_MOUSEMOVE || (m->wParam != kProbeCursor && m->wParam != kProbeRepost && m->wParam != kProbeFsRepost)) return;
 	POINT p = { (short)LOWORD(m->lParam), (short)HIWORD(m->lParam) };
-	ClientToScreen(m->hwnd, &p);
+	ClientToScreen(m->hwnd, &p);   // for kProbeFsRepost: lParam as pt, the client at the screen origin
 	if (m->wParam == kProbeRepost) { p.x += 37; p.y += 41; }
 	m->pt = p;
 }
@@ -330,6 +337,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 			static LPARAM last[2] = { -1, -1 };
 			const int i = wp == kProbeCursor ? 0 : 1;
 			if (lp != last[i]) { last[i] = lp; Log("mouse probe: %s at %d,%d", i ? "repost" : "cursor", (short)LOWORD(lp), (short)HIWORD(lp)); }
+			if (wp == kProbeCursor) g_fakeRead = lp;
+			return 0;
+		}
+		if (wp == kProbeFsRepost)
+		{
+			static LPARAM lastFs = -1;
+			if (lp != lastFs) { lastFs = lp; Log("mouse probe: fs-repost at %d,%d", (short)LOWORD(lp), (short)HIWORD(lp)); }
+			g_fakeRead = lp;
 			return 0;
 		}
 		break;
@@ -763,6 +778,7 @@ struct FakeOpts
 	bool ui = false;                // UI scaling: --fake-ui
 	wchar_t gridOffOn[MAX_PATH] = L"";    // --fake-grid-off-on
 	bool peek = false;              // --fake-peek
+	bool peekFs = false;            // --fake-peek-fs-repost
 	wchar_t peekPeer[MAX_PATH] = L"";     // --fake-peek-peer
 	wchar_t peekUnloadOn[MAX_PATH] = L"";  // --fake-peek-unload-on
 	UINT uiLayoutW = 0, uiLayoutH = 0;     // --fake-ui-layout
@@ -984,6 +1000,8 @@ static bool FakeUvInit()
 // ---- UI scaling (--fake-ui, --fake-grid-*, --fake-peek*) --------------------------------------------------------------
 static uint8_t* g_fakeUi;
 static void** volatile g_fakePeekSlot;
+static void** volatile g_fakePostSlot;   // the fake image's USER32.dll!PostMessageA slot
+typedef BOOL (WINAPI* PFN_HostPost)(HWND, UINT, WPARAM, LPARAM);
 static HMODULE g_fakePeer;
 typedef BOOL (WINAPI* PFN_HostPeek)(LPMSG, HWND, UINT, UINT, UINT);
 
@@ -1257,8 +1275,10 @@ static bool FakePeekInit()
 	memset(b + 0x400, 0, 0x200);
 	id[0].OriginalFirstThunk = 0x480; id[0].FirstThunk = 0x4A0; id[0].Name = 0x4C0;
 	*(uint32_t*)(b + 0x480) = 0x500;
+	*(uint32_t*)(b + 0x484) = 0x520;
 	memcpy(b + 0x4C0, "USER32.dll", 11);
 	memcpy(b + 0x502, "PeekMessageW", 13);
+	memcpy(b + 0x522, "PostMessageA", 13);
 	dir->VirtualAddress = 0x400; dir->Size = 2 * sizeof(IMAGE_IMPORT_DESCRIPTOR);
 	void* fn = (void*)HostPeek;
 	if (FO.peekPeer[0])
@@ -1269,6 +1289,8 @@ static bool FakePeekInit()
 	}
 	g_fakePeekSlot = (void**)(b + 0x4A0);
 	*g_fakePeekSlot = fn;
+	g_fakePostSlot = (void**)(b + 0x4A4);
+	*g_fakePostSlot = (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "PostMessageA");
 	Log("fake EXE: import USER32.dll!PeekMessageW, slot 0x%08X = %p (%ls); the message loop calls through it",
 		(uint32_t)(uintptr_t)g_fakePeekSlot, fn, FO.peekPeer[0] ? FO.peekPeer : L"the host's thunk");
 	return true;
@@ -1309,8 +1331,10 @@ static void FakeUiFrame(double el)
 	{
 		nextProbe = el + 0.2;
 		RECT rc = {}; GetClientRect(g_hwnd, &rc);
-		PostMessageW(g_hwnd, WM_MOUSEMOVE, kProbeCursor, MAKELPARAM(rc.right / 2, rc.bottom / 2));
+		if (!FO.peekFs || el < 1.5) PostMessageW(g_hwnd, WM_MOUSEMOVE, kProbeCursor, MAKELPARAM(rc.right / 2, rc.bottom / 2));
 		PostMessageW(g_hwnd, WM_MOUSEMOVE, kProbeRepost, MAKELPARAM(rc.right / 4, rc.bottom / 4));
+		if (FO.peekFs && g_fakeRead != -1 && g_fakePostSlot)
+			((PFN_HostPost)*(void* volatile*)g_fakePostSlot)(g_hwnd, WM_MOUSEMOVE, kProbeFsRepost, g_fakeRead);
 	}
 	FakeUiReport(el);
 }
@@ -1481,6 +1505,7 @@ static int ParseArgs()
 			else if (!wcscmp(a, L"--fake-uv")) FO.uv = true;
 			else if (!wcscmp(a, L"--fake-ui")) FO.ui = true;
 			else if (!wcscmp(a, L"--fake-peek")) FO.peek = true;
+			else if (!wcscmp(a, L"--fake-peek-fs-repost")) FO.peekFs = true;
 			else if (!wcscmp(a, L"--fake-ui-readonly")) FO.uiReadonly = true;
 			else if (!wcscmp(a, L"--fake-ui-clip")) FO.uiClip = true;
 			else if (!wcscmp(a, L"--fake-cam-move-after-uv")) FO.moveAfterUv = true;
@@ -1654,6 +1679,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int)
 	if (FO.uv && (!FO.on || !FakeUvInit())) { Log("--fake-uv needs --fake-exe and the build's d3dx9_4x.dll"); return 1; }
 	if ((FO.peek || FO.peekPeer[0] || FO.ui) && !FO.on) { Log("--fake-ui and --fake-peek need --fake-exe"); return 1; }
 	if (FO.peekPeer[0] && !FO.peek) { Log("--fake-peek-peer needs --fake-peek"); return 1; }
+	if (FO.peekFs && !FO.peek) { Log("--fake-peek-fs-repost needs --fake-peek"); return 1; }
 	if ((FO.uiLayoutW || FO.uiReadonly || FO.uiClip || FO.uiClipObjOn[0]) && !FO.ui) { Log("--fake-ui-layout, --fake-ui-readonly and --fake-ui-clip need --fake-ui"); return 1; }
 	if (FO.uiClipObjOn[0] && !FO.uiClip) { Log("--fake-ui-clip-obj-on needs --fake-ui-clip"); return 1; }
 	if (FO.peek && !FakePeekInit()) return 1;

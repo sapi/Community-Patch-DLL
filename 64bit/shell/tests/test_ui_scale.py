@@ -298,6 +298,27 @@ def test_mouse_probes_mapped_and_the_repost_left_alone(run, tmp_path):
     run.host.kill()
 
 
+def test_mouse_the_exes_full_screen_repost_left_alone(run):
+    """Task 27 (found live, full screen at 2x): the EXE re-posts the position it last read (layout pixels) about every
+    0.4 s through its PostMessageA import, and a posted mouse message gets its lParam as pt; with the client at the screen
+    origin that matched input Windows made, so the re-post was mapped again and the game's mouse halved at each one
+    (live: 140,56 70,28 35,14 ... 0,0): the hover and its tooltip lost after a second. The fake EXE re-posts what it read
+    through its own PostMessageA slot; the position must stay where the cursor probe put it."""
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", "--fake-peek-fs-repost", seconds=60)
+    run.wait_log(r"ui mouse scale: the EXE's PostMessageA import hooked \(it held [0-9A-Fa-f]+\): its own mouse posts are left as they were",
+                 timeout_s=30)
+    run.wait_log(r"ui mouse scale: on \(layout 1365x768, client 1920x1080\)", timeout_s=30)
+    run.wait_log(r"mouse probe: cursor at 682,384", which="host", timeout_s=15)
+    run.wait_log(r"mouse probe: fs-repost at 682,384", which="host", timeout_s=15)
+    time.sleep(2.5)   # the cursor probe has stopped (1.5 s): about 12 re-posts of what was read
+    moved = lines_matching(run, r"mouse probe: fs-repost at (?!682,384\b)", which="host")
+    assert not moved, moved
+    run.wait_log(r"ui mouse scale: message 0x0200 left as it was: posted by the EXE at 682,384", timeout_s=5)
+    run.host.kill()
+
+
 def test_mouse_mapping_off_when_the_scale_is_turned_off(run):
     """The scale turned off during a game (the game's control, or the ini): the full size back and the mouse mapping off
     with it. Before: the turn-off made the mapping unwanted on the same tick the full size came back, so its tick never ran

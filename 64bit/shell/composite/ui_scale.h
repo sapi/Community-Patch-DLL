@@ -182,8 +182,8 @@ UiMouseKind UiMouseKindOf(UINT msg);
 void UiMouseMapPoint(POINT* p, POINT origin, LONG lw, LONG lh, LONG cw, LONG ch);
 // Whether the mapping is on: a layout smaller than the client in one axis and not larger in the other.
 bool UiMouseOnFor(int32_t lw, int32_t lh, LONG cw, LONG ch);
-// The image's import slot for USER32.dll!PeekMessageW (by name; a hook already in the slot is chained), or null.
-void** UiMouse_ImportSlot(uintptr_t base);
+// The image's import slot for USER32.dll!<name> (by name; a hook already in the slot is chained), or null.
+void** UiMouse_ImportSlot(uintptr_t base, const char* name = "PeekMessageW");
 // Hooks the slot: registers the loader notification first (so a module the hook calls can never unload under it), then
 // swaps the slot to UiMouse_Peek, chaining to what it held. False with why (nothing written) when it cannot.
 bool UiMouse_Install(void** slot, char* why, size_t whyN);
@@ -191,7 +191,24 @@ bool UiMouse_Install(void** slot, char* why, size_t whyN);
 void* UiMouse_Orig();
 // The hook (in the slot after Install).
 BOOL WINAPI UiMouse_Peek(LPMSG m, HWND hw, UINT lo, UINT hi, UINT rm);
-// The loader notification (exposed for the tests): reason 2 = unloaded.
+// The EXE's own mouse posts (Task 27). The EXE re-posts the position it last read as a WM_MOUSEMOVE about every 0.4 s
+// (PostMessageA), and Windows gives a posted mouse message its lParam as pt. In a window the client origin is not the
+// screen's, so the re-post's position does not match its pt and the hook leaves it alone; in full screen the client is
+// at the screen origin, the two match, and the hook mapped the already-mapped position again: the game's mouse halved
+// every 0.4 s towards the top left (the hover and its tooltip lost after about a second). So the hook also takes the
+// EXE's PostMessageA import: every mouse message the EXE posts to the game window is recorded (before it is posted),
+// and the Peek hook leaves a recorded message as it was (taking the record when the message is removed from the queue).
+// Records are kept at most kUiPostedMs; at most kUiPostedMax are kept (the oldest goes first).
+enum { kUiPostedMax = 64, kUiPostedMs = 5000 };
+// Hooks the EXE's PostMessageA slot (UiMouse_ImportSlot(base, "PostMessageA")) as UiMouse_Install does PeekMessageW's.
+bool UiMouse_InstallPost(void** slot, char* why, size_t whyN);
+void* UiMouse_PostOrig();          // what the post hook calls; null before UiMouse_InstallPost
+BOOL WINAPI UiMouse_Post(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+LONG UiMouse_PostedCount();        // records held now
+LONG UiMouse_TakePostedLeft();     // the EXE's posted messages left as they were since the last call
+void UiMouse_SetTickForTest(DWORD (WINAPI* tick)());   // the records' clock (GetTickCount; null puts it back)
+// The loader notification (exposed for the tests): reason 2 = unloaded. It also points the post hook at user32's
+// PostMessageA when the module it calls is unloaded.
 struct UiLdrUnicodeString { USHORT Length, MaximumLength; PWSTR Buffer; };
 struct UiLdrNotification { ULONG Flags; const UiLdrUnicodeString* FullDllName; const UiLdrUnicodeString* BaseDllName; void* DllBase; ULONG SizeOfImage; };
 void CALLBACK UiMouse_OnDll(ULONG reason, const UiLdrNotification* d, void* ctx);

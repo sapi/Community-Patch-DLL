@@ -798,6 +798,37 @@ A side effect of the soak: the game keeps the newest 25 autosaves, and the run's
 user's autosave folder. Later runs should keep their autosaves apart (the driver now copies them before a run and puts
 them back after).
 
+### 7b.2 Full screen: the EXE's re-posted move mapped again (Task 27, 2026-12-07) [L, VP64 build b80b528b1]
+
+The owner played by hand in full screen at 2x and found three problems. Hover tooltips went after about a second. The
+game's mouse jumped towards the top left, further at each hover. The Options menu's Interface Size did not take. The
+windowed live rounds (7b, 7b.1) could not show any of them:
+- **The cause.** The EXE re-posts the position it last read as a `WM_MOUSEMOVE` through its `PostMessageA` import,
+  about every 0.4 s (6b). That position is in layout pixels. Windows gives a posted mouse message its `lParam` as `pt`
+  (measured: posted at 3749,245, peeked with pt 3749,245 while the cursor was at 3752,282). In a window the client
+  origin is not the screen's, so the re-post's position does not match `ScreenToClient(pt)`, and the hook left it alone
+  (the 74 per 30 s above). In full screen the client is at the screen origin, the two match, and the hook mapped the
+  re-post again. A diagnostic build logged the chain with the cursor at rest: the EXE posted 140,56 and read 70,28,
+  then posted that, then 35,14, 17,7, 8,3, 4,1, 2,0, 1,0 and 0,0. In the owner's session every 30 s line said
+  `0 left as they were`. The windowed runs said about 75. The OS cursor never moved: no `SetCursorPos`, `ClipCursor` or
+  `SendInput` call came from the process. Only the game's position moved. After the first halving the hover lost its
+  control, so the tooltip closed. The pulldown's entries could not stay hovered either: the proxy logged no
+  `the game set UIScale` line in any of the owner's sessions.
+- **The fix.** The hook also takes the EXE's `PostMessageA` import slot (`UiMouse_InstallPost`, with the same
+  loader-notification guard as `PeekMessageW`). Each mouse message the EXE posts to the game window is recorded before
+  it is posted. The `PeekMessageW` hook leaves a recorded message as it was, and takes the record when the message
+  leaves the queue (`PM_REMOVE`; the EXE peeks with `PM_NOREMOVE` first). A record expires after 5 s, and at most 64
+  are kept. The 30 s line now says how many of the messages left unmapped were posted by the EXE.
+- **Result (full screen, 5120x2160, 2x, UI art on, one run).** With the real cursor held on the top panel's gold,
+  `HasMouseOver()` stayed true for 9.6 s, and the gold tooltip was still up at 4 s. The 30 s lines read `about 75 left as
+  they were (... of those, 75 posted by the EXE)`. Real clicks opened Options, then the Interface tab, then the
+  pulldown. Picking 1.5x logged `the game set UIScale 2 (150 %)` (proxy), then `layout 3413x1440 written again` and
+  `ui art: size 150%: 580 textures switched` (composite).
+- **Tests:** `ui_scale_test` section `posted`, and the stand-in's `--fake-peek-fs-repost` (test_ui_scale.py
+  `test_mouse_the_exes_full_screen_repost_left_alone`). Both fail with the record check turned off.
+- **A pitfall for live mouse tests on this PC:** the desktop is scaled and the game is DPI-aware. A helper that moves
+  the real cursor must call `SetProcessDPIAware`, or its coordinates are 1.5x off.
+
 ## 8. Next steps (2026-12-05)
 
 On a Windows machine with the game: a claimed pool instance or a test copy where there is one. *Stages 1 and 2 ran
