@@ -3,6 +3,7 @@
 // trees (options/CMakeLists.txt, run by `python ipc/build.py --test`). No STL, no C++11 library header, no exceptions.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_options.h"
+#include "../../common/include/vp64_rename_retry.h"   // VP64_RENAME_RETRIES, VP64_RENAME_WAIT_MS (SetValueInFile)
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -538,7 +539,7 @@ const Def kDefs[kCount] = {
 	 "Whether the patch can draw the game's interface larger on a high-resolution screen (1440p,\n"
 	 "4K), so that its text and buttons keep a readable size. The sizes it offers are the ones\n"
 	 "ticked below; the size in use (UIScale) is chosen in the game: in the game's Options,\n"
-	 "Interface tab (with EUI), or in the VP64 entry of the menu at the top right.\n"
+	 "Interface tab (with EUI).\n"
 	 "  1 = on (default): the offered sizes can be chosen.\n"
 	 "  0 = off: the interface keeps the game's own size.",
 	 kCatNone, NULL, "Scale the interface"},
@@ -1429,6 +1430,43 @@ bool KeyThenEquals(const char* s, size_t e, const char* key)
 }
 }  // namespace
 
+namespace
+{
+// The lines of an options text, one at a time, with the section each is in (SetValueText's two passes).
+struct LineScan
+{
+	const char* text;
+	size_t len, pos;
+	const char* home;   // the option's home section
+	bool inHome;        // the line is in a block headed [home] (any of them, if the file has several)
+	// the next line: [a, le) its text, next where the line after it starts; s..e the text without spaces; header: a
+	// [section] line (inHome already tells the new section)
+	bool Next(size_t& a, size_t& le, size_t& next, size_t& s, size_t& e, bool& header)
+	{
+		if (pos >= len) return false;
+		a = pos;
+		le = pos;
+		while (le < len && text[le] != '\r' && text[le] != '\n') ++le;
+		next = le;
+		if (next < len && text[next] == '\r') ++next;
+		if (next < len && text[next] == '\n') ++next;
+		s = pos;
+		e = le;
+		Trim(text, s, e);
+		header = s < e && text[s] == '[';
+		if (header)
+		{
+			size_t ns = s + 1, ne = ns;
+			while (ne < e && text[ne] != ']') ++ne;
+			Trim(text, ns, ne);
+			inHome = EqualNoCase(text + ns, ne - ns, home);
+		}
+		pos = next;
+		return true;
+	}
+};
+}  // namespace
+
 size_t SetValueText(const char* text, size_t len, Id id, int value, char* buf, size_t cap)
 {
 	const Def& d = kDefs[id];
@@ -1439,58 +1477,58 @@ size_t SetValueText(const char* text, size_t len, Id id, int value, char* buf, s
 	for (size_t i = 0; i + 1 < len; ++i)
 		if (text[i] == '\r' && text[i + 1] == '\n') { crlf = true; break; }
 	const char* eol = crlf ? "\r\n" : "\n";
-	// pass 1: the lines that set the key, else the home section's commented line, else the end of its first block
-	enum { kMaxHits = 32 };
-	size_t hitA[kMaxHits], hitB[kMaxHits];
-	int hits = 0;
+	const size_t bom = (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) ? 3 : 0;
+	// pass 1: whether a line in the home section sets the key, else the home section's commented line, else the end of its
+	// first block. Only the home section's lines count: a line of the same key in another section (or before any) is left
+	// as it is (Task 32; Parse still reads it, with a warning).
+	bool hit = false;
 	size_t candA = (size_t)-1, candB = 0, homeEnd = (size_t)-1;
-	bool inHome = false, homeSeen = false, homeClosed = false;
-	size_t pos = (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) ? 3 : 0;
-	while (pos < len)
+	bool homeSeen = false, homeClosed = false;
+	LineScan sc = {text, len, bom, d.section, false};
+	size_t a0, le, next, s, e;
+	bool header;
+	while (sc.Next(a0, le, next, s, e, header))
 	{
-		size_t le = pos;
-		while (le < len && text[le] != '\r' && text[le] != '\n') ++le;
-		size_t next = le;
-		if (next < len && text[next] == '\r') ++next;
-		if (next < len && text[next] == '\n') ++next;
-		size_t s = pos, e = le;
-		Trim(text, s, e);
-		if (s < e && text[s] == '[')
+		if (header)
 		{
-			size_t ns = s + 1, ne = ns;
-			while (ne < e && text[ne] != ']') ++ne;
-			Trim(text, ns, ne);
-			inHome = EqualNoCase(text + ns, ne - ns, d.section);
-			if (inHome && !homeSeen) { homeSeen = true; homeEnd = next; }
-			else if (!inHome && homeSeen) homeClosed = true;
+			if (sc.inHome && !homeSeen) { homeSeen = true; homeEnd = next; }
+			else if (!sc.inHome && homeSeen) homeClosed = true;
 		}
 		else if (s < e && (text[s] == ';' || text[s] == '#'))
 		{
 			size_t c = s + 1;
 			while (c < e && IsSpace(text[c])) ++c;
-			if (inHome && candA == (size_t)-1 && KeyThenEquals(text + c, e - c, d.key)) { candA = pos; candB = le; }
-			if (inHome && !homeClosed) homeEnd = next;
+			if (sc.inHome && candA == (size_t)-1 && KeyThenEquals(text + c, e - c, d.key)) { candA = a0; candB = le; }
+			if (sc.inHome && !homeClosed) homeEnd = next;
 		}
 		else if (s < e)
 		{
-			if (KeyThenEquals(text + s, e - s, d.key) && hits < kMaxHits) { hitA[hits] = pos; hitB[hits] = le; ++hits; }
-			if (inHome && !homeClosed) homeEnd = next;
+			if (sc.inHome && KeyThenEquals(text + s, e - s, d.key)) hit = true;
+			if (sc.inHome && !homeClosed) homeEnd = next;
 		}
-		pos = next;
 	}
 	// pass 2: the text with the line set
 	Appender a = {buf, cap, 0};
-	if (hits || candA != (size_t)-1)
+	if (hit)
 	{
-		if (!hits) { hitA[0] = candA; hitB[0] = candB; hits = 1; }
+		// every line of the home section that sets the key (the last one decides when the file is read), however many
 		size_t at = 0;
-		for (int i = 0; i < hits; ++i)
+		LineScan sc2 = {text, len, bom, d.section, false};
+		while (sc2.Next(a0, le, next, s, e, header))
 		{
-			a.Put(text + at, hitA[i] - at);
+			if (header || !sc2.inHome || s >= e || text[s] == ';' || text[s] == '#' || !KeyThenEquals(text + s, e - s, d.key))
+				continue;
+			a.Put(text + at, a0 - at);
 			a.Put(line, lineLen);
-			at = hitB[i];
+			at = le;
 		}
 		a.Put(text + at, len - at);
+	}
+	else if (candA != (size_t)-1)
+	{
+		a.Put(text, candA);
+		a.Put(line, lineLen);
+		a.Put(text + candB, len - candB);
 	}
 	else if (homeSeen)
 	{
@@ -1569,6 +1607,12 @@ SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* e
 	}
 	if (len >= 2 && (unsigned char)data[0] == 0xFF && (unsigned char)data[1] == 0xFE)
 	{
+		if (len % 2)   // a UTF-16 file of an odd length: its last byte is half a character; refused rather than dropped
+		{
+			HeapFree(heap, 0, data);
+			if (error) *error = ERROR_INVALID_DATA;
+			return kSetUnreadable;
+		}
 		utf16 = true;
 		const int wn = (int)((len - 2) / 2);
 		const wchar_t* ws = (const wchar_t*)(data + 2);
@@ -1629,7 +1673,22 @@ SetStatus SetValueInFile(const wchar_t* path, Id id, int value, unsigned long* e
 				const BOOL ok = WriteFile(w, put, (DWORD)putLen, &wrote, NULL) && wrote == (DWORD)putLen && FlushFileBuffers(w);
 				if (!ok) err = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
 				CloseHandle(w);
-				if (!err && !MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) err = GetLastError();
+				// VP64's one rename retry (common/include/vp64_rename_retry.h): an antivirus scan or the search indexer can
+				// hold the file for a moment, and Windows then refuses the replace (error 5, 32 or 33)
+				for (int t = 0; !err; ++t)
+				{
+					if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) break;
+					const DWORD me = GetLastError();
+					// Task 33: a read-only file refuses the replace with access denied too, and stays read-only: fail at once,
+					// as the installer's P64MoveFileRetry does (the in-game size change waited the full rename retry for nothing)
+					const DWORD at = me == ERROR_ACCESS_DENIED ? GetFileAttributesW(path) : INVALID_FILE_ATTRIBUTES;
+					const bool readOnly = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY);
+					if (t >= VP64_RENAME_RETRIES || readOnly ||
+					    (me != ERROR_ACCESS_DENIED && me != ERROR_SHARING_VIOLATION && me != ERROR_LOCK_VIOLATION))
+						err = me ? me : ERROR_WRITE_FAULT;
+					else
+						Sleep(VP64_RENAME_WAIT_MS);
+				}
 				if (err) DeleteFileW(tmp);
 			}
 		}

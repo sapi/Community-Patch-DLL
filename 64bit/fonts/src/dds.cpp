@@ -5,8 +5,6 @@
 
 namespace Vp64Fonts
 {
-namespace
-{
 uint32_t U32(const std::vector<uint8_t>& d, size_t p)
 {
 	return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) | ((uint32_t)d[p + 2] << 16) | ((uint32_t)d[p + 3] << 24);
@@ -15,7 +13,15 @@ void PutU32(std::vector<uint8_t>& d, size_t p, uint32_t v)
 {
 	for (int i = 0; i < 4; ++i) d[p + (size_t)i] = (uint8_t)(v >> (8 * i));
 }
+uint8_t Q(float v)
+{
+	if (!(v > 0.0f)) return 0;  // also NaN
+	if (v >= 255.0f) return 255;
+	return (uint8_t)nearbyintf(v);  // default rounding mode: half to even
+}
 
+namespace
+{
 // The top level of an uncompressed single-channel DDS (8 or 16 bit) as integers.
 bool Plain(const std::vector<uint8_t>& b, const std::string& name, int& w, int& h, std::vector<uint32_t>& v, std::string& err)
 {
@@ -41,13 +47,6 @@ bool Plain(const std::vector<uint8_t>& b, const std::string& name, int& w, int& 
 	for (size_t i = 0; i < v.size(); ++i)
 		v[i] = bits == 8 ? b[128 + i] : (uint32_t)b[128 + 2 * i] | ((uint32_t)b[129 + 2 * i] << 8);
 	return true;
-}
-
-uint8_t Q(float v)
-{
-	if (!(v > 0.0f)) return 0;  // also NaN
-	if (v >= 255.0f) return 255;
-	return (uint8_t)nearbyintf(v);  // default rounding mode: half to even
 }
 }  // namespace
 
@@ -144,13 +143,5 @@ std::vector<uint8_t> WriteA8Levels(const std::vector<uint8_t>& origHeader, const
 		if (levels[l])
 			for (size_t i = 0; i < levels[l]->px.size(); ++i) o.push_back(Q(levels[l]->px[i]));
 	return o;
-}
-
-std::vector<uint8_t> WriteA8WithMip(const std::vector<uint8_t>& origHeader, const Image& lvl0, const Image& lvl1)
-{
-	std::vector<const Image*> levels;
-	levels.push_back(&lvl0);
-	levels.push_back(&lvl1);
-	return WriteA8Levels(origHeader, levels);
 }
 }  // namespace Vp64Fonts

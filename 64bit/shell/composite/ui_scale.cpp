@@ -53,6 +53,21 @@ bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads)
 	return view;
 }
 
+bool UiScaleGate(UiScaleState* s, bool on, bool camView, bool grid, LONG unloads, bool* view)
+{
+	// the view every tick, also with the gate shut: an unload seen then waits for the grid to go and come back as it
+	// does with the scale on, rather than being found first by the next size set in the game (which then waited all game
+	// for a grid that stays valid: Task 32)
+	*view = UiScaleView(s, camView, grid, unloads);
+	// Task 33: the load screen's state follows the grid also with the gate shut (UiScaleLoadClosed runs only behind it): no
+	// grid, so the next valid grid is a new game with its load screen up, as UiScaleLoadClosed says. A close kept for
+	// later (pending) stays as Task 31 defined it. Only the grid's going is taken here: with no proxy block yet a valid
+	// grid would count as shown, so the rest of UiScaleLoadClosed stays behind the gate.
+	if (!grid) { s->loadClosed = false; s->held = false; }
+	if (!on && !s->active) { *view = false; return false; }
+	return true;
+}
+
 bool UiScaleLoadClosed(UiScaleState* s, bool grid, uint32_t gridSeq, bool hasCount, uint32_t closes, uint32_t changes)
 {
 	s->loadSeq = gridSeq;
@@ -98,7 +113,9 @@ void UiScale_ResetApplied() { InterlockedExchange(&g_uiScaleApplied, 0); }
 static UiScaleAct Applied(UiScaleAct a, const UiScaleIn& in)
 {
 	LONG pct = 0;
-	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.nh > 0) pct = (LONG)(100.0 * in.ch / in.nh + 1e-6);
+	// from the scale used, not from ch / nh: nh is rounded, so 1600 / 1067 read back 149.95 % and published 149, which
+	// never picked the 150 store (Task 33). 1e-6: pct / 100 x 100 may land just below the whole number.
+	if ((a == UISA_WRITE || a == UISA_WRITE_AGAIN || a == UISA_RESCALE) && in.s > 0) pct = (LONG)(in.s * 100.0 + 1e-6);
 	if (a != UISA_NONE && a != UISA_HELD) InterlockedExchange(&g_uiScaleApplied, pct);
 	return a;
 }
@@ -284,6 +301,15 @@ static __declspec(thread) int t_uiClipMapN;
 struct UiClipShadow { void* c; void* r; UINT n; uint8_t d[kUiClipShadowBytes]; };
 static __declspec(thread) UiClipShadow t_uiShadow[kUiClipShadowMax];
 static __declspec(thread) int t_uiShadowN;
+// Task 33: the device's end (UiClip_ReleaseDevice) raises the generation; a thread whose records are of an older one drops
+// them at its next clip call (another thread's thread-locals cannot be cleared from the composite's thread)
+static volatile LONG g_uiClipGen;
+static __declspec(thread) LONG t_uiClipGen;
+static void UiClipThreadGen()
+{
+	const LONG g = g_uiClipGen;
+	if (t_uiClipGen != g) { t_uiClipMapN = 0; t_uiShadowN = 0; t_uiClipGen = g; }
+}
 
 void UiClip_SetObjects(void* const* objs) { for (int k = 0; k < kUiClipN; ++k) g_uiClipPs[k] = objs[k]; }
 static void* volatile g_uiTwinPs[kUiClipN];       // each twin's ID3D11PixelShader* (no reference held: the EXE keeps them)
@@ -297,6 +323,28 @@ void UiClip_ResetForTest()
 	for (int i = 0; i < kUiClipCbMax; ++i) g_uiClipCb[i] = nullptr;
 	g_uiClipCbN = 0; g_uiClipScaled = 0;
 	t_uiClipMapN = 0; t_uiShadowN = 0;
+}
+
+void UiClip_ReleaseDevice()
+{
+	const LONG n = InterlockedExchange(&g_uiClipCbN, 0);
+	for (LONG i = 0; i < n && i < kUiClipCbMax; ++i) g_uiClipCb[i] = nullptr;
+	InterlockedIncrement(&g_uiClipGen);
+}
+
+void UiClip_LearnForTest(void* r)
+{
+	const LONG i = g_uiClipCbN;
+	if (i < kUiClipCbMax) { g_uiClipCb[i] = r; g_uiClipCbN = i + 1; }
+}
+
+static UiClipShadow* UiClipShadowOf(void* c, void* r, bool make);
+void UiClip_ShadowForTest(void* c, void* r, const void* d, UINT n)
+{
+	UiClipShadow* sh = UiClipShadowOf(c, r, true);
+	if (!sh || n > sizeof(sh->d)) return;
+	sh->n = n;
+	memcpy(sh->d, d, n);
 }
 
 static bool UiClipIsCb(void* r)
@@ -337,6 +385,7 @@ static bool UiClipUpload(ID3D11DeviceContext* c, ID3D11Buffer* cb, const uint8_t
 bool UiClip_Pre(ID3D11DeviceContext* c, UiClipSave* s)
 {
 	if (UiOwnGet()) return false;
+	UiClipThreadGen();
 	ID3D11PixelShader* ps = nullptr;
 	c->PSGetShader(&ps, nullptr, nullptr);
 	if (!ps) return false;
@@ -376,6 +425,11 @@ bool UiClip_Pre(ID3D11DeviceContext* c, UiClipSave* s)
 	const UINT reg = kUiClip[which].reg;
 	const UiClipShadow* sh = UiClipShadowOf(c, cb, false);
 	if (!sh || sh->n < (reg + 1) * 16) return false;   // its bytes not seen yet (the first frame)
+	// Task 33: the cache holds addresses, not references: a smaller buffer made where the shadow's buffer was would get the old
+	// bytes copied past its end. The shadow is used only when the bound buffer holds all of it.
+	D3D11_BUFFER_DESC bd = {};
+	cb->GetDesc(&bd);
+	if (bd.ByteWidth < sh->n) return false;
 	if (!UiClipUpload(c, cb, sh->d, sh->n, (int)reg, xf)) return false;
 	s->cb = cb; s->orig = sh->d; s->n = sh->n;
 	InterlockedIncrement(&g_uiClipScaled);
@@ -719,6 +773,7 @@ void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s)
 void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m)
 {
 	if (UiOwnGet() || sub || !r || !m || !m->pData || (t != D3D11_MAP_WRITE_DISCARD && t != D3D11_MAP_WRITE)) return;
+	UiClipThreadGen();
 	if (!UiClipIsCb(r)) return;
 	int i = 0; for (; i < t_uiClipMapN; ++i) if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r) break;
 	if (i == t_uiClipMapN) { if (t_uiClipMapN == 4) return; ++t_uiClipMapN; }
@@ -728,11 +783,17 @@ void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t
 void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub)
 {
 	if (UiOwnGet() || sub) return;
+	UiClipThreadGen();
 	for (int i = 0; i < t_uiClipMapN; ++i)
 		if (t_uiClipMap[i].c == c && t_uiClipMap[i].r == r)
 		{
 			const UiClipMapRec m = t_uiClipMap[i];
 			t_uiClipMap[i] = t_uiClipMap[--t_uiClipMapN];
+			// Task 33: an address the cache knows may now be another kind of resource (no reference is held): GetDesc through
+			// ID3D11Buffer* on a texture would write its larger description past bd
+			D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+			r->GetType(&dim);
+			if (dim != D3D11_RESOURCE_DIMENSION_BUFFER) return;
 			D3D11_BUFFER_DESC bd; ((ID3D11Buffer*)r)->GetDesc(&bd);
 			UiClipShadow* sh = UiClipShadowOf(c, r, true);
 			if (!sh) return;

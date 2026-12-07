@@ -11,7 +11,8 @@
 // the scale it applied into the block's other half.
 //
 // A size chosen in the game (the VP64UIScale Lua table, stage 4) goes through Choose: it must be an offered size (or 0,
-// off) and fit the window (768 * size <= client height * 100; an unknown height fits); then the block is published again
+// off) and fit the window (768 * size <= client height * 100; an unknown height, 0, fits: no composite report yet, and
+// the composite never reports 0 for a minimised window); then the block is published again
 // (the composite changes the layout at its next Present) and the choice is saved into the file with
 // Vp64Opt::SetValueInFile for the next start. The file is never re-read during a game.
 //
@@ -68,11 +69,20 @@ int Index();
 uint32_t OfferedMask();
 uint32_t ClientHeight();
 // A size chosen in the game (stage 4): Choose, publish, then save UIScale = index into the options file. kOk with
-// *saved false when the file could not be written (the size still changes now; *why says why). *why (may be NULL) gets
-// one clause for a refusal or a failed save.
+// *saved false when the file could not be written (the size still changes now; *why says why). Task 32: with no shared
+// section open (VPSHELL_SECTION unset or its section not there) nothing is published, so nothing changes now: kOk, saved
+// as usual, and *why says it was not applied now. *why (may be NULL) gets one clause for a refusal, a failed save or a
+// size not applied now; it is empty when the size changed now and was saved. Fits: a client height of 0 is unknown (the
+// composite has not reported one yet; it keeps its last good size while the window is minimised) and fits.
 int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap);
 // Task 31: the game closed a load screen (VP64UIScale.LoadScreenClosed): CountLoadScreenClose, publish. Returns the count.
 unsigned long LoadScreenClosed(const Vp64Opt::Options& o);
+
+// Task 33: from the proxy's unload (ProxyRt's DetachOnUnload, DLL_PROCESS_DETACH under the loader lock): the main
+// section's view unmapped and its handle closed. The section's name changes per boot and each Exit to Main Menu unloads
+// the proxy with the process alive, so without this each unload leaked a handle and a view, and kept that boot's
+// section alive. Logs nothing. A later OnUpdate or Set opens the section again.
+void Shutdown();
 
 // From proxy_lua.cpp's RegisterScriptLibraries hook: sets the global table VP64UIScale (GetChoices, Get, Set, LoadScreenClosed;
 // proxy_uiscale_lua.cpp) into L and boots as OnUpdate does. o must live as long as the proxy (ProxyOptions()).
@@ -85,5 +95,6 @@ void UseBlock(VPShellUiScale* b);   // write here instead of the main section (N
 void UseFile(const wchar_t* path);  // save here instead of the options file's path (NULL: back to it)
 void Reset();                       // as before the first OnUpdate
 long Writes();
+bool SectionOpen();                 // the main section is mapped (Task 33)
 }  // namespace Test
 }  // namespace ProxyUiScale

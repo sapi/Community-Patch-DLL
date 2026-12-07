@@ -204,6 +204,21 @@ def test_server_heightmap_missing_or_wrong_size(tmp_path, hidden_desktop, built)
     assert np.array_equal(wrong, flat)
 
 
+def test_server_grid_viewport_is_the_back_buffer_under_a_ui_scale(tmp_path, hidden_desktop, built):
+    """VP64 UI scaling (Task 33): the UI scale writes the UI layout size (the client / the scale) into the EXE's g_Viewport,
+    so at 2x the block's vpW x vpH is half its bbW x bbH. The grid's viewport takes the back buffer's size when bbW is
+    published: the outline is the plain block's, pixel for pixel (it was drawn into the top-left quarter before)."""
+    code, log, plain = grid_render(tmp_path, hidden_desktop, built, "vpplain", fake_block())
+    assert code == 0 and plain is not None and yellow(plain).sum() > 1000, log[-500:]
+    code, log, half = grid_render(tmp_path, hidden_desktop, built, "vphalf", fake_block(vpW=640, vpH=360))
+    assert code == 0 and half is not None, log[-500:]
+    assert np.array_equal(yellow(half), yellow(plain)), (yellow(half).sum(), yellow(plain).sum())
+    # no back-buffer size published (an older composite): the EXE's viewport is taken as the back buffer, as before
+    code, log, old = grid_render(tmp_path, hidden_desktop, built, "vpold", fake_block(vpW=640, vpH=360, bbW=0, bbH=0))
+    assert code == 0 and old is not None, log[-500:]
+    assert np.array_equal(yellow(old), yellow(plain))
+
+
 def test_server_water_z_clamp_and_off(tmp_path, hidden_desktop, built):
     """Issue 3012's clamp, exactly: an all-water heightmap (z 0) with the default --water-z (10 since 2026-11-13, was
     12) draws the same pixels as flat z 10; with --water-z -1 (off) the same pixels as flat z 0; and the two differ."""

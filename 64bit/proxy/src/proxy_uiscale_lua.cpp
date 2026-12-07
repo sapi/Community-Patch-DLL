@@ -11,7 +11,8 @@
 //   VP64UIScale.Get()         -> the size index in force (0 = off)
 //   VP64UIScale.Set(index)    -> true [, note] or false, reason: proxy_uiscale.h Set (refuses a size not offered or
 //                                not fitting; publishes it for the composite; saves UIScale = index for the next start;
-//                                note says why it was not saved, when it was not)
+//                                note says why it was not saved, or that it was not applied now (no shared section,
+//                                Task 32), when it was not)
 //   VP64UIScale.LoadScreenClosed() -> the count (Task 31): UIScaleWatch.lua calls it on Events.LoadScreenClose; the count
 //                                is published for the composite, which holds a new game's layout at the full size until
 //                                then (the load screen laid itself out at the full size)
@@ -67,14 +68,14 @@ int LuaSet(lua_State* L)
 	const lua_Number v = lua_tonumber(L, 1);
 	const int index = (v >= 0 && v <= Vp64Opt::kUIScaleSizes && v == (lua_Number)(int)v) ? (int)v : -1;
 	bool saved = false;
-	char why[256];
+	char why[256] = "";
 	const int r = g_opts ? Set(*g_opts, index, &saved, why, sizeof(why)) : kBadIndex;
 	if (g_log)
 	{
 		char line[400];
 		if (r == kOk)
-			_snprintf_s(line, sizeof(line), _TRUNCATE, "ui scale: the game set UIScale %d (%d %%)%s%s", index,
-			            Vp64Opt::UIScalePercent(index), saved ? "; saved in the options file" : "; ", saved ? "" : why);
+			_snprintf_s(line, sizeof(line), _TRUNCATE, "ui scale: the game set UIScale %d (%d %%); %s", index,
+			            Vp64Opt::UIScalePercent(index), why[0] ? why : "saved in the options file");
 		else
 			_snprintf_s(line, sizeof(line), _TRUNCATE, "ui scale: the game's UIScale %g refused: %s", (double)v, why);
 		g_log(line);
@@ -86,7 +87,7 @@ int LuaSet(lua_State* L)
 		return 2;
 	}
 	lua_pushboolean(L, 1);
-	if (saved) return 1;
+	if (!why[0]) return 1;   // changed now and saved
 	lua_pushstring(L, why);
 	return 2;
 }

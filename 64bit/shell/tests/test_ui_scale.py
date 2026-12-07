@@ -61,6 +61,27 @@ def _post_key(pid, vk):
     return len(posted)
 
 
+_u32.IsIconic.argtypes = [wintypes.HWND]
+WM_SYSCOMMAND, SC_MINIMIZE, SC_RESTORE = 0x0112, 0xF020, 0xF120
+
+
+def _syscommand(pid, sc):
+    """WM_SYSCOMMAND sc sent to the visible top-level windows of pid on the calling thread's desktop; their handles."""
+    found = []
+
+    def cb(hwnd, _):
+        owner = wintypes.DWORD()
+        _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and _u32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    _u32.EnumWindows(_WNDENUM(cb), 0)
+    for hwnd in found:
+        _u32.PostMessageW(hwnd, WM_SYSCOMMAND, sc, 0)
+    return found
+
+
 # ---- the unit program ---------------------------------------------------------------------------------------------------
 def run_unit(built, tmp_path, hidden_desktop, *args):
     exe = built / "ui_scale_test.exe"
@@ -379,6 +400,45 @@ def test_the_proxys_block_sets_the_size_and_the_ini_overrides_it(run):
     run.host.kill()
 
 
+def test_client_size_kept_while_minimised(run):
+    """Task 32 (the final review): the compositor writes the client size into the block every 15th Present; a minimised
+    window has a 0 x 0 client, which the proxy's Fits takes as unknown (every size fits). While minimised the last good
+    size is kept; restored, it is written again."""
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", seconds=60)
+    time.sleep(2.0)   # the compositor maps the section at most once a second
+    sec = camblock.Section(run.section)
+    try:
+        write_uiscale(sec, 2, 0, 0)
+        t_end = time.time() + 10
+        while time.time() < t_end and read_uiscale_composite(sec)[:2] != (1920, 1080):
+            time.sleep(0.1)
+        assert read_uiscale_composite(sec)[:2] == (1920, 1080), read_uiscale_composite(sec)
+        hwnds = desktops.on_desktop(run.desktop, _syscommand, run.host.pid, SC_MINIMIZE, timeout=10)
+        assert len(hwnds) == 1, hwnds
+        t_end = time.time() + 10
+        while time.time() < t_end and not _u32.IsIconic(hwnds[0]):
+            time.sleep(0.1)
+        assert _u32.IsIconic(hwnds[0])
+        ticks = read_uiscale_composite(sec)[4]
+        seen = set()
+        t_end = time.time() + 2.0
+        while time.time() < t_end:
+            seen.add(read_uiscale_composite(sec)[:2])
+            time.sleep(0.02)
+        assert read_uiscale_composite(sec)[4] > ticks + 30, "no Presents while minimised"
+        assert seen == {(1920, 1080)}, seen
+        desktops.on_desktop(run.desktop, _syscommand, run.host.pid, SC_RESTORE, timeout=10)
+        t_end = time.time() + 10
+        while time.time() < t_end and _u32.IsIconic(hwnds[0]):
+            time.sleep(0.1)
+        time.sleep(1.0)
+        assert read_uiscale_composite(sec)[:2] == (1920, 1080), read_uiscale_composite(sec)
+    finally:
+        sec.close()
+    run.host.kill()
+
+
 def test_mouse_probes_mapped_and_the_repost_left_alone(run, tmp_path):
     grid_off = tmp_path / "grid_off"
     run.set_ini(ui_scale="200")
@@ -472,6 +532,44 @@ def test_mouse_hook_survives_the_game_dll_unload(run, tmp_path, built, host_clos
     grid_off.unlink()
     wait_layout(run, 1365, 768, after=j + 1)
     # the host ran on through the slot (user32 now) to its normal end (its Esc path: WM_CLOSE, exit 0)
+    time.sleep(1.0)
+    assert host_closer(run.host.pid) >= 1
+    finish(run)
+
+
+def test_size_set_after_an_exit_with_the_scale_off_is_written(run, tmp_path, built, host_closer):
+    """Task 32 (the final review): game 1 at 2x (the mouse hook and the loader notification installed), turned off in it;
+    the exit to the main menu (the game DLL unloaded, the grid gone and back) with the scale off; then 2x picked in game 2:
+    written. Before, the unload tracking ran only while the scale was on, so game 2 first saw the unload and waited all
+    game for the grid to go."""
+    game = tmp_path / "CvGameCore_Expansion2.dll"
+    shutil.copy2(built / "ui_peek_peer.dll", game)
+    unload, grid_off = tmp_path / "unload", tmp_path / "grid_off"
+    run.set_ini(ui_scale="200")
+    run.start_server("--rate", "60", seconds=150)
+    run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", "--fake-peek-peer", str(game), "--fake-peek-unload-on", str(unload),
+                   "--fake-grid-off-on", str(grid_off), seconds=120)
+    run.wait_log(r"ui mouse scale: the EXE's PeekMessageW import hooked \(it held [0-9A-Fa-f]+, in CvGameCore_Expansion2\.dll\)", timeout_s=30)
+    i, _ = wait_layout(run, 1365, 768, timeout_s=30)
+    # turned off in game 1
+    run.set_ini(ui_scale="0")
+    i, _ = wait_layout(run, 1920, 1080, after=i + 1)
+    run.wait_log(r"ui scale: layout 1920x1080 full size back \(the scale was turned off\)")
+    # the exit with the scale off: the game DLL unloaded, the grid gone, a new game's grid
+    unload.write_text("")
+    run.wait_log(r"CvGameCore_Expansion2\.dll unloaded at .* \(FreeLibrary 1; still loaded: 0\)", which="host", timeout_s=15)
+    time.sleep(0.5)
+    grid_off.write_text("")
+    run.wait_log(r"fake EXE: map grid not ready", which="host")
+    time.sleep(0.5)
+    grid_off.unlink()
+    run.wait_log(r"fake EXE: map grid ready again", which="host")
+    time.sleep(0.5)
+    # 2x picked in game 2: written
+    run.set_ini(ui_scale="200")
+    wait_layout(run, 1365, 768, after=i + 1)
+    assert len(lines_matching(run, r"ui scale: layout 1365x768 written \(client")) == 2
+    assert not lines_matching(run, r"ui scale: EXCEPTION")
     time.sleep(1.0)
     assert host_closer(run.host.pid) >= 1
     finish(run)

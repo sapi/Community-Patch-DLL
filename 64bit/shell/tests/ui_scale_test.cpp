@@ -7,7 +7,8 @@
 //   load screen (Task 31) UiScaleLoadClosed and the hold: the first write of each game waits for the game's close of
 //              its load screen (or a size set in the game), on the first load and on a load from inside a game; HELD once
 //              per game; a close with no grid kept; a grid seq bump and a game DLL reload (counts back to 0) lose nothing
-//              and release nothing early; the size changed in the game unaffected;
+//              and release nothing early; the size changed in the game unaffected; Task 33: as the composite's Present
+//              runs it (PresentStep), a game loaded after an exit with the scale off is held when its size arrives;
 //   state      UiScaleView / UiScaleDecide over game sequences: the first write waits for the map camera, kept through the
 //              Strategic View, written again when the EXE writes the client size (a resize), the full size back when the
 //              map grid goes (the main menu came back at 2x before), left alone when the EXE wrote its own size or the
@@ -25,7 +26,9 @@
 //              bytes copied at Unmap, the rectangle uploaded scaled for the clip draw only (every other byte the EXE's)
 //              and the EXE's bytes back after it, a viewport offset, no viewport, the identity, another shader, our own
 //              calls (ownFlag), WRITE_NO_OVERWRITE and sub-resources ignored, a register past the buffer, a buffer over
-//              1024 bytes, no layout, at most 8 buffers;
+//              1024 bytes, no layout, at most 8 buffers; Task 33: a texture at a cached address never read as a buffer,
+//              a smaller buffer at a cached address never given the old shadow, the device's end (UiClip_ReleaseDevice)
+//              forgets the buffers and the shadows;
 //   contexts   one buffer written on two deferred contexts: each draw gets its own context's rectangle scaled and its own
 //              bytes back; the immediate context, which wrote nothing, is not scaled;
 //   bias       UiBias_Set / Pre / Post on a WARP device, drawing a texture whose mip level n holds n at a level of detail of
@@ -150,8 +153,41 @@ static UiScaleAct Step(UiScaleState* s, const Tick& t, const char** why, int pct
 	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
 	const bool view = UiScaleView(s, t.camView, t.grid, t.unloads);
 	int32_t nw = cw, nh = ch;
-	if (pct > 100) UiScaleLayout(cw, ch, pct, &nw, &nh);
-	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown };
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
+	return UiScaleDecide(s, in, why);
+}
+// Task 32: a tick as the composite's Present runs it (UiClipTick): UiScaleLoadClosed every tick, then the layout write only
+// when UiScaleGate says so (the scale wanted, or our size still written); UISA_NONE on a tick it does not run
+static UiScaleAct GatedStep(UiScaleState* s, const Tick& t, const char** why, int pct, const Blk& blk = kNoCount, uint32_t seq = 1)
+{
+	const int32_t cw = 3840, ch = 2160;
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
+	bool view = false;
+	*why = nullptr;
+	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
+	int32_t nw = cw, nh = ch;
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
+	return UiScaleDecide(s, in, why);
+}
+// Task 33: a Present exactly as the composite runs it with the shipped ini (ui_clip_scale and ui_mouse_scale 0): UiClipTick
+// (UiScaleLoadClosed, then the gate and the layout write) only while the scale is wanted or our size is written; else only
+// the tracking tick (UiScaleTrackTick: UiScaleGate). UISA_NONE on a Present that writes nothing.
+static UiScaleAct PresentStep(UiScaleState* s, const Tick& t, const char** why, int pct, const Blk& blk, uint32_t seq)
+{
+	*why = nullptr;
+	bool view = false;
+	if (!(pct > 100 || s->active)) { UiScaleGate(s, false, t.camView, t.grid, t.unloads, &view); return UISA_NONE; }
+	const int32_t cw = 3840, ch = 2160;
+	const bool shown = UiScaleLoadClosed(s, t.grid, seq, blk.has, blk.closes, blk.changes);
+	if (!UiScaleGate(s, pct > 100, t.camView, t.grid, t.unloads, &view)) return UISA_NONE;
+	int32_t nw = cw, nh = ch;
+	double sc = 1.0;
+	if (pct > 100) sc = UiScaleLayout(cw, ch, pct, &nw, &nh);
+	const UiScaleIn in = { view, t.camOk, t.grid, t.ui, t.w, t.h, cw, ch, nw, nh, pct > 100, shown, sc };
 	return UiScaleDecide(s, in, why);
 }
 // Task 31: a tick at 3840 x 2160 with the proxy's block p (version 2); closed: the game closed a load screen just before it
@@ -322,6 +358,41 @@ static void TestLoadScreen()
 		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, false, 5, &why) == UISA_HELD);
 		CHECK(LoadTick(&s, &p, { true, true, true, 1, ui, 3840, 2160 }, true, 5, &why) == UISA_WRITE);
 	}
+	// Task 33 (Task 32 review): the load screen's state follows the grid also while the scale is off. Game 1 at 2x (held,
+	// then written at the close), turned off in it; the exit to the main menu (the game DLL unloaded, the grid gone) with
+	// the scale off, so only the tracking tick runs; game 2's proxy block arrives above 100 % (its counts from 0 again) with
+	// the grid already valid under its load screen: held until its close. Before, loadClosed stayed true from game 1 (the
+	// grid's going was never seen) and game 2 was written under its load screen.
+	{
+		UiScaleState s = {};
+		Blk p = { true, 0, 0 };
+		const Tick under = { true, true, true, 0, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, menu, &why, 200, p, 0) == UISA_NONE);
+		CHECK(PresentStep(&s, under, &why, 200, p, 1) == UISA_HELD);
+		p.closes = 1;
+		CHECK(PresentStep(&s, under, &why, 200, p, 1) == UISA_WRITE);
+		CHECK(PresentStep(&s, ours, &why, 0, p, 1) == UISA_FULL_BACK && !s.active);   // off in the game
+		CHECK(PresentStep(&s, map, &why, 0, p, 1) == UISA_NONE);
+		const Tick unloaded = { true, true, true, 1, ui, 3840, 2160 }, menu2 = { true, true, false, 1, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, unloaded, &why, 0, p, 1) == UISA_NONE);   // the game DLL unloaded, the grid still there
+		CHECK(PresentStep(&s, menu2, &why, 0, p, 1) == UISA_NONE);      // the main menu: the grid gone
+		CHECK(!s.loadClosed && !s.held && !s.waitNewGame);
+		Blk q = { true, 0, 0 };                                          // game 2's proxy: its counts from 0
+		const Tick under2 = { true, true, true, 1, ui, 3840, 2160 };
+		CHECK(PresentStep(&s, under2, &why, 0, q, 2) == UISA_NONE);      // its grid, before its block
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_HELD);    // the block above 100 %: held under the load screen
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_NONE && !s.active);
+		q.closes = 1;
+		CHECK(PresentStep(&s, under2, &why, 200, q, 2) == UISA_WRITE && s.ww == 1920);   // its close
+		// the gate on its own: no grid resets the load screen's state, a valid grid keeps it
+		UiScaleState g = {};
+		g.loadClosed = true; g.held = true; g.pending = 1;
+		bool view = true;
+		UiScaleGate(&g, false, true, true, 0, &view);
+		CHECK(g.loadClosed && g.held);
+		UiScaleGate(&g, false, true, false, 0, &view);
+		CHECK(!g.loadClosed && !g.held && g.pending == 1);   // a close kept for later stays (Task 31)
+	}
 	// UiScaleLoadClosed on its own
 	{
 		UiScaleState s = {};
@@ -428,6 +499,71 @@ static void TestState()
 		CHECK(Step(&c, { true, true, true, 0, ui, 1920, 1080 }, &why, 200, 1920, 1080) == UISA_WRITE && c.wh == 768 && UiScale_AppliedPct() == 140);
 		CHECK(Step(&c, { true, true, true, 0, ui, 1365, 768 }, &why, 200, 3840, 2160) == UISA_RESCALE && c.ww == 1920 && c.wh == 1080 && UiScale_AppliedPct() == 200);
 		UiScale_ResetApplied();
+	}
+	// Task 33: the applied percent is the size chosen whenever the layout came from it (not capped), whatever the rounding
+	// of the layout height (1600 / 1.5 = 1066.67 -> 1067 rows read back as 149.95 %, which once published 149 and so
+	// never picked the 150 store); capped, the true smaller scale rounded down (the store at or below it)
+	{
+		struct { int pct; int32_t cw, ch; LONG want; } k[] = {
+			{ 150, 2560, 1600, 150 }, { 150, 2561, 1601, 150 }, { 150, 3767, 2119, 150 }, { 150, 3771, 2121, 150 },
+			{ 150, 3840, 2160, 150 }, { 150, 1366, 1152, 150 },   // 1152 / 1.5 = 768 exactly: not capped
+			{ 200, 2846, 1601, 200 }, { 200, 3767, 2119, 200 }, { 200, 3771, 2121, 200 }, { 200, 3841, 2161, 200 },
+			{ 200, 3840, 2160, 200 }, { 200, 2560, 1600, 200 },
+			{ 150, 2044, 1150, 149 },   // capped: 1150 / 768 = 1.4974, not 150
+			{ 200, 2044, 1150, 149 },   // capped the same
+			{ 200, 1920, 1080, 140 },   // capped: 1.40625
+			{ 200, 1600, 1100, 143 },   // capped: 1.4323
+		};
+		for (const auto& c : k)
+		{
+			UiScale_ResetApplied();
+			UiScaleState s = {};
+			const UiScaleAct a = Step(&s, { true, true, true, 0, ui, c.cw, c.ch }, &why, c.pct, c.cw, c.ch);
+			CHECK(a == UISA_WRITE && UiScale_AppliedPct() == c.want);
+			if (UiScale_AppliedPct() != c.want) printf("  %d %% at %dx%d: applied %ld, want %ld\n", c.pct, c.cw, c.ch, UiScale_AppliedPct(), c.want);
+			// a rescale to it publishes the same
+			UiScaleState r = {};
+			CHECK(Step(&r, { true, true, true, 0, ui, c.cw, c.ch }, &why, 125, c.cw, c.ch) == UISA_WRITE);
+			int32_t nw = 0, nh = 0;
+			UiScaleLayout(c.cw, c.ch, 125, &nw, &nh);
+			CHECK(Step(&r, { true, true, true, 0, ui, nw, nh }, &why, c.pct, c.cw, c.ch) == UISA_RESCALE && UiScale_AppliedPct() == c.want);
+		}
+		UiScale_ResetApplied();
+	}
+	// Task 32 (review): the composite's gate. Game 1 at 2x, turned off in it; the exit to the main menu (the game DLL
+	// unloaded, the grid gone) while the gate is shut; game 2 at 1x, then 2x picked in it: written. Before, the view was
+	// evaluated only behind the gate, so game 2 first saw the unload and waited all game for the grid to go.
+	{
+		UiScaleState s = {};
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK && !s.active);
+		CHECK(GatedStep(&s, { true, true, true, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);    // the unload, grid still there
+		CHECK(GatedStep(&s, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);   // the main menu
+		CHECK(!s.waitNewGame && s.seenUnloads == 1);
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);    // game 2 at 1x
+		CHECK(GatedStep(&s, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_WRITE && s.ww == 1920);
+		// the same with the unload seen only after the grid went
+		UiScaleState t = {};
+		CHECK(GatedStep(&t, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&t, { true, true, true, 0, ui, 1920, 1080 }, &why, 0) == UISA_FULL_BACK);
+		CHECK(GatedStep(&t, { true, true, false, 0, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, false, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, true, 1, ui, 3840, 2160 }, &why, 0) == UISA_NONE);
+		CHECK(GatedStep(&t, { true, true, true, 1, ui, 3840, 2160 }, &why, 150) == UISA_WRITE && t.ww == 2560);
+		// unchanged while the scale is on: an unload seen at 2x still waits for the grid to go and come back
+		UiScaleState u = {};
+		CHECK(GatedStep(&u, { true, true, true, 0, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 1920, 1080 }, &why, 200) == UISA_FULL_BACK && why && strstr(why, "game DLL was unloaded"));
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_NONE && u.waitNewGame);
+		CHECK(GatedStep(&u, { true, true, false, 1, ui, 3840, 2160 }, &why, 200) == UISA_NONE && !u.waitNewGame);
+		CHECK(GatedStep(&u, { true, true, true, 1, ui, 3840, 2160 }, &why, 200) == UISA_WRITE);
+		// the gate shut: no write, *view false
+		UiScaleState g = {};
+		bool view = true;
+		CHECK(!UiScaleGate(&g, false, true, true, 0, &view) && !view);
+		CHECK(UiScaleGate(&g, true, true, true, 0, &view) && view);
 	}
 	// UiScaleView on its own: the grid and the camera both needed
 	{
@@ -674,6 +810,26 @@ static void ReadBack(ID3D11Buffer* cb, float* out, UINT n)
 }
 static void Viewport(float x, float y, float w, float h) { D3D11_VIEWPORT v = { x, y, w, h, 0, 1 }; g_ctx->RSSetViewports(1, &v); }
 
+// Task 33: a resource that is not a buffer at an address the clip cache knows (a texture made where a released constant buffer
+// was): it reports its type, and records a GetDesc call (through an ID3D11Buffer* it would get a D3D11_BUFFER_DESC-sized
+// destination for its larger D3D11_TEXTURE2D_DESC)
+struct FakeTexture : ID3D11Texture2D
+{
+	int getDesc = 0, getType = 0;
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** p) override { *p = nullptr; return E_NOINTERFACE; }
+	ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+	ULONG STDMETHODCALLTYPE Release() override { return 1; }
+	void STDMETHODCALLTYPE GetDevice(ID3D11Device** d) override { *d = nullptr; }
+	HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_FAIL; }
+	HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_FAIL; }
+	HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_FAIL; }
+	void STDMETHODCALLTYPE GetType(D3D11_RESOURCE_DIMENSION* t) override { ++getType; *t = D3D11_RESOURCE_DIMENSION_TEXTURE2D; }
+	void STDMETHODCALLTYPE SetEvictionPriority(UINT) override {}
+	UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
+	void STDMETHODCALLTYPE GetDesc(D3D11_TEXTURE2D_DESC* d) override { ++getDesc; memset(d, 0, sizeof(D3D11_BUFFER_DESC)); ((D3D11_BUFFER_DESC*)d)->ByteWidth = 512; }
+};
+static void TestDrawRecycled();
+
 static void TestDraw()
 {
 	UiClip_ResetForTest();
@@ -833,7 +989,82 @@ static void TestDraw()
 	g_ctx->PSSetShader(nullptr, nullptr, 0);
 	cb->Release(); ps6->Release(); ps21->Release(); ps3->Release(); other->Release();
 	UiClip_ResetForTest();
+	TestDrawRecycled();
 	printf("ui_scale_test: draw: done\n");
+}
+
+// Task 33: the clip cache keeps addresses with no reference. A non-buffer at a known address is never read as a buffer; a
+// smaller buffer at a known address never gets the old, larger shadow copied into it; the device's end forgets them all.
+static void TestDrawRecycled()
+{
+	UiClip_ResetForTest();
+	ID3D11PixelShader* ps6 = nullptr;
+	g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &ps6);
+	void* objs[kUiClipN] = {};
+	objs[0] = ps6;   // register 6
+	UiClip_SetObjects(objs);
+	UiClip_SetLayout(1920, 1080, 3840, 2160);
+	Viewport(0, 0, 3840, 2160);
+	UiClipSave sv = {};
+	float exe[128], got[128];
+	for (int i = 0; i < 128; ++i) exe[i] = 1000.0f + i;
+	exe[24] = 100; exe[25] = 500; exe[26] = 50; exe[27] = 300;
+
+	// a texture at a cached address: the EXE's Map and Unmap of it are not taken, its GetDesc never called, no shadow made
+	FakeTexture tex;
+	UiClip_LearnForTest(&tex);
+	{
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		m.pData = exe;
+		UiClip_Map(g_ctx, &tex, 0, D3D11_MAP_WRITE_DISCARD, &m);
+		UiClip_Unmap(g_ctx, &tex, 0);
+	}
+	CHECK(tex.getDesc == 0);
+	CHECK(tex.getType >= 1);
+
+	// a 256-byte buffer where a 512-byte one was: the old 512-byte shadow is not uploaded into it (Pre: not scaled)
+	ID3D11Buffer* cbSmall = Cb(256);
+	g_ctx->PSSetShader(ps6, nullptr, 0);
+	g_ctx->PSSetConstantBuffers(0, 1, &cbSmall);
+	CHECK(!UiClip_Pre(g_ctx, &sv));   // learned, no bytes yet
+	UiClip_ShadowForTest(g_ctx, cbSmall, exe, 512);
+	const bool scaledSmall = UiClip_Pre(g_ctx, &sv);
+	CHECK(!scaledSmall);
+	if (scaledSmall) UiClip_Post(g_ctx, &sv);
+	// its own 256 bytes once written through the hooks: scaled
+	ExeWrite(cbSmall, exe, 256);
+	CHECK(UiClip_Pre(g_ctx, &sv) && sv.n == 256);
+	ReadBack(cbSmall, got, 256);
+	CHECK(got[24] == 200 && got[25] == 1000);
+	UiClip_Post(g_ctx, &sv);
+
+	// the device goes: the buffers and this thread's shadows forgotten; the next clip draw is a first frame again
+	ID3D11Buffer* cb = Cb(512);
+	g_ctx->PSSetConstantBuffers(0, 1, &cb);
+	UiClip_Pre(g_ctx, &sv);
+	ExeWrite(cb, exe, sizeof(exe));
+	CHECK(UiClip_Pre(g_ctx, &sv));
+	UiClip_Post(g_ctx, &sv);
+	CHECK(UiClip_CbCount() >= 2);
+	UiClip_ReleaseDevice();
+	CHECK(UiClip_CbCount() == 0);
+	{
+		// a buffer the cache no longer knows gets no record (its Unmap copies nothing)
+		D3D11_MAPPED_SUBRESOURCE m = {};
+		m.pData = exe;
+		UiClip_Map(g_ctx, cb, 0, D3D11_MAP_WRITE_DISCARD, &m);   // not a known buffer now: no record
+	}
+	CHECK(!UiClip_Pre(g_ctx, &sv) && UiClip_CbCount() == 1);   // learned again, its old shadow gone
+	ExeWrite(cb, exe, sizeof(exe));
+	CHECK(UiClip_Pre(g_ctx, &sv));
+	UiClip_Post(g_ctx, &sv);
+
+	ID3D11Buffer* none = nullptr;
+	g_ctx->PSSetConstantBuffers(0, 1, &none);
+	g_ctx->PSSetShader(nullptr, nullptr, 0);
+	cb->Release(); cbSmall->Release(); ps6->Release();
+	UiClip_ResetForTest();
+	printf("ui_scale_test: draw: recycled addresses and the device's end done\n");
 }
 
 // =========================================================================================================================

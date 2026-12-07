@@ -87,7 +87,8 @@ int UiArt_LoadStores();
 int UiArt_LoadedSizes(int* out, int max);
 
 // The size whose art to use: the largest built pct with pct <= appliedPct; 0 when appliedPct <= 100 or none qualifies.
-// appliedPct is UiScale_AppliedPct() (client height / layout height in percent, rounded down; 0 while no layout is written).
+// appliedPct is UiScale_AppliedPct() (the scale used in percent: the size chosen, or the cap rounded down; 0 while no layout
+// is written).
 int UiArtPickPct(LONG appliedPct, const int* built, int n);
 
 // After a successful CreateTexture2D (created non-null) / CreateShaderResourceView. A null created (a validation call), a call

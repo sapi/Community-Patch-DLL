@@ -188,12 +188,26 @@ static void TestProduct(const std::wstring& scratch)
 	const long w1 = Test::Writes();
 	OnUpdate(o, NULL);
 	Check("no VPSHELL_SECTION: nothing written", Test::Writes() == w1);
+	// Task 32: Set with no shared section: saved, but not applied now, and it says so (no claim that the size changed)
+	r = Set(o, 2, &saved, why, sizeof(why));
+	text = ReadText(file);
+	Check("Set with no VPSHELL_SECTION: kOk, saved, not applied now", r == kOk && saved && Test::Writes() == w1 &&
+	      strstr(why, "saved for the next start, but not applied now") && text.find("\r\nUIScale = 2\r\n") != std::string::npos, why);
+	Test::UseFile(bad.c_str());
+	r = Set(o, 3, &saved, why, sizeof(why));
+	Check("Set with no VPSHELL_SECTION and an unwritable file: both said", r == kOk && !saved && Test::Writes() == w1 &&
+	      strstr(why, "not saved for the next start; not applied now"), why);
+	Test::UseFile(file.c_str());
 	wchar_t n1[64], n2[64];
 	swprintf_s(n1, 64, L"Local\\VP64UiScaleTest1_%lu", GetCurrentProcessId());
 	swprintf_s(n2, 64, L"Local\\VP64UiScaleTest2_%lu", GetCurrentProcessId());
 	SetEnvironmentVariableW(L"VPSHELL_SECTION", n1);
 	OnUpdate(o, NULL);
 	Check("VPSHELL_SECTION names no mapping yet: nothing written", Test::Writes() == w1);
+	r = Set(o, 3, &saved, why, sizeof(why));
+	Check("Set while VPSHELL_SECTION names no mapping: saved, not applied now", r == kOk && saved && Test::Writes() == w1 &&
+	      strstr(why, "not applied now"), why);
+	// the block published once the section opens carries the last size chosen (3: 2x)
 	HANDLE m1 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, n1);
 	HANDLE m2 = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, n2);
 	char* v1 = m1 ? (char*)MapViewOfFile(m1, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
@@ -222,11 +236,43 @@ static void TestProduct(const std::wstring& scratch)
 	Check("LoadScreenClosed: counted and published at once", LoadScreenClosed(o) == 1 && b2->loadScreenCloses == 1 &&
 	      Test::Writes() == w2 + 1 && b2->seqP == 4 && b2->pct == 200);
 	Check("LoadScreenClosed again: 2", LoadScreenClosed(o) == 2 && b2->loadScreenCloses == 2 && b2->seqP == 6);
-	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
+	// Task 33: the unload (Shutdown) unmaps and closes the section: once the test lets go of its own references the
+	// section is gone (a leaked handle or view would keep it), and a boot, unload, boot cycle leaves no handle behind
+	Check("the section mapped before the unload", Test::SectionOpen());
+	Shutdown();
+	Check("Shutdown: the section no longer mapped", !Test::SectionOpen());
 	UnmapViewOfFile(v1);
 	UnmapViewOfFile(v2);
 	CloseHandle(m1);
 	CloseHandle(m2);
+	HANDLE gone = OpenFileMappingW(FILE_MAP_READ, FALSE, n2);
+	Check("Shutdown: the section gone once the test closed its own handle (no reference left in the proxy)", gone == NULL, "");
+	if (gone) CloseHandle(gone);
+	Shutdown();   // twice: nothing to do
+	Check("Shutdown twice: nothing mapped", !Test::SectionOpen());
+	DWORD h0 = 0, h1 = 0;
+	GetProcessHandleCount(GetCurrentProcess(), &h0);
+	for (int cycle = 0; cycle < 3; ++cycle)
+	{
+		wchar_t nc[64];
+		swprintf_s(nc, 64, L"Local\\VP64UiScaleTestC%d_%lu", cycle, GetCurrentProcessId());
+		HANDLE mc = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, VPSHELL_SECTION_BYTES, nc);
+		SetEnvironmentVariableW(L"VPSHELL_SECTION", nc);
+		Test::Reset();   // a new boot: the proxy's globals as after a load
+		const long wc = Test::Writes();
+		OnUpdate(o, NULL);
+		Check("boot cycle: the new section written", Test::Writes() == wc + 1 && Test::SectionOpen());
+		Shutdown();
+		if (mc) CloseHandle(mc);
+		HANDLE g2 = OpenFileMappingW(FILE_MAP_READ, FALSE, nc);
+		Check("boot cycle: the section gone after the unload", g2 == NULL);
+		if (g2) CloseHandle(g2);
+	}
+	GetProcessHandleCount(GetCurrentProcess(), &h1);
+	char hc[64];
+	_snprintf_s(hc, sizeof(hc), _TRUNCATE, "%lu handles before, %lu after", h0, h1);
+	Check("boot, unload, boot: no handle left behind", h1 == h0, hc);
+	SetEnvironmentVariableW(L"VPSHELL_SECTION", NULL);
 }
 
 int main(int argc, char** argv)

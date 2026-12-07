@@ -16,14 +16,9 @@ const size_t kHeader = 128;
 const uint64_t kMaxPixels = (uint64_t)1 << 26;  // 8192 x 8192
 const uint32_t kMaxSide = 16384;
 
-uint32_t U32(const std::vector<uint8_t>& d, size_t p)
-{
-	return (uint32_t)d[p] | ((uint32_t)d[p + 1] << 8) | ((uint32_t)d[p + 2] << 16) | ((uint32_t)d[p + 3] << 24);
-}
-void PutU32(std::vector<uint8_t>& d, size_t p, uint32_t v)
-{
-	for (int i = 0; i < 4; ++i) d[p + (size_t)i] = (uint8_t)(v >> (8 * i));
-}
+using Vp64Fonts::PutU32;   // fonts/src/dds.cpp: one copy of each
+using Vp64Fonts::Q;
+using Vp64Fonts::U32;
 
 // The top level of an uncompressed DDS: dimensions and bit count, with the data fitting the file.
 struct Surface
@@ -155,13 +150,6 @@ void Hash32(const Rgba& img, Original* orig)
 	for (size_t i = 0; i < up.size(); ++i) up[i] = (uint8_t)img.px[i];  // whole values 0..255 as loaded
 	orig->format = 27;
 	orig->hash = UiArtFmt::HashRows(up.data(), (uint32_t)img.w * 4, (uint32_t)img.w, (uint32_t)img.h);
-}
-
-uint8_t Q(float v)
-{
-	if (!(v > 0.0f)) return 0;  // also NaN
-	if (v >= 255.0f) return 255;
-	return (uint8_t)nearbyintf(v);  // default rounding mode: half to even
 }
 }  // namespace
 

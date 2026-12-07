@@ -32,4 +32,8 @@ void RequestArrows();
 // RegisterScriptLibraries): the bridge listens to the InGame context's UIPathFinderUpdate and DisplayMovementIndicator
 // (UiBridge::ConfigurePath) with the EXE's DLL tests as its tests hook, without ui_bridge=1's other parts. Logged once.
 void RequestPath();
+// Task 33: from the proxy's unload (ProxyRt's DetachOnUnload, DLL_PROCESS_DETACH under the loader lock): the main section
+// the minimap broadcast mapped (MinimapOpenMain) unmapped and its handle closed, so an Exit to Main Menu (the proxy
+// unloaded, the process alive, a new section name at the next boot) no longer leaks them. Logs nothing.
+void OnUnload();
 }  // namespace ProxyUiBridgeRt

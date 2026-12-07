@@ -8,6 +8,7 @@
 // Documents folder: DefaultPath is checked for its shape only. Exit 0 when every check passes, 1 otherwise, 2 on usage.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vp64_options.h"
+#include "../../common/include/vp64_rename_retry.h"   // VP64_RENAME_WAIT_MS (the retry test waits on it)
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -226,6 +227,20 @@ void TestDefaultText()
 	CHECK(ascii);
 	CHECK(crlf);
 	CHECK(shortLines);
+	// more than 32 set lines in the home section (the old cap): every one set, and the text reads back with the value
+	{
+		static char many[8192], manyOut[8192];
+		size_t mn = 0;
+		mn += sprintf_s(many + mn, sizeof(many) - mn, "[Interface]\r\n");
+		for (int k = 0; k < 40; ++k) mn += sprintf_s(many + mn, sizeof(many) - mn, "UIScale = %d\r\n", k % 5);
+		const size_t mo = SetValueText(many, mn, kUIScale, 5, manyOut, sizeof(manyOut));
+		int sets = 0;
+		for (const char* q = manyOut; (q = strstr(q, "UIScale = 5\r\n")) != NULL; ++q) ++sets;
+		CHECK(mo == strlen(manyOut) && sets == 40 && strstr(manyOut, "UIScale = 0") == NULL && strstr(manyOut, "UIScale = 1") == NULL);
+		Options om;
+		Sink sm;
+		CHECK(Parse(manyOut, mo, om, Collect, &sm) == 39 && om.UIScale() == 5);   // 39 "set again" warnings, the value 5
+	}
 	// truncation: snprintf semantics
 	char small[10];
 	CHECK(DefaultFileText(small, sizeof(small)) == n && strlen(small) == 9);
@@ -3619,8 +3634,16 @@ void TestSetValue()
 		{"[Interface]\r\nUIScale = 2  ; mine\r\n", kUIScale, 3, "[Interface]\r\nUIScale = 3\r\n"},
 		// case-insensitive key, other lines kept byte for byte
 		{"; top\r\n[Interface]\r\nuiscale=1\r\nUIScale200 = 0\r\n", kUIScale, 0, "; top\r\n[Interface]\r\nUIScale = 0\r\nUIScale200 = 0\r\n"},
-		// every set line (the last one decides when the file is read), also outside the home section
-		{"[Interface]\nUIScale = 1\n[Renderer]\nUIScale = 4\n", kUIScale, 2, "[Interface]\nUIScale = 2\n[Renderer]\nUIScale = 2\n"},
+		// every set line of the home section (the last one decides when the file is read); the same key in another section
+		// or before any section left as it is (Task 32)
+		{"[Interface]\nUIScale = 1\n[Renderer]\nUIScale = 4\n", kUIScale, 2, "[Interface]\nUIScale = 2\n[Renderer]\nUIScale = 4\n"},
+		{"UIScale = 4\n[Interface]\nUIScale = 1\n[Logs]\nUIScale = 4\n[Interface]\nUIScale = 3\n", kUIScale, 2,
+		 "UIScale = 4\n[Interface]\nUIScale = 2\n[Logs]\nUIScale = 4\n[Interface]\nUIScale = 2\n"},
+		// only another section sets it: the home section's commented line becomes the line, the other left
+		{"[Renderer]\nUIScale = 4\n[Interface]\n; UIScale = 0\n", kUIScale, 1, "[Renderer]\nUIScale = 4\n[Interface]\nUIScale = 1\n"},
+		// only another section sets it, no commented line: added at the end of the home section's block
+		{"[Interface]\nUIScaling = 1\n\n[Renderer]\nUIScale = 4\n", kUIScale, 3,
+		 "[Interface]\nUIScaling = 1\nUIScale = 3\n\n[Renderer]\nUIScale = 4\n"},
 		// only the commented default line: it becomes the line; a commented line elsewhere is left
 		{"[Renderer]\r\n; UIScale = 0\r\n[Interface]\r\n; UIScale125 = 0\r\n; UIScale = 0\r\n\r\n[Logs]\r\n", kUIScale, 5,
 		 "[Renderer]\r\n; UIScale = 0\r\n[Interface]\r\n; UIScale125 = 0\r\nUIScale = 5\r\n\r\n[Logs]\r\n"},
@@ -3706,7 +3729,47 @@ void TestSetValue()
 		WIN32_FILE_ATTRIBUTE_DATA a;
 		CHECK(GetFileAttributesExW(path, GetFileExInfoStandard, &a) && a.nFileSizeLow == 6);
 	}
-	// held open without sharing: the move fails, the old file stays, no .tmp is left
+	// UTF-16LE of an odd length: refused (its last byte is half a character), the file unchanged
+	{
+		const char odd[] = "\xFF\xFE[\0I\0]";   // BOM, "[I" and one byte more
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, odd, 7, &put, NULL) && put == 7);
+		CloseHandle(h);
+		err = 0;
+		CHECK(SetValueInFile(path, kUIScale, 1, &err) == kSetUnreadable && err == ERROR_INVALID_DATA);
+		WIN32_FILE_ATTRIBUTE_DATA a;
+		CHECK(GetFileAttributesExW(path, GetFileExInfoStandard, &a) && a.nFileSizeLow == 7);
+		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+	}
+	// held for a moment (an antivirus scan): the move is tried again (VP64's one rename retry) and succeeds once the file
+	// is let go
+	{
+		const char text[] = "[Interface]\r\nUIScale = 1\r\n";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, text, (DWORD)strlen(text), &put, NULL));
+		CloseHandle(h);
+		HANDLE lock = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);   // no FILE_SHARE_DELETE
+		CHECK(lock != INVALID_HANDLE_VALUE);
+		struct Release
+		{
+			static DWORD WINAPI Run(void* p) { Sleep(3 * VP64_RENAME_WAIT_MS / 2); CloseHandle((HANDLE)p); return 0; }
+		};
+		const DWORD t0 = GetTickCount();
+		HANDLE th = CreateThread(NULL, 0, Release::Run, lock, 0, NULL);
+		CHECK(th != NULL);
+		err = 1;
+		CHECK(SetValueInFile(path, kUIScale, 4, &err) == kSet && err == 0);
+		const DWORD took = GetTickCount() - t0;
+		if (th) { WaitForSingleObject(th, INFINITE); CloseHandle(th); }
+		CHECK(took >= VP64_RENAME_WAIT_MS);   // at least one retry waited
+		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+		Options g;
+		Sink sg;
+		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 4);
+	}
+	// held open without sharing for longer than the retry: the move fails, the old file stays, no .tmp is left
 	{
 		const char text[] = "[Interface]\r\nUIScale = 1\r\n";
 		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -3719,6 +3782,28 @@ void TestSetValue()
 		CHECK(SetValueInFile(path, kUIScale, 2, &err) == kSetWriteFailed && err != 0);
 		CloseHandle(lock);
 		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+		Options g;
+		Sink sg;
+		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);
+	}
+	// Task 33: a read-only file: the replace is refused with access denied, and fails at once (no retry: it stays read-only,
+	// and the Lua thread that saves the size in the game would wait the full rename retry for nothing), as the installer's
+	// P64MoveFileRetry does; the file unchanged, no .tmp left
+	{
+		const char text[] = "[Interface]\r\nUIScale = 1\r\n";
+		HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		DWORD put = 0;
+		CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, text, (DWORD)strlen(text), &put, NULL));
+		CloseHandle(h);
+		CHECK(SetFileAttributesW(path, FILE_ATTRIBUTE_READONLY));
+		err = 0;
+		const DWORD t0 = GetTickCount();
+		CHECK(SetValueInFile(path, kUIScale, 2, &err) == kSetWriteFailed && err == ERROR_ACCESS_DENIED);
+		const DWORD took = GetTickCount() - t0;
+		CHECK(took < VP64_RENAME_WAIT_MS);   // no retry waited
+		if (took >= VP64_RENAME_WAIT_MS) printf("  read-only: SetValueInFile took %lu ms\n", (unsigned long)took);
+		CHECK(GetFileAttributesW(tmp) == INVALID_FILE_ATTRIBUTES);
+		CHECK(SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL));
 		Options g;
 		Sink sg;
 		CHECK(LoadFile(path, g, Collect, &sg, NULL) == kLoaded && g.UIScale() == 1);

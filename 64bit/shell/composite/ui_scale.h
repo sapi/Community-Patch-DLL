@@ -62,6 +62,13 @@ struct UiScaleState
 // Every tick, first: whether a game view is there. camView: the camera status is one of a game view (OK, NOT_MAP,
 // INCONSISTENT, TORN); grid: the map grid is valid; unloads: UiMouse_GameUnloads().
 bool UiScaleView(UiScaleState* s, bool camView, bool grid, LONG unloads);
+// Task 32: the Present tick's gate. Returns whether the layout write runs this tick (the scale is wanted, or our size is
+// still written and must go back: on || s->active), with *view UiScaleView's answer for it (false when it does not run).
+// UiScaleView runs on every tick, whatever the scale: its game DLL unload and grid tracking stays current, so a size set
+// in a game after an exit with the scale off is written (it waited all game for the grid to go before). Task 33: with no
+// grid it also clears s->loadClosed and s->held (pending kept), so a game loaded after an exit with the scale off is held
+// under its load screen when its size arrives above 100 %.
+bool UiScaleGate(UiScaleState* s, bool on, bool camView, bool grid, LONG unloads, bool* view);
 // Task 31: the load screen. It lays itself out once, at the layout size it finds when it opens. The map camera comes up
 // under it (on the first load at load stage 8; on a reload the camera stays OK from the last game), so a scale written
 // then drew the load screen laid out at the full size s times as large: the leader's portrait twice as large and its
@@ -95,6 +102,7 @@ struct UiScaleIn
 	int32_t nw, nh;         // the layout for the scale (UiScaleLayout; cw x ch while off)
 	bool on;                // the scale is wanted (above 100 %); it may change during a game (plan-ui-scale-option.md 4.1)
 	bool loadClosed;        // UiScaleLoadClosed's answer: the load screen of this grid has closed
+	double s;               // the scale nw x nh came from (UiScaleLayout's return: pct / 100, or the cap; 1 while off)
 };
 // What to write this tick (the caller writes: WRITE, WRITE_AGAIN and RESCALE nw x nh, FULL_BACK cw x ch, LEFT nothing).
 // RESCALE: our layout is there and the scale (or the client) changed, so nw x nh differs from it. Turning the scale off
@@ -102,8 +110,9 @@ struct UiScaleIn
 // for FULL_BACK and LEFT. The first write waits for in.loadClosed (Task 31: the load screen stays at the full size while it is
 // up); HELD (nothing written) on the first tick it waits, once per grid. Updates s->active, s->ui, s->ww, s->wh and s->held.
 UiScaleAct UiScaleDecide(UiScaleState* s, const UiScaleIn& in, const char** why);
-// The scale UiScaleDecide last put in force, in percent (client height / layout height, rounded down; 141 for a cap at
-// 1.41), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
+// The scale UiScaleDecide last put in force, in percent: in.s x 100, rounded down (the size chosen when not capped, 150
+// for 1.5 whatever the rounding of the layout height; 140 for a cap at 1.40625, so the art store at or below the true
+// scale is picked; Task 33), 0 while no layout of ours is written (off, the front end, a game DLL unload). Set by WRITE, WRITE_AGAIN and
 // RESCALE, cleared by FULL_BACK and LEFT; any thread may read it (the UI art swap follows it, plan-ui-scale-option.md 7).
 LONG UiScale_AppliedPct();
 void UiScale_ResetApplied();   // tests
@@ -153,6 +162,14 @@ void UiClip_Map(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t
 void UiClip_Unmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 // For the tests: forget the buffers, objects and this thread's shadows and map records.
 void UiClip_ResetForTest();
+// Task 33: the device goes (the composite's DropTarget): the constant buffers the clip draws were seen with (addresses, no
+// reference held) forgotten, and every thread's shadows and map records with them (each thread drops its own at its next
+// clip call), so an address reused by a new device's object is never taken for an old buffer.
+void UiClip_ReleaseDevice();
+// For the tests (Task 33): r as a known constant buffer, and (c, r)'s shadow set to n bytes of d, as a recycled address
+// would leave them.
+void UiClip_LearnForTest(void* r);
+void UiClip_ShadowForTest(void* c, void* r, const void* d, UINT n);
 
 // ---- the mip bias (ui_mip_bias; plan-ui-scale-option.md 7) ---------------------------------------------------------------
 // The UI samples its art with the EXE's samplers, whose mip choice is the nearest level. With 2x (or 4x) art and fonts

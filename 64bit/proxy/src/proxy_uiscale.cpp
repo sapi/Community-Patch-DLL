@@ -146,15 +146,18 @@ void Boot(const Vp64Opt::Options& o, LineFn log)
 	}
 }
 
-// Under the lock.
-void Publish()
+// Under the lock. False when no block is open (VPSHELL_SECTION unset, or its section not there): nothing published, so
+// no composite takes the size now.
+bool Publish()
 {
 	bool fresh = false;
 	VPShellUiScale* b = Target(&fresh);
-	if (!b || !(g.dirty || fresh)) return;
+	if (!b) return false;
+	if (!(g.dirty || fresh)) return true;
 	Write(b, g.core.block);
 	g.dirty = false;
 	InterlockedIncrement(&g.writes);
+	return true;
 }
 }  // namespace
 
@@ -190,6 +193,7 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 	if (saved) *saved = false;
 	if (why && cap) why[0] = 0;
 	int r;
+	bool applied;
 	{
 		Lock l;
 		Boot(o, NULL);
@@ -202,15 +206,20 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 			return r;
 		}
 		g.dirty = true;
-		Publish();
+		applied = Publish();
 	}
+	// Task 32: no shared section open, so no composite takes the size now: it is only saved (it is in force at the next
+	// start that runs with VP64's compositor)
+	static const char kNotNow[] = "not applied now: the game runs without VP64's compositor (no shared section)";
 	wchar_t path[1024];
 	const wchar_t* file = g.testFile;
 	if (!file)
 	{
 		if (Vp64Opt::DefaultPath(path, sizeof(path) / sizeof(path[0])) == Vp64Opt::kPathNone)
 		{
-			if (why && cap) _snprintf_s(why, cap, _TRUNCATE, "the options file has no path: not saved for the next start");
+			if (why && cap)
+				_snprintf_s(why, cap, _TRUNCATE, "the options file has no path: not saved for the next start%s%s",
+				            applied ? "" : "; ", applied ? "" : kNotNow);
 			return kOk;
 		}
 		file = path;
@@ -220,12 +229,13 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 	if (st == Vp64Opt::kSet)
 	{
 		if (saved) *saved = true;
+		if (!applied && why && cap) _snprintf_s(why, cap, _TRUNCATE, "saved for the next start, but %s", kNotNow);
 	}
 	else if (why && cap)
-		_snprintf_s(why, cap, _TRUNCATE, "the options file could not be %s (%s, error %lu): not saved for the next start",
+		_snprintf_s(why, cap, _TRUNCATE, "the options file could not be %s (%s, error %lu): not saved for the next start%s%s",
 		            st == Vp64Opt::kSetUnreadable ? "read" : "written",
 		            st == Vp64Opt::kSetBadValue ? "bad value" : st == Vp64Opt::kSetUnreadable ? "unreadable" : "write failed",
-		            err);
+		            err, applied ? "" : "; ", applied ? "" : kNotNow);
 	return kOk;
 }
 
@@ -237,6 +247,16 @@ unsigned long LoadScreenClosed(const Vp64Opt::Options& o)
 	g.dirty = true;
 	Publish();
 	return g.core.block.loadScreenCloses;
+}
+
+void Shutdown()
+{
+	Lock l;
+	if (g.hdr) UnmapViewOfFile(g.hdr);
+	if (g.map) CloseHandle(g.map);
+	g.hdr = NULL;
+	g.map = NULL;
+	g.name[0] = 0;
 }
 
 namespace Test
@@ -255,5 +275,10 @@ void Reset()
 	memset(&g.core, 0, sizeof(g.core));
 }
 long Writes() { return g.writes; }
+bool SectionOpen()
+{
+	Lock l;
+	return g.hdr != NULL;
+}
 }  // namespace Test
 }  // namespace ProxyUiScale

@@ -30,6 +30,8 @@
 #include "vp64_options.h"   // the options file's path for the report
 #include "proxy_u8.h"       // ticket 0920: every path here is UTF-8 and opened with the wide call
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters (fork #59)
+#include "proxy_uiscale.h"       // Task 33: the interface size's section let go at the unload
+#include "proxy_ui_bridge_rt.h"  // Task 33: the minimap broadcast's section let go at the unload
 #include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3588,6 +3590,10 @@ void DetachOnUnload()
 	ProxyPack::StopTitleKeeper();
 	if (!g_offMode) Log("detach: %s", ProxyPack::TitleKeeperStatus().c_str());
 	ProxyShell::OnUnload();
+	// Task 33: the main section's views these two mapped (VPSHELL_SECTION names a new section at each boot, and the
+	// process outlives this image at an Exit to Main Menu): unmapped and closed, so no handle, view or section is kept
+	ProxyUiScale::Shutdown();
+	ProxyUiBridgeRt::OnUnload();
 	{
 		char line[700];  // ticket 4662 (D165 option 3): the engine utility's vptr back to the EXE's vftable
 		if (ProxyPacing::OnUnload(line, sizeof(line))) Log("detach: %s", line);

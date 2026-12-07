@@ -4467,7 +4467,10 @@ static void UiScaleBlockTick()
 	if ((presents++ % 15) == 0 && g_targetHwnd)
 	{
 		RECT rc = {};
-		if (GetClientRect(g_targetHwnd, &rc)) { b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
+		// minimised (Task 32): the client is 0 x 0 then; the last good size is kept (the proxy's Fits takes 0 as unknown,
+		// which would let every size through)
+		if (!IsIconic(g_targetHwnd) && GetClientRect(g_targetHwnd, &rc) && rc.right > 0 && rc.bottom > 0)
+		{ b->clientW = (uint32_t)rc.right; b->clientH = (uint32_t)rc.bottom; }
 	}
 	b->appliedPct = (uint32_t)UiScale_AppliedPct();
 	b->compositePid = GetCurrentProcessId();
@@ -4479,6 +4482,7 @@ static void UiClipPost(ID3D11DeviceContext* c, const UiClipSave* s);
 static void UiClipMap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub, D3D11_MAP t, const D3D11_MAPPED_SUBRESOURCE* m);
 static void UiClipUnmap(ID3D11DeviceContext* c, ID3D11Resource* r, UINT sub);
 static void UiClipTick();
+static bool UiScaleTrackTick(bool* view);
 static volatile LONG g_uiBiasOn;   // 1 while the mip bias is set (UiBias_Set from the tick): the draw hooks call UiBias_Pre
 static bool UiBiasPre(ID3D11DeviceContext* c, UiBiasSave* s);
 static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s);
@@ -5690,6 +5694,7 @@ static void DropTarget(const char* why)
 	LkDeleteSource(why);   // issue 3304: a source belongs to one device
 	UiArtReleaseDevice();  // the UI art switch's objects and slot references on this device
 	UiBiasReleaseDevice(); // Task 23: the learned UI vertex shaders, UI contexts and sampler copies of this device
+	UiClip_ReleaseDevice(); // Task 33: the clip draws' constant-buffer addresses and every thread's shadows of them
 	ID3D11DeviceContext* c = g_ctx; g_ctx = nullptr; SafeRelease(c);
 	SafeRelease(g_dev1); SafeRelease(g_dev);
 	g_target = nullptr;
@@ -6260,6 +6265,7 @@ static HRESULT Do_Present(PFN_Present tr, IDXGISwapChain* sc, UINT sync, UINT fl
 	SafeOnPresent(sc);
 	if (sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && sc == g_target) UiClipTick();   // UI scaling
+	else if (sc == g_target) { bool view; UiScaleTrackTick(&view); }   // the scale off: its tracking only (Task 32)
 	if (sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags);
@@ -6276,6 +6282,7 @@ static HRESULT Do_Present1(PFN_Present1 tr, IDXGISwapChain1* sc, UINT sync, UINT
 	SafeOnPresent((IDXGISwapChain*)sc);
 	if ((IDXGISwapChain*)sc == g_target) UiScaleBlockTick();   // plan-ui-scale-option.md 4.2
 	if ((UiClipWanted() || UiMouseWanted()) && (IDXGISwapChain*)sc == g_target) UiClipTick();   // UI scaling
+	else if ((IDXGISwapChain*)sc == g_target) { bool view; UiScaleTrackTick(&view); }   // the scale off: its tracking only (Task 32)
 	if ((IDXGISwapChain*)sc == g_target) UiArtPresentTick();   // the UI art switch, after the layout
 	if ((g_cfg.maxFps > 0 || g_capFps) && (IDXGISwapChain*)sc == g_target) FrameCapWait();   // ticket 0959
 	HRESULT hr = tr(sc, sync, flags, pp);
@@ -6655,13 +6662,11 @@ static void UiMouseTick(int32_t w, int32_t h, DWORD now)
 // write. A game is on while the camera block's map grid is valid and the camera shows a game view (UiScaleView); the first
 // write waits for the map camera (VPCAM_OK). s is capped so the layout stays at least 768 high.
 static UiScaleState g_uiScale;
-static void UiScaleApply(int32_t* w, int32_t* h)
+static void UiScaleApply(bool view, int32_t* w, int32_t* h)   // view: UiScaleGate's, this tick
 {
 	static uint32_t loggedSt = 0xFFFFFFFFu;
 	const uint32_t st = g_camLastStatus;
 	const bool grid = g_camBlk.gridValid == 1;   // a map is loaded (the last camera read's grid)
-	const bool camView = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;
-	const bool view = UiScaleView(&g_uiScale, camView, grid, UiMouse_GameUnloads());
 	if (st == VPCAM_OFF || st == VPCAM_REFUSED || st == VPCAM_EXCEPTION)
 	{
 		if (st != loggedSt) { Log("ui scale: off: the camera read is %s, so a game on screen cannot be told", VPCamStatusName(st)); loggedSt = st; }
@@ -6683,7 +6688,7 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	char buf[128];
 	__try
 	{
-		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on, g_uiScale.loadClosed };   // UiScaleLoadTick
+		const UiScaleIn in = { view, st == VPCAM_OK, grid, ui, *w, *h, cw, ch, nw, nh, on, g_uiScale.loadClosed, s };   // UiScaleLoadTick
 		const char* why = nullptr;
 		uint32_t* vp = (uint32_t*)CamA(VPCAM_VA_VIEWPORT);
 		switch (UiScaleDecide(&g_uiScale, in, &why))
@@ -6717,10 +6722,13 @@ static void UiScaleApply(int32_t* w, int32_t* h)
 	}
 }
 
-// Task 31: whether the load screen of this game has closed (UiScaleLoadClosed), every tick, also with the scale off (a
-// size turned on in the game then finds it): the proxy's counts of Events.LoadScreenClose and of the sizes set in the game
-// (UiScaleBlockTick, earlier in this Present), on the camera block's valid grid. Without the count (no proxy block, or a
-// version 1 block from an older proxy) the first write does not wait for the load screen (as before Task 31).
+// Task 31: whether the load screen of this game has closed (UiScaleLoadClosed), on every UiClipTick: only while the UI
+// scaling runs (the scale wanted, our size still written, or ui_clip_scale / ui_mouse_scale set; with the shipped ini not
+// while the scale is off). The grid's going is also taken by UiScaleTrackTick on every Present (UiScaleGate, Task 33), so a
+// game loaded after an exit with the scale off is still held under its load screen. Reads the proxy's counts of
+// Events.LoadScreenClose and of the sizes set in the game (UiScaleBlockTick, earlier in this Present), on the camera
+// block's valid grid. Without the count (no proxy block, or a version 1 block from an older proxy) the first write does
+// not wait for the load screen (as before Task 31).
 static void UiScaleLoadTick()
 {
 	const bool held = g_uiScale.held;
@@ -6732,6 +6740,21 @@ static void UiScaleLoadTick()
 	if (held && g_uiScale.released)
 		Log("ui scale: %s of grid seq %u: the scale is written now", (g_uiScale.released & 1) ? "the game closed the load screen"
 		    : "the size was set in the game (the load screen is not up)", g_camBlk.gridSeq);
+}
+
+// Task 32: every Present of the target, whatever the scale (from UiClipTick while the UI scaling runs, else on its own):
+// UiScaleGate, which keeps the game DLL unload and grid tracking current. Before, it ran only inside UiClipTick, which the
+// Present skips while the scale is off (with ui_clip_scale and ui_mouse_scale 0, as shipped), and inside it only with the
+// scale on: an exit to the main menu with the scale off was first seen by the next size set in a game, which then waited
+// all game for the grid to go. Returns whether the layout write runs (the scale wanted, or our size still written), with
+// *view for it. (UiScaleLoadTick stays in UiClipTick: run with the scale off, a grid valid before the proxy's block came
+// would count as shown, and the first load would not be held. Task 33: the gate takes the grid's going itself, which is
+// all the load screen's state needs while the scale is off.)
+static bool UiScaleTrackTick(bool* view)
+{
+	const uint32_t st = g_camLastStatus;
+	const bool camView = st == VPCAM_OK || st == VPCAM_NOT_MAP || st == VPCAM_INCONSISTENT || st == VPCAM_TORN;
+	return UiScaleGate(&g_uiScale, UiScalePct() > 100, camView, g_camBlk.gridValid == 1, UiMouse_GameUnloads(), view);
 }
 
 static void UiClipTick()
@@ -6767,7 +6790,8 @@ static void UiClipTick()
 	}
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); w = h = 0; }
 	UiScaleLoadTick();   // Task 31: the load screen
-	if (UiScalePct() > 100 || g_uiScale.active) UiScaleApply(&w, &h);   // active: to write the full size back after a turn-off
+	bool view = false;
+	if (UiScaleTrackTick(&view)) UiScaleApply(view, &w, &h);   // active: to write the full size back after a turn-off
 	UiClipFactor(bw, bh, w, h, &sx, &sy);
 	UiClip_SetLayout(w, h, bw, bh);
 	InterlockedExchange(&g_uiClipOn, resolved && (sx != 1.0f || sy != 1.0f) ? 1 : 0);
