@@ -4457,9 +4457,9 @@ static int g_uiArtStores;              // stores loaded at start
 static int g_uiArtBuilt[_countof(UiArtFmt::kSizes)], g_uiArtNBuilt;   // their sizes, ascending (UiArtPickPct's list)
 static bool g_uiArtTicked, g_uiArtWasOff;   // the Present tick (render thread): art switched since the switch was last on; off since
 static volatile LONG g_uiArtFault;
-// The map-draw audit (the design's 5.8 fix 4): with ui_art_misses=1 (read at start), each draw hook calls UiArtAuditDraw, which
-// logs a substitute bound at a draw ui_scale does not count as a UI draw (UiBias_IsUiDraw), once per texture hash. With
-// ui_art_misses=0 a draw costs one test of this flag.
+// The miss list and the map-draw audit (the design's 5.5 and 5.8 fix 4; Task 21): with ui_art_misses=1 (read at start), each draw
+// hook calls UiArtAuditDraw (UiArt_OnDraw), which lists the misses a UI draw samples and logs a substitute bound at a draw ui_scale
+// does not count as a UI draw (UiBias_IsUiDraw), each once per texture hash. With ui_art_misses=0 a draw costs one test of this flag.
 static bool g_uiArtAudit;
 static void UiArtAuditDraw(ID3D11DeviceContext* c);
 static inline void UiArtAudit(ID3D11DeviceContext* c) { if (g_uiArtAudit) UiArtAuditDraw(c); }
@@ -6727,11 +6727,19 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 	e.ownFlag = UiOwnFlag;
 	e.storeRoot = root;
 	e.listMisses = c.uiArtMisses != 0;
+	e.isUiDraw = UiBias_IsUiDraw;
+	e.uiDrawKnown = UiBias_VsCount;
+	e.describeDraw = UiBias_DescribeDraw;
 	UiArt_SetEnv(e);
 	g_uiArtStores = UiArt_LoadStores();
 	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, _countof(g_uiArtBuilt));
 	g_uiArtAudit = c.uiArt && c.uiArtMisses && g_uiArtStores > 0;
-	if (g_uiArtAudit) Log("ui art: misses listed, and the map-draw audit on (ui_art_misses=1): \"ui art: non-ui draw <hash> <w>x<h>\" once per texture");
+	// both need the draw hooks (hook_units) and a learned UI vertex shader (from a clip program's draw: ui_scale.h)
+	if (g_uiArtAudit && c.mode != MODE_OFF && c.hookSw[SW_UNITS])
+		Log("ui art: misses listed at the first UI draw that samples them, and the map-draw audit on (ui_art_misses=1): \"ui art: miss <hash> <w>x<h>\" "
+		    "and \"ui art: non-ui draw <hash> <w>x<h> (<draw>)\" once per texture, from the first UI vertex shader learned (none learned yet)");
+	else if (g_uiArtAudit)
+		Log("ui art: ui_art_misses=1 but the draw hooks are off (hook_units=0): no miss listed and no map-draw audit (misses only counted)");
 	if (!c.uiArt) Log("ui art: off (ui_art=0)");
 	else if (!g_uiArtStores) Log("ui art: no store, off (%ls)", root.c_str());
 	else
@@ -6786,9 +6794,16 @@ static void UiArtPresentTick()
 		const UiArtCounts k = UiArt_Counts();
 		Log("ui art: game end: %ld textures recorded during the game (%ld this session), %ld alive; %ld switches, %ld not in a store, %ld failed, %ld binds substituted, "
 		    "%ld dropped by a write, %ld loads stopped (out of memory or device removed), %ld views without a substitute (part of the chain or "
-		    "format), %ld non-ui draw textures; at first bind %ld checked, %ld recorded, %ld refused by description, %ld queue full; size in use %d %%",
+		    "format), %ld non-ui draw textures; at first bind %ld checked, %ld recorded, %ld refused by description, %ld queue full; size in use %d %%; "
+		    "art in use before the last switch %ld textures (%ld block-compressed, %ld mipped)",
 		    game, k.recordedTotal, k.recorded, k.switched, k.notInStore, k.failed, k.substitutedBinds, k.droppedWritten, k.oom,
-		    k.viewsRefused, k.nonUiDraw, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct());
+		    k.viewsRefused, k.nonUiDraw, k.checkedAtBind, k.recordedAtBind, k.refusedAtBind, k.queueFull, UiArt_CurrentPct(),
+		    k.artBefore, k.artBeforeBc, k.artBeforeMipped);
+		if (g_uiArtAudit)
+			Log("ui art: game end: %ld misses listed at a UI draw (%ld not in a store in all); %ld UI vertex shaders, %ld UI contexts known%s",
+			    k.missAtUiDraw, k.notInStore, UiBias_VsCount(), UiBias_CtxCount(),
+			    !g_swOn[SW_UNITS] ? " - the draw hooks are off: nothing listed or audited"
+			    : !UiBias_VsCount() ? " - no UI vertex shader learned (no clip program drew): nothing listed or audited" : "");
 	}
 	grid = g;
 }
@@ -6834,23 +6849,14 @@ static void UiBiasPost(ID3D11DeviceContext* c, const UiBiasSave* s)
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); }
 }
 
-// The map-draw audit at a draw on any context (g_uiArtAudit; the design's 5.8 fix 4): while a size is in use and the draw is not
-// a UI draw by ui_scale's test (the mip bias's: the vertex shader learned from a clip program's draw), the substitutes among the
-// first kUiArtAuditSlots pixel-shader slots are logged once per hash by ui_art. Nothing until a UI vertex shader is known (no
-// clip program found: every draw would read as a map draw). The UI binds its art in the low slots; 16 keeps the cost of this
-// diagnostic down.
-static const UINT kUiArtAuditSlots = 16;
+// The miss list and the map-draw audit at a draw on any context (g_uiArtAudit; the design's 5.5 and 5.8 fix 4, Task 21): ui_art's
+// UiArt_OnDraw asks ui_scale's UI-draw test (the mip bias's: a learned UI vertex shader), then lists the misses a UI draw samples, or,
+// while a size is in use, logs the substitutes a non-UI draw samples, each once per hash. Nothing until a UI vertex shader is known
+// (no clip program found: every draw would read as a map draw).
 static void UiArtAuditDraw(ID3D11DeviceContext* c)
 {
-	if (!UiArtLive() || !UiArt_InUse()) return;
-	__try
-	{
-		if (UiBias_IsUiDraw(c) || !UiBias_VsCount()) return;
-		ID3D11ShaderResourceView* v[kUiArtAuditSlots] = {};
-		c->PSGetShaderResources(0, kUiArtAuditSlots, v);
-		UiArt_NoteNonUiDraw(kUiArtAuditSlots, v);
-		for (UINT i = 0; i < kUiArtAuditSlots; ++i) if (v[i]) v[i]->Release();
-	}
+	if (!UiArtLive()) return;
+	__try { UiArt_OnDraw(c); }
 	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the map-draw audit", GetExceptionCode()); }
 }
 

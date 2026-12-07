@@ -5,7 +5,8 @@
 // each on a synthetic store under <scratch>\<section>\<a non-ASCII folder, kStoreLeaf>: pick, record, notrecorded, reused, viewonly, held, bindargs, written,
 // rebind, shadow, otherdevice, damaged, thread, late, early (recognition at first bind: textures made before the switch loaded),
 // earlycap (the bind queue's cap), bc (block-compressed originals), mipchain (mipped originals), audit (the map-draw audit),
-// queuedwrite (a write to a texture waiting for its check).
+// queuedwrite (a write to a texture waiting for its check), misses (Task 21: the miss list at UI draws and the audit with a second UI
+// vertex shader, through ui_scale.cpp's real UI-draw test).
 // Usage: ui_art_test.exe <scratch folder> [--expect-fail]. Prints "ui_art_test: <section>: done" per section and
 // "ui_art_test: OK <n> checks" with exit 0, or every failed check and exit 1; exit 2 without the scratch folder.
 // --expect-fail adds one check that must fail (the runner's own negative).
@@ -20,6 +21,11 @@
 #include <vector>
 #include "ui_art_format.h"
 #include "ui_art.h"
+#include "ui_scale.h"   // the UI-draw test the miss list and the audit use (UiBias_IsUiDraw), linked in (Task 21)
+#include "VSFullscreen.h"
+#include "VSGrid.h"
+#include "PSHostUi.h"
+#include "PSMipProbe.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { ++g_checks; if (!(c)) { ++g_fails; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -564,11 +570,17 @@ static void TestNotRecorded()
 	for (ID3D11Texture2D* t : keep) Rel(t);
 	keep.clear();
 
-	CHECK(Begin(root, true) == 2);   // listMisses
+	CHECK(Begin(root, true) == 2);   // listMisses: counted at creation, listed only at a UI draw (Task 21; section misses)
 	keep.push_back(Create(2));
-	char want[96];
-	snprintf(want, sizeof want, "ui art: miss %016llx %ux%u\n", (unsigned long long)PixHash(2), 4u, 4u);
-	CHECK(g_logText == want && UiArt_Counts().notInStore == 1);
+	CHECK(g_logText.empty() && UiArt_Counts().notInStore == 1);
+	{
+		ID3D11ShaderResourceView* mv = View(keep.back());
+		UiArt_NoteUiDraw(1, &mv);
+		char want[96];
+		snprintf(want, sizeof want, "ui art: miss %016llx %ux%u\n", (unsigned long long)PixHash(2), 4u, 4u);
+		CHECK(g_logText == want && UiArt_Counts().missAtUiDraw == 1);
+		Rel(mv);
+	}
 	g_logText.clear();
 	td = Desc4(); td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	keep.push_back(Create(g_dev, td, 2));   // not qualifying: no miss line
@@ -1596,6 +1608,8 @@ static void TestBlockCompressed()
 	g_ctx->PSSetShaderResources(0, 1, &v3);
 	UiArt_Tick(g_dev, g_ctx, 0);   // off: the line, and the original stays bound
 	CHECK(LogHas("ui art: off: art released for 4 textures in "));
+	// the game-end line's kinds (Task 21): the art in use until the switch off, 4 block-compressed, 1 of them mipped
+	CHECK(UiArt_Counts().artBefore == 4 && UiArt_Counts().artBeforeBc == 4 && UiArt_Counts().artBeforeMipped == 1);
 	CHECK(Slot(0) == v3);
 	ID3D11ShaderResourceView* null1 = nullptr;
 	g_ctx->PSSetShaderResources(0, 1, &null1);
@@ -1700,7 +1714,7 @@ static void TestMipChain()
 	const LONG miss = UiArt_Counts().notInStore;
 	ID3D11Texture2D* n23 = CreateArt(R, 23, 8, 8, 4);
 	ID3D11Texture2D* n21 = CreateArt(R, 21, 8, 8, 3);
-	CHECK(UiArt_Counts().notInStore == miss + 2 && LogHas("ui art: miss "));
+	CHECK(UiArt_Counts().notInStore == miss + 2 && !LogHas("ui art: miss "));   // listed only at a UI draw (Task 21)
 	ID3D11Texture2D* nLevel0 = CreateArt(R, 21, 8, 8, 4, true, 1);   // the hook is told level 1 has no data
 	ID3D11Texture2D* nLast = CreateArt(R, 21, 8, 8, 4, true, 3);
 	CHECK(UiArt_Counts().recorded == 2 && UiArt_Counts().notInStore == miss + 2);   // not qualifying: no miss either
@@ -1793,6 +1807,127 @@ static void TestAudit()
 	printf("ui_art_test: audit: done\n");
 }
 
+// Task 21: the miss list and the audit at draws, with ui_scale.cpp's real UI-draw test. A miss is listed only at a UI draw that samples
+// the texture, once per hash; a texture sampled only by map draws is never listed; a UI draw through a second UI vertex shader (learned
+// from a constant-free draw on the UI context, not from a clip program) is never audited as a non-UI draw.
+static void BeginUi(const std::wstring& root, bool listMisses)
+{
+	CHECK(Begin(root, listMisses) == 2);
+	UiArtEnv e;
+	e.log = Log; e.ownFlag = OwnFlag; e.storeRoot = root; e.listMisses = listMisses;
+	e.isUiDraw = UiBias_IsUiDraw; e.uiDrawKnown = UiBias_VsCount; e.describeDraw = UiBias_DescribeDraw;
+	UiArt_SetEnv(e);
+}
+static void SetDraw(ID3D11VertexShader* vs, ID3D11Buffer* vcb, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b)
+{
+	g_ctx->VSSetShader(vs, nullptr, 0);
+	g_ctx->VSSetConstantBuffers(0, 1, &vcb);
+	g_ctx->PSSetShader(ps, nullptr, 0);
+	ID3D11ShaderResourceView* v[2] = { a, b };
+	g_ctx->PSSetShaderResources(0, 2, v);
+}
+static void TestMisses()
+{
+	const std::wstring root = StdRoot(L"misses");
+	ID3D11VertexShader *vsUi = nullptr, *vs2 = nullptr, *vsMap = nullptr;
+	ID3D11PixelShader *psClip = nullptr, *psUi = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vsUi)));
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs2)) && vs2 != vsUi);
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSGrid, sizeof(g_VSGrid), nullptr, &vsMap)));
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSHostUi, sizeof(g_PSHostUi), nullptr, &psClip)));
+	CHECK(SUCCEEDED(g_dev->CreatePixelShader(g_PSMipProbe, sizeof(g_PSMipProbe), nullptr, &psUi)));
+	float cbd[16] = {};
+	D3D11_BUFFER_DESC bd = { sizeof cbd, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+	D3D11_SUBRESOURCE_DATA cd = { cbd, 0, 0 };
+	ID3D11Buffer* cb = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateBuffer(&bd, &cd, &cb)));
+	UiBias_ResetForTest();
+	UiClip_ResetForTest();
+	void* objs[kUiClipN] = {};
+	objs[0] = psClip;   // a clip program (88345e21)
+	UiClip_SetObjects(objs);
+
+	BeginUi(root, true);
+	ID3D11Texture2D* t = Create(1);          // in the stores: recorded
+	ID3D11ShaderResourceView* v = View(t);
+	ID3D11Texture2D* mt = Create(2);         // qualifies, in no store: a miss
+	ID3D11ShaderResourceView* mv = View(mt);
+	ID3D11Texture2D* mapt = Create(3);       // qualifies, in no store, sampled only by map draws
+	ID3D11ShaderResourceView* mapv = View(mapt);
+	CHECK(UiArt_Counts().notInStore == 2 && !LogHas("ui art: miss"));   // counted at creation, not listed
+	char want[96], wantMap[96], wantAudit[96];
+	snprintf(want, sizeof want, "ui art: miss %016llx 4x4", (unsigned long long)PixHash(2));
+	snprintf(wantMap, sizeof wantMap, "ui art: miss %016llx 4x4", (unsigned long long)PixHash(3));
+	snprintf(wantAudit, sizeof wantAudit, "ui art: non-ui draw %016llx 4x4", (unsigned long long)PixHash(1));
+	// no UI vertex shader known yet: a draw through vs2 sampling the miss lists nothing (it could not be told from a map draw)
+	SetDraw(vs2, nullptr, psUi, mv, nullptr);
+	UiArt_OnDraw(g_ctx);
+	CHECK(!LogHas("ui art: miss") && UiBias_VsCount() == 0);
+	// a clip program's draw (the recorded texture): the first UI vertex shader learned, nothing listed
+	SetDraw(vsUi, nullptr, psClip, v, nullptr);
+	UiArt_OnDraw(g_ctx);
+	CHECK(UiBias_VsCount() == 1 && !LogHas("ui art: miss"));
+	// negative: map draws (their vertex shader with a constant buffer) sampling a qualifying texture: no miss line, before and while
+	// a size is in use, and no audit line (no substitute)
+	SetDraw(vsMap, cb, psUi, mapv, nullptr);
+	UiArt_OnDraw(g_ctx);
+	UiArt_Tick(g_dev, g_ctx, 200);
+	ID3D11ShaderResourceView* s = SubOf(v);
+	CHECK(s != nullptr);
+	UiArt_OnDraw(g_ctx);
+	UiArt_OnDraw(g_ctx);
+	CHECK(!LogHas(wantMap) && !LogHas("non-ui draw") && UiBias_VsCount() == 1);
+	// a UI draw through the second UI vertex shader (constant-free, a non-clip program), sampling the miss and the substitute: the
+	// miss listed exactly once, and the audit reports nothing
+	SetDraw(vs2, nullptr, psUi, mv, s);
+	UiArt_OnDraw(g_ctx);
+	CHECK(UiBias_VsCount() == 2 && Count(g_logText, want) == 1 && !LogHas("non-ui draw"));
+	UiArt_OnDraw(g_ctx);
+	SetDraw(vsUi, nullptr, psUi, mv, s);
+	UiArt_OnDraw(g_ctx);
+	CHECK(Count(g_logText, want) == 1 && !LogHas("non-ui draw") && UiArt_Counts().missAtUiDraw == 1 && UiArt_Counts().nonUiDraw == 0);
+	// another texture with the same pixels: still once per hash
+	ID3D11Texture2D* mt2 = Create(2);
+	ID3D11ShaderResourceView* mv2 = View(mt2);
+	SetDraw(vs2, nullptr, psUi, mv2, nullptr);
+	UiArt_OnDraw(g_ctx);
+	CHECK(Count(g_logText, want) == 1 && !LogHas(wantMap));
+	// the map draw with the substitute bound: audited (the real map-draw case), with the draw described
+	SetDraw(vsMap, cb, psUi, s, nullptr);
+	UiArt_OnDraw(g_ctx);
+	CHECK(Count(g_logText, wantAudit) == 1 && LogHas("1 vs constant buffers") && UiArt_Counts().nonUiDraw == 1);
+	// our own draws: nothing
+	ID3D11Texture2D* mt4 = Create(4);
+	ID3D11ShaderResourceView* mv4 = View(mt4);
+	SetDraw(vs2, nullptr, psUi, mv4, nullptr);
+	*OwnFlag() = 1;
+	UiArt_OnDraw(g_ctx);
+	*OwnFlag() = 0;
+	char want4[96];
+	snprintf(want4, sizeof want4, "ui art: miss %016llx 4x4", (unsigned long long)PixHash(4));
+	CHECK(!LogHas(want4));
+	UiArt_OnDraw(g_ctx);   // and the same draw made by the game: listed
+	CHECK(Count(g_logText, want4) == 1);
+	g_ctx->ClearState();
+	Rel(mv4); Rel(mt4); Rel(mv2); Rel(mt2); Rel(s);
+
+	// negative: without ui_art_misses nothing is listed or audited, even at a UI draw
+	BeginUi(root, false);
+	ID3D11Texture2D* q = Create(2);
+	ID3D11ShaderResourceView* qv = View(q);
+	SetDraw(vs2, nullptr, psUi, qv, nullptr);
+	UiArt_OnDraw(g_ctx);
+	CHECK(UiArt_Counts().notInStore == 1 && !LogHas("ui art: miss") && UiArt_Counts().missAtUiDraw == 0);
+	g_ctx->ClearState();
+	Rel(qv); Rel(q);
+	Rel(mapv); Rel(mapt); Rel(mv); Rel(mt); Rel(v); Rel(t);
+	UiBias_ResetForTest();
+	UiClip_ResetForTest();
+	UiArt_ResetForTest();
+	Rel(cb); Rel(psUi); Rel(psClip); Rel(vsMap); Rel(vs2); Rel(vsUi);
+	printf("ui_art_test: misses: done\n");
+}
+
 // the Task 18 review's minors: a write to a queued texture (M3); the bind cache after a failed view record (M1)
 static void TestQueuedWrite()
 {
@@ -1843,6 +1978,7 @@ static void TestArtSwitch(const char* scratch)
 	TestBlockCompressed();
 	TestMipChain();
 	TestAudit();
+	TestMisses();
 	TestQueuedWrite();
 	UiArt_ResetForTest();
 	UiArtEnv quiet;

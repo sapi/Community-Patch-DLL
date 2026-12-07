@@ -17,7 +17,7 @@
 //   original's count) to the substitute's whole chain. Any other view (part of the chain, another format) is recorded without a
 //   substitute: counted (viewsRefused) and logged once per texture.
 // - Log: one line at every switch ("ui art: size <pct>%: N textures switched in M ms, K not in the store, F failed", or "ui art:
-//   off: ..."); with listMisses, each miss and the map-draw audit (UiArt_NoteNonUiDraw).
+//   off: ..."); with listMisses, each miss a UI draw samples (UiArt_NoteUiDraw) and the map-draw audit (UiArt_NoteNonUiDraw).
 // - Switching (render thread, once per Present): UiArt_Tick loads the target size's art for every recorded texture, publishes
 //   the view -> substitute table in one step, then rebinds the immediate context's pixel-shader slots holding an original or an
 //   old substitute. A texture recorded while a size is in use loads its art when its first view is recorded.
@@ -58,7 +58,14 @@ struct UiArtEnv
 	void (*log)(const char* fmt, ...);   // one line of the composite's log (may be null: nothing logged)
 	int* (*ownFlag)();                   // the calling thread's "our own D3D call" flag (t_inComposite), or null
 	std::wstring storeRoot;              // <root>\<pct>\index.bin and <root>\<pct>\<hash>_<w>x<h>.uia
-	bool listMisses;                     // log "ui art: miss <hash> <w>x<h>" for each qualifying texture in no store
+	bool listMisses;                     // log "ui art: miss <hash> <w>x<h>" for each qualifying texture in no store that a UI draw
+	                                     // samples, and run the map-draw audit (UiArt_OnDraw)
+	// The UI-draw test (ui_scale.h: UiBias_IsUiDraw, UiBias_VsCount, UiBias_DescribeDraw), used only by UiArt_OnDraw (may be null:
+	// no miss list, no audit). uiDrawKnown: non-zero once a UI draw can be told at all (a UI vertex shader is known).
+	bool (*isUiDraw)(ID3D11DeviceContext* c);
+	LONG (*uiDrawKnown)();
+	void (*describeDraw)(ID3D11DeviceContext* c, char* buf, size_t n);   // the audit line's detail (may be null)
+	UiArtEnv() : log(nullptr), ownFlag(nullptr), listMisses(false), isUiDraw(nullptr), uiDrawKnown(nullptr), describeDraw(nullptr) {}
 };
 void UiArt_SetEnv(const UiArtEnv& env);
 
@@ -122,7 +129,19 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 // slots bound at a draw that ui_scale does not count as a UI draw (UiBias_IsUiDraw). Each substitute among them is logged once
 // per texture hash for the session: "ui art: non-ui draw <hash> <w>x<h>" (a map or 3D texture that got art: add it to the
 // generator's name rule). Nothing with n past the slot count, views null, no size in use or listMisses off. Any thread.
-void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views);
+// c (may be null): the draw's context, described in the line by env.describeDraw ("ui art: non-ui draw <hash> <w>x<h> (<detail>)").
+void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views, ID3D11DeviceContext* c = nullptr);
+// The miss list (Task 21; only with listMisses): views[0..n) are the pixel-shader slots bound at a UI draw. Each view's texture that
+// qualified and is in no store (it carries the miss note CountMiss attached) is listed once per hash for the session: "ui art: miss
+// <hash> <w>x<h>". A miss is thus listed only for a texture a UI draw samples, so 3D and terrain textures that qualify by description
+// (block-compressed, mipped) are counted (notInStore) but not listed. Any thread.
+void UiArt_NoteUiDraw(UINT n, ID3D11ShaderResourceView* const* views);
+// At every draw (the composite's draw hooks, only while listMisses): env.isUiDraw first (it learns the UI vertex shaders, also at 1x
+// with no mip bias); a UI draw lists its misses (UiArt_NoteUiDraw), and while a size is in use and env.uiDrawKnown() any other draw
+// is audited (UiArt_NoteNonUiDraw; before a UI vertex shader is known every draw would read as a map draw). Reads the first
+// kUiArtDrawSlots pixel-shader slots. Nothing with *ownFlag() set. Without draw hooks (hook_units=0) nothing is listed.
+const UINT kUiArtDrawSlots = 16;
+void UiArt_OnDraw(ID3D11DeviceContext* c);
 bool UiArt_InUse();   // a size is in use (a lock-free read: the audit's quick refusal in the draw hooks)
 
 // Once per Present on the adopted swap chain's device, after the layout tick: when targetPct (UiArtPickPct's answer) differs from
@@ -149,6 +168,10 @@ struct UiArtCounts
 	LONG recordedTotal;      // textures recorded since the start (recorded: those alive now); never lowered by a release
 	LONG viewsRefused;       // views of recorded textures that get no substitute (a part of the chain, or a view format not mapped)
 	LONG nonUiDraw;          // texture hashes logged by the map-draw audit (UiArt_NoteNonUiDraw)
+	LONG missAtUiDraw;       // texture hashes listed as a miss at a UI draw (UiArt_NoteUiDraw)
+	LONG artBefore;          // textures that had art until the last switch (a game ends with the switch off: its art in use)
+	LONG artBeforeBc;        // of those, block-compressed originals
+	LONG artBeforeMipped;    // of those, mipped originals (more than one level)
 };
 UiArtCounts UiArt_Counts();
 // The game-end line's "recorded during the game": textures recorded (recordedTotal's growth) since the previous call, or since the

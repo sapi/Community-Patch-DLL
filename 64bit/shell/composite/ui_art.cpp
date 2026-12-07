@@ -26,6 +26,10 @@ namespace
 	const GUID kLifetimeGuid = { 0x8d3f6c1a, 0x5b2e, 0x4f7d, { 0x9a, 0x41, 0xc6, 0xe2, 0xb0, 0x7d, 0x3f, 0x58 } };
 	// {3b7e91d4-0c6a-4f25-8e13-5d9a2f64c7b0}: the "checked" marker (ui_art.h, recognition at first bind)
 	const GUID kCheckedGuid = { 0x3b7e91d4, 0x0c6a, 0x4f25, { 0x8e, 0x13, 0x5d, 0x9a, 0x2f, 0x64, 0xc7, 0xb0 } };
+	// {6e0c2f87-41d9-4b3a-a5e2-9f17c3d08b64}: the miss note (only with listMisses): a qualifying texture in no store carries its
+	// MissNote, so the first UI draw that samples it can list it (UiArt_OnDraw)
+	const GUID kMissGuid = { 0x6e0c2f87, 0x41d9, 0x4b3a, { 0xa5, 0xe2, 0x9f, 0x17, 0xc3, 0xd0, 0x8b, 0x64 } };
+	struct MissNote { uint64_t hash; UINT w, h; };
 	const UINT kSlots = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
 	const uint64_t kMaxIndexBytes = 256ull << 20;
 
@@ -88,6 +92,7 @@ namespace
 	UiArtCounts g_counts;
 	LONG g_gameBase;   // recordedTotal at the last UiArt_TakeGameRecorded (under g_cs; 0: the start)
 	std::unordered_set<uint64_t> g_audited;   // hashes the map-draw audit logged (under g_cs; once per hash for the session)
+	std::unordered_set<uint64_t> g_missLogged;   // hashes listed as a miss at a UI draw (under g_cs; once per hash for the session)
 
 	typedef std::vector<IUnknown*> RelList;
 
@@ -204,6 +209,14 @@ namespace
 	volatile LONG g_cacheGen;
 	void CacheClear() { InterlockedIncrement(&g_cacheGen); for (uint32_t i = 0; i < kCacheSize; ++i) g_cache[i] = nullptr; }
 	void CacheSetIf(void* p, LONG gen) { if (g_cacheGen == gen) CacheSet(p); }
+
+	// The miss cache (only with listMisses): views whose miss question is settled at a UI draw (listed, or their texture decided
+	// about without a miss: marked, or recorded). Same rules as the bind cache: direct-mapped, no lock, evicted by the creation
+	// hook, emptied by UiArt_ReleaseDevice. A view whose texture is not decided yet (queued for its check) is looked at again.
+	void* volatile g_missCache[kCacheSize];
+	bool MissCacheHas(void* p) { return g_missCache[CacheSlot(p)] == p; }
+	void MissCacheEvict(void* p) { InterlockedCompareExchangePointer((PVOID volatile*)&g_missCache[CacheSlot(p)], nullptr, p); }
+	void MissCacheClear() { for (uint32_t i = 0; i < kCacheSize; ++i) g_missCache[i] = nullptr; }
 
 	// The bind queue (under g_cs): one entry per texture, each holding one reference on the texture and one on the view it was seen
 	// with (ui_art.h explains why references and not lifetime objects). Released outside the locks.
@@ -777,10 +790,15 @@ namespace
 		return false;
 	}
 
-	void CountMiss(uint64_t hash, UINT w, UINT h)
+	// A qualifying texture in no store: counted; with listMisses it gets its miss note (before the caller marks it), and the line
+	// "ui art: miss" is written at the first UI draw that samples it (UiArt_OnDraw), not here: most qualifying textures are 3D and
+	// terrain art (block-compressed and mipped textures qualify by description) that no UI draw ever samples.
+	void CountMiss(ID3D11Texture2D* tex, uint64_t hash, UINT w, UINT h)
 	{
 		InterlockedIncrement(&g_counts.notInStore);
-		if (g_env.listMisses) ALOG("ui art: miss %016llx %ux%u", (unsigned long long)hash, w, h);
+		if (!g_env.listMisses || !tex) return;
+		const MissNote m = { hash, w, h };
+		tex->SetPrivateData(kMissGuid, sizeof m, &m);
 	}
 
 	// Records a texture whose hash is in a store (any thread, outside the locks): at its creation, or at the check of a texture
@@ -1062,7 +1080,7 @@ void UiArt_OnCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const 
 	if (!ok || !Level0Hash(*td, sd->pSysMem, sd->SysMemPitch, &hash)) { Mark(created); return; }
 	if (!InStore(hash, td->Width, td->Height, td->Format, mips))
 	{
-		CountMiss(hash, td->Width, td->Height);
+		CountMiss(created, hash, td->Width, td->Height);
 		Mark(created);
 		return;
 	}
@@ -1074,6 +1092,7 @@ void UiArt_OnCreateSRV(ID3D11Device* d, ID3D11Resource* r, const D3D11_SHADER_RE
 	(void)vd;   // the created view's own description is stored (a null vd is the texture's default view)
 	if (!created) return;
 	CacheEvict(created);   // a new view: the bind cache may know its address from an older one
+	if (g_env.listMisses) MissCacheEvict(created);
 	if (!d || !r || Own()) return;
 	RecordView(d, Key(r), created);
 }
@@ -1170,7 +1189,7 @@ void UiArt_CheckQueued(ID3D11Device* d, ID3D11DeviceContext* immediate, int maxP
 		if (!mapped) { Mark(q.tex); ALOG("ui art: bind check: readback refused (%08lx)", (unsigned long)hr); continue; }
 		++checked;
 		InterlockedIncrement(&g_counts.checkedAtBind);
-		if (!InStore(hash, q.desc.Width, q.desc.Height, q.desc.Format, DescMips(q.desc))) { CountMiss(hash, q.desc.Width, q.desc.Height); Mark(q.tex); continue; }
+		if (!InStore(hash, q.desc.Width, q.desc.Height, q.desc.Format, DescMips(q.desc))) { CountMiss(q.tex, hash, q.desc.Width, q.desc.Height); Mark(q.tex); continue; }
 		if (!RecordTex(q.tex, q.desc, hash)) { Mark(q.tex); continue; }
 		++recorded;
 		InterlockedIncrement(&g_counts.recordedAtBind);
@@ -1351,6 +1370,15 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 	{
 		Lock l;
 		rel.reserve(g_tex.size() * 2 + g_views.size() + kSlots + 64);
+		// the art in use until this switch, by kind (the game-end line: a game ends with the switch off)
+		g_counts.artBefore = g_counts.artBeforeBc = g_counts.artBeforeMipped = 0;
+		for (auto& kv : g_tex)
+			if (kv.second.art)
+			{
+				++g_counts.artBefore;
+				if (BlockBytes(kv.second.format)) ++g_counts.artBeforeBc;
+				if (kv.second.mips > 1) ++g_counts.artBeforeMipped;
+			}
 		std::unordered_map<void*, Loaded*> byKey;
 		for (Loaded& L : loaded) byKey[L.key] = &L;
 		for (auto& kv : g_tex)
@@ -1429,7 +1457,7 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 
 bool UiArt_InUse() { return g_inUse != 0; }
 
-void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views)
+void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views, ID3D11DeviceContext* c)
 {
 	if (!views || n > kSlots || !g_inUse || !g_env.listMisses) return;
 	struct Hit { uint64_t hash; UINT w, h; };
@@ -1454,8 +1482,61 @@ void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views)
 		catch (const std::bad_alloc&) { return; }
 		if (!fresh) continue;
 		++g_counts.nonUiDraw;
-		ALOG("ui art: non-ui draw %016llx %ux%u", (unsigned long long)hits[i].hash, hits[i].w, hits[i].h);
+		char how[160] = "";
+		if (c && g_env.describeDraw) { how[0] = ' '; how[1] = '('; g_env.describeDraw(c, how + 2, sizeof how - 3); strcat_s(how, ")"); }
+		ALOG("ui art: non-ui draw %016llx %ux%u%s", (unsigned long long)hits[i].hash, hits[i].w, hits[i].h, how);
 	}
+}
+
+void UiArt_NoteUiDraw(UINT n, ID3D11ShaderResourceView* const* views)
+{
+	if (!views || n > kSlots || !g_env.listMisses) return;
+	for (UINT i = 0; i < n; ++i)
+	{
+		ID3D11ShaderResourceView* v = views[i];
+		if (!v || MissCacheHas(v)) continue;
+		const LONG gen = g_cacheGen;
+		ID3D11Resource* r = nullptr;
+		v->GetResource(&r);
+		if (!r) continue;
+		MissNote m = {};
+		UINT sz = sizeof m;
+		bool settled;
+		if (SUCCEEDED(r->GetPrivateData(kMissGuid, &sz, &m)) && sz == sizeof m)
+		{
+			settled = true;
+			Lock l;
+			bool fresh = false;
+			try { fresh = g_missLogged.insert(m.hash).second; }
+			catch (const std::bad_alloc&) { settled = false; }
+			if (fresh)
+			{
+				++g_counts.missAtUiDraw;
+				ALOG("ui art: miss %016llx %ux%u", (unsigned long long)m.hash, m.w, m.h);
+			}
+		}
+		else if (IsMarked(r)) settled = true;   // decided about, not a miss (or a miss before listMisses: never)
+		else
+		{
+			Lock l;
+			settled = g_tex.count(Key(r)) != 0;   // recorded: in a store
+		}
+		r->Release();
+		if (settled && g_cacheGen == gen) g_missCache[CacheSlot(v)] = v;
+	}
+}
+
+void UiArt_OnDraw(ID3D11DeviceContext* c)
+{
+	if (!c || !g_env.listMisses || !g_env.isUiDraw || Own()) return;
+	const bool ui = g_env.isUiDraw(c);   // first: it learns the UI vertex shaders (also at 1x, with no mip bias)
+	if (!ui && (!g_inUse || !g_env.uiDrawKnown || !g_env.uiDrawKnown())) return;   // the audit: substitutes only, and nothing
+	                                                                                   // before a UI draw can be told at all
+	ID3D11ShaderResourceView* v[kUiArtDrawSlots] = {};
+	c->PSGetShaderResources(0, kUiArtDrawSlots, v);
+	if (ui) UiArt_NoteUiDraw(kUiArtDrawSlots, v);
+	else UiArt_NoteNonUiDraw(kUiArtDrawSlots, v, c);
+	for (UINT i = 0; i < kUiArtDrawSlots; ++i) if (v[i]) v[i]->Release();
 }
 
 int UiArt_CurrentPct()
@@ -1508,6 +1589,7 @@ void UiArt_ReleaseDevice()
 	ReleaseShadows();
 	ReleaseQueued(queued);
 	CacheClear();
+	MissCacheClear();
 }
 
 void UiArt_SwitchOff(ID3D11Device* d, ID3D11DeviceContext* immediate)
@@ -1524,6 +1606,7 @@ void UiArt_ResetForTest()
 	memset(&g_counts, 0, sizeof g_counts);
 	g_gameBase = 0;
 	g_audited.clear();
+	g_missLogged.clear();
 	for (Store& s : g_stores) { s.loaded = false; s.bytes.clear(); s.recs = nullptr; s.count = 0; }
 	g_sizes.clear();
 	g_anyStore = 0;

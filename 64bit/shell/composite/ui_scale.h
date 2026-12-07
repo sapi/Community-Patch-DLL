@@ -122,10 +122,19 @@ void UiClip_ResetForTest();
 // in place, a scale between the levels (1.25x, 2.5x) rounds to the coarser one: 1.25x looks like stock. While the bias
 // is set, each UI draw has the samplers of its pixel-shader slots 0..kUiBiasSlots-1 replaced by cached copies with
 // MipLODBias + bias (-0.49: the finer level unless the coarser one is nearly exact), and the EXE's samplers put back
-// after the draw. A UI draw is one whose vertex shader is a UI vertex shader: learned from the clip programs' draws
-// (UiClip_SetObjects), whose vertex shader the UI's other programs share (idea-ui-scaling.md 6d: "the same shader
-// without that input and test"). The map's draws use their own vertex shaders and are never touched.
-enum { kUiBiasSlots = 4, kUiBiasVsMax = 8, kUiBiasCopyMax = 64 };
+// after the draw. A UI draw is one whose vertex shader is a UI vertex shader, learned in two ways:
+//   - from the clip programs' draws (UiClip_SetObjects), whose vertex shader the UI's other programs share
+//     (idea-ui-scaling.md 6d: "the same shader without that input and test"); each context such a shader draws on is a UI
+//     context;
+//   - (Task 21) from a draw on a UI context whose vertex shader slots hold no constant buffer: the UI's vertex shaders are
+//     constant-free pass-throughs (6c test 2: its vertices arrive in clip space), so a UI vertex shader that draws before any
+//     clip program draws with it, or never with one, is learned at its first draw. A 3D or map vertex shader reads its
+//     transforms from a constant buffer, and a draw on any other context is never learned this way. A shader learned so is a
+//     UI one only on a UI context (a post-process pass-through learned by mistake stays untouched elsewhere).
+// Each way has its own list and cap (kUiBiasClipVsMax, kUiBiasCtxVsMax; a full list is logged once), so context learning can
+// never take the room clip learning needs.
+// The map's draws use their own vertex shaders and are never touched.
+enum { kUiBiasSlots = 4, kUiBiasClipVsMax = 8, kUiBiasCtxVsMax = 16, kUiBiasCtxMax = 8, kUiBiasCopyMax = 64 };
 struct UiBiasSave { ID3D11SamplerState* orig[kUiBiasSlots]; };
 // From the Present tick: the bias wanted now (the ini's while UiScale_AppliedPct() != 0, else 0). A change releases the
 // copies (they hold the old bias); 0 turns it off. Returns true when the value changed.
@@ -135,12 +144,19 @@ float UiBias_Get();
 // Draws are biased only while the bias is set and UiScale_AppliedPct() != 0.
 bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s);
 // The test UiBias_Pre uses, on its own (also the UI art's map-draw audit, ui_art.h): is the draw about to be made on c a UI draw,
-// i.e. is its vertex shader a learned UI vertex shader? A draw with a clip program's pixel shader teaches its vertex shader
-// first. Learning happens whatever the bias; nothing else is checked (no scale, own-flag or bias test).
+// i.e. is its vertex shader a learned UI vertex shader? A draw with a clip program's pixel shader, or a draw on a UI context with
+// no vertex-shader constant buffer, teaches its vertex shader first. Learning happens whatever the bias; nothing else is checked
+// (no scale, own-flag or bias test).
 bool UiBias_IsUiDraw(ID3D11DeviceContext* c);
+// The draw about to be made on c, for a diagnostic line: its vertex shader (and whether it is a UI one), the number of vertex-shader
+// constant buffers bound, its pixel shader, whether c is a UI context, immediate or deferred.
+void UiBias_DescribeDraw(ID3D11DeviceContext* c, char* buf, size_t n);
+LONG UiBias_CtxCount();      // UI contexts known
 void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s);
 LONG UiBias_TakeDraws();     // UI draws biased since the last call
-LONG UiBias_VsCount();       // UI vertex shaders learned (references held, so an address is never reused)
+LONG UiBias_VsCount();       // UI vertex shaders learned, both ways (references held, so an address is never reused)
+LONG UiBias_ClipVsCount();   // of those, learned from a clip program's draw
+LONG UiBias_CtxVsCount();    // of those, learned from a constant-free draw on a UI context
 LONG UiBias_CopyCount();     // sampler copies held now
 void UiBias_ResetForTest();  // the copies and the learned shaders released
 
