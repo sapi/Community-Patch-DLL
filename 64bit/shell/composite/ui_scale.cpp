@@ -330,7 +330,12 @@ void UiClip_Post(ID3D11DeviceContext* c, const UiClipSave* s) { UiClipUpload(c, 
 static volatile LONG g_uiBiasBits;                   // the bias's float bits; 0 = off
 static SRWLOCK g_uiBiasLock = SRWLOCK_INIT;
 static ID3D11VertexShader* volatile g_uiBiasVs[kUiBiasVsMax];
+static bool volatile g_uiBiasVsClip[kUiBiasVsMax];   // learned from a clip program's draw (else from a UI context's draw)
 static volatile LONG g_uiBiasVsN;
+// The UI contexts: those a vertex shader learned from a clip program has drawn on (no reference held: a context lives as long as
+// the renderer, and an address reused by a new context only loosens this gate; the constant-buffer test still holds).
+static void* volatile g_uiBiasCtx[kUiBiasCtxMax];
+static volatile LONG g_uiBiasCtxN;
 struct UiBiasCopy { ID3D11SamplerState* orig; ID3D11SamplerState* copy; };   // copy null: could not be made (orig used)
 static UiBiasCopy g_uiBiasCopies[kUiBiasCopyMax];
 static int g_uiBiasCopyN;
@@ -370,17 +375,48 @@ void UiBias_ResetForTest()
 	AcquireSRWLockExclusive(&g_uiBiasLock);
 	UiBiasReleaseLocked();
 	g_uiBiasBits = 0;
-	for (LONG i = 0; i < g_uiBiasVsN; ++i) { g_uiBiasVs[i]->Release(); g_uiBiasVs[i] = nullptr; }
+	for (LONG i = 0; i < g_uiBiasVsN; ++i) { g_uiBiasVs[i]->Release(); g_uiBiasVs[i] = nullptr; g_uiBiasVsClip[i] = false; }
 	g_uiBiasVsN = 0;
+	for (LONG i = 0; i < g_uiBiasCtxN; ++i) g_uiBiasCtx[i] = nullptr;
+	g_uiBiasCtxN = 0;
 	g_uiBiasDraws = g_uiBiasFullLogged = g_uiBiasFailLogged = 0;
 	ReleaseSRWLockExclusive(&g_uiBiasLock);
 }
 
-static bool UiBiasIsUiVs(ID3D11VertexShader* vs)
+// The learned UI vertex shader's index, or -1
+static LONG UiBiasVsIndex(ID3D11VertexShader* vs)
 {
 	const LONG n = g_uiBiasVsN;
-	for (LONG i = 0; i < n; ++i) if (g_uiBiasVs[i] == vs) return true;
+	for (LONG i = 0; i < n; ++i) if (g_uiBiasVs[i] == vs) return i;
+	return -1;
+}
+static bool UiBiasIsUiVs(ID3D11VertexShader* vs) { return UiBiasVsIndex(vs) >= 0; }
+static bool UiBiasIsUiCtx(void* c)
+{
+	const LONG n = g_uiBiasCtxN;
+	for (LONG i = 0; i < n; ++i) if (g_uiBiasCtx[i] == c) return true;
 	return false;
+}
+// Under the lock: vs learned (its reference kept), clip: from a clip program's draw
+static void UiBiasLearnLocked(ID3D11VertexShader* vs, bool clip)
+{
+	if (UiBiasIsUiVs(vs) || g_uiBiasVsN >= kUiBiasVsMax) return;
+	vs->AddRef();
+	g_uiBiasVs[g_uiBiasVsN] = vs;
+	g_uiBiasVsClip[g_uiBiasVsN] = clip;
+	InterlockedIncrement(&g_uiBiasVsN);
+}
+// No constant buffer bound in any of the draw's vertex-shader slots: the UI's vertex shaders are pass-throughs without one (its
+// vertices arrive in clip space, projected on the CPU: idea-ui-scaling.md 6c test 2), while a 3D or map vertex shader needs its
+// transforms from one.
+static bool UiBiasVsNoConstants(ID3D11DeviceContext* c, UINT* nBound)
+{
+	ID3D11Buffer* cb[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT] = {};
+	c->VSGetConstantBuffers(0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT, cb);
+	UINT n = 0;
+	for (UINT i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; ++i) if (cb[i]) { ++n; cb[i]->Release(); }
+	if (nBound) *nBound = n;
+	return n == 0;
 }
 
 // Under the lock: the copy for orig (made on first use; orig itself when it cannot be made or the cache is full).
@@ -426,8 +462,23 @@ bool UiBias_IsUiDraw(ID3D11DeviceContext* c)
 	ID3D11VertexShader* vs = nullptr;
 	c->VSGetShader(&vs, nullptr, nullptr);
 	if (!vs) return false;
-	bool ui = UiBiasIsUiVs(vs);
-	if (!ui)
+	const LONG k = UiBiasVsIndex(vs);
+	bool ui = k >= 0;
+	if (ui)
+	{
+		// a vertex shader learned from a clip program marks its context as one the UI draws on
+		if (g_uiBiasVsClip[k] && !UiBiasIsUiCtx(c))
+		{
+			AcquireSRWLockExclusive(&g_uiBiasLock);
+			if (!UiBiasIsUiCtx(c) && g_uiBiasCtxN < kUiBiasCtxMax)
+			{
+				g_uiBiasCtx[g_uiBiasCtxN] = c;
+				InterlockedIncrement(&g_uiBiasCtxN);
+			}
+			ReleaseSRWLockExclusive(&g_uiBiasLock);
+		}
+	}
+	else
 	{
 		// a clip program's draw: its vertex shader is a UI one (learned once, its reference kept)
 		ID3D11PixelShader* ps = nullptr;
@@ -435,18 +486,25 @@ bool UiBias_IsUiDraw(ID3D11DeviceContext* c)
 		int which = -1;
 		if (ps)
 		{
-			for (int k = 0; k < kUiClipN; ++k) if (ps == g_uiClipPs[k]) { which = k; break; }
+			for (int j = 0; j < kUiClipN; ++j) if (ps == g_uiClipPs[j]) { which = j; break; }
 			ps->Release();
 		}
-		if (which >= 0)
+		// else a draw on a UI context with no vertex-shader constant buffer: another UI vertex shader (the city screen's frames,
+		// scrollbars and meters draw through a UI vertex shader before, or without, any clip program drawing with it; Task 21)
+		const bool ctxUi = which < 0 && UiBiasIsUiCtx(c) && g_uiBiasVsN < kUiBiasVsMax && UiBiasVsNoConstants(c, nullptr);
+		if (which >= 0 || ctxUi)
 		{
 			AcquireSRWLockExclusive(&g_uiBiasLock);
 			if (!UiBiasIsUiVs(vs) && g_uiBiasVsN < kUiBiasVsMax)
 			{
-				vs->AddRef();
-				g_uiBiasVs[g_uiBiasVsN] = vs;
-				InterlockedIncrement(&g_uiBiasVsN);
-				ULOG("ui mip bias: UI vertex shader %p learned from clip program PS %08x (%ld known)", (void*)vs, kUiClip[which].fnv, g_uiBiasVsN);
+				UiBiasLearnLocked(vs, which >= 0);
+				if (which >= 0)
+				{
+					ULOG("ui mip bias: UI vertex shader %p learned from clip program PS %08x (%ld known)", (void*)vs, kUiClip[which].fnv, g_uiBiasVsN);
+					if (!UiBiasIsUiCtx(c) && g_uiBiasCtxN < kUiBiasCtxMax) { g_uiBiasCtx[g_uiBiasCtxN] = c; InterlockedIncrement(&g_uiBiasCtxN); }
+				}
+				else
+					ULOG("ui mip bias: UI vertex shader %p learned from a draw with no vertex-shader constant buffer on a UI context (%ld known)", (void*)vs, g_uiBiasVsN);
 			}
 			ui = UiBiasIsUiVs(vs);
 			ReleaseSRWLockExclusive(&g_uiBiasLock);
@@ -455,6 +513,25 @@ bool UiBias_IsUiDraw(ID3D11DeviceContext* c)
 	vs->Release();
 	return ui;
 }
+
+void UiBias_DescribeDraw(ID3D11DeviceContext* c, char* buf, size_t n)
+{
+	if (!buf || !n) return;
+	buf[0] = 0;
+	if (!c) return;
+	ID3D11VertexShader* vs = nullptr;
+	ID3D11PixelShader* ps = nullptr;
+	c->VSGetShader(&vs, nullptr, nullptr);
+	c->PSGetShader(&ps, nullptr, nullptr);
+	UINT ncb = 0;
+	UiBiasVsNoConstants(c, &ncb);
+	_snprintf_s(buf, n, _TRUNCATE, "vs %p%s, %u vs constant buffers, ps %p, %s context, %s", (void*)vs, vs && UiBiasIsUiVs(vs) ? " (ui)" : "",
+	            ncb, (void*)ps, UiBiasIsUiCtx(c) ? "a UI" : "not a UI", c->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE ? "immediate" : "deferred");
+	if (vs) vs->Release();
+	if (ps) ps->Release();
+}
+
+LONG UiBias_CtxCount() { return g_uiBiasCtxN; }
 
 bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
 {

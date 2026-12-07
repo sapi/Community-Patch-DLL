@@ -196,9 +196,10 @@ cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /LD "%ROOT%tests\ui_peek_peer.cpp" ^
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /DUNICODE /D_UNICODE /I "%GEN%" /I "%ROOT%composite" "%ROOT%tests\ui_scale_test.cpp" ^
    "%ROOT%composite\ui_scale.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\ui_scale_test.pdb" /Fe"%BIN%\ui_scale_test.exe" /link /DEBUG user32.lib d3d11.lib || exit /b 1
 rem UI art (ui_art_format.h, ui_art.cpp): ui_art_test.exe, the unit test of the store format and texture hash shared with the x64
-rem generator, and of the compositor's art switch on WARP devices (shell\tests\test_ui_art.py; test program only)
-cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /I "%ROOT%composite" "%ROOT%tests\ui_art_test.cpp" "%ROOT%composite\ui_art.cpp" ^
-   /Fo"%OBJ86%\\" /Fd"%OBJ86%\ui_art_test.pdb" /Fe"%BIN%\ui_art_test.exe" /link /DEBUG d3d11.lib || exit /b 1
+rem generator, and of the compositor's art switch on WARP devices, with composite\ui_scale.cpp's UI-draw test linked in for the
+rem miss list and the map-draw audit (shell\tests\test_ui_art.py; test program only)
+cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi /I "%GEN%" /I "%ROOT%composite" "%ROOT%tests\ui_art_test.cpp" "%ROOT%composite\ui_art.cpp" ^
+   "%ROOT%composite\ui_scale.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\ui_art_test.pdb" /Fe"%BIN%\ui_art_test.exe" /link /DEBUG user32.lib d3d11.lib || exit /b 1
 rem ticket 5200: minimap_copy_host.exe, the unit test of composite\minimap_copy.cpp on a WARP device (shell\tests\test_minimap_copy.py; test program only)
 cl /nologo /O2 %CRT% %SAN% /W3 /EHsc /Zi %EXEINC% /DUNICODE /D_UNICODE /I "%ROOT%common" /I "%ROOT%composite" "%ROOT%tests\minimap_copy_host.cpp" ^
    "%ROOT%composite\minimap_copy.cpp" /Fo"%OBJ86%\\" /Fd"%OBJ86%\minimap_copy_host.pdb" /Fe"%BIN%\minimap_copy_host.exe" /link /DEBUG d3d11.lib dxgi.lib || exit /b 1

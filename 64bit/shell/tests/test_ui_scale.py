@@ -33,7 +33,7 @@ import desktops
 import shellrun
 
 MIN_UNIT_CHECKS = 300   # 2026-12-06: a lower bound
-SECTIONS = ("layout", "state", "clip-math", "scan", "objects", "draw", "contexts", "mouse", "unload")
+SECTIONS = ("layout", "state", "clip-math", "scan", "objects", "draw", "contexts", "bias second vs", "mouse", "unload")
 # The camera (and with it the scale) is read only while a server's section exists, as in the game: each run starts one.
 HOST = ("--vsync", "0", "--occluded-sleep", "0", "--borderless", "--size", "1920x1080")
 

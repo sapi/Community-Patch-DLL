@@ -722,6 +722,9 @@ static int MipDraw(ID3D11DeviceContext* c, ID3D11VertexShader* vs, ID3D11PixelSh
 	c->IASetInputLayout(nullptr);
 	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	c->VSSetShader(vs, nullptr, 0);
+	// a map vertex shader reads its transforms from a constant buffer; the UI's are constant-free pass-throughs (Task 21)
+	ID3D11Buffer* vcb = vs == r.vsMap ? r.cb : nullptr;
+	c->VSSetConstantBuffers(0, 1, &vcb);
 	c->PSSetShader(ps, nullptr, 0);
 	c->PSSetConstantBuffers(0, 1, &r.cb);
 	c->PSSetShaderResources(0, 1, &r.srv);
@@ -756,6 +759,73 @@ static void SetApplied(int pct)
 	UiScaleState s = {};
 	const char* why = nullptr;
 	Step(&s, { true, true, true, 0, &a, 3840, 2160 }, &why, pct);
+}
+
+// Task 21: a second UI vertex shader (the T19 city screen's frames, scrollbar and meter) drawn before, or without, any clip program
+// drawing with it: learned at its first draw on a UI context (one a clip-learned vertex shader drew on) when no vertex-shader
+// constant buffer is bound. Not learned: the same draw with a constant buffer bound (a map draw), or on another context.
+static void TestBiasSecondVs(MipRig& r)
+{
+	UiBias_ResetForTest();
+	ID3D11VertexShader* vs2 = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateVertexShader(g_VSFullscreen, sizeof(g_VSFullscreen), nullptr, &vs2)) && vs2 && vs2 != r.vsUi);
+	if (!vs2 || vs2 == r.vsUi) { if (vs2) vs2->Release(); return; }
+	ID3D11DeviceContext* other = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &other)) && other);
+	ID3D11Buffer* none = nullptr;
+	// before any clip program drew: the second shader is not a UI one anywhere (no UI context known)
+	g_ctx->VSSetConstantBuffers(0, 1, &none);
+	g_ctx->VSSetShader(vs2, nullptr, 0);
+	g_ctx->PSSetShader(r.psMip, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 0);
+	// the first clip program's draw (vsUi) makes g_ctx a UI context
+	g_ctx->VSSetShader(r.vsUi, nullptr, 0);
+	g_ctx->PSSetShader(r.psClip, nullptr, 0);
+	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1 && UiBias_CtxCount() == 1);
+	// negative: a map draw on the UI context (its vertex shader with a constant buffer) is not learned
+	g_ctx->VSSetShader(r.vsMap, nullptr, 0);
+	g_ctx->VSSetConstantBuffers(0, 1, &r.cb);
+	g_ctx->PSSetShader(r.psMip, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
+	// negative: the second shader with a stale constant buffer still bound is not learned either
+	g_ctx->VSSetShader(vs2, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
+	// negative: the second shader, constant-free, on a context no clip-learned shader drew on
+	other->VSSetShader(vs2, nullptr, 0);
+	other->PSSetShader(r.psMip, nullptr, 0);
+	CHECK(!UiBias_IsUiDraw(other) && UiBias_VsCount() == 1);
+	// the second shader, constant-free, with a non-clip pixel shader on the UI context: learned, and a UI draw from then on
+	g_ctx->VSSetConstantBuffers(0, 1, &none);
+	CHECK(UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 2);
+	CHECK(LogHas("learned from a draw with no vertex-shader constant buffer on a UI context (2 known)"));
+	CHECK(UiBias_IsUiDraw(other));   // learned: a UI draw on any context, as a clip-learned one
+	// a shader learned that way does not make its context a UI one (only clip-learned shaders do)
+	CHECK(UiBias_CtxCount() == 1);
+	// the mip bias reaches the second shader's draws
+	SetApplied(200);
+	CHECK(UiBias_Set(-0.49f));
+	bool b = false;
+	CHECK(MipDraw(g_ctx, vs2, r.psMip, &b) == 0 && b);
+	CHECK(MipDraw(g_ctx, r.vsMap, r.psMip, &b) >= 0 && !b);   // the map draw still as drawn
+	// the diagnostic description
+	char how[160];
+	g_ctx->VSSetShader(r.vsMap, nullptr, 0);
+	g_ctx->VSSetConstantBuffers(0, 1, &r.cb);
+	UiBias_DescribeDraw(g_ctx, how, sizeof how);
+	CHECK(strstr(how, "1 vs constant buffers") && strstr(how, "a UI context") && strstr(how, "immediate") && !strstr(how, "(ui)"));
+	g_ctx->VSSetShader(vs2, nullptr, 0);
+	UiBias_DescribeDraw(g_ctx, how, sizeof how);
+	CHECK(strstr(how, "(ui)") != nullptr);
+	UiBias_DescribeDraw(other, how, sizeof how);
+	CHECK(strstr(how, "not a UI context") && strstr(how, "deferred"));
+	g_ctx->VSSetConstantBuffers(0, 1, &none);
+	UiBias_Set(0.0f);
+	SetApplied(0);
+	UiBias_ResetForTest();
+	CHECK(UiBias_CtxCount() == 0);
+	other->Release();
+	vs2->Release();
+	printf("ui_scale_test: bias second vs: done\n");
 }
 
 static void TestBias()
@@ -858,10 +928,12 @@ static void TestBias()
 	g_ctx->PSSetShader(r.psMip, nullptr, 0);
 	CHECK(UiBias_IsUiDraw(g_ctx));
 	g_ctx->VSSetShader(r.vsMap, nullptr, 0);
+	g_ctx->VSSetConstantBuffers(0, 1, &r.cb);   // a map vertex shader with its transforms
 	CHECK(!UiBias_IsUiDraw(g_ctx));
 	g_ctx->VSSetShader(nullptr, nullptr, 0);
 	CHECK(!UiBias_IsUiDraw(g_ctx) && UiBias_VsCount() == 1);
 	UiBias_ResetForTest();
+	TestBiasSecondVs(r);
 	for (ID3D11SamplerState* s : many) if (s) s->Release();
 	if (own) own->Release();
 	if (dc) dc->Release();
