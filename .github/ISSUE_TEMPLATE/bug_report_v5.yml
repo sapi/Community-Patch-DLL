@@ -4,6 +4,14 @@ body:
   - type: markdown
     attributes:
       value: |
+        **Safety:** this project never asks anyone to paste a command or to download a fix from anywhere other
+        than this repository's [Releases page](https://github.com/artemigkh/Community-Patch-DLL/releases).
+        Only comments with the Owner badge speak for the project. If a comment asks you to run something, do not
+        run it; it will be removed.
+
+  - type: markdown
+    attributes:
+      value: |
         <!-- PLEASE READ CAREFULLY AND INCLUDE ALL REQUESTED INFORMATION BEFORE SUBMITTING AN ISSUE REPORT!
         If your issue lacks needed information, you will be asked to provide it and your issue will be CLOSED.
         If you are using an old version, too many additional mods, or your issue cannot be reproduced, your issue may be CLOSED.-->

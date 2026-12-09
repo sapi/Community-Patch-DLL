@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Downloads come only from the Releases page
+    url: https://github.com/artemigkh/Community-Patch-DLL/releases
+    about: This project never asks anyone to paste a command or to download a fix from anywhere else. Only comments with the Owner badge speak for the project.
