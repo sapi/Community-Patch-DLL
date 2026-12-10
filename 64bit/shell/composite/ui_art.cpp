@@ -1014,6 +1014,16 @@ int UiArtPickPct(LONG appliedPct, const int* built, int n)
 	return best;
 }
 
+int UiArtPickPctWhole(LONG appliedPct, const int* built, int n)
+{
+	if (appliedPct <= 100 || !built) return 0;
+	if (appliedPct % 100 == 0) return UiArtPickPct(appliedPct, built, n);
+	int best = 0;
+	for (int i = 0; i < n; ++i)
+		if (built[i] % 100 == 0 && built[i] > appliedPct && (!best || built[i] < best)) best = built[i];
+	return best ? best : UiArtPickPct(appliedPct, built, n);
+}
+
 namespace
 {
 	// any loaded store holds this key
@@ -1740,6 +1750,24 @@ void UiArt_Tick(ID3D11Device* d, ID3D11DeviceContext* immediate, int targetPct)
 }
 
 bool UiArt_InUse() { return g_inUse != 0; }
+
+unsigned UiArt_SubstituteMask(UINT n, ID3D11ShaderResourceView* const* views)
+{
+	if (!views || !g_inUse) return 0;
+	if (n > 32) n = 32;
+	unsigned mask = 0;
+	AcquireSRWLockShared(&g_srw);
+	if (Table* t = g_table)
+		for (UINT i = 0; i < n; ++i)
+		{
+			ID3D11ShaderResourceView* v = views[i];
+			if (!v) continue;
+			for (uint32_t j = HashPtr(v) & t->mask; t->s[j].sub; j = (j + 1) & t->mask)
+				if (t->s[j].sub == v) { mask |= 1u << i; break; }
+		}
+	ReleaseSRWLockShared(&g_srw);
+	return mask;
+}
 
 void UiArt_NoteNonUiDraw(UINT n, ID3D11ShaderResourceView* const* views, ID3D11DeviceContext* c)
 {

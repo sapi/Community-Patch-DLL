@@ -90,6 +90,10 @@ int UiArt_LoadedSizes(int* out, int max);
 // appliedPct is UiScale_AppliedPct() (the scale used in percent: the size chosen, or the cap rounded down; 0 while no layout
 // is written).
 int UiArtPickPct(LONG appliedPct, const int* built, int n);
+// With ui_art_linear (the art drawn through linear-filtered samplers, ui_scale.h UiBias_SetLinear): at a scale between whole
+// sizes (applied % 100 != 0: 125, 150, 175 ...) the smallest built whole size above it (150 -> 200), so the art is shrunk by
+// the sampler rather than drawn 1:1 at half-pixel offsets; a whole scale, or none built above, as UiArtPickPct.
+int UiArtPickPctWhole(LONG appliedPct, const int* built, int n);
 
 // After a successful CreateTexture2D (created non-null) / CreateShaderResourceView. A null created (a validation call), a call
 // with *ownFlag() set, or a call from another device records nothing. The view's description is taken from the created view
@@ -154,6 +158,9 @@ void UiArt_NoteUiDraw(UINT n, ID3D11ShaderResourceView* const* views);
 const UINT kUiArtDrawSlots = 16;
 void UiArt_OnDraw(ID3D11DeviceContext* c);
 bool UiArt_InUse();   // a size is in use (a lock-free read: the audit's quick refusal in the draw hooks)
+// Bit i set when views[i] (i < n, at most 32) is a substitute of the current size (ui_art_linear's per-draw test: those slots get
+// a linear-filtered sampler). 0 with views null or no size in use. Any thread; the table under its shared lock.
+unsigned UiArt_SubstituteMask(UINT n, ID3D11ShaderResourceView* const* views);
 
 // Once per Present on the adopted swap chain's device, after the layout tick: when targetPct (UiArtPickPct's answer) differs from
 // the last one asked for, switches to it (a size whose store is not loaded, or 0, means no art), then rebinds the immediate

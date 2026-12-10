@@ -135,7 +135,7 @@ each option with the outline sampled directly per screen pixel: today's 1x textu
 texture, and a texture made at s with its quads snapped to whole pixels. The 2x texture came out closest at every
 scale tried (1.25, 1.33, 1.5 and 1.75), today's 1x texture furthest.
 
-One 2x set covers 1.25-2x; snapping quads (an engine change) does not help. With the mip level the sampler may blend
+One 2x set covers 1.25-2x; snapping quads (an engine change) does not help. *Qualified 2026-12-10 (idea-ui-scaling.md 10): the snap tried here rounds each quad corner, which resizes the glyph and resamples again; moving the whole quad onto the texel grid of a texture made at s gives the outline at whole pixels exactly, crisper than the 2x texture (fuzz 0.42 against 0.54 at 16 pt) in a bilinear model. Built and tried live the same day: the game samples fonts with a point filter, the snap changes nothing visible, and the 1.5x font measures softer than the point-sampled 2x one (fuzz 0.50-0.53 against 0.39-0.42). The original finding stands.* With the mip level the sampler may blend
 toward level 1 at fractional scales [I: depends on the sampler's mip filter, not measured]. Above 2x the same reasoning
 points to a texture at ceil(s). Below 1.25x not studied. For 2.5x and 3x the generator's `--scale 4` writes a 4x + 2x +
 1x chain (mip levels must halve, so 4x rather than 3x; level 1 is the 2x texture of `--scale 2` byte for byte) [C:

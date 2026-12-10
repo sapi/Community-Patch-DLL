@@ -33,7 +33,7 @@ import desktops
 import shellrun
 
 MIN_UNIT_CHECKS = 300   # 2026-12-06: a lower bound
-SECTIONS = ("layout", "state", "load screen", "clip-math", "scan", "objects", "draw", "contexts", "bias second vs", "mouse", "unload")
+SECTIONS = ("layout", "state", "load screen", "clip-math", "scan", "objects", "draw", "contexts", "bias second vs", "art linear", "mouse", "unload")
 # The camera (and with it the scale) is read only while a server's section exists, as in the game: each run starts one.
 HOST = ("--vsync", "0", "--occluded-sleep", "0", "--borderless", "--size", "1920x1080")
 
@@ -813,11 +813,11 @@ def test_shipped_defaults_leave_ui_scaling_off(run):
     run.start_server("--rate", "60", seconds=150)
     run.start_host(*HOST, "--fake-exe", "--fake-ui", "--fake-peek", seconds=6)
     finish(run)
-    assert not lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)"), lines_matching(run, r"ui ((clip |mouse )?scale|mip bias)")
+    assert not lines_matching(run, r"ui ((clip |mouse )?scale|mip bias|art linear)"), lines_matching(run, r"ui ((clip |mouse )?scale|mip bias|art linear)")
     assert all(s[:2] == (1920, 1080) for s in layouts(run)), layouts(run)
     assert lines_matching(run, r"mouse probe: cursor at 960,540", which="host")
     ini = (shellrun.SHELL / "composite" / "shell_composite.ini").read_text(encoding="utf-8")
-    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0", "ui_mip_bias=-0.49"):
+    for line in ("ui_clip_scale=0", "ui_mouse_scale=0", "ui_scale=0", "ui_mip_bias=-0.49", "ui_art_linear=0"):
         assert re.search(r"^%s$" % line, ini, re.M), line
 
 

@@ -212,6 +212,18 @@ void UiBias_DescribeDraw(ID3D11DeviceContext* c, char* buf, size_t n);
 LONG UiBias_CtxCount();      // UI contexts known
 void UiBias_Post(ID3D11DeviceContext* c, const UiBiasSave* s);
 LONG UiBias_TakeDraws();     // UI draws biased since the last call
+// ---- linear art (ui_art_linear; idea-ui-scaling.md 9) ----
+// The EXE samples its plain UI art through a point sampler, which draws art made at a fractional size (1.5x) unevenly: half the
+// quads land on half pixels. With linear on, a UI draw's pixel-shader slots 0..kUiBiasSlots-1 that hold a UI art substitute (the
+// test set by UiBias_SetSubstituteTest: ui_art.h UiArt_SubstituteMask) sample through a copy of their sampler with the point
+// minification and magnification made linear (the mip filter and the bias as for the mip bias), so 2x art is shrunk evenly. The
+// UI shaders pair texture n with sampler n (the tagged path's index texture t0 / s0 is never a substitute, so it keeps its point
+// sampler). An anisotropic sampler is left alone. Linear works with or without the mip bias, only while a scale is in force.
+// A change releases the copies. Returns true when the value changed.
+bool UiBias_SetLinear(bool on);
+bool UiBias_GetLinear();
+void UiBias_SetSubstituteTest(unsigned (*mask)(UINT n, ID3D11ShaderResourceView* const* views));
+LONG UiBias_TakeLinearDraws();   // UI draws with at least one linear slot since the last call
 LONG UiBias_VsCount();       // UI vertex shaders learned, both ways, each once (references held, so an address is never reused)
 LONG UiBias_ClipVsCount();   // of those, learned from a clip program's or a twin's draw
 LONG UiBias_CtxVsCount();    // of those, learned from a constant-free draw on a UI context

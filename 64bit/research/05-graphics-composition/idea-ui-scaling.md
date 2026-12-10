@@ -5,7 +5,7 @@ analysis) done the same day, section 6; the texture checks in section 7; Stages 
 day, sections 6a and 6b; Stage 3 (the scissor hook) run live the same day, section 6c: it rules the scissor out; section 6d finds the real cause (an offscreen target and its blit) and a side effect of ScreenResize. It
 records (1) why moving the UI out of the EXE is not needed for this goal, (2) the design that fits the patch's rules,
 (3) what the existing notes already settle, (4) a probe plan in four stages, (5) what Stage 0 needed, (6) its results,
-(6a) the Stage 1 results, (6b) the Stage 2 results, (6c) the Stage 3 results, (6d) the cause of the clipping, (7) the checks for later high-resolution textures and (8) the next steps. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
+(6a) the Stage 1 results, (6b) the Stage 2 results, (6c) the Stage 3 results, (6d) the cause of the clipping, (7) the checks for later high-resolution textures, (8) the next steps, (9) fractional scales (supersampling, and linear-filtered 2x art) and (10) text at fractional scales. Marks: [C] confirmed by decompile or dump (cited from other notes), [L] verified live (cited), [I] inferred.
 Addresses are DX11 VAs at ImageBase 0x400000 of build 4390913 unless stated.
 
 ## 1. The goal and why it narrows the problem
@@ -857,6 +857,180 @@ on a contributor's own Steam install, with their consent, without changing any g
 5. **Fonts:** one 2x font texture with its unchanged `.ggxml`, through a mod, as the live test of section 7.
 6. The 4390913 VAs of the new functions, if that build is to be supported (`tools/exebuild/gen_table.py` with a 4390913
    copy).
+
+## 9. Fractional scales: supersampling, and linear-filtered 2x art (2026-12-10) [O: a simulation; C: this repository's tests]
+
+**The question (the owner's).** 1.5x looks soft. Would drawing the UI at a whole multiple and shrinking it on the GPU
+(as macOS does for its scaled Retina modes) be sharper?
+
+**Not with the art we have.** The UI is not drawn small and stretched: the projection (section 6) rasterises every quad
+at full resolution, so only the textures are resampled. A simulation of text at s = 1.5 (D3D11 pixel centres, glyphs at
+whole and half-pixel offsets, each method scored by RMSE on 0-255 against the outline area-sampled per screen pixel; a
+scratch script, not committed) gave:
+
+| Method | RMSE | spread over offsets |
+|---|---|---|
+| direct, 1x glyphs, bilinear (stock) | 23.6 | 0.9 |
+| direct, 2x glyphs, bilinear (the 2x fonts with `ui_mip_bias`) | 6.6 | 0.6 |
+| direct, 2x glyphs blending toward their 1x mip (no bias) | 12.8 | 0.9 |
+| macOS style: a 2x-layout target, 2x art 1:1, shrunk 3/4 (area / Lanczos) | 7.5 / 5.8 | 0.8 / 0.3 |
+| supersampled at 3x layout with the 2x glyphs, then 2:1 | 9.3 | 0.5 |
+| supersampled at 3x layout with 4x glyphs, then 2:1 | 2.5 | 0.5 |
+| direct, 1.5x art, point (the art switch's 150 store) | 22.1 | **36.7** |
+| direct, 1.5x art, linear | 10.4 | 17.6 |
+| direct, 2x art, linear | 6.6 | 0.6 |
+
+A 2x texture drawn 1:1 and shrunk with one bilinear tap is the same arithmetic as sampling it directly at 1.5x, so the
+macOS route only matches what the projection already does; supersampling with the 2x art filters twice and is worse,
+and wins only with 4x art at four times the pixels (and an offscreen UI target, premultiplied blending, the popup
+dimming's back-buffer read). The fonts are already near the best possible. **The art is not:** the 150 store is
+point-sampled, so a quad at an odd layout coordinate lands on a half pixel and its art is drawn half a pixel off
+(crisp, but uneven, with possible one-pixel seams in nine-patches), and the 150 art is itself an upscale of 1x.
+
+**The prototype: `ui_art_linear`** (`[composite]`, 0 shipped, experimental). At a scale between whole sizes the art
+switch takes the smallest built whole size above it (`UiArtPickPctWhole`: 200 at 125, 150 and 175), and each UI draw's
+pixel-shader slots 0-3 that hold a substitute (`UiArt_SubstituteMask`) sample through a copy of their sampler with point
+minification and magnification made linear, the mip filter and `ui_mip_bias` kept (the mip bias's copies, keyed by
+sampler and filter). The UI's shaders pair texture n with sampler n (the RenderDoc captures' UI pixel shaders: t0/s0 the
+tagged path's index texture, read with `sample_l` at texel centres, t1/s1 the atlas or the plain texture), and a
+substitute is never an index texture, so the tagged path keeps its point sampler. Anisotropic and already-linear
+samplers are left alone. Without the art, its store or the draw hooks, the store is picked as before, so 2x art is never
+drawn point-sampled at 1.5x. Tested offline (ui_art_test `pick`, `held`; ui_scale_test `art linear`).
+
+**Live A/B (2026-12-10) [L: build 26577625, CP + VP + EUI, the turn-91 save, 5114x2120 windowed, UIScale = 2 (1.5x,
+layout 3409x1413)].** A full install of vp64-ui-scaling 41c88d16d with this composite (proxy, helper and server pack as
+the manual-play set, the 150 and 200 art stores, the art package and the 2x fonts), all through civ5-dev-tools
+gameinstall and restored after. Side A `ui_art_linear=0`, side B `=1` set while the game ran; the HUD, city screen,
+tech tree and policies were captured from the presented frame on each side (pictures local only).
+- **The switch:** at B the art went from the 150 store to the 200 store (583 textures, 5 not in the store, 0 failed,
+  0.7 s) and the point samplers of the art slots got linear copies (`filter 0x0 -> 0x14 for UI art`); about 1.6 to 2.3
+  million UI draws per 30 s sampled art through them. No exception; 120 fps (v-sync) on both sides.
+- **What it looks like:** side A's frames show the uneven point sampling the simulation predicts: staircase steps of
+  alternating width on the city banner's gold curve and its arrow, and outlines of varying thickness (the red cost
+  pill's border thicker on one stretch, a step in its bottom edge). Side B draws the same curves and borders evenly, of
+  one thickness, slightly softer. Building and tech icons are close to identical, B a little smoother at the rim.
+  Text is unchanged (the fonts are not art substitutes).
+- **The atlas fringe risk:** not seen on the tech tree's packed small icons or the city screen's icons.
+
+So for 1.25x-1.75x, `ui_art_linear` with the 2x store is the better default than the 150 store point-sampled; it also
+makes the 150 store unnecessary at those sizes when a 200 store is built (installer disk). Not covered: the other
+fractional sizes (1.25x, 1.75x) live, a non-EUI run, and screens beyond the four surveyed.
+
+## 10. Text at fractional scales: a font at the scale, drawn texel-aligned (2026-12-10) [O: a simulation checked against a live frame; C: the shaders of the RenderDoc capture]
+
+`ui_art_linear` does not touch text: in the A/B of section 9 the text pixels are identical (the fonts are their own 2x
+package). Text is what looks soft at 1.5x today, so this section asks where its softness comes from and what removes
+it. *Superseded by 10.1 (the live prototype): the EXE samples fonts with a point filter, not bilinear, so the
+"resampling blur" below does not occur in the game and the snap changes nothing visible.*
+
+**The model, checked live.** The font spike's draw model (`gpu_sim`: glyph quads at whole layout pixels times s, D3D11
+pixel centres, bilinear; here with snap modes) drawing `Turn: 91` with today's 2x texture matches the live 1.5x top bar
+with a normalised correlation of 0.954 (TwCenMT16; the other sizes 0.11 to 0.43; the other pen phase 0.880), on the Base
+layer alone.
+
+**Where the softness comes from.** Glyph metrics are whole layout pixels (`u v width height originx a b c` in the
+`.ggxml`), so at 1.5x every glyph starts on a whole or a half pixel. But the pen phase is the smaller part: the outline
+sampled per screen pixel without snapping (the "ideal" of `ui-fonts-2x.md` 6) is nearly as crisp as with it. The larger
+part is the **resampling**: a 2x texture minified to 0.75 through a bilinear filter adds a blur of about a texel on top
+of the coverage the texture already holds. A texture made at the scale itself removes that resampling, but only if each
+screen pixel centre lands on a texel centre; drawn as today (half pixels, and for 14 pt half texels too) it is the
+worst option, because every sample then averages two texels.
+
+Simulated at 1.5x, two lines (`10 Turns until a New Citizen is Born`, `+19 125 63% (24/19)  Turn: 91  600 BC`), both pen
+phases (fuzz: the share of inked pixels that are 15-85 % covered, lower is crisper; acutance: mean squared gradient per
+unit of ink, higher is crisper; rmse against the outline at the same placement):
+
+| 1.5x, TwCenMT16 (TwCenMT20) | fuzz | acutance | rmse |
+|---|---|---|---|
+| today: 2x font, quads on half pixels | 0.54 (0.44) | 159 (144) | 29.7 (15.9) |
+| 2x font, every quad corner rounded to a pixel | 0.53 (0.45) | 161 (150) | 31.5 (14.2) |
+| 2x font, quad moved whole to a pixel (size kept) | 0.50 (0.43) | 174 (153) | 32.8 (13.3) |
+| 1.5x font, quads on half pixels | 0.65 (0.57) | 139 (125) | 30.8 (28.1) |
+| 1.5x font, every quad corner rounded | 0.58 (0.50) | 153 (139) | 21.5 (18.8) |
+| **1.5x font, quad moved whole onto the texel grid** | **0.42 (0.40)** | **204 (169)** | **0** |
+| the outline per pixel, not snapped | 0.45 (0.41) | 194 (167) | 0 |
+| Tw Cen MT through FreeType, hinted, whole-pixel pens (25 px; 29 px) | 0.40 (0.41) | 199 (176) | - |
+
+The bold row is exactly the outline at whole pixels (rmse 0): each pixel is one texel, holding the outline's coverage of
+that pixel. It is as crisp as Windows' own hinted rendering of the font at that size (FreeType here, only as a yardstick
+from the installed `TCM_____.TTF`; nothing ships from it) and 22 % (16 pt) / 10 % (20 pt) less fuzzy, 28 % / 17 % sharper
+than today. Rounding each corner (what `ui-fonts-2x.md` 6 tried as "snapped quads") changes the glyph's size by up to a
+pixel and resamples again, so it barely helps; that is why that study found snapping useless. Moving the whole quad is
+what helps. What is left after it: stems one or two pixels wide by where the outline's edges fall (no hinting); the
+generator could grid-fit vertical stems at the scale as it already fits the capitals' band (not tried).
+
+**How the game could draw it.** The UI vertex shaders of the capture (`vs_1187`, `vs_1275`; `vs_1283` is the
+world-anchored one) all compute the position as `v0 * cb0[i].xy + cb0[i].zw` through the projection in CB1 and the texture
+coordinate as `v1 * cb0[j].xy + cb0[j].zw`. For a quad drawn at one texel per pixel, pixel position P and texel position T
+grow together, so `d = P - T` is the same at all four corners; moving each vertex by `round(d) - d` moves the whole quad
+onto the texel grid without changing its size, from per-vertex data alone. That is a twin of the UI vertex shader
+with four more instructions and a small constant buffer (viewport size, the bound texture's size, an on switch). The
+compositor already hooks `CreateVertexShader` and `VSSetShader` and compiles shaders at run time with the system's
+`d3dcompiler_47` (`fow_models.cpp`), and its art switch knows at each draw whether a substitute is bound
+(`UiArt_SubstituteMask`).
+
+Font textures at the scale: `vp64fonts` draws from the fitted outline at any K (the spike's `render_tex.base` is the same
+recipe); 512 x s is a whole number at 1.25, 1.5 and 1.75. They cannot go in the font package (its mip levels must halve
+from 2x), but they can go in the art store as substitutes of the 2x package's textures, picked by the applied scale like
+the art. Only text would be snapped: separate glyph quads have no shared edges, while nine-patch pieces moved by
+different amounts could open one-pixel seams, so art stays on `ui_art_linear`.
+
+**A prototype would need to settle [I until then]:** which UI vertex shader draws text and whether its texture
+coordinates are normalised (one draw in RenderDoc, or a log of the bound shader at font draws); the generator at K = 1.25,
+1.5, 1.75 and its store layout; the twin shader and its switch per draw; then the live A/B on the same screens, including
+the 14 pt sizes whose glyph rectangles start on odd pixels (half texels at 1.5x, handled by the same rule) and text in
+scrolled or clipped panels.
+
+### 10.1 The prototype, live (2026-12-10) [O: live frames at 1.5x, turn-91 save, full install; model fits]
+
+**Built** (branch `claude/ui-art-linear`, never committed, removed after this test; a local copy of the patch is in the
+git-ignored `64bit/build/removed/`): `vp64fonts --scale 1.5` (one 768 x 768 level per texture, drawn from
+the fitted outline at K = 1.5, `RenderBaseAt`; 1062 font checks pass); `composite/ui_text.cpp`, ini `ui_text_snap` (0
+shipped): at each draw with an A8 2D view in pixel-shader slots 0-3, a generated pass-through geometry shader for the bound
+vertex shader's output signature (bytecode read from the EXE's renderer tables, `UnitFilter_VsBytecode`) moves each
+triangle drawn one texel per pixel by `floor(e + 0.375) - e`; values 2-4 are diagnostics (passing / failing triangles drawn
+6 px right; every triangle moved). ui_text_test (WARP): 32 checks. The test installed the 1.5x fonts in place of the 2x
+package (same file names), the rest as the manual-play set (`c5-rc/vp64-work/textsnap/install.sh`), everything restored.
+
+**It engages as designed.** The log: two vertex shader signatures draw text (`TEXCOORD0, COLOR0, SV_POSITION` and the
+same with `TEXCOORD1`), both got a geometry shader, none refused; 154 font draws in 30 s, the font in slot 0, the viewport
+the full client. Diagnostic 2 moves every glyph of the top bar, diagnostic 3 none: all text is drawn one texel per pixel.
+
+**But the game samples fonts with a point filter.** Rendering `Turn: 91` from the real textures under four models and
+correlating with the live crops:
+
+| live frame | best model (NCC) | runner-up |
+|---|---|---|
+| today: 2x font | 2x, point (0.973) | 2x, bilinear (0.951) |
+| 1.5x font, snap on | 1.5x, point (0.9986) | 1.5x, point, other phase (0.976) |
+| 1.5x font, snap off | 1.5x, point (0.993) | 1.5x, point, other phase (0.982) |
+
+The model of section 10 (bilinear, 0.954) was the wrong one. With a point filter a draw at one texel per pixel takes one
+texel per pixel at any phase; the snap only decides which neighbour wins at an exact half (11 % of text pixels differ
+between snap on and off), never a blend. And today's 2x font is not blurred by resampling: it is point-decimated, every
+pixel one texel of the 2x texture.
+
+**Measured** on the live frames (the text's brightest channel, normalised to background and ink; fuzz and acutance as
+above):
+
+| region | today, 2x font | 1.5x font, snap off | 1.5x font, snap on |
+|---|---|---|---|
+| `Turn: 91  600 BC` (top bar) | 0.39 / 206 | 0.53 / 174 | 0.53 / 174 |
+| `+19 125 63%` (top bar) | 0.42 / 135 | 0.50 / 112 | 0.50 / 112 |
+| `10 Turns until a New Citizen is Born` (city) | 0.40 / 164 | 0.50 / 148 | 0.50 / 149 |
+| Gold ... Culture labels (city) | 0.64 / 64 | 0.66 / 58 | 0.66 / 58 |
+| State Treasury / Forge (city, right) | 0.56 / 103 | 0.59 / 93 | 0.59 / 93 |
+
+The 1.5x font is the antialiased outline at the final size, so it has more partly covered edge pixels than a point
+decimation of the 2x one, whose edges are harder but whose stems vary by a pixel (aliasing rather than blur). At native
+size the two are hard to tell apart (`c5-rc/vp64-work/textsnap/cmp/AB-*.png`). Today's live text already measures about
+as crisp as hinted FreeType at that size (0.40).
+
+**Verdict: no.** Neither a font at the scale nor the snap makes text crisper than today; the snap is inert under the
+game's point filter. The prototype (`ui_text_snap`, the generator's `--scale`, the renderer-table bytecode lookup) was
+removed from the branch. What looks soft
+at 1.5x is the glyph itself (a thin face, unhinted, antialiased at about 25 px), not how it is sampled: levers left are in
+the generator (grid-fitting stems at the scale, a coverage gamma) and would need their own look before any work.
 
 Sources: the design conversation of 2026-12-05; `insertion-point-and-frame-structure.md` 9; `overlay-system.md` 1;
 `hooks-overlays-and-ceg.md` 2-4; `../02-exe-internals/camera-and-picking.md` 4-5; `../02-exe-internals/addresses.md`;

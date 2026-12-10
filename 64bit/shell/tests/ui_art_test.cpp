@@ -785,6 +785,16 @@ static void TestPickPct()
 	CHECK(UiArtPickPct(200, nullptr, 0) == 0 && UiArtPickPct(-5, b, 2) == 0);
 	int unsorted[] = { 250, 125, 200 };
 	CHECK(UiArtPickPct(240, unsorted, 3) == 200 && UiArtPickPct(124, unsorted, 3) == 0);
+	// ui_art_linear: between whole sizes, the smallest built whole size above; a whole scale or none above as UiArtPickPct
+	CHECK(UiArtPickPctWhole(150, b, 2) == 200 && UiArtPickPctWhole(125, b, 2) == 200 && UiArtPickPctWhole(175, b, 2) == 200);
+	CHECK(UiArtPickPctWhole(200, b, 2) == 200 && UiArtPickPctWhole(250, b, 2) == 200 && UiArtPickPctWhole(300, b, 2) == 200);
+	CHECK(UiArtPickPctWhole(100, b, 2) == 0 && UiArtPickPctWhole(0, b, 2) == 0 && UiArtPickPctWhole(-5, b, 2) == 0);
+	CHECK(UiArtPickPctWhole(150, nullptr, 0) == 0);
+	int only150[] = { 150 };
+	CHECK(UiArtPickPctWhole(150, only150, 1) == 150 && UiArtPickPctWhole(125, only150, 1) == 0);   // no whole size: as before
+	int three[] = { 300, 150, 250, 200 };
+	CHECK(UiArtPickPctWhole(250, three, 4) == 300 && UiArtPickPctWhole(150, three, 4) == 200 && UiArtPickPctWhole(125, three, 4) == 200);
+	CHECK(UiArtPickPctWhole(300, three, 4) == 300 && UiArtPickPctWhole(350, three, 4) == 300);
 	printf("ui_art_test: pick: done\n");
 }
 
@@ -974,6 +984,11 @@ static void TestBindHeldAcrossSwitch()
 	ID3D11ShaderResourceView* in[1] = { v };
 	CHECK(UiArt_BeginBind(0, 1, in, &b) && b.nHeld == 1 && b.views[0] != v);
 	ID3D11ShaderResourceView* s = b.views[0];
+	// ui_art_linear's per-draw test: the substitute's slot only, never the game's original
+	{
+		ID3D11ShaderResourceView* slots[3] = { nullptr, s, v };
+		CHECK(UiArt_SubstituteMask(3, slots) == 2u && UiArt_SubstituteMask(1, in) == 0u && UiArt_SubstituteMask(3, nullptr) == 0u);
+	}
 	HANDLE h = CreateThread(nullptr, 0, SwitchOffThread, nullptr, 0, nullptr);
 	CHECK(h != nullptr);
 	if (h)
@@ -982,6 +997,10 @@ static void TestBindHeldAcrossSwitch()
 		CloseHandle(h);
 	}
 	CHECK(UiArt_CurrentPct() == 0);
+	{
+		ID3D11ShaderResourceView* slots[1] = { s };
+		CHECK(UiArt_SubstituteMask(1, slots) == 0u);   // no size in use: nothing is a substitute
+	}
 	if (b.nHeld == 1)
 	{
 		const ULONG up = s->AddRef();   // still a live object: the bind's reference holds it

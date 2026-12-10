@@ -458,10 +458,13 @@ static volatile LONG g_uiBiasClipFullLogged, g_uiBiasCtxVsFullLogged, g_uiBiasCt
 // the renderer, and an address reused by a new context only loosens this gate; the constant-buffer test still holds).
 static void* volatile g_uiBiasCtx[kUiBiasCtxMax];
 static volatile LONG g_uiBiasCtxN;
-struct UiBiasCopy { ID3D11SamplerState* orig; ID3D11SamplerState* copy; };   // copy null: could not be made (orig used)
+// copy null: could not be made (orig used). linear: the copy's point minification and magnification made linear (ui_art_linear)
+struct UiBiasCopy { ID3D11SamplerState* orig; ID3D11SamplerState* copy; bool linear; };
 static UiBiasCopy g_uiBiasCopies[kUiBiasCopyMax];
 static int g_uiBiasCopyN;
 static volatile LONG g_uiBiasDraws, g_uiBiasFullLogged, g_uiBiasFailLogged;
+static volatile LONG g_uiLinear, g_uiLinearDraws;   // ui_art_linear on; UI draws with a linear slot
+static unsigned (*volatile g_uiSubTest)(UINT n, ID3D11ShaderResourceView* const* views);
 
 static void UiBiasReleaseLocked()
 {
@@ -488,6 +491,19 @@ bool UiBias_Set(float bias)
 }
 
 float UiBias_Get() { return UiBiasFloat(g_uiBiasBits); }
+
+bool UiBias_SetLinear(bool on)
+{
+	if ((g_uiLinear != 0) == on) return false;
+	AcquireSRWLockExclusive(&g_uiBiasLock);
+	UiBiasReleaseLocked();
+	InterlockedExchange(&g_uiLinear, on ? 1 : 0);
+	ReleaseSRWLockExclusive(&g_uiBiasLock);
+	return true;
+}
+bool UiBias_GetLinear() { return g_uiLinear != 0; }
+void UiBias_SetSubstituteTest(unsigned (*mask)(UINT n, ID3D11ShaderResourceView* const* views)) { g_uiSubTest = mask; }
+LONG UiBias_TakeLinearDraws() { return InterlockedExchange(&g_uiLinearDraws, 0); }
 LONG UiBias_TakeDraws() { return InterlockedExchange(&g_uiBiasDraws, 0); }
 static bool UiBiasInList(ID3D11VertexShader* const volatile* list, LONG n, ID3D11VertexShader* vs);
 // Distinct shaders: a context-learned shader later promoted by a clip program's draw is in both lists (Task 21 review)
@@ -529,6 +545,8 @@ void UiBias_ResetForTest()
 	UiBiasForgetLocked();
 	g_uiBiasBits = 0;
 	g_uiBiasDraws = g_uiBiasFullLogged = g_uiBiasFailLogged = 0;
+	g_uiLinear = g_uiLinearDraws = 0;
+	g_uiSubTest = nullptr;
 	ReleaseSRWLockExclusive(&g_uiBiasLock);
 }
 
@@ -598,11 +616,23 @@ static bool UiBiasVsNoConstants(ID3D11DeviceContext* c, UINT* nBound)
 	return n == 0;
 }
 
-// Under the lock: the copy for orig (made on first use; orig itself when it cannot be made or the cache is full).
-static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11SamplerState* orig, float bias)
+// The filter with its point minification and magnification made linear (D3D11_FILTER bits: 0x10 min, 0x04 mag, 0x01 mip
+// linear, 0x40 anisotropic, 0x80/0x100/0x180 the reduction); an anisotropic filter unchanged.
+static D3D11_FILTER UiLinearFilter(D3D11_FILTER f) { return (f & 0x40) ? f : (D3D11_FILTER)(f | 0x14); }
+
+// Under the lock: the copy for (orig, linear) (made on first use; orig itself when it cannot be made, the cache is full, or it
+// would equal orig: no bias and the filter already linear).
+static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11SamplerState* orig, float bias, bool linear = false)
 {
+	if (linear)
+	{
+		D3D11_SAMPLER_DESC o;
+		orig->GetDesc(&o);
+		if (UiLinearFilter(o.Filter) == o.Filter) linear = false;   // nothing to change: the bias's copy (or orig) serves
+	}
+	if (!linear && bias == 0.0f) return orig;
 	for (int i = 0; i < g_uiBiasCopyN; ++i)
-		if (g_uiBiasCopies[i].orig == orig) return g_uiBiasCopies[i].copy ? g_uiBiasCopies[i].copy : orig;
+		if (g_uiBiasCopies[i].orig == orig && g_uiBiasCopies[i].linear == linear) return g_uiBiasCopies[i].copy ? g_uiBiasCopies[i].copy : orig;
 	if (g_uiBiasCopyN == kUiBiasCopyMax)
 	{
 		if (InterlockedExchange(&g_uiBiasFullLogged, 1) == 0)
@@ -616,6 +646,8 @@ static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11Samp
 	if (b < -16.0f) b = -16.0f;
 	if (b > 15.99f) b = 15.99f;
 	d.MipLODBias = b;
+	const D3D11_FILTER wasF = d.Filter;
+	if (linear) d.Filter = UiLinearFilter(d.Filter);
 	ID3D11SamplerState* copy = nullptr;
 	ID3D11Device* dev = nullptr;
 	c->GetDevice(&dev);
@@ -625,6 +657,7 @@ static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11Samp
 	orig->AddRef();
 	g_uiBiasCopies[g_uiBiasCopyN].orig = orig;
 	g_uiBiasCopies[g_uiBiasCopyN].copy = copy;
+	g_uiBiasCopies[g_uiBiasCopyN].linear = linear;
 	++g_uiBiasCopyN;
 	if (!copy)
 	{
@@ -632,7 +665,10 @@ static ID3D11SamplerState* UiBiasCopyOfLocked(ID3D11DeviceContext* c, ID3D11Samp
 			ULOG("ui mip bias: a sampler copy could not be made (0x%08X): that sampler drawn without the bias", (unsigned)hr);
 		return orig;
 	}
-	ULOG("ui mip bias: sampler copy %d made (filter 0x%X, mip LOD bias %.2f -> %.2f)", g_uiBiasCopyN, (unsigned)d.Filter, was, b);
+	if (linear)
+		ULOG("ui mip bias: sampler copy %d made (filter 0x%X -> 0x%X for UI art, mip LOD bias %.2f -> %.2f)", g_uiBiasCopyN, (unsigned)wasF,
+		     (unsigned)d.Filter, was, b);
+	else ULOG("ui mip bias: sampler copy %d made (filter 0x%X, mip LOD bias %.2f -> %.2f)", g_uiBiasCopyN, (unsigned)d.Filter, was, b);
 	return copy;
 }
 
@@ -734,24 +770,38 @@ LONG UiBias_CtxCount() { return g_uiBiasCtxN; }
 bool UiBias_Pre(ID3D11DeviceContext* c, UiBiasSave* s)
 {
 	const LONG bits = g_uiBiasBits;
-	if (!bits || UiScale_AppliedPct() == 0 || UiOwnGet()) return false;
+	const LONG linear = g_uiLinear;
+	if ((!bits && !linear) || UiScale_AppliedPct() == 0 || UiOwnGet()) return false;
 	if (!UiBias_IsUiDraw(c)) return false;
+	// ui_art_linear: which of the slots hold UI art (the art switch's substitutes)
+	unsigned art = 0;
+	unsigned (*const test)(UINT, ID3D11ShaderResourceView* const*) = g_uiSubTest;
+	if (linear && test)
+	{
+		ID3D11ShaderResourceView* v[kUiBiasSlots] = {};
+		c->PSGetShaderResources(0, kUiBiasSlots, v);
+		art = test(kUiBiasSlots, v);
+		for (int i = 0; i < kUiBiasSlots; ++i) if (v[i]) v[i]->Release();
+		if (!bits && !art) return false;
+	}
 	ID3D11SamplerState* cur[kUiBiasSlots] = {};
 	c->PSGetSamplers(0, kUiBiasSlots, cur);
 	ID3D11SamplerState* rep[kUiBiasSlots] = {};
-	bool any = false;
+	bool any = false, anyLinear = false;
 	AcquireSRWLockExclusive(&g_uiBiasLock);
-	if (g_uiBiasBits == bits)   // not turned off or changed since the check above
+	if (g_uiBiasBits == bits && g_uiLinear == linear)   // not turned off or changed since the check above
 	{
 		const float bias = UiBiasFloat(bits);
 		for (int i = 0; i < kUiBiasSlots; ++i)
 		{
-			rep[i] = cur[i] ? UiBiasCopyOfLocked(c, cur[i], bias) : nullptr;
-			if (rep[i] != cur[i]) any = true;
+			const bool lin = (art >> i) & 1u;
+			rep[i] = cur[i] ? UiBiasCopyOfLocked(c, cur[i], bias, lin) : nullptr;
+			if (rep[i] != cur[i]) { any = true; if (lin) anyLinear = true; }
 		}
 		if (any) c->PSSetSamplers(0, kUiBiasSlots, rep);
 	}
 	ReleaseSRWLockExclusive(&g_uiBiasLock);
+	if (anyLinear) InterlockedIncrement(&g_uiLinearDraws);
 	if (!any)
 	{
 		for (int i = 0; i < kUiBiasSlots; ++i) if (cur[i]) cur[i]->Release();

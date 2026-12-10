@@ -283,6 +283,8 @@ struct Config
 	int uiArt = 1;              // the UI art switch (ui_art.h): 1 = the interface textures made at install for the size in use
 	                            // replace the magnified ones while a scale is in force; acts only when a store was loaded at start
 	int uiArtMisses = 0;        // 1 = log each qualifying texture found in no store ("ui art: miss ..."; read at start)
+	int uiArtLinear = 0;        // 1 = at a scale between whole sizes the next whole size's art, sampled through linear-filtered
+	                            // copies of the UI's samplers (UiBias_SetLinear, UiArtPickPctWhole; needs the draw hooks)
 	int uiArtNote = 0, uiArtMissesNote = 0;   // 1 = neither 0 nor 1 (the default used)
 	wchar_t uiArtText[24] = L"", uiArtMissesText[24] = L"";
 	int lockstepProbe = 0;      // issue 9039: time from UpdateViews to the scene-clear list, per frame (diagnostic)
@@ -552,6 +554,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 		wcsncpy_s(c.uiArtMissesText, v, _TRUNCATE);
 		if (!wcscmp(v, L"0") || !wcscmp(v, L"1")) c.uiArtMisses = v[0] == L'1'; else { c.uiArtMisses = d.uiArtMisses; c.uiArtMissesNote = 1; }
 	}
+	if (get(L"ui_art_linear", v, MAX_PATH) && v[0]) c.uiArtLinear = _wtoi(v) != 0;
 	if (get(L"lockstep_probe", v, MAX_PATH) && v[0]) c.lockstepProbe = _wtoi(v) != 0;
 	if (get(L"lockstep", v, MAX_PATH) && v[0]) c.lockstep = _wtoi(v) != 0;
 	if (get(L"lockstep_bound_us", v, MAX_PATH) && v[0])
@@ -4508,6 +4511,16 @@ static void UiArtFault(const char* where, DWORD code)
 {
 	if (InterlockedExchange(&g_uiArtFault, 1) == 0) Log("ui art: EXCEPTION 0x%08X in %s - ui art off for the session", code, where);
 }
+// ui_art_linear's per-draw test (UiBias_SetSubstituteTest): which pixel-shader slots hold a substitute; none while the art is off
+static unsigned UiArtSubMask(UINT n, ID3D11ShaderResourceView* const* v)
+{
+	if (!UiArtOn()) return 0;
+	__try { return UiArt_SubstituteMask(n, v); }
+	__except (EXCEPTION_EXECUTE_HANDLER) { AsanAfterSeh(); UiArtFault("the linear art test", GetExceptionCode()); return 0; }
+}
+// ui_art_linear in effect: wanted, the art on and the draw hooks on (the sampler copies are made there); otherwise the store is
+// picked as without it, so 2x art is never drawn point-sampled at 1.5x
+static inline bool UiArtLinearLive() { return g_cfg.uiArtLinear && UiArtOn() && g_swOn[SW_UNITS]; }
 static void UiArtCreateTex2D(ID3D11Device* d, const D3D11_TEXTURE2D_DESC* td, const D3D11_SUBRESOURCE_DATA* sd, ID3D11Texture2D* t)
 {
 	__try { UiArt_OnCreateTex2D(d, td, sd, t); }
@@ -6806,6 +6819,8 @@ static void UiClipTick()
 		if (n) { Log("ui clip scale: %ld clip draws scaled (last 30 s); %ld constant buffers", n, UiClip_CbCount()); lastLog = now; }
 		const LONG nb = UiBias_TakeDraws();
 		if (nb) { Log("ui mip bias: %ld UI draws with biased samplers (last 30 s); %ld UI vertex shaders, %ld sampler copies", nb, UiBias_VsCount(), UiBias_CopyCount()); lastLog = now; }
+		const LONG nl = UiBias_TakeLinearDraws();
+		if (nl) { Log("ui art linear: %ld UI draws sampled UI art through linear samplers (last 30 s)", nl); lastLog = now; }
 	}
 	// The mip bias follows the scale in force (plan-ui-scale-option.md 7): set while a layout of ours is written, off (the
 	// copies released) on the tick that writes the full size back
@@ -6817,7 +6832,12 @@ static void UiClipTick()
 			if (UiBias_Get() != 0.0f) Log("ui mip bias: %.2f on the UI's samplers (scale %ld %%)", UiBias_Get(), applied);
 			else Log("ui mip bias: off (%s; %ld sampler copies released)", applied ? "ui_mip_bias=0" : "no scale in force", copies);
 		}
-		InterlockedExchange(&g_uiBiasOn, UiBias_Get() != 0.0f ? 1 : 0);
+		// ui_art_linear (idea-ui-scaling.md 9): the art's slots sampled linear while a scale is in force and the art is on
+		const bool lin = applied && UiArtLinearLive();
+		if (UiBias_SetLinear(lin))
+			Log("ui art linear: %s (scale %ld %%, art size %d %%)", lin ? "on: UI art sampled through linear-filtered sampler copies" : "off",
+			    applied, UiArt_CurrentPct());
+		InterlockedExchange(&g_uiBiasOn, (UiBias_Get() != 0.0f || UiBias_GetLinear()) ? 1 : 0);
 	}
 	if (UiMouseWanted()) UiMouseTick(w, h, now);   // after a turn-off once more (g_uiMouseLive), to turn it off
 }
@@ -6839,6 +6859,7 @@ static void UiArtInit(const Config& c, const wchar_t* exePath)
 	e.uiDrawKnown = UiBias_VsCount;
 	e.describeDraw = UiBias_DescribeDraw;
 	UiArt_SetEnv(e);
+	UiBias_SetSubstituteTest(UiArtSubMask);
 	g_uiArtStores = UiArt_LoadStores();
 	g_uiArtNBuilt = UiArt_LoadedSizes(g_uiArtBuilt, _countof(g_uiArtBuilt));
 	g_uiArtAudit = c.uiArt && c.uiArtMisses && g_uiArtStores > 0;
@@ -6888,7 +6909,8 @@ static void UiArtPresentTick()
 		Log("ui art: on again: art for the interface textures created from now, and for those not yet decided about at their next bind");
 	}
 	g_uiArtTicked = true;
-	const int pct = UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
+	const int pct = UiArtLinearLive() ? UiArtPickPctWhole(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt)
+	                                  : UiArtPickPct(UiScale_AppliedPct(), g_uiArtBuilt, g_uiArtNBuilt);
 	t_inComposite = 1;   // the check's and the rebind's D3D calls and the art's creations pass every hook untouched
 	// first the textures queued at a bind (made before this DLL loaded), at most kUiArtChecksPerFrame read back
 	__try { UiArt_CheckQueued(g_dev, g_ctx, kUiArtChecksPerFrame); UiArt_Tick(g_dev, g_ctx, pct); }
@@ -7314,6 +7336,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("ui_scale", "%d", c.uiScalePct);
 	add("ui_art", "%d", c.uiArt);
 	add("ui_art_misses", "%d", c.uiArtMisses);
+	add("ui_art_linear", "%d", c.uiArtLinear);
 	add("lockstep_probe", "%d", c.lockstepProbe);
 	add("lockstep", "%d", c.lockstep);
 	add("lockstep_bound_us", "%u", c.boundUs);

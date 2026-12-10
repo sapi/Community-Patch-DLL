@@ -1206,6 +1206,123 @@ static void SetApplied(int pct)
 	Step(&s, { true, true, true, 0, &a, 3840, 2160 }, &why, pct);
 }
 
+// ---- ui_art_linear: the UI art's slots sampled through linear-filtered sampler copies -------------------------------------
+static ID3D11ShaderResourceView* g_linSub;   // the view the stand-in substitute test reports as UI art
+static unsigned LinSubTest(UINT n, ID3D11ShaderResourceView* const* v)
+{
+	unsigned m = 0;
+	for (UINT i = 0; i < n && i < 32; ++i) if (v[i] && v[i] == g_linSub) m |= 1u << i;
+	return m;
+}
+// The hooks around one draw as the composite makes them, the rig's view in slot 0 and smp in sampler slot 0: the filter of the
+// sampler bound during the draw (and its bias in *bias), or -1 when the EXE's sampler was not put back after it.
+static int LinDraw(ID3D11DeviceContext* c, ID3D11VertexShader* vs, ID3D11PixelShader* ps, ID3D11SamplerState* smp, bool* replaced, float* bias = nullptr)
+{
+	MipRig& r = g_mip;
+	c->VSSetShader(vs, nullptr, 0);
+	ID3D11Buffer* vcb = vs == r.vsMap ? r.cb : nullptr;
+	c->VSSetConstantBuffers(0, 1, &vcb);
+	c->PSSetShader(ps, nullptr, 0);
+	c->PSSetShaderResources(0, 1, &r.srv);
+	c->PSSetSamplers(0, 1, &smp);
+	UiBiasSave bs = {};
+	const bool b = UiBias_Pre(c, &bs);
+	if (replaced) *replaced = b;
+	ID3D11SamplerState* in = nullptr;
+	c->PSGetSamplers(0, 1, &in);
+	D3D11_SAMPLER_DESC d = {};
+	if (in) { in->GetDesc(&d); in->Release(); }
+	if (b) UiBias_Post(c, &bs);
+	ID3D11SamplerState* after = nullptr;
+	c->PSGetSamplers(0, 1, &after);
+	const bool back = after == smp;
+	if (after) after->Release();
+	if (bias) *bias = d.MipLODBias;
+	return back ? (int)d.Filter : -1;
+}
+
+static void TestArtLinear()
+{
+	UiClip_ResetForTest();
+	UiBias_ResetForTest();
+	if (!MipRigMake()) { CHECK(!"the mip rig"); MipRigFree(); return; }
+	MipRig& r = g_mip;
+	void* objs[kUiClipN] = {};
+	objs[0] = r.psClip;
+	UiClip_SetObjects(objs);
+	D3D11_SAMPLER_DESC sd = {};
+	sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;   // the EXE's plain art sampler
+	sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+	sd.MaxLOD = D3D11_FLOAT32_MAX;
+	ID3D11SamplerState *point = nullptr, *aniso = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateSamplerState(&sd, &point)) && point);
+	sd.Filter = D3D11_FILTER_ANISOTROPIC; sd.MaxAnisotropy = 4;
+	CHECK(SUCCEEDED(g_dev->CreateSamplerState(&sd, &aniso)) && aniso);
+	bool b = true;
+	float bias = 1.0f;
+	SetApplied(150);
+
+	// off (no bias, no linear): nothing replaced, nothing learned
+	CHECK(!UiBias_GetLinear() && LinDraw(g_ctx, r.vsUi, r.psClip, point, &b) == 0 && !b && UiBias_VsCount() == 0);
+	// on, no substitute test set: the clip draw teaches its vertex shader, but nothing is art, so nothing is replaced
+	CHECK(UiBias_SetLinear(true) && !UiBias_SetLinear(true) && UiBias_GetLinear());
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psClip, point, &b) == 0 && !b && UiBias_VsCount() == 1);
+	UiBias_SetSubstituteTest(LinSubTest);
+	g_linSub = nullptr;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0 && !b && UiBias_CopyCount() == 0);   // slot 0 not art
+	// slot 0 holds UI art: a linear copy during the draw (mip filter and bias kept), the EXE's sampler back after it
+	g_linSub = r.srv;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b, &bias) == (int)D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT && b && bias == 0.0f);
+	CHECK(UiBias_CopyCount() == 1 && LogHas("ui mip bias: sampler copy 1 made (filter 0x0 -> 0x14 for UI art, mip LOD bias 0.00 -> 0.00)"));
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0x14 && b && UiBias_CopyCount() == 1);   // the same copy again
+	CHECK(UiBias_TakeLinearDraws() == 2 && UiBias_TakeLinearDraws() == 0);
+	// a deferred context: the same
+	ID3D11DeviceContext* dc = nullptr;
+	CHECK(SUCCEEDED(g_dev->CreateDeferredContext(0, &dc)) && dc);
+	if (dc) CHECK(LinDraw(dc, r.vsUi, r.psMip, point, &b) == 0x14 && b && UiBias_CopyCount() == 1);
+	// a map draw (its own vertex shader) with UI art bound: untouched
+	CHECK(LinDraw(g_ctx, r.vsMap, r.psMip, point, &b) == 0 && !b);
+	// a sampler already linear: nothing to change without a bias
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, r.smp, &b) == 0x14 && !b);
+	// an anisotropic sampler: left alone
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, aniso, &b) == (int)D3D11_FILTER_ANISOTROPIC && !b);
+	// our own calls: untouched
+	t_own = 1;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0 && !b);
+	t_own = 0;
+	// with the mip bias as well: the art slot gets linear and the bias, another slot the bias alone (copies kept apart)
+	CHECK(UiBias_Set(-0.49f) && UiBias_CopyCount() == 0);
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b, &bias) == 0x14 && b && bias == -0.49f);
+	g_linSub = nullptr;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b, &bias) == 0 && b && bias == -0.49f && UiBias_CopyCount() == 2);
+	// an already-linear sampler as art with the bias: the bias's own copy serves (no second one)
+	g_linSub = r.srv;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, r.smp, &b, &bias) == 0x14 && b && bias == -0.49f && UiBias_CopyCount() == 3);
+	g_linSub = nullptr;
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, r.smp, &b) == 0x14 && b && UiBias_CopyCount() == 3);
+	CHECK(UiBias_Set(0.0f) && UiBias_CopyCount() == 0);
+	// no scale in force: untouched
+	g_linSub = r.srv;
+	SetApplied(0);
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0 && !b);
+	SetApplied(150);
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0x14 && b && UiBias_CopyCount() == 1);
+	// turned off: the copies released, the draws as the EXE set them
+	CHECK(UiBias_SetLinear(false) && !UiBias_GetLinear() && UiBias_CopyCount() == 0);
+	CHECK(LinDraw(g_ctx, r.vsUi, r.psMip, point, &b) == 0 && !b);
+	if (dc) dc->Release();
+	if (point) point->Release();
+	if (aniso) aniso->Release();
+	UiBias_ResetForTest();
+	void* noObjs[kUiClipN] = {};
+	UiClip_SetObjects(noObjs);
+	MipRigFree();
+	SetApplied(0);
+	g_linSub = nullptr;
+	printf("ui_scale_test: art linear: done\n");
+}
+
 // Task 21: a second UI vertex shader (the T19 city screen's frames, scrollbar and meter) drawn before, or without, any clip program
 // drawing with it: learned at its first draw on a UI context (one a clip-learned vertex shader drew on) when no vertex-shader
 // constant buffer is bound. Not learned: the same draw with a constant buffer bound (a map draw), or on another context.
@@ -2105,7 +2222,7 @@ int wmain(int argc, wchar_t** argv)
 	TestLoadScreen();
 	TestClipMath();
 	TestScan();
-	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); }
+	if (g_dev) { TestObjects(); TestDraw(); TestContexts(); TestBias(); TestArtLinear(); }
 	if (g_wnd) { TestMouse(); TestPosted(); TestUnload(argv[1]); }
 	// the log's null case: no crash without a log
 	UiScaleEnv quiet = {};
