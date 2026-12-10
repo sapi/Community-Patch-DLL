@@ -1543,6 +1543,9 @@ static void TestEarly()
 	D3D11_SHADER_RESOURCE_VIEW_DESC vdm = ViewDesc();
 	ID3D11ShaderResourceView* v6m = nullptr;
 	CHECK(SUCCEEDED(g_dev->CreateShaderResourceView(t6m, &vdm, &v6m)) && v6m);
+	// made after the DLL loaded, as ViewEarly's default: the creation hook takes the address out of the bind cache. Without it a view
+	// that reuses the address of one released above (v, v2 or v3, cached as settled) is skipped at its bind (about 1 run in 5).
+	if (v6m) UiArt_OnCreateSRV(g_dev, t6m, &vdm, v6m);
 	Note(v6m);
 	Check();
 	CHECK(UiArt_Counts().checkedAtBind == c.checkedAtBind + 1 && UiArt_Counts().refusedAtBind == c.refusedAtBind + 1 && UiArt_QueueCountForTest() == 0);
@@ -1557,6 +1560,7 @@ static void TestEarly()
 		CHECK(SUCCEEDED(g_dev->CreateTexture2D(&bd, &sd, &t6b)) && t6b);
 		D3D11_SHADER_RESOURCE_VIEW_DESC bv = ViewDesc(); bv.Format = DXGI_FORMAT_BC4_UNORM;
 		CHECK(t6b && SUCCEEDED(g_dev->CreateShaderResourceView(t6b, &bv, &v6b)) && v6b);
+		if (v6b) UiArt_OnCreateSRV(g_dev, t6b, &bv, v6b);   // as v6m
 	}
 	Note(v6b);
 	Check();
