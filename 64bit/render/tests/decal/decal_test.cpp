@@ -1,24 +1,34 @@
 // render/tests/decal/decal_test.cpp - c5r::decal::DecalPass (issue 4104, epic 0166): the decal pass and the bake after
 // it, compared with the EXE's own output for four captured tiles; negatives for every check.
 //
-// Inputs. C5R_EXE: the EXE (its shaders). C5R_DECAL_REF (default F:/c5-64bit-work/0166/4104/ref): the four reference
-// tiles A_roadfarm, B_river, C_run4_f335, D_run4_f337, each a folder made by mkref_decal.py from 4109's reference set
-// (game data, never committed). C5R_DECAL_GAME_DIR (default F:/c5-instances/c5h-g/install, the install the captures
-// came from) and C5R_DECAL_MODS (default its MODS/(2) Vox Populi) for the arm that loads the decal textures by name
-// through c5r::gamefs. A missing input FAILS the test with its path (a skip counts as a failure, COMMON 9; here it is a
-// named failure). Figures: stdout and C5R_WORK/decal/decal_ref.csv; terrain-decals.md section 11.
+// Inputs. C5R_EXE: the EXE (its shaders). C5R_DECAL_REF (default C:/c5-64bit-work/keep/4104-decal-ref/ref, the kept
+// folder of COMMON 16; its originals are F:/c5-64bit-work/0166/4104/ref, ticket 5392): the four reference tiles
+// A_roadfarm, B_river, C_run4_f335, D_run4_f337, each a folder made by mkref_decal.py from 4109's reference set (game
+// data, never committed). C5R_DECAL_VT_CAPTURE (default the kept folder's vt/5478_272734ef.bin). C5R_DECAL_GAME_DIR
+// (default F:/c5-instances/c5h-g/install, the install the captures came from) and C5R_DECAL_MODS (default its MODS/(2)
+// Vox Populi) for the arm that loads the decal textures by name through c5r::gamefs. A missing input FAILS the test with
+// its path (a skip counts as a failure, COMMON 9; here it is a named failure). Figures: stdout and
+// C5R_WORK/decal/decal_ref.csv; terrain-decals.md section 11.
+//
+// Ticket 5392: stdout is unbuffered and every input-heavy step prints a timed phase line, so a slow run shows where it
+// is; a watchdog (C5R_DECAL_WATCHDOG_S, default 300 s against the usual 11 s; 0 turns it off) ends a run that has not
+// finished with ONE loud line naming the phase and its inputs and exit code 1 (a failure, never a skip). The known cause
+// of the 2026-12-08 "hang after Start" is a saturated input drive (F:), not a wait in the test.
 #include <windows.h>
 #include <d3d11.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "c5r/bake/blend.h"
@@ -42,14 +52,94 @@ std::string env(const char* name, const char* dflt) {
     const char* e = std::getenv(name);
     return e && *e ? e : dflt;
 }
-std::string refRoot() { return env("C5R_DECAL_REF", "F:/c5-64bit-work/0166/4104/ref"); }
+std::string refRoot() { return env("C5R_DECAL_REF", "C:/c5-64bit-work/keep/4104-decal-ref/ref"); }
+std::string vtCapture() { return env("C5R_DECAL_VT_CAPTURE", "C:/c5-64bit-work/keep/4104-decal-ref/vt/5478_272734ef.bin"); }
 std::string decalGameDir() { return env("C5R_DECAL_GAME_DIR", "F:/c5-instances/c5h-g/install"); }
 std::string decalMods() {
     return env("C5R_DECAL_MODS", "F:/c5-instances/c5h-g/Documents/My Games/Sid Meier's Civilization 5/MODS/(2) Vox Populi");
 }
 const char* kTiles[4] = {"A_roadfarm", "B_river", "C_run4_f335", "D_run4_f337"};
 
+// ---------------------------------------------------------------- ticket 5392: phase lines and the watchdog
+namespace guard {
+using Clock = std::chrono::steady_clock;
+std::mutex m;
+const Clock::time_point t0 = Clock::now();
+Clock::time_point phaseAt = t0;
+std::string phaseText = "start (before the first test)";
+uint64_t readFiles = 0, readBytes = 0;
+double readMs = 0;
+
+double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+
+// The input-heavy step the run is in now, printed with the time since the start and the reference bytes read so far.
+void phase(const std::string& what) {
+    std::lock_guard<std::mutex> l(m);
+    phaseText = what;
+    phaseAt = Clock::now();
+    std::printf("  [%7.1f s] %s (reference reads so far: %llu files, %.1f MB in %.1f s)\n", since(t0), what.c_str(),
+                static_cast<unsigned long long>(readFiles), static_cast<double>(readBytes) / 1048576.0, readMs / 1000.0);
+}
+
+void countRead(size_t bytes, double ms) {
+    std::lock_guard<std::mutex> l(m);
+    ++readFiles;
+    readBytes += bytes;
+    readMs += ms;
+}
+
+[[noreturn]] void fire(double limit) {
+    std::string what;
+    double in = 0;
+    uint64_t files = 0, bytes = 0;
+    double ms = 0;
+    {
+        std::lock_guard<std::mutex> l(m);
+        what = phaseText;
+        in = since(phaseAt);
+        files = readFiles;
+        bytes = readBytes;
+        ms = readMs;
+    }
+    const char* work = std::getenv("C5R_WORK");
+    std::fprintf(stderr,
+                 "c5r_decal_test: WATCHDOG FAIL: not finished after %.0f s (C5R_DECAL_WATCHDOG_S; usually about 11 s). "
+                 "Still in: %s (for %.1f s). Reference reads so far: %llu files, %.1f MB in %.1f s (%.1f ms per file). "
+                 "A slow input drive is the known cause (ticket 5392: F: saturated on 2026-12-08); check the drive with "
+                 "tools/scenelib/diskwindow.py over the standing diskwatch record. Inputs: C5R_DECAL_REF=%s "
+                 "C5R_DECAL_GAME_DIR=%s C5R_DECAL_MODS=%s C5R_WORK=%s\n",
+                 limit, what.c_str(), in, static_cast<unsigned long long>(files), static_cast<double>(bytes) / 1048576.0, ms / 1000.0,
+                 files ? ms / static_cast<double>(files) : 0.0, refRoot().c_str(), decalGameDir().c_str(), decalMods().c_str(),
+                 work ? work : "(unset)");
+    std::fflush(stderr);
+    std::fflush(stdout);
+    // TerminateProcess, not exit(): no destructor, join or wait of the stuck step can hold the process.
+    TerminateProcess(GetCurrentProcess(), 1);
+    for (;;) Sleep(INFINITE);
+}
+
+// Started before main (static initialisation of this file): stdout unbuffered, so ctest -V shows each line as it comes.
+struct Watchdog {
+    Watchdog() {
+        std::setvbuf(stdout, nullptr, _IONBF, 0);
+        const char* e = std::getenv("C5R_DECAL_WATCHDOG_S");
+        const double limit = e && *e ? std::atof(e) : 300.0;
+        if (limit <= 0) {
+            std::printf("  watchdog off (C5R_DECAL_WATCHDOG_S=%s)\n", e);
+            return;
+        }
+        std::printf("  watchdog %.0f s (C5R_DECAL_WATCHDOG_S)\n", limit);
+        std::thread([limit]() {
+            Sleep(static_cast<DWORD>(limit * 1000.0));
+            fire(limit);
+        }).detach();
+    }
+} watchdog;
+}  // namespace guard
+using guard::phase;
+
 bool readFile(const std::string& path, std::vector<uint8_t>& out) {
+    const guard::Clock::time_point r0 = guard::Clock::now();
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     std::fseek(f, 0, SEEK_END);
@@ -58,6 +148,7 @@ bool readFile(const std::string& path, std::vector<uint8_t>& out) {
     out.resize(static_cast<size_t>(n));
     size_t got = n ? std::fread(out.data(), 1, out.size(), f) : 0;
     std::fclose(f);
+    guard::countRead(got, guard::since(r0) * 1000.0);
     return got == out.size();
 }
 
@@ -242,6 +333,7 @@ struct RefTile {
     bool load(const std::string& tileName) {
         name = tileName;
         dir = refRoot() + "/" + tileName;
+        phase("reference tile " + dir);
         std::vector<uint8_t> txt;
         if (!readFile(dir + "/tile.txt", txt)) {
             test::fail(__FILE__, __LINE__, "reference tile " + tileName + " missing: " + dir +
@@ -370,6 +462,8 @@ enum class TexSource { Captured, GameFs, NoDecals };
 // pass, bakepost; the CacheBake targets copied into a 9-mip RGBA8 pair and their mips generated (the EXE's near-camera
 // cache). Returns false (after a named failure) when an input is missing or a step fails.
 bool bakeTile(const RefTile& t, TexSource src, RunOut& out, std::string* note = nullptr) {
+    phase(t.name + ": bake (" +
+          (src == TexSource::Captured ? "captured textures" : src == TexSource::GameFs ? "install textures" : "no decals") + ")");
     shaders::ShaderSection sec;
     if (!openExe(sec)) return false;
     Dev d;
@@ -419,8 +513,10 @@ bool bakeTile(const RefTile& t, TexSource src, RunOut& out, std::string* note = 
     if (src == TexSource::GameFs) {
         gamefs::GameFiles::Options o;
         o.extraLooseRoots.push_back(wide(decalMods()));
+        phase(t.name + ": gamefs open of the install " + decalGameDir() + " and its MODS");
         st = fs.open(wide(decalGameDir()), o);
         if (!st.ok()) { test::fail(__FILE__, __LINE__, "gamefs on " + decalGameDir() + ": " + st.str()); return false; }
+        phase(t.name + ": decal pass on the install's textures");
     }
     st = pass.init(d.dev.Get(), sec, src == TexSource::GameFs ? &fs : nullptr);
     if (!st.ok()) { test::fail(__FILE__, __LINE__, "decal pass init: " + st.str()); return false; }
@@ -1135,6 +1231,7 @@ struct Fixture {
 }  // namespace
 
 C5R_TEST(game_synthetic_decals_and_negatives) {
+    phase("synthetic decals on a hardware device (C5R_EXE's shaders)");
     Fixture f;
     if (!f.init()) return;
     ID3D11DeviceContext* ctx = f.d.ctx.Get();
@@ -1221,6 +1318,7 @@ C5R_TEST(game_synthetic_decals_and_negatives) {
 C5R_TEST(game_missing_texture_file_in_the_install) {
     // an install without the file (empty Assets/ and Resource/): NotFound, counted, nothing drawn
     const std::string root = test::workDir() + "/decal_empty_install";
+    phase("missing texture file in a synthetic install " + root);
     CreateDirectoryA(test::workDir().c_str(), nullptr);
     CreateDirectoryA(root.c_str(), nullptr);
     CreateDirectoryA((root + "/Assets").c_str(), nullptr);
@@ -1304,6 +1402,7 @@ C5R_TEST(game_a8r8g8b8_decal_texture_has_its_channels_in_their_meaning) {
     // read as R8G8B8A8 draw (4104's old rule, red and blue swapped). Red, green, blue and alpha all differ.
     const uint8_t R = 220, G = 120, B = 40, A = 200;
     const std::string root = test::workDir() + "/decal_a8r8g8b8_install";
+    phase("A8R8G8B8 texture in a synthetic install " + root);
     CreateDirectoryA(test::workDir().c_str(), nullptr);
     CreateDirectoryA(root.c_str(), nullptr);
     CreateDirectoryA((root + "/Assets").c_str(), nullptr);
@@ -1382,11 +1481,13 @@ C5R_TEST(game_ref_textures_from_the_install) {
     gamefs::GameFiles fs;
     gamefs::GameFiles::Options o;
     o.extraLooseRoots.push_back(wide(decalMods()));
+    phase("install textures: gamefs open of the install " + decalGameDir() + " and its MODS");
     Status st = fs.open(wide(decalGameDir()), o);
     if (!st.ok()) {
         test::fail(__FILE__, __LINE__, "C5R_DECAL_GAME_DIR " + decalGameDir() + ": " + st.str());
         return;
     }
+    phase("install textures: each name's file against the captured texture");
     std::map<std::string, std::string> checked;
     for (int i = 0; i < 4; ++i) {
         RefTile t;
@@ -1415,8 +1516,8 @@ C5R_TEST(game_ref_textures_from_the_install) {
     }
     // VT's loose DLC files: the city-base albedo of 4.3 (frame1286, not on the four tiles) against its captured bytes.
     {
-        const std::string capPath = env("C5R_DECAL_VT_CAPTURE",
-                                        "F:/c5-64bit-work/0166/4109/exports/frame1286_bake/textures/5478_272734ef.bin");
+        const std::string capPath = vtCapture();
+        phase("install textures: VT's citybase_diff_anc.dds against " + capPath);
         std::vector<uint8_t> cap, bytes;
         std::string origin;
         if (!readFile(capPath, cap)) {
@@ -1524,6 +1625,7 @@ C5R_TEST(game_loader_draws_bit_for_bit_what_the_draws_own_reads_draw) {
     // while the draw waits, and by the loader on a SINGLETHREADED device (created at adopt): every target byte equal; the
     // loader arms read nothing in the draw.
     std::vector<std::string> names;
+    phase("loader arms on a synthetic install in " + test::workDir());
     if (!loaderInstall(test::workDir() + "/decal_0642_install", 6, names)) return;
     gamefs::GameFiles fs;
     CHECK_OK(fs.open(wide(test::workDir() + "/decal_0642_install")));
@@ -1558,11 +1660,13 @@ C5R_TEST(game_loader_draws_bit_for_bit_what_the_draws_own_reads_draw) {
     gamefs::GameFiles game;
     gamefs::GameFiles::Options o;
     o.extraLooseRoots.push_back(wide(decalMods()));
+    phase("loader arms: gamefs open of the install " + decalGameDir() + " and its MODS");
     Status st = game.open(wide(decalGameDir()), o);
     if (!st.ok()) {
         test::fail(__FILE__, __LINE__, "C5R_DECAL_GAME_DIR " + decalGameDir() + ": " + st.str());
         return;
     }
+    phase("loader arms on the install's decal textures");
     const std::vector<std::string> real = {"riverbank_d_endcap1.dds", "mine_generic_decal_s.dds", "grey.dds",
                                            "mine_generic_decal_h.dds", "riverbank_d.dds"};
     std::vector<uint8_t> rs, rl, r1;
@@ -1579,6 +1683,7 @@ C5R_TEST(game_loader_draws_bit_for_bit_what_the_draws_own_reads_draw) {
 
 C5R_TEST(game_loader_fallbacks_and_negatives) {
     std::vector<std::string> names;
+    phase("loader fallbacks and negatives on a synthetic install in " + test::workDir());
     if (!loaderInstall(test::workDir() + "/decal_0642_install_b", 4, names)) return;
     gamefs::GameFiles fs;
     CHECK_OK(fs.open(wide(test::workDir() + "/decal_0642_install_b")));

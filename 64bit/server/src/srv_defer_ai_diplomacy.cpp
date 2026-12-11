@@ -45,7 +45,7 @@ Decision Decide(bool extraOn, const std::string& extraLine, bool hasExport, int 
 	if(hasExport && exportVersion == kVersion)
 	{
 		d.call = true;
-		d.line = Fmt("defer-ai-diplomacy: [Extras] %s; the DLL's feature version %d; told the DLL %s (ticket 0787)",
+		d.line = Fmt("defer-ai-diplomacy: [Extras] %s; the DLL's feature version %d; told the DLL %s",   // ticket 0787
 		             extraLine.c_str(), exportVersion, extraOn ? "on" : "off");
 		return d;
 	}
@@ -57,11 +57,11 @@ Decision Decide(bool extraOn, const std::string& extraLine, bool hasExport, int 
 	{
 		d.report = remote;
 		d.line = Fmt("defer-ai-diplomacy: LOUD: [Extras] %s but the DLL cannot do it: %s; the AI's leader screens open "
-		             "during its turn as in the stock game%s (ticket 0787)", extraLine.c_str(), what.c_str(),
-		             remote ? "; writing the D118 report" : "");
+		             "during its turn as in the stock game%s", extraLine.c_str(), what.c_str(),
+		             remote ? "; writing the error report" : "");   // the D118 report, ticket 0787
 	}
 	else
-		d.line = Fmt("defer-ai-diplomacy: [Extras] %s; the DLL: %s; nothing to do (ticket 0787)", extraLine.c_str(),
+		d.line = Fmt("defer-ai-diplomacy: [Extras] %s; the DLL: %s; nothing to do", extraLine.c_str(),   // ticket 0787
 		             what.c_str());
 	return d;
 }
@@ -85,7 +85,7 @@ std::string Apply(HMODULE hDll, bool remote)
 	{
 		SrvExeCrash::ServerFailure f;
 		f.stage = "defer-ai-diplomacy";
-		f.title = "the option DeferAIDiplomacy is on but the game's DLL does not have the feature, ticket 0787";
+		f.title = "the option DeferAIDiplomacy is on but the game's DLL does not have the feature";   // ticket 0787
 		f.code = 0;
 		f.codeName = "none (not a crash: the game goes on)";
 		f.summary = "The option DeferAIDiplomacy is on, but the patch's game DLL does not have that feature. The game goes on, "
@@ -106,7 +106,7 @@ std::string Apply(HMODULE hDll, bool remote)
 std::string SummaryLine(const Stats& st)
 {
 	return Fmt("defer-ai-diplomacy: %s (source: %s), in effect in this game %s; queued %lld, shown at turn start %lld, "
-	           "withdrawn %lld, shown as stock %lld; AI turn holds skipped %lld, turn handover holds skipped %lld (ticket 0787)",
+	           "withdrawn %lld, shown as stock %lld; AI turn holds skipped %lld, turn handover holds skipped %lld",   // ticket 0787
 	           st.iEnabled ? "on" : "off", SourceName(st.iSource), st.iDeferredNow ? "yes" : "no", st.iQueued, st.iShown,
 	           st.iWithdrawn, st.iShownAsStock, st.iBlocksSkipped, st.iHandoversSkipped);
 }
@@ -120,7 +120,7 @@ std::string Summary()
 	st.iSize = (int)sizeof(st);
 	s_pfn(-1, &st);
 	if(st.iSize != (int)sizeof(st))
-		return Fmt("defer-ai-diplomacy: LOUD: the DLL filled %d bytes of its counters, this server reads %d (ticket 0787)",
+		return Fmt("defer-ai-diplomacy: LOUD: the DLL filled %d bytes of its counters, this server reads %d",   // ticket 0787
 		           st.iSize, (int)sizeof(st));
 	return SummaryLine(st);
 }

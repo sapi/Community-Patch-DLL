@@ -128,6 +128,17 @@ bool Engaged();
 // The hold's watchdog dropped the hold of eventId after afterMs since its take (ProxyCombatHold's watchdog sink; the
 // main thread); started: by the fight's own bound after the server started it, else by the outer bound.
 void HoldWatchdog(uint32_t eventId, DWORD afterMs, bool started);
+// Ticket 5257: the same with the bound named (ProxyCombatHold's watchdog bound sink; the glue registers this one): bound =
+// kWdOuter, kWdStarted or kWdStalled (ProxyCombatHold::WatchdogBound's values); stalledMs = for the stalled-queue bound, the
+// time without a start or end of any hold. Route S's line names it: '(never started, the stalled-queue bound: no hold
+// started or ended for N ms)'.
+enum
+{
+	kWdOuter = 0,
+	kWdStarted = 1,
+	kWdStalled = 2
+};
+void HoldWatchdogBound(uint32_t eventId, DWORD afterMs, int bound, DWORD stalledMs);
 // A part's own D118 report (its check and line), routed here: kept as that part's reason; the one report names it.
 void PartReport(int part, const char* check, const char* line);
 

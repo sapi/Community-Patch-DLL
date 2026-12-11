@@ -34,6 +34,7 @@
 // (kRtE_LuaRelease, batched) after the closure is collected.
 #include "srv_remote.h"
 #include "srv_lua_stale.h"	// ticket 0576
+#include "srv_lua_sweep.h"	// ticket 5242: kRt_LuaSweep
 #include "srv_options.h"	// ticket 4804: [Performance] GameEventsOneCrossing
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
@@ -142,6 +143,7 @@ namespace
 {
 	// ---- counters and the error list ----
 	volatile long s_lErrors = 0, s_lUnsupported = 0, s_lBadRefs = 0, s_lUnknownThreads = 0, s_lLuaCalls = 0;
+	volatile long s_lLuaSweeps = 0, s_lLuaSweepValues = 0, s_lLuaSweepStale = 0;	// ticket 5242: kRt_LuaSweep
 	CRITICAL_SECTION s_csLog;
 	std::vector<std::string> s_errors;					// first 50 scratch Lua errors
 	std::map<std::string, long> s_unsupportedKinds;
@@ -2659,6 +2661,43 @@ namespace
 		~LuaCallScope() { t_pLuaCall = rec.prev; }
 	};
 
+	// Ticket 5242: each value of a kRt_LuaSweep encoded as kRt_LuaCall's RETURN would be (status, results or the message),
+	// appended to the sweep's RETURN as bytes, and counted under the function's row of proxy-lua-calls.tsv.
+	struct SweepReplySink : SrvLuaSweep::Sink
+	{
+		vpipc::Writer* pRet;
+		LuaCtx* pCtx;
+		uint32_t uStat, uPhase, uBytesIn;
+		LARGE_INTEGER qLast;
+		void Reply(uint32_t, lua_State* S, int base, int rc)
+		{
+			FlushReleases();
+			uint8_t buf[256];
+			vpipc::Writer w;
+			w.reset(buf, sizeof(buf), true);
+			if(rc != 0)
+			{
+				const std::string msg = lua_tostring(S, -1) ? lua_tostring(S, -1) : "(non-string error)";
+				CountError("kRt_LuaSweep", msg.c_str());
+				w.u32(1);
+				vpipc::write_string(w, msg);
+			}
+			else
+			{
+				const int nres = lua_gettop(S) - base;
+				w.u32(0);
+				w.u32((uint32_t)nres);
+				for(int i = 1; i <= nres; ++i)
+					EncodeTop(S, base + i, w, pCtx);
+			}
+			pRet->bytes(w.data(), w.size());
+			LARGE_INTEGER q1;
+			QueryPerformanceCounter(&q1);
+			LuaStatAdd(uStat, pCtx->chan, uPhase, q1.QuadPart - qLast.QuadPart, uBytesIn, w.size());
+			qLast = q1;
+		}
+	};
+
 	// One argument as the report names it; false when the wire value is malformed.
 	bool DescribeValue(vpipc::Reader& r, uint32_t depth, std::string* out)
 	{
@@ -2785,6 +2824,9 @@ void LuaReport(FILE* f)
 	EnterCriticalSection(&s_csLog);
 	fprintf(f, "Lua: %ld kRt_LuaCall, %ld scratch Lua errors, %ld values that could not cross, %ld bad references, "
 	           "%ld unknown scratch threads\n", s_lLuaCalls, s_lErrors, s_lUnsupported, s_lBadRefs, s_lUnknownThreads);
+	fprintf(f, "Lua: %ld kRt_LuaSweep (ticket 5242: one crossing for one function over the values of one argument), %ld "
+	           "calls of the DLL function in them, %ld answered nil for a stale argument\n", s_lLuaSweeps, s_lLuaSweepValues,
+	        s_lLuaSweepStale);
 	fprintf(f, "Lua: %ld chunks of the DLL's Lua threads ran in the engine VM (kRtE_LuaRunChunk), %ld failed; "
 	           "luaL_loadstring hook %s\n", s_lChunks, s_lChunkErrors, o_loadstring ? "installed" : "NOT installed");
 	fprintf(f, "Lua: %ld RegisterScriptLibraries calls on a scratch state registered no global and were repeated "
@@ -3269,6 +3311,88 @@ bool HandleLuaRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc
 		LARGE_INTEGER q1;
 		QueryPerformanceCounter(&q1);
 		LuaStatAdd(statId, ctx->chan, phase, q1.QuadPart - q0.QuadPart, bytesIn, ret.size(), would);
+		return true;
+	}
+	case vpw::kRt_LuaSweep:
+	{
+		// Ticket 5242: one DLL Lua function over the values of one argument (proxy/include/vp_wire.h kRt_LuaSweep). The
+		// function and its arguments are decoded once, as kRt_LuaCall decodes them; each value runs as a kRt_LuaCall of
+		// that value would (the same protected call, the same stale-instance answer, the same reply bytes) and is counted
+		// in proxy-lua-calls.tsv under the function's row (one call per value; the crossing is kRt_LuaSweep's row).
+		InterlockedIncrement(&s_lLuaSweeps);
+		LARGE_INTEGER q0;
+		QueryPerformanceCounter(&q0);
+		const uint32_t bytesIn = args.remaining();
+		uint32_t calleeFid = 0;
+		{
+			vpipc::Reader peek = args;
+			const uint32_t tag = peek.u32();
+			calleeFid = peek.u32();
+			if(!peek.ok() || tag != vpw::kLCFunc || calleeFid == 0)
+				return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_LuaSweep: the callee is not a DLL function");
+		}
+		if(IsGameFolderFid(calleeFid))
+			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_LuaSweep: not for the Modpack Maker's functions");
+		const uint32_t statId = calleeFid < kLuaStatIndex ? calleeFid : kLuaStatOver;
+		LuaCtx* ctx = RegisteredCtx();
+		lua_State* L = ctx->L;
+		const int top = lua_gettop(L);
+		lua_checkstack(L, 64);
+		DecodeValue(L, args, ctx, 0, 0);
+		const uint32_t k = args.u32();
+		const uint32_t m = args.u32();
+		double values[SrvLuaSweep::kMax] = {};
+		for(uint32_t i = 0; i < m && i < SrvLuaSweep::kMax && args.ok(); ++i)
+			values[i] = args.f64();
+		if(m > SrvLuaSweep::kMax)
+		{
+			lua_settop(L, top);
+			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_LuaSweep: more than 64 values");
+		}
+		const LuaCallScope luaCallScope(statId, ctx->chan, args.cursor(), args.remaining());  // ticket 0422
+		const uint32_t nWord = args.u32();
+		const uint32_t n = nWord & 0x1FFFFFFFu;
+		const uint32_t phase = nWord >> 30;
+		for(uint32_t i = 0; i < n && args.ok(); ++i)
+		{
+			lua_checkstack(L, 8);
+			DecodeValue(L, args, ctx, 0, 0);
+		}
+		const char* szBad = !args.ok() ? "bad arguments"
+		                    : lua_type(L, top + 1) != LUA_TFUNCTION ? "the callee is not a function"
+		                    : SrvLuaSweep::Check(n, k, m, values);
+		if(!szBad && !lua_checkstack(L, (int)n + 16))
+			szBad = "the Lua stack cannot grow";
+		if(szBad)
+		{
+			lua_settop(L, top);
+			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, (std::string("kRt_LuaSweep: ") + szBad).c_str());
+		}
+		ret.u32(m);
+		// Ticket 0576: a Unit or City instance whose DLL object is gone never reaches the DLL: every value gets nil.
+		if(n && StaleArgs(ctx, top + 2, top + 1 + (int)n, calleeFid, NULL))
+		{
+			lua_settop(L, top);
+			FlushReleases();
+			InterlockedIncrement(&s_lLuaSweepStale);
+			const uint32_t nil[3] = {0u, 1u, vpw::kLNil};
+			for(uint32_t i = 0; i < m; ++i)
+				ret.bytes(nil, sizeof(nil));
+			LARGE_INTEGER qs;
+			QueryPerformanceCounter(&qs);
+			LuaStatAdd(statId, ctx->chan, phase, qs.QuadPart - q0.QuadPart, bytesIn, ret.size());
+			return true;
+		}
+		SweepReplySink sink;
+		sink.pRet = &ret;
+		sink.pCtx = ctx;
+		sink.uStat = statId;
+		sink.uPhase = phase;
+		sink.uBytesIn = bytesIn / m;
+		sink.qLast = q0;
+		SrvLuaSweep::Run(L, top + 1, top + 2, (int)n, (int)k, values, m, LuaPCall, sink);  // cannot refuse: checked above
+		lua_settop(L, top);
+		InterlockedExchangeAdd(&s_lLuaSweepValues, (long)m);
 		return true;
 	}
 	case vpw::kRt_LuaIndex:

@@ -72,6 +72,22 @@ PatrolLook PatrolLookD()
 	return l;
 }
 
+bool InterceptLookOfValue(int value, PatrolLook& look, const char** name)
+{
+	const char* n = nullptr;
+	switch(value)
+	{
+	case 1: look = PatrolLookA(); n = "look (a) half range at z 90"; break;
+	case 2: look = PatrolLookB(); n = "look (b) full range at z 90"; break;
+	case 3: look = PatrolLookC(); n = "look (c) half range 40 above the base"; break;
+	case 4: look = PatrolLookD(); n = "look (d) 1.5-plot ring at z 90"; break;
+	default: return false;
+	}
+	if(name)
+		*name = n;
+	return true;
+}
+
 float PatrolPhase(int32_t owner, int32_t id)
 {
 	// splitmix64 of the key: well spread for ids 1, 2, 3 ... of one owner
@@ -224,8 +240,8 @@ struct Patrol
 class AirInterceptPatrol : public UnitExtra
 {
 public:
-	AirInterceptPatrol(Vp64Opt::Id id, const PatrolLook& look, const std::map<int32_t, int32_t>& ranges)
-	    : m_id(id), m_look(look), m_ranges(ranges)
+	AirInterceptPatrol(Vp64Opt::Id id, const PatrolLook& look, const std::map<int32_t, int32_t>& ranges, bool fixedLook)
+	    : m_id(id), m_look(look), m_ranges(ranges), m_fixedLook(fixedLook)
 	{
 	}
 
@@ -235,12 +251,22 @@ public:
 
 	bool configure(const Vp64Opt::Options& o, std::string& why) override
 	{
-		(void)o;
 		if(m_id >= Vp64Opt::kCount || strcmp(Vp64Opt::Definition(m_id).key, name()) != 0)
 		{
 			why = "its option row is not AirInterceptPatrol";
 			return false;
 		}
+		// 4986 (MC #29821, the D250 pattern): the value in force is the look (read once; the module calls configure only
+		// while the extra is on)
+		const int v = Vp64Opt::Extra(o, m_id).value;
+		const char* lookName = nullptr;
+		if(!m_fixedLook && !InterceptLookOfValue(v, m_look, &lookName))
+		{
+			why = "AirInterceptPatrol = " + std::to_string(v) + " names no look";
+			return false;
+		}
+		if(!m_fixedLook)
+			m_lookNote = std::string(lookName) + " (AirInterceptPatrol = " + std::to_string(v) + ")";
 		if(!(m_look.radiusShare > 0) || !(m_look.speed > 0) || !(m_look.arcSeconds > 0) || !(m_look.lift >= 0) ||
 		   !std::isfinite(m_look.altitude))
 		{
@@ -464,6 +490,7 @@ public:
 		if(lift > srvunits::kMaxUnitExtraLift)
 			lift = srvunits::kMaxUnitExtraLift;
 		io.lift = lift;   // the seam's hunk H2
+		io.flying = true;   // ticket 5196 (hunk H3): the flight clip (1400) from the take-off to the landing's end
 		m_c.lastLift = lift;
 		m_c.flying++;
 		return true;
@@ -473,6 +500,12 @@ public:
 
 	bool takeNote(std::string& line) override
 	{
+		if(!m_lookNote.empty())   // the look line first, once after the first frame (4986)
+		{
+			line.swap(m_lookNote);
+			m_lookNote.clear();
+			return true;
+		}
 		if(m_notes.empty())
 			return false;
 		line.swap(m_notes.front());
@@ -518,6 +551,8 @@ private:
 	Vp64Opt::Id m_id;
 	PatrolLook m_look;
 	std::map<int32_t, int32_t> m_ranges;
+	bool m_fixedLook;          // true: the maker's look, whatever the value (tests); false: the value's (configure)
+	std::string m_lookNote;    // the look line, logged once after the first frame (takeNote)
 	const std::map<int32_t, int32_t>* m_rangesNow = &m_ranges;   // this frame's table (the scene's or m_ranges)
 	const c5r::heightfield::HeightGrid* m_grid = nullptr;
 	const std::vector<SrvFeed::PlayerRecord>* m_players = nullptr;
@@ -534,9 +569,15 @@ private:
 
 }  // namespace
 
+std::unique_ptr<UnitExtra> MakeAirInterceptPatrol(Vp64Opt::Id id)
+{
+	// the look: configure's, from the value (PatrolLookA until then)
+	return std::unique_ptr<UnitExtra>(new AirInterceptPatrol(id, PatrolLookA(), std::map<int32_t, int32_t>(), false));
+}
+
 std::unique_ptr<UnitExtra> MakeAirInterceptPatrol(Vp64Opt::Id id, const PatrolLook& look, const std::map<int32_t, int32_t>& ranges)
 {
-	return std::unique_ptr<UnitExtra>(new AirInterceptPatrol(id, look, ranges));
+	return std::unique_ptr<UnitExtra>(new AirInterceptPatrol(id, look, ranges, true));
 }
 
 bool InterceptCountsOf(const UnitExtra& x, InterceptCounts& out)

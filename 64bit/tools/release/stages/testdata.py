@@ -479,6 +479,8 @@ class Stage:
         # ticket 0574: an i3 release's option set goes with it too (the base's raw field: absent stays absent)
         if 'options' in getattr(self.base, 'raw', {}):
             d['options'] = self.base.raw['options']
+        if 'option_offers' in getattr(self.base, 'raw', {}):   # ticket 5388: the options page's number-box offers
+            d['option_offers'] = self.base.raw['option_offers']
         if 'purity_allowed_drops' in getattr(self.base, 'raw', {}):   # ticket 0574 (MC #7046)
             d['purity_allowed_drops'] = self.base.raw['purity_allowed_drops']
         if 'pgo_commit_override' in getattr(self.base, 'raw', {}):   # ticket 5087 (MC #24930, #25525)

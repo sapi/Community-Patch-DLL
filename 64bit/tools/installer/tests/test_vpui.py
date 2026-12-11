@@ -173,7 +173,7 @@ class VpuiInstallerTests(unittest.TestCase):
         # the finished page's box as it shows it, wrapped: joined back with nothing between the lines (as test_installer)
         fin_text = ''.join(r[5:] for r in fin.read_text(encoding='utf-8', errors='replace').splitlines()
                            if r.startswith('text|')) if fin.is_file() else ''
-        self.assertIn('Task Manager lists server.exe', fin_text, 'no finished page written')
+        self.assertIn('Task Manager lists VP64Server.exe', fin_text, 'no finished page written')   # 5135 (D366)
         return log, page_lines, fin_text
 
     def warned(self, t, why, key='55', ver=NEW):
@@ -188,10 +188,13 @@ class VpuiInstallerTests(unittest.TestCase):
         self.assertIn("run Vox Populi %s's own installer once" % ver, ln)
         self.assertIn('or copy the VPUI folder of Vox Populi %s into %s, replacing the old one.'
                       % (ver, t.game / 'Assets' / 'DLC'), ln)
-        # ticket 5158 (MC #28561): the text names the one game-folder file the installer may change
-        self.assertIn('This installer does not change that folder (the one file of the game folder it may change is '
+        # ticket 5158 (MC #28561): the text names the one game-folder file the installer may change; ticket 5295 (MC
+        # #34915): and the one file its Lua fixes may add to this very folder. Ticket 5384: that sentence only in a build
+        # whose fixes add the file (P64VpFixAddsFile, test_vp55); these fixture DLLs have no fix rows, so it is not said
+        self.assertIn('This installer does not change that folder. The only file of the game folder it may change is '
                       "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua, only when it is Vox Populi's own, as "
-                      'one of its Lua fixes). (Silent install: installed anyway.)', ln)
+                      'one of its Lua fixes. (Silent install: installed anyway.)', ln)
+        self.assertNotIn('LoadMenu.lua', ln)
         self.assertIn('with or without this patch.', ln)
         public = ln.split('checks: ', 1)[1].replace(str(self.tmp), '<scratch>')   # the scratch folder's name has 5096
         for internal in ('ticket', '5096', '5092', '#26', '#27', 'fork'):
@@ -203,8 +206,8 @@ class VpuiInstallerTests(unittest.TestCase):
         self.assertIn('text|Click Next to install the patch anyway, or Cancel to stop here: nothing has been changed yet.',
                       body)
         self.assertIn(WARN + str(t.vpui), fin)
-        self.assertIn('This installer does not change that folder (the one file of the game folder it may change is '
-                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua", fin)
+        self.assertIn('This installer does not change that folder. The only file of the game folder it may change is '
+                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua", fin)   # ticket 5295, 5384
         return ln
 
     def not_warned(self, t, key='55', want=None):

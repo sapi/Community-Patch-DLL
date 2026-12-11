@@ -169,7 +169,7 @@ struct Batch
 	// a read in two parts (4110): the copy out of the EXE (ReadBatchCopy), then its checks and hashes (ReadBatchWork)
 	unsigned char* rawPool; unsigned char* rawVerts; uint32_t* rawOrder;
 	uint32_t rawN, rawI, rawVUsed, rawVerts_n; uint64_t rawPh; unsigned char rawSig[DT_BATCH]; bool rawPending;
-	// 0649: live records outside the world's x range (OutsideX), left out of the set: their slots (the walk skips the index
+	// 0649, 5342: live records outside the world (OutsideWorld), left out of the set: their slots (the walk skips the index
 	// items and large-list nodes that name them), how many, the first one's rectangle
 	uint32_t* outSlots; uint32_t outN, outCap; float outFirst[4];
 };
@@ -267,9 +267,10 @@ struct Addr { uintptr_t tds, resmgr, farm, trSlot; };
 static Addr A;
 
 enum { T_NONE, T_OK, T_PASTCHUNK, T_NONAME, T_HUGECOUNT, T_GARBAGE, T_BADRECT, T_HUGE, T_BADGRID, T_BADTILE, T_NOTR, T_WALK, T_WALKMISS,
-	T_WALKFAULT, T_WALKSTALE, T_WALKMISSLATE, T_PATTERNS, T_SEAM, T_SEAMY, T_COUNT };
+	T_WALKFAULT, T_WALKSTALE, T_WALKMISSLATE, T_PATTERNS, T_SEAM, T_SEAMY, T_NEWMAP, T_BADRECTY, T_COUNT };
 static const char* kTestNames[T_COUNT] = { "", "ok", "pastchunk", "noname", "hugecount", "garbage", "badrect", "huge",
-	"badgrid", "badtile", "notr", "walk", "walkmiss", "walkfault", "walkstale", "walkmisslate", "patterns", "seam", "seamy" };
+	"badgrid", "badtile", "notr", "walk", "walkmiss", "walkfault", "walkstale", "walkmisslate", "patterns", "seam", "seamy", "newmap",
+	"badrecty" };
 static int g_testPattern = -1;                  // decal_test=patterns: the pattern broken in the fake image (-1 none)
 static char g_testBuild[32], g_testDrop[96];    // its build (steam id; "0" = no known build), a symbol made not carried
 static const char* kFailNames[] = { "NONE", "PATTERN", "SEH", "LAYOUT", "TOO_BIG", "SECTION", "NAMES", "ACK_TIMEOUT" };
@@ -587,12 +588,17 @@ static bool BuildTestWorld()
 		w.decals[w.nDecals++] = { 14, 1, 0.7f, 0, { 100, 101, 102 }, { 0.0f, 300.0f, -12.5f, 340.0f }, 1, true };          // past the west edge
 		w.decals[w.nDecals++] = { 15, 1, 0.7f, 0, { 100, 101, 102 }, { 3600.0f, 1000.0f, 3583.0f, 1300.0f }, 1, true };    // east, 300 high: large list
 	}
-	if (g_test == T_SEAMY)  // 0649 negative: the same form in y (past the north edge) still fails the layout check
-		w.decals[w.nDecals++] = { 13, 0, 0.7f, 0, { 100, 101, 102 }, { 1000.0f, 2570.0f, 1040.0f, 2559.0f }, 2, true };
+	if (g_test == T_SEAMY)  // 5342: the same form in y (past the north, the south edge) and in both axes (a corner): left out
+	{
+		w.decals[w.nDecals++] = { 13, 0, 0.4f, 0, { 103, 104, 1975 }, { 875.942f, 2828.69f, 936.631f, 2559.0f }, 2, true };  // north
+		w.decals[w.nDecals++] = { 14, 1, 0.7f, 0, { 100, 101, 102 }, { 1000.0f, 0.0f, 1040.0f, -20.5f }, 1, true };        // south
+		w.decals[w.nDecals++] = { 15, 1, 0.4f, 0, { 103, 104, 1975 }, { 3779.97f, 2800.1f, 3583.0f, 2559.0f }, 1, true };   // corner
+	}
 	if (g_test == T_WALKFAULT) g_walkReserved = VirtualAlloc(nullptr, 1 << 16, MEM_RESERVE, PAGE_NOACCESS);
 	if (!TestIndexAlloc(w.ix, 14, 10, 64, 16)) return false;
 	if (g_test == T_NONAME) w.decals[5].tex[2] = 150;                                     // a handle no table names
 	if (g_test == T_BADRECT) w.decals[0].rect[2] = -5.0f;
+	if (g_test == T_BADRECTY) { w.decals[0].rect[1] = 2570.0f; w.decals[0].rect[3] = 2500.0f; }   // 5342: y inverted, not at the edge
 	PutF(w.tds, 0x6C, 0.0f); PutF(w.tds, 0x70, 0.0f); PutF(w.tds, 0x74, 3583.0f); PutF(w.tds, 0x78, 2559.0f);
 	Put32(w.tds, 0xAC, DT_NIL); Put32(w.tds, 0xB0, DT_NIL);
 	Put32(w.tds, 0xB4, (uint32_t)(uintptr_t)w.vec); Put32(w.tds, 0xB8, g_test == T_HUGECOUNT ? 100000u : 2u); Put32(w.tds, 0xBC, 4);
@@ -644,6 +650,11 @@ static void TestChange()
 	{
 		w.decals[w.nDecals++] = { 7, 1, 0.7f, 0, { 100, 101, 102 }, { 700.0f, 300.0f, 760.0f, 340.0f }, 2, true };
 		TestMarkRect(w.decals[w.nDecals - 1].rect);
+	}
+	if (g_test == T_NEWMAP && w.nDecals + 2 <= 16)   // 5342: K66's new game: two river-bed records of the old map, clamped
+	{                                                // to this world by AddDecal (the y form; the corner form)
+		w.decals[w.nDecals++] = { 16, 0, 0.4f, 0, { 103, 104, 1975 }, { 875.942f, 2828.69f, 936.631f, 2559.0f }, 2, true };
+		w.decals[w.nDecals++] = { 17, 1, 0.4f, 0, { 103, 104, 1975 }, { 3779.97f, 2800.1f, 3583.0f, 2559.0f }, 1, true };
 	}
 	if (g_test == T_WALKSTALE)   // 0406: decal 2 (batch 0, slot 1) rewritten in place: same slot, same triangles, counters equal
 		for (uint32_t k = 0; k < w.nDecals; ++k)
@@ -1058,18 +1069,29 @@ static int ReadBatchCopy(uint32_t b)
 }
 
 // 0649: AddDecal takes the bounding box of the decal's vertices and clamps each side on its own: min up to the world's
-// min (TDS+0x6C), max down to the world's max (TDS+0x74). A decal whose vertices all lie past the east edge (a route
-// piece laid toward a neighbour across the wrap seam) keeps its min x past the edge and gets max x = the world's max: min x
-// > max x; past the west edge, min x = the world's min and max x below it. The draw takes a record only when its
-// rectangle overlaps the tile's ([ox - 1, ox + 64] in the last column), so it never draws one whose min x lies more than one
-// sample past the east edge (or whose max x lies more than one sample before the west edge). True for exactly that form,
-// finite, with y in order: such a record is left out of the set. Any other inverted rectangle (y, or x not clamped at an
-// edge) still fails the layout check (an unknown EXE build, D118). terrain-decals.md 21.
-static bool OutsideX(const float* r, float wx0, float wx1)
+// min (TDS+0x6C / +0x70), max down to the world's max (TDS+0x74 / +0x78). A decal whose vertices all lie past the east edge
+// (a route piece laid toward a neighbour across the wrap seam) keeps its min x past the edge and gets max x = the world's
+// max: min x > max x; past the west edge, min x = the world's min and max x below it. 5342: the same in y, past the north
+// edge (min y > max y = the world's max y) or the south edge (min y = the world's min, max y below it), alone or with the
+// x form (a corner): seen after a load and a new game on a smaller map in one EXE session, river-bed records (priority 0.4)
+// at the old map's positions, clamped to the new world (K66). The draw takes a record only when its rectangle overlaps the
+// tile's on both axes ([o - 1, o + 65], [o - 1, o + 64] in the last column; both axes use the x extent), so it never draws
+// one that lies, on either axis, more than two samples past the max edge or one sample before the min edge. True for
+// exactly that form: finite, the clamped form on at least one axis, the other axis in order or in the clamped form too;
+// such a record is left out of the set. Any other inverted rectangle (an axis inverted without its clamped side exactly
+// at the world's edge) still fails the layout check (an unknown EXE build, D118). terrain-decals.md 21 and 24.
+static bool ClampedOut(float lo, float hi, float w0, float w1)
 {
-	if (!Finite(r[0]) || !Finite(r[1]) || !Finite(r[2]) || !Finite(r[3]) || !Finite(wx0) || !Finite(wx1)) return false;
-	if (!(r[0] > r[2]) || r[1] > r[3]) return false;
-	return (r[2] == wx1 && r[0] > wx1) || (r[0] == wx0 && r[2] < wx0);
+	return (hi == w1 && lo > w1) || (lo == w0 && hi < w0);
+}
+
+static bool OutsideWorld(const float* r, float wx0, float wy0, float wx1, float wy1)
+{
+	if (!Finite(r[0]) || !Finite(r[1]) || !Finite(r[2]) || !Finite(r[3]) || !Finite(wx0) || !Finite(wy0) || !Finite(wx1) ||
+		!Finite(wy1)) return false;
+	const bool outX = ClampedOut(r[0], r[2], wx0, wx1), outY = ClampedOut(r[1], r[3], wy0, wy1);
+	if (!outX && !outY) return false;
+	return (outX || r[0] <= r[2]) && (outY || r[1] <= r[3]);
 }
 
 // Checks and hashes the copied records from rawI on while the budget allows (at least one record). 1 done (the batch is
@@ -1098,10 +1120,10 @@ static int ReadBatchWork(uint32_t b, int64_t t0)
 			for (int k = 0; k < 4; ++k) d.rect[k] = F32(r, 0x24 + 4 * k);
 			if (!tris || tris * 3u > 0xFFFEu || (uint64_t)first + 3ull * tris > verts)
 			{ _snprintf_s(g_why, _TRUNCATE, "batch %u slot %u: a record past its chunk (first vertex %u + 3 x %u triangles, %u vertices used)", b, slot, first, tris, verts); RawFree(B); return 0; }
-			if (Finite(d.priority) && OutsideX(d.rect, F32(g_hdr, 0x6C), F32(g_hdr, 0x74)))
+			if (Finite(d.priority) && OutsideWorld(d.rect, F32(g_hdr, 0x6C), F32(g_hdr, 0x70), F32(g_hdr, 0x74), F32(g_hdr, 0x78)))
 			{
-				// 0649: a decal whose vertices all lie past the world's east (west) edge, as AddDecal clamps it: the EXE's
-				// draw never takes it (terrain-decals.md 21). Left out of the set, counted; its slot kept for the walk.
+				// 0649, 5342: a decal whose vertices all lie past one of the world's edges, as AddDecal clamps it: the EXE's
+				// draw never takes it (terrain-decals.md 21, 24). Left out of the set, counted; its slot kept for the walk.
 				if (B.outN >= B.outCap)
 				{
 					const uint32_t c = B.outCap ? B.outCap * 2 : 8;
@@ -1283,7 +1305,7 @@ static uint32_t WalkLookup(uint32_t batch, uint32_t slot)
 
 static bool WalkLarge(const Decal& d) { return WalkSub(d.rect[2], d.rect[0]) > 256.0f || WalkSub(d.rect[3], d.rect[1]) > 256.0f; }
 
-// 0649: true when (batch, slot) is a live record of the snapshot left out as outside the world (OutsideX): the EXE's index
+// 0649: true when (batch, slot) is a live record of the snapshot left out as outside the world (OutsideWorld): the EXE's index
 // or large list holds it, the set does not; the walk passes over it (it takes no rank: the draw never takes it either).
 static bool WalkOut(uint32_t batch, uint32_t slot)
 {
@@ -2082,15 +2104,15 @@ static bool StepPublish(int64_t t0)
 		(unsigned long long)g_st.total, name, (unsigned long long)g_st.fnv, g_copyMs, g_st.buildMs, g_st.steps, g_st.presents,
 		Ms(g_readyQpc - g_st.startQpc));
 	{
-		// 0649: one line per set that left records out (OutsideX), with the first one's rectangle
+		// 0649, 5342: one line per set that left records out (OutsideWorld), with the first one's rectangle
 		uint32_t nOut = 0, firstB = DT_NIL;
 		for (uint32_t b = 0; b < g_st.nb; ++b) { nOut += g_b[b].outN; if (g_b[b].outN && firstB == DT_NIL) firstB = b; }
 		if (nOut)
 		{
 			const Batch& F = g_b[firstB];
-			DLOG("decal_tap: generation %u leaves out %u decal record(s) outside the world's x range %g .. %g (the EXE's draw never "
-				"takes them); the first: batch %u slot %u, rectangle (%g, %g, %g, %g)", gen, nOut, F32(g_hdr, 0x6C), F32(g_hdr, 0x74),
-				firstB, F.outSlots[0], F.outFirst[0], F.outFirst[1], F.outFirst[2], F.outFirst[3]);
+			DLOG("decal_tap: generation %u leaves out %u decal record(s) outside the world (x %g .. %g, y %g .. %g; the EXE's draw "
+				"never takes them); the first: batch %u slot %u, rectangle (%g, %g, %g, %g)", gen, nOut, F32(g_hdr, 0x6C), F32(g_hdr, 0x74),
+				F32(g_hdr, 0x70), F32(g_hdr, 0x78), firstB, F.outSlots[0], F.outFirst[0], F.outFirst[1], F.outFirst[2], F.outFirst[3]);
 		}
 	}
 	WindowEnd("READY", gen);

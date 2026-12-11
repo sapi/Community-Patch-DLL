@@ -50,7 +50,13 @@ void UiRecord(vpipc::Reader& args, uint32_t uChannel);
 std::string UiRecordSummary();
 bool InUpdate();                                // this thread is inside the dispatch of ICvGame1::Update
 uint32_t StreamOpen(const uint8_t* p, uint32_t n);
-uint32_t StreamOpenPull(uint32_t token);   // issue 2500: a pull session (kRt_StreamOpenPull)   // kRt_StreamOpen: a session over a copy of the bytes
+// issue 2500: a pull session (kRt_StreamOpenPull); ticket 5252: hasPos when the proxy sent the engine stream's key, the
+// session's absolute start and the flags (vp_wire.h), else false and zeros (an older proxy: no read-ahead)
+uint32_t StreamOpenPull(uint32_t token, bool hasPos, uint32_t key, uint32_t abs, uint32_t flags);
+// Ticket 5252: a save load's read-ahead (srv_save_readahead.h): opened on the pull session ServerHook_ICvGame2_Read
+// reads, ended after ICvGame1::ReadSupportingClassData (OnCall) or at the server's end; one report line per load
+void BeginLoadReadAhead(FDataStream& s);
+void EndLoadReadAhead(const char* szWhen);
 // Ticket 0422: the engine calls this thread is serving, outermost first ("ICvGame1::Update > runtime::kRt_LuaCall"),
 // for the dll-fatal report; "" when none. Kept as a small per-thread stack in OnCall (two stores per call).
 std::string ServedCallsText();

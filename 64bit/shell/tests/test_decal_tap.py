@@ -886,8 +886,8 @@ def test_seam_records_are_left_out_of_the_first_set(host):
     assert c["decalCount"] == 6 and c["failName"] == "NONE", c
     assert (c["walkSmall"], c["walkLarge"], c["walkMisses"]) == (6, 0, 0), c
     check_image(h.image(c), DECALS, 1, 0, [d[5] for d in expected(DECALS)], area=area_start())
-    h.wait_log(r"decal_tap: generation 1 leaves out 3 decal record\(s\) outside the world's x range 0 \.\. 3583 \(the EXE's "
-               r"draw never takes them\); the first: " + SEAM_FIRST)
+    h.wait_log(r"decal_tap: generation 1 leaves out 3 decal record\(s\) outside the world \(x 0 \.\. 3583, y 0 \.\. 2559; the "
+               r"EXE's draw never takes them\); the first: " + SEAM_FIRST)
     h.ack(1)
     h.wait(lambda c: c["heldSections"] == 0)
     h.trigger("shell_composite.decalchange")
@@ -901,16 +901,46 @@ def test_seam_records_are_left_out_of_the_first_set(host):
     assert len([ln for ln in lines if "leaves out" in ln]) == 2      # one line per generation, never per Present
 
 
-def test_seam_form_in_y_still_fails_the_layout_check(host):
-    """Negative (decal_test=seamy): the same clamped form in y (a rectangle past the north edge) is not the seam form: the
-    set is refused as before (FAILED LAYOUT, no generation, one LOUD line)."""
+def test_records_past_the_north_or_south_edge_are_left_out(host):
+    """Ticket 5342 (K66; was the 0649 negative "the form in y still fails"): decal_test=seamy: three live records as
+    AddDecal leaves a decal whose vertices all lie past the world's north edge (min y > max y = 2559, x in order: the
+    river bed of the first live run, (875.942, 2328.69, 936.631, 1791) on a 1791-high world), past the south edge (min y = 0,
+    max y below it) and past the north-east corner (both axes in the clamped form: the second live run). The EXE's draw
+    never takes them (the tile overlap test, terrain-decals.md 18.3): the first set is accepted with them left out, one
+    line names the count, no LOUD line. Before the fix: FAILED LAYOUT and no generation (the live fatal)."""
     h = host(dict(VPSHELL_DECAL_TEST="seamy", VPSHELL_DECAL_NET_MS="300"), seconds=4)
-    c = h.wait_state("FAILED")
-    assert c["failName"] == "LAYOUT" and c["generation"] == 0, c
-    h.wait_log(r"decal_tap: LOUD: FAILED LAYOUT: batch 0 slot 3: rectangle \(1000, 2570, 1040, 2559\) or priority 0.7 not "
-               r"valid - the last good image stays; retried")
+    c = h.wait_state("READY", generation=1)
+    assert c["decalCount"] == 6 and c["failName"] == "NONE", c
+    assert (c["walkSmall"], c["walkLarge"], c["walkMisses"]) == (6, 0, 0), c
+    check_image(h.image(c), DECALS, 1, 0, [d[5] for d in expected(DECALS)], area=area_start())
+    h.wait_log(r"decal_tap: generation 1 leaves out 3 decal record\(s\) outside the world \(x 0 \.\. 3583, y 0 \.\. 2559; the "
+               r"EXE's draw never takes them\); the first: batch 0 slot 3, rectangle \(875.942, 2828.69, 936.631, 2559\)")
     h.finish()
-    assert not any("leaves out" in ln for ln in h.lines())
+    assert not any("LOUD" in ln for ln in h.lines())
+
+
+def test_new_game_with_old_map_records_clamped_to_the_new_world_publishes(host):
+    """Ticket 5342 (K66), the live sequence: load 1's set acknowledged, then a new game (gridSeq 2) whose records hold two
+    river beds of the old map at positions past the new world's edges, clamped by AddDecal to it (the y form and the
+    corner form, the two live runs' rectangles moved onto this world). The new load's first set must come (READY
+    generation 2 of load 2, changedSince 0, the two left out): before the fix the read failed its layout check (FAILED
+    LAYOUT), the records never changed, so no set came and the server's install bound ended the game (D118)."""
+    h = host(dict(VPSHELL_DECAL_TEST="newmap", VPSHELL_DECAL_NET_MS="300"), seconds=8)
+    h.wait_state("READY", generation=1, loadSeq=1)
+    h.ack(1)
+    h.wait(lambda c: c["heldSections"] == 0)
+    (h.dir / "decal_tap.grid").write_text("2")
+    time.sleep(0.2)
+    h.trigger("shell_composite.decalchange")
+    c = h.wait_state("READY", generation=2, timeout_s=3)
+    after = [d for d in DECALS if d[0] != 4] + [NEW_ROAD]
+    assert (c["loadSeq"], c["changedSince"], c["added"], c["removed"], c["decalCount"]) == (2, 0, 6, 0, 6), c
+    assert c["failName"] == "NONE", c
+    check_image(h.image(c), after, 2, 0, [d[5] for d in expected(after)])
+    h.wait_log(r"decal_tap: generation 2 leaves out 2 decal record\(s\) outside the world \(x 0 \.\. 3583, y 0 \.\. 2559; the "
+               r"EXE's draw never takes them\); the first: batch 0 slot 3, rectangle \(875.942, 2828.69, 936.631, 2559\)")
+    h.finish()
+    assert not any("FAILED" in ln for ln in h.lines())
 
 
 # ======================================================================================================================
@@ -921,6 +951,8 @@ def test_seam_form_in_y_still_fails_the_layout_check(host):
     ("noname", "NAMES", r"texture handle 150 has no name \(not in the resource map, not a blank spec, not a farm type\)"),
     ("hugecount", "LAYOUT", r"absurd batch count 100000 \(capacity 4, vector 0x[0-9A-F]+\)"),
     ("badrect", "LAYOUT", r"batch 0 slot 0: rectangle \(10, 20, -5, 60.25\) or priority 0.7 not valid"),
+    # 5342: y inverted without its clamped side at the world's edge is still refused (only the clamped form is left out)
+    ("badrecty", "LAYOUT", r"batch 0 slot 0: rectangle \(10, 2570, 74.5, 2500\) or priority 0.7 not valid"),
 ])
 def test_bad_records_fail_without_a_generation(host, mode, fail, text):
     """A failed check publishes nothing: FAILED with its reason and one LOUD line, the host goes on, the tap is not

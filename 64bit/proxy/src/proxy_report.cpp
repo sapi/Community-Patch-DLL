@@ -6,6 +6,7 @@
 #include "../../shell/common/vp_overlays.h"  // ticket 0877: RTSS and the known overlays (header only, by path)
 #include "../../shell/common/vp_adapters.h"  // ticket 0942: the DXGI adapters and each process's (header only, by path)
 #include "../../shell/common/vp_build_origin.h"  // ticket 0953: "DLL build: official | local (...)" (header only, by path)
+#include "../../shell/common/vp_native_machine.h"  // ticket 5365: the native machine (IsWow64Process2; header only, by path)
 #include "proxy_pack.h"
 #include "proxy_session.h"
 #include "proxy_u8.h"  // ticket 5212: PackFileState's wide file call
@@ -310,8 +311,10 @@ std::string SystemText()
 	IsWow64Process(GetCurrentProcess(), &wow);
 	SYSTEM_INFO si;
 	GetNativeSystemInfo(&si);
-	s += Fmt("processors: %lu (native architecture %u), this process %s\n", si.dwNumberOfProcessors,
-	         si.wProcessorArchitecture, wow ? "32-bit on a 64-bit Windows (WOW64)" : "native");
+	// ticket 5365: in the 32-bit EXE GetNativeSystemInfo reads the emulated architecture on ARM64; the native machine
+	s += Fmt("processors: %lu (%s), this process %s\n", si.dwNumberOfProcessors,
+	         VpNativeMachine::ArchText(si.wProcessorArchitecture).c_str(),
+	         wow ? "32-bit on a 64-bit Windows (WOW64)" : "native");
 	// memory
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
@@ -428,7 +431,8 @@ std::string RingSyncLine()
 	HMODULE m = GetModuleHandleW(L"shell_composite.dll");
 	RingSyncFn fn = m ? (RingSyncFn)GetProcAddress(m, "VPShell_RingSync") : NULL;
 	if (!m) return "frame hand-over: no compositor in this process\n";
-	if (!fn) return "frame hand-over: the compositor has no VPShell_RingSync (a compositor before ticket 0875)\n";
+	// a compositor before ticket 0875
+	if (!fn) return "frame hand-over: the compositor has no VPShell_RingSync (an older compositor)\n";
 	char b[512] = "";
 	fn(b, (unsigned)sizeof(b));
 	b[sizeof(b) - 1] = 0;
@@ -446,6 +450,185 @@ std::string Tail(const std::string& path, size_t n, std::string* why)
 		return std::string();
 	}
 	return out;
+}
+
+// ================================================================================================ ticket 0930
+namespace
+{
+const DWORD kCopyBuf = 256 * 1024;  // the copy's buffer (heap; the EXE's address space may be tight at its end)
+
+bool ReadAt(HANDLE h, ULONGLONG at, char* buf, DWORD n, DWORD* got, DWORD* err)
+{
+	LARGE_INTEGER p;
+	p.QuadPart = (LONGLONG)at;
+	if (!SetFilePointerEx(h, p, NULL, FILE_BEGIN) || !ReadFile(h, buf, n, got, NULL))
+	{
+		*err = GetLastError();
+		return false;
+	}
+	return true;
+}
+
+bool WriteBytes(HANDLE h, const char* p, DWORD n, DWORD* err)
+{
+	DWORD w = 0;
+	if (n && (!WriteFile(h, p, n, &w, NULL) || w != n))
+	{
+		*err = GetLastError();
+		if (!*err) *err = ERROR_WRITE_FAULT;
+		return false;
+	}
+	return true;
+}
+
+// [from, to) of in appended to out; false (with *err) at a read or write error. A source shorter than to (it cannot
+// shrink while the composite appends; a test may cut it) ends the copy early without an error.
+bool CopyRange(HANDLE in, HANDLE out, ULONGLONG from, ULONGLONG to, char* buf, ULONGLONG* copied, DWORD* err)
+{
+	while (from < to)
+	{
+		const DWORD want = (DWORD)(to - from < kCopyBuf ? to - from : kCopyBuf);
+		DWORD got = 0;
+		if (!ReadAt(in, from, buf, want, &got, err)) return false;
+		if (got == 0) return true;
+		if (!WriteBytes(out, buf, got, err)) return false;
+		from += got;
+		*copied += got;
+	}
+	return true;
+}
+
+// The end of the last whole line at or before at (after its '\n'), looked for in the kCopyBuf bytes before at; at
+// itself when that window holds no line end. lastNl false: the start of the first whole line at or after at (after the
+// first '\n' in the window from at); at when none.
+ULONGLONG LineBound(HANDLE in, ULONGLONG at, ULONGLONG lo, ULONGLONG hi, bool lastNl, char* buf)
+{
+	DWORD err = 0, got = 0;
+	if (lastNl)
+	{
+		const ULONGLONG from = at - lo > kCopyBuf ? at - kCopyBuf : lo;
+		if (!ReadAt(in, from, buf, (DWORD)(at - from), &got, &err)) return at;
+		for (DWORD i = got; i > 0; --i)
+			if (buf[i - 1] == '\n') return from + i;
+		return at;
+	}
+	const DWORD n = (DWORD)(hi - at > kCopyBuf ? kCopyBuf : hi - at);
+	if (!ReadAt(in, at, buf, n, &got, &err)) return at;
+	for (DWORD i = 0; i < got; ++i)
+		if (buf[i] == '\n') return at + i + 1;
+	return at;
+}
+}  // namespace
+
+bool CopyCompositeLog(const std::wstring& runDir, const char* when, std::string* line, size_t cap)
+{
+	const char* w = when && *when ? when : "the end";
+	if (runDir.empty())
+	{
+		*line = Fmt("composite log: not copied at %s: no run folder", w);
+		return false;
+	}
+	const std::wstring src = ShellCompositeLog();
+	if (src.empty())
+	{
+		*line = Fmt("composite log: not copied at %s: no compositor log in this process", w);
+		return false;
+	}
+	const std::string srcShown = ProxySession::Utf8(src);
+	std::wstring dst = runDir;
+	if (dst[dst.size() - 1] != L'\\' && dst[dst.size() - 1] != L'/') dst += L"\\";
+	dst += L"shell_composite.log";
+	{
+		wchar_t a[MAX_PATH * 2], b[MAX_PATH * 2];
+		const DWORD na = GetFullPathNameW(src.c_str(), MAX_PATH * 2, a, NULL);
+		const DWORD nb = GetFullPathNameW(dst.c_str(), MAX_PATH * 2, b, NULL);
+		if (na && na < MAX_PATH * 2 && nb && nb < MAX_PATH * 2 && _wcsicmp(a, b) == 0)
+		{
+			*line = Fmt("composite log: not copied at %s: %s is the run folder's own file", w, srcShown.c_str());
+			return false;
+		}
+	}
+	const DWORD t0 = GetTickCount();
+	// the composite holds its log open for appending with share read and write (_SH_DENYNO): a reader must allow both
+	HANDLE in = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (in == INVALID_HANDLE_VALUE)
+	{
+		const DWORD e = GetLastError();
+		*line = Fmt("composite log: not copied at %s: %s cannot be read (error %lu)", w, srcShown.c_str(), e);
+		return false;
+	}
+	LARGE_INTEGER sz;
+	if (!GetFileSizeEx(in, &sz))
+	{
+		const DWORD e = GetLastError();
+		CloseHandle(in);
+		*line = Fmt("composite log: not copied at %s: the size of %s cannot be read (error %lu)", w, srcShown.c_str(), e);
+		return false;
+	}
+	char* buf = (char*)VirtualAlloc(NULL, kCopyBuf, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	if (!buf)
+	{
+		const DWORD e = GetLastError();
+		CloseHandle(in);
+		*line = Fmt("composite log: not copied at %s: no %lu KB buffer (error %lu)", w, (unsigned long)(kCopyBuf / 1024), e);
+		return false;
+	}
+	HANDLE out = CreateFileW(dst.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (out == INVALID_HANDLE_VALUE)
+	{
+		const DWORD e = GetLastError();
+		VirtualFree(buf, 0, MEM_RELEASE);
+		CloseHandle(in);
+		*line = Fmt("composite log: not copied at %s: %s cannot be written (error %lu)", w, ProxySession::Utf8(dst).c_str(), e);
+		return false;
+	}
+	const ULONGLONG size = (ULONGLONG)sz.QuadPart, capB = cap < 1024 ? 1024 : (ULONGLONG)cap;
+	ULONGLONG copied = 0, leftOut = 0;
+	DWORD err = 0;
+	bool ok;
+	if (size <= capB)
+		ok = CopyRange(in, out, 0, size, buf, &copied, &err);
+	else
+	{
+		// its head (the boot's and the taps' install lines) and its tail (the last frames and the end), whole lines
+		const ULONGLONG headB = capB / 8, tailB = capB - headB;
+		const ULONGLONG headEnd = LineBound(in, headB, 0, size, true, buf);
+		const ULONGLONG tailStart = LineBound(in, size - tailB, headEnd, size, false, buf);
+		leftOut = tailStart - headEnd;
+		ok = CopyRange(in, out, 0, headEnd, buf, &copied, &err);
+		if (ok)
+		{
+			const std::string mark = Fmt("\r\n(... %I64u bytes of the log left out here by the copy: it keeps the first %I64u "
+			                             "and the last %I64u bytes; the whole log is %s ...)\r\n",
+			                             leftOut, headEnd, size - tailStart, srcShown.c_str());
+			ok = WriteBytes(out, mark.data(), (DWORD)mark.size(), &err);
+		}
+		if (ok) ok = CopyRange(in, out, tailStart, size, buf, &copied, &err);
+	}
+	VirtualFree(buf, 0, MEM_RELEASE);
+	CloseHandle(in);
+	if (!FlushFileBuffers(out) && ok)
+	{
+		err = GetLastError();
+		ok = false;
+	}
+	CloseHandle(out);
+	const DWORD ms = GetTickCount() - t0;
+	if (!ok)
+	{
+		DeleteFileW(dst.c_str());  // never a half copy that reads as the whole log
+		*line = Fmt("composite log: not copied at %s: %s into the run folder failed after %I64u bytes (error %lu)", w,
+		            srcShown.c_str(), copied, err);
+		return false;
+	}
+	if (leftOut)
+		*line = Fmt("composite log: %s copied into the run folder at %s: %I64u of its %I64u bytes in %lu ms (cut: its head "
+		            "and tail kept, %I64u bytes left out)", srcShown.c_str(), w, copied, size, (unsigned long)ms, leftOut);
+	else
+		*line = Fmt("composite log: %s copied into the run folder at %s: %I64u bytes in %lu ms", srcShown.c_str(), w, copied,
+		            (unsigned long)ms);
+	return true;
 }
 
 namespace
@@ -785,7 +968,7 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 
 	// report.txt
 	std::string r;
-	r += "VP64 error report (Vox Populi 64-bit patch; decision D119, issue 3521)\n";
+	r += "VP64 error report (Vox Populi 64-bit patch)\n";   // decision D119, issue 3521; no ids in the text (ticket 0859)
 	r += Fmt("written %04u-%02u-%02u %02u:%02u:%02u (local time)\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
 	         t.wSecond);
 	r += "folder: " + ProxySession::Utf8(d) + "\n";
@@ -802,6 +985,13 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 		         in.d33 ? "This start was ended before the map appeared, because with the patch's settings this version of\n"
 		                  "the game would have drawn no terrain."
 		                : "This game went on as the normal 32-bit game.");
+	else if (in.stage == "multiplayer")   // ticket 5367: another machine of a network game is not on the 64-bit patch
+		r += "\nA player in this network multiplayer game is not running the 64-bit patch (or has it switched off): their\n"
+		     "game sent a check that only the normal 32-bit game sends, and the 64-bit patch cannot answer it, so the game\n"
+		     "was ended before it could crash. Games that mix players with and without the patch are not supported yet:\n"
+		     "play with the 64-bit patch on every machine or on none. The patch stays on: the next start uses the 64-bit\n"
+		     "patch again, unless \"Remove 64bit patch\" was chosen in the popup (helper.log in this folder says which). If\n"
+		     "every player in this game does run the 64-bit patch, please send this folder in (the popup says where).\n";
 	else if (in.bootEnded && in.stage == "fallback-dll")   // ticket 0721: the 32-bit DLL could not be loaded
 		r += "\nThe game's own 32-bit DLL, which the patch loads in place of its 64-bit part, could not be loaded (see\n"
 		     "[failure]), so there was no game to start and the game was ended at once. The installation is partial or\n"

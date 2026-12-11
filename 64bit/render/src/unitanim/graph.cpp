@@ -338,6 +338,12 @@ public:
     Graph(std::shared_ptr<const Shape> shape, GraphOptions opt = GraphOptions())
         : s_(std::move(shape)), start_(s_->sources.size(), 0.0f), opt_(opt) {}
     bool programMayFail() const override { return s_->may_fail; }
+    // 5298: bindShared's last two steps again (the same shape pointer, the same options), none of this one's times
+    std::unique_ptr<GraphInstance> fresh() const override {
+        std::unique_ptr<Graph> g(new Graph(s_, opt_));
+        g->restart();
+        return std::unique_ptr<GraphInstance>(std::move(g));
+    }
     void restart() override {
         elapsed_ = 0;
         prev_elapsed_ = 0;

@@ -15,7 +15,7 @@ var
   P64VpFixDir: String;
   P64VpFixOffNote: String;
   P64VpFixSummary: String;
-  P64VpFixGameDir: String;   // ticket 5158: the game folder for the one UI_bc1 fix row (set by the main script)
+  P64VpFixGameDir: String;   // ticket 5158: the game folder for the one UI_bc1 fix row and (5295) the one VPUI row (set by the main script)
   // one-off 9081: the options page's choices (install.iss); the stub records them on one line, "choices S.K=V(D);..."
   P64OptSecs, P64OptKeys, P64OptVals, P64OptDefs: TArrayOfString;
   // the optional fonts step (install.iss): what P64PlaceFonts did, for the log and the finished page

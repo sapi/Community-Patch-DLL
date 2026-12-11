@@ -4,6 +4,7 @@
                                                   [--tier candidate|validated] [--fork CLONE] [--carry series|pins]
                                                   [--jobs N] [--ia-patch FILE|by-base] [--descriptor FILE]
                                                   [--gate-wait MIN] [--who ID]
+                                                  [--window-minutes N | --no-window]
                                                   [--major-civs N [--unvalidated-major-civs]]
                                                   [--for-owner | --not-for-owner] [--test-only]
                                                   [--series FILE] [--base-commit HASH] [--base-release TAG]
@@ -65,6 +66,17 @@ Exit codes: 0 the tier asked for is reached (with --only: that stage is ok); 10 
 
 A stop file <work>/STOP ends the run before the next step (each heavy command and each stage checks it): exit 10,
 the stage it stopped in stays pending. Remove the file and run again to resume.
+
+The take's priority window (ticket 5253; COMMON rule 16, 5210): every run started from the command line (this script
+or tiers/take_tier.py, serial or with --places) opens a window of its --who when it starts (Driver._take_driver_lock),
+through its quietlock tool: `quietlock.py window --who <who> --what "<tag> <tier> take" --minutes <N> --by <who> --pid
+<this driver's pid>`, and ends it when it ends (Driver._release_driver_lock: the normal end, the STOP file, a stop, a
+failed stage, a gate refusal, an exception). While it is open every other owner's heavy `quietlock.py run` waits; the
+take's own heavy starts pass (same --who, or the driver is their ancestor). A killed driver's window closes when its
+pid ends (5210). A resume opens it again. --window-minutes N sets the planned end (default by tier, WINDOW_MINUTES;
+the pid binding ends it earlier); --no-window opens none (a light dry run). Neither is recorded: each run says its own.
+An open window of the same --who bound to another process (or to none: one opened by hand) is left alone, neither
+replaced nor ended (one line). A failure of the window tool never stops the take: one line, and the take goes on.
 
 --major-civs N (issue 4252, epic 0334; MC decisions G2, G3): the major-civilisation count of every DLL the run builds,
 default 22. 43 builds the x64 and the 32-bit DLLs from the same commits with MOD_GLOBAL_MAX_MAJOR_CIVS=43 on the DLL's
@@ -171,6 +183,17 @@ def tier_stages(tier, stages_dir: Path | None = None, major=None):
         if plan is None:
             plan = list(CANDIDATE) + [('validated', '14-17', '3506')]
     return [s for s in plan if s[0] not in gone]
+
+# Ticket 5253: the planned end of a take's priority window, minutes after its start, by tier (--window-minutes N
+# replaces it). Generous on purpose: the window is bound to the driver's pid and ended at the take's end, so a long
+# planned end costs nothing, while one that passes during the take would let other owners' heavy runs start beside it.
+# Measured walls: a hotfix take about 90-105 min, an intermediate take 3 h 8 min (5024), the validated tier about
+# 5 h 45 min (first-beta-known-issues-and-gaps.md C1).
+WINDOW_MINUTES = {'candidate': 240, 'validated': 600, 'hotfix': 180, 'intermediate': 360, 'full': 28 * 60}
+WINDOW_MINUTES_OTHER = 480        # a tier not in the table
+WINDOW_MINUTES_MAX = 7 * 24 * 60
+# One line of `quietlock.py window` (the open windows, quietlock.describe_window): its owner and the pid it is bound to.
+WINDOW_LINE_RE = re.compile(r'^\s+(?P<who>\S+) .*\(announced by [^;()]*(?:; closes when pid (?P<pid>\d+) ends)?\)\s*$')
 
 # Gate refusals print one of these (perf/quietlock/gate.py; quietlock.py run without --take).
 REFUSAL_MARKERS = ('launch gate: REFUSED', 'refused, command not started')
@@ -639,6 +662,7 @@ class Driver:
         self.resume_outputs = {}
         self.mods = {}
         self._cand = None   # ((path, size, mtime_ns), Descriptor): the candidate descriptor as last read
+        self._window = None  # ticket 5253: {'who', 'pid'} of the priority window this run opened
 
     def desc_for(self, stage):
         """The descriptor `stage` reads (issue 3512). Stages up to and including testdata: the one the run starts from
@@ -726,14 +750,101 @@ class Driver:
             if pid and pid != os.getpid() and _pid_alive(pid):
                 raise ArgError(f'another take_release (pid {pid}) runs in {self.work}; {p}')
         p.write_text(f'{os.getpid()} {now()}\n')
+        # ticket 5253: after every refusal above (they raise outside the caller's try, so nothing would end it)
+        self._open_window()
         return p
 
     def _release_driver_lock(self, p):
         try:
-            if p.read_text().split()[0] == str(os.getpid()):
-                p.unlink()
-        except (OSError, IndexError):
+            self._end_window()
+        finally:
+            try:
+                if p.read_text().split()[0] == str(os.getpid()):
+                    p.unlink()
+            except (OSError, IndexError):
+                pass
+
+    # --- the take's priority window (ticket 5253; quietlock.py window, COMMON rule 16, 5210)
+    def _note(self, line):
+        """A line for <work>/driver.log only (the window's ordinary open and end: the console stays as before)."""
+        try:
+            with open(self.work / 'driver.log', 'a', encoding='utf-8') as f:
+                f.write(f'{now()} {line}\n')
+        except OSError:
             pass
+
+    def _window_tool(self, args, timeout=60):
+        """`quietlock.py window <args>` through the take's quietlock tool: (exit code or None, output). Never raises."""
+        try:
+            r = subprocess.run([str(x) for x in self.tools['quietlock']] + ['window'] + [str(a) for a in args],
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+            return r.returncode, ((r.stdout or '') + (r.stderr or '')).strip()
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError) as e:
+            return None, f'{type(e).__name__}: {e}'
+
+    def _window_owner_pids(self, who):
+        """The pids (str, or None for an unbound window) of `who`'s open windows, from `quietlock.py window`; None when
+        the listing cannot be read."""
+        rc, text = self._window_tool([])
+        if rc != 0:
+            return None
+        out = []
+        for ln in text.splitlines():
+            m = WINDOW_LINE_RE.match(ln)
+            if m and m['who'] == who:
+                out.append(m['pid'])
+        return out
+
+    def _open_window(self):
+        """Open the take's window (config `window`, set by build_config from the command line; a Driver built with a
+        config that has no `window` opens none). Never raises and never stops the take: a failure is one line."""
+        self._window = None
+        if not self.config.get('window'):
+            return
+        who = str(self.config.get('who', '3500'))
+        pid = os.getpid()
+        try:
+            tier = str(self.config.get('tier', 'candidate'))
+            minutes = float(self.config.get('window_minutes') or WINDOW_MINUTES.get(tier, WINDOW_MINUTES_OTHER))
+            pids = self._window_owner_pids(who)
+            others = [x for x in (pids or []) if x != str(pid)]
+            if others:
+                bound = ', '.join(f'pid {x}' if x else 'no process (opened by hand)' for x in others)
+                self.say(f'priority window: {who} already has an open window, bound to {bound}; left alone: this take '
+                         'neither replaces nor ends it (quietlock.py window lists it)')
+                return
+            rc, text = self._window_tool(['--who', who, '--what', f'{self.tag} {tier} take', '--minutes',
+                                          f'{minutes:g}', '--by', who, '--pid', str(pid)])
+        except Exception as e:  # noqa: BLE001 - the window never stops a take
+            rc, text = None, f'{type(e).__name__}: {e}'
+        if rc != 0:
+            last = (text.strip().splitlines() or [''])[-1][:300]
+            self.say(f'priority window not opened (quietlock.py window: exit {rc}: {last}); the take goes on without '
+                     f'it: other owners\' heavy runs are not held (open it by hand, runbook 5.1)')
+            return
+        self._window = {'who': who, 'pid': pid}
+        self._note(f'priority window opened ({minutes:g} min planned; ended at the take\'s end): {text}')
+
+    def _end_window(self):
+        """End the window this run opened, if it is still the one bound to this driver. Never raises."""
+        w, self._window = self._window, None
+        if not w:
+            return
+        try:
+            pids = self._window_owner_pids(w['who'])
+            if pids is not None and str(w['pid']) not in pids:
+                self._note(f'priority window of {w["who"]}: no longer open or no longer bound to this driver; '
+                           'nothing to end')
+                return
+            rc, text = self._window_tool(['--end', '--who', w['who'], '--by', w['who']])
+        except Exception as e:  # noqa: BLE001
+            rc, text = None, f'{type(e).__name__}: {e}'
+        if rc != 0:
+            last = (text.strip().splitlines() or [''])[-1][:300]
+            self.say(f'priority window not ended (quietlock.py window --end: exit {rc}: {last}); it closes when this '
+                     f'driver (pid {w["pid"]}) ends')
+            return
+        self._note(f'priority window ended: {text}')
 
     def _run(self, names, frm, only) -> int:
         st = self.state
@@ -1054,6 +1165,14 @@ def parse_args(argv):
     ap.add_argument('--gate-wait', type=float, default=None, metavar='MIN',
                     help='on a gate refusal, wait for the lock up to MIN minutes and start again (default 0: exit 3)')
     ap.add_argument('--who', default=None, help='owner id for the lock and the job registry (default 3500)')
+    ap.add_argument('--window-minutes', type=float, default=None, metavar='N',
+                    help='the planned end of the take\'s priority window (ticket 5253), N minutes after its start; '
+                         'default by tier: ' + ', '.join(f'{k} {v}' for k, v in WINDOW_MINUTES.items())
+                         + f', any other {WINDOW_MINUTES_OTHER}. The window is bound to this driver\'s pid and ended '
+                         'at the take\'s end, so it rarely lasts that long; not recorded')
+    ap.add_argument('--no-window', action='store_true', default=False,
+                    help='open no priority window for this run (a light dry run; ticket 5253): other owners\' heavy '
+                         '`quietlock.py run` are then not held; not recorded (a resume without it opens one)')
     ap.add_argument('--scratch', type=Path, help='folder for the large run outputs of census, offline, savetest, drift '
                                                  'and fixchecks (default: the work folder); recorded')
     ap.add_argument('--major-civs', type=int, default=None, metavar='N',
@@ -1118,6 +1237,9 @@ def build_config(a, work: Path):
         'series': str(a.series.resolve()) if a.series else rec.get('series'),                    # issue 3509
         'base_commit': a.base_commit.strip().lower() if a.base_commit else rec.get('base_commit'),  # issue 3509
         'base_release': a.base_release.strip() if a.base_release else rec.get('base_release'),       # issue 3512
+        # ticket 5253: the take's priority window, per run (never taken from the state: a resume opens it again)
+        'window': not getattr(a, 'no_window', False),
+        'window_minutes': getattr(a, 'window_minutes', None),
     }
     if a.descriptor and a.base_release:
         raise ArgError('--descriptor and --base-release: give one (a hand-written descriptor of the new release, or '
@@ -1199,6 +1321,10 @@ def check_config(cfg, work: Path):
         raise ArgError(f'--jobs {cfg["jobs"]}: must be 1-32')
     if cfg['gate_wait'] < 0:
         raise ArgError('--gate-wait must be >= 0')
+    wm = cfg.get('window_minutes')
+    if wm is not None and not 0 < wm <= WINDOW_MINUTES_MAX:
+        raise ArgError(f'--window-minutes {wm:g}: more than 0 and at most {WINDOW_MINUTES_MAX} (a week); the window '
+                       'ends with the take anyway (ticket 5253)')
     if not re.match(r'^[A-Za-z0-9_.-]+$', str(cfg['who'])):
         raise ArgError(f'--who {cfg["who"]!r}: letters, digits, _ . - only')
     if cfg['ia_patch'] and cfg['ia_patch'] != IA_BY_BASE and not Path(cfg['ia_patch']).is_file():

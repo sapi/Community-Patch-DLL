@@ -150,6 +150,53 @@ C5R_TEST(catalogue_rows_cached_equal) {
     std::printf("\n");
 }
 
+// 5298: a resolver that adopts another resolver's Ok rows (the server's drawing-renderer worker hands its rows to the
+// controller's resolver) answers every row as its own resolution would (the rule), parses no .fxsxml for an adopted
+// row, keeps a row it already holds, and resolves a row it was not given itself.
+C5R_TEST(adopted_rows_equal) {
+    Inputs in;
+    GameFilesProvider prov(in.files);
+    ArtResolver worker, adopter, rule;
+    CHECK_UNIT(worker.open(in.db, prov), UnitCode::Ok);
+    CHECK_UNIT(adopter.open(in.db, prov), UnitCode::Ok);
+    CHECK_UNIT(rule.open(in.db, prov), UnitCode::Ok);
+    size_t adopted = 0, given = 0;
+    for (size_t i = 0; i < in.rows.size(); ++i) {
+        if (i % 4 == 3) continue;   // every fourth row not handed over: the adopter resolves it itself
+        std::shared_ptr<const UnitArt> a;
+        const UnitStatus s = worker.resolve_shared(in.rows[i], a);
+        if (!s.ok()) continue;   // as the server: only Ok rows are handed over
+        ++given;
+        if (adopter.adopt(in.rows[i], s, a)) ++adopted;
+    }
+    CHECK(given > 0);
+    CHECK_EQ(adopted, given);
+    CHECK_EQ(adopter.fxsxml_parses(), static_cast<uint64_t>(0));
+    for (size_t i = 0; i < in.rows.size(); ++i) {   // a row already held is kept (the first adopted row)
+        std::shared_ptr<const UnitArt> a;
+        if (i % 4 == 3 || !worker.resolve_shared(in.rows[i], a).ok()) continue;
+        CHECK(!adopter.adopt(in.rows[i], UnitStatus::Ok(), std::make_shared<const UnitArt>()));
+        break;
+    }
+    uint64_t ownParses = 0;
+    for (const std::string& row : in.rows) {
+        std::shared_ptr<const UnitArt> got;
+        UnitArt exp;
+        const uint64_t p0 = adopter.fxsxml_parses();
+        const UnitStatus gs = adopter.resolve_shared(row, got);
+        ownParses += adopter.fxsxml_parses() - p0;
+        const UnitStatus es = rule.resolve_uncached(row, exp);
+        CHECK(gs.code == es.code);
+        CHECK_EQ(gs.str(), es.str());
+        CHECK(got != nullptr);
+        const std::string d = units_test::artDiff(*got, exp);
+        if (!d.empty()) ::c5r::test::fail(__FILE__, __LINE__, row + ": " + d);
+    }
+    CHECK(ownParses > 0);   // the rows not handed over (and the failed ones) were resolved by the adopter itself
+    std::printf("adopted: %zu of %zu art rows handed over and adopted; the adopter's own .fxsxml parses %llu\n", adopted,
+                in.rows.size(), static_cast<unsigned long long>(ownParses));
+}
+
 C5R_TEST(art_cache_cost_indication) {
     Inputs in;
     UnitRenderer on, off;

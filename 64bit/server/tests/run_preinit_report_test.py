@@ -31,6 +31,11 @@ from pathlib import Path
 CREATE_NO_WINDOW = 0x08000000
 
 
+def server_exe(b: Path) -> Path:
+    """Ticket 5135 (D366): the server in a bin folder: VP64Server.exe, else server.exe of a build before 5135."""
+    return next((b / n for n in ('VP64Server.exe', 'server.exe') if (b / n).is_file()), b / 'VP64Server.exe')
+
+
 def write_cfg(run: Path, b: Path, **over):
     cfg = {'run_dir': str(run), 'game_dir': str(run), 'dll': str(b / 'CvGameCore_Expansion2.dll'),
            'lua_dll': str(b / 'lua51_x64.dll'), 'db_dll': str(b / 'CvGameDatabase_x64.dll'),
@@ -54,7 +59,7 @@ def run_case(name, b: Path, out: Path, timeout: float, over, why_has):
     t0 = time.time()
     hung = False
     with (run / 'server-stdout.txt').open('w', encoding='utf-8') as so:
-        p = subprocess.Popen([str(b / 'server.exe'), '--remote', '--section', section, '--config', str(cfg)],
+        p = subprocess.Popen([str(server_exe(b)), '--remote', '--section', section, '--config', str(cfg)],
                              stdout=so, stderr=subprocess.STDOUT, cwd=str(run), creationflags=CREATE_NO_WINDOW)
         try:
             rc = p.wait(timeout=timeout)
@@ -111,12 +116,12 @@ def main():
     ap.add_argument('--timeout', type=float, default=30.0)
     a = ap.parse_args()
     b = a.bin.resolve()
-    if not (b / 'server.exe').is_file():
-        print('run_preinit_report_test: %s has no server.exe' % b)
+    if not server_exe(b).is_file():
+        print('run_preinit_report_test: %s has neither VP64Server.exe nor server.exe' % b)
         return 2
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    print('server.exe %s' % (b / 'server.exe'), flush=True)
+    print('server %s' % server_exe(b), flush=True)
     cases = [
         ('loc_icu', {'loc_db': make_locdb, 'icu_dat': lambda r: str(r / 'Locale' / 'icudt44l.dat')},
          'localization: Localization::Initialize failed (ICU data '),

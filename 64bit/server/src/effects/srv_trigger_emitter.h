@@ -324,6 +324,15 @@ public:
 		(void)player; (void)unit; (void)figure;
 		return 1.0f;
 	}
+	// 5358 (additive): the height a hit lands at, at (x, y), aimed at the target (player, unit, figure; unit < 0 a city):
+	// the EXE's landing height, the terrain with the water level as floor plus the target member's TargetHeight
+	// (effects-server.md 1.1 item 4, section 6). False: not known, or a flying target (its z is the core's), and the
+	// caller keeps the z it has.
+	virtual bool hitHeight(int32_t player, int32_t unit, int32_t figure, float x, float y, float& z)
+	{
+		(void)player; (void)unit; (void)figure; (void)x; (void)y; (void)z;
+		return false;
+	}
 	// The figure's root; false: not known.
 	virtual bool figure(int32_t player, int32_t unit, int32_t figure, float out[3]) = 0;
 	// The unit's root; false: not known (the record is then not sent: counted noPosition).
@@ -437,6 +446,20 @@ struct EmitterParams
 	// written: the clip instance that started it owns it, the shell stops it at that instance's ClipEnded and the next
 	// clip starts it again.
 	bool loopsByFight = true;
+	// 5378 (lead-0042 #36335; effects-server.md 5.17): a lasting trigger effect (one with a duration) lives by its trigger,
+	// as stock's does: stock's trigger walk re-posts it every frame its [time, time + duration] overlaps the playing clip,
+	// under one key per (model, trigger index), and the instance ends by its own duration once the posts stop. true: its
+	// records name the fight (instance 0, its figure kept), so no ClipEnded of the shell or the divert ends it; the same
+	// trigger (file, id, name) of the same figure and fight renews it under its handle (one EffectMove, no new start; its
+	// interval starts again); its clip instance's ClipEnded releases it (stopped its hold later unless renewed) and its
+	// interval's end is followed by the hold too; a fight's end stops it at once. false (the default, lead-0042 2026-12-08:
+	// step (1) showed no visible gain on the shipped path): main's rule before 5378, byte for byte (the clip instance owns
+	// it: its ClipEnded stops it at once and every clip instance starts its own). TriggerStream turns it on only while the
+	// server draws the particles (render_particles=1, TEST ONLY).
+	bool effectsByTrigger = false;
+	// 5378: the hold after the last post when setEffectHolds has no duration (> 0) for the effect's name (seconds) [I: 0.1
+	// s, the duration of every lasting effect line in 5359's and 5375's TEST ONLY logs]
+	double effectHold = 0.1;
 	// true (4737, lead-0042 #9324; the EXE's rule, exe-audio.md 13): a Sound trigger is sent only when tierPlays(its
 	// tier, its unit's living figures): a whole unit sends its tier -1 sounds and the bed of its size, not the per-figure
 	// detail (tier 0, heard from a unit of 3 figures or fewer). Dropped ones are counted droppedTier. false: every
@@ -473,6 +496,8 @@ struct EmitterCounters
 	uint64_t stopSound = 0;                  // StopSound triggers (no install file has one, exe-audio.md 6)
 	uint64_t effectsEnded = 0;               // lasting effects stopped at their duration's end
 	uint64_t effectsOwnerEnd = 0;            // lasting effects stopped by their owner's end
+	uint64_t effectsRenewed = 0;             // 5378: lasting effects renewed by their trigger (effectsByTrigger)
+	uint64_t effectsReleased = 0;            // 5378: lasting effects released by their clip instance's end (effectsByTrigger)
 	uint64_t actions = 0, transfers = 0;     // hit moments and projectile hand-offs: no record (4775 / 4792 own them)
 	uint64_t droppedTier = 0;                // 4737: Sound triggers whose tier is not the unit's (tierGate): not sent
 	uint64_t rated = 0;                      // 0798: Sound triggers taken at a rate above 1 (quickSounds)
@@ -526,6 +551,16 @@ public:
 	void setScripts(const ScriptTable* t) { scripts_ = t; }          // not owned; null = no table
 	void setSubstitutions(Substitutions* s) { subs_ = s; }           // not owned; null = no variable resolves
 	void setPositions(FigurePositions* p) { pos_ = p; }              // not owned; null = no record has a position
+	// 5378: the effects' own definition durations (seconds, by resolved name): the hold after a lasting trigger effect's
+	// last post (EmitterParams::effectsByTrigger). Copied (later changes to *h are not seen); null clears them; a missing
+	// name or a duration not above 0 = EmitterParams::effectHold.
+	void setEffectHolds(const std::map<std::string, double>* h)
+	{
+		if(h)
+			holds_ = *h;
+		else
+			holds_.clear();
+	}
 
 	// One frame: begin, the fights that started, the triggers crossed, the fight clock's OwnerEnds, then end.
 	// False with why for a negative frame id, a dt that is not finite or negative, or a call out of order. 4728: an id not
@@ -610,6 +645,15 @@ private:
 		float pos[3] = {0, 0, 0};
 		bool api = false;
 		bool born = true;            // started in this frame: not aged at its end
+		// 5378 (effectsByTrigger): `instance` above is the clip instance that last posted it (its records carry 0); its
+		// trigger's identity for a renewal; the hold after the last post; released by that instance's ClipEnded
+		bool byTrigger = false;
+		int32_t trigger = -1;
+		uint32_t file = 0;           // the trigger file's name index (0 none)
+		uint32_t name = 0;           // the effect's name index
+		double hold = 0;
+		bool released = false;
+		uint64_t recInstance() const { return byTrigger ? 0 : instance; }   // the instance its records carry
 	};
 	using UnitKey = std::pair<int32_t, int32_t>;
 	using LoopKey = std::tuple<int32_t, int32_t, uint32_t>;          // player, unit, script name index
@@ -627,6 +671,7 @@ private:
 	void sound(const TriggerIn& t, const FightRef& f);
 	bool substituteFallback(const TriggerIn& t, std::string& out);   // 5055: the name with weaponFallback's $(WEAPON)
 	void effect(const TriggerIn& t, const FightRef& f);
+	double holdOf(const std::string& name) const;   // 5378: the effect's hold (setEffectHolds, else effectHold)
 	void stopSoundTrigger(const TriggerIn& t, const FightRef& f);
 	void ageLoops();
 	void ageEffects();
@@ -638,6 +683,7 @@ private:
 	const ScriptTable* scripts_ = nullptr;
 	Substitutions* subs_ = nullptr;
 	FigurePositions* pos_ = nullptr;
+	std::map<std::string, double> holds_;   // 5378: effect name -> its definition's duration (seconds)
 	bool inFrame_ = false, haveFrame_ = false;
 	int64_t frame_ = 0;
 	double dt_ = 0;

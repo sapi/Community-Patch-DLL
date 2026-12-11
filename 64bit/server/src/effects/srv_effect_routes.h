@@ -66,6 +66,13 @@ struct RouteParams
 	// 5106 (every entry, oriented by the flight's last frame). EffectRoutes -> ProjectileSet::setEndAsExe; host key
 	// render_units_projectile_end_one.
 	bool projectileEndOne = true;
+	// Ticket 5358 (effects-server.md 6): a one-shot hit effect (planHitEffect's OneShot route: a hit without a flight, e.g.
+	// the artillery's and the cannon's impacts) starts at the height the EXE's landing has, FigurePositions::hitHeight
+	// (the terrain or the water level plus the target member's TargetHeight; a flying target keeps the core's z), and its
+	// hit sound with it. The core gives no z for a target on the ground (CombatHit::pos[2] stays 0), so before 5358 every
+	// such hit started at world z = 0, about 12 units under flat land, and the server's terrain depth cut its quads. False:
+	// the rule before 5358 (the core's z). No host key (lead-0042 #35552: it restores stock's placement).
+	bool hitOnGround = true;
 	// Ticket 0742 (rule A; unit-combat-server.md 18.43): a city volley flies from each shot's LAUNCH (the core's
 	// CombatResult::launches, handed over by launches()), so the projectile travels its flight and lands with the core's
 	// landing; the landing's hit then adds no second flight. The projectile and its ProjectileEnd children fly at
@@ -103,6 +110,7 @@ struct RouteCounters
 	uint64_t hits = 0, hitOneShot = 0, hitFlight = 0, hitCityVolley = 0, hitCityDefence = 0, hitNone = 0, hitRefused = 0;
 	uint64_t hitLate = 0, hitNoFight = 0, hitEmitterRefused = 0;
 	uint64_t hitScaleMember = 0, hitScaleUnknown = 0;   // an unset HitEffectScale: the member's scale taken / 1.0 taken
+	uint64_t hitOnGround = 0, hitHeightKept = 0;         // 5358: one-shot hits put at hitHeight / left at the core's z
 	// 0742 (cityVolley): city shots handed over at their launch / planned as a flight there / not planned (no centre,
 	// no name: the landing's hit then routes as before); landing hits whose flight left at the launch (no second flight)
 	uint64_t cityLaunches = 0, cityLaunchFlights = 0, cityLaunchNotFlown = 0, hitCityVolleyFlown = 0;

@@ -92,6 +92,10 @@ struct HostConfig
 	// render_test_frame_jobs_jitter = 0 | 1 (TEST ONLY: 0-5 ms sleeps at each fork and job start, owner checks fatal)
 	int frameJobs = 0;
 	bool frameJobsJitter = false;
+	// ticket 5250 (U2 step 2; srv_frame_jobs.h ParseFrameJobsHelpKey): render_frame_jobs_help = auto (absent) | 0 | join |
+	// all: who helps the units' evaluation range (0 nobody, join the render thread at the join, all also an idle worker;
+	// auto: join on 4 physical cores or fewer, all above), resolved here. Server configuration, no installer option (D255)
+	int frameJobsHelp = 0;
 	// ticket 0753 (J3; SceneOptions::recordAhead): render_record_ahead = auto (-1, absent) | 0 | 1; resolved by Scene::init
 	// on the device (auto: frame-jobs workers and driver command lists)
 	int recordAhead = -1;

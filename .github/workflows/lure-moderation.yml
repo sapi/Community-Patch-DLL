@@ -297,7 +297,7 @@ jobs:
           # Fixed texts posted by the workflow. Change them here and regenerate the workflow.
           STANDING_WARNING = (
               "This project never asks anyone to paste a command or to download a fix from anywhere other than this "
-              "repository's Releases page. Only comments with the Owner badge speak for the project.")
+              "repository's Releases page. Only comments with the Member badge speak for the project.")
           COMMENT_REMOVED_NOTICE = (
               "A comment on this issue was removed automatically: it asked readers to run a command or to download "
               "something from outside this project. If you saw it in an e-mail notification, do not run or open it.\n\n"

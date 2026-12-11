@@ -982,7 +982,7 @@ bool CaseNoOverlayPair(std::string& why)
 			return false;
 		CHECK(!r.drawn(), "a frame drawn with render_overlay=0");
 		std::string t;
-		CHECK(r.scene.fow().failed(t) && t.find("render_overlay=0 (decision 5 (ii))") != std::string::npos, "overlay=0: " + t);
+		CHECK(r.scene.fow().failed(t) && t.find("but render_overlay=0") != std::string::npos, "overlay=0: " + t);
 	}
 	{
 		Rig r;
@@ -1693,7 +1693,8 @@ bool CaseRealModules(std::string& why)
 // The real c5r::fow modules with a missing EXE / install (3952 / 3955 merged): the first frame is the install,
 // it fails once with the text naming the module; the hook is called once with code 5; no frame is drawn after it with
 // a hook (never a game frame without the fog). Without a hook: LOUD once, then the scene draws on without the fog. A
-// cloud module that cannot start names the cloud planes. No table / no revealed plot within the wait is a failure too.
+// cloud module that cannot start names the cloud planes. No table within the wait is a failure too; no revealed plot is
+// not (ticket 5369: the game's own state, drawn unexplored).
 bool CaseInstallFailureFatalOnce(std::string& why)
 {
 	g_fatalCalls = 0;
@@ -1756,14 +1757,14 @@ bool CaseInstallFailureFatalOnce(std::string& why)
 		g_log.clear();
 		Rig r;
 		RigOpt ro;
-		ro.bits = {0};   // a table without a revealed plot (the active team below 0)
+		ro.bits = {0};   // a table without a revealed plot: since ticket 5369 no failure (case no_revealed_stands_down_5369)
 		if(!r.start(ro, why))
 			return false;
 		CHECK(!r.drawn(), "a frame drawn without fog bits");
 		Sleep(400);
-		CHECK(r.drawUntilFailed(), "a frame drawn after the wait");
+		CHECK(!r.drawUntilFailed(), "no frame drawn after the wait (ticket 5369: drawn unexplored)");
 		std::string t;
-		CHECK(r.scene.fow().failed(t) && t.find("no revealed plot") != std::string::npos, "no bits: " + t);
+		CHECK(!r.scene.fow().failed(t), "no bits failed (ticket 5369): " + t);
 	}
 	{
 		g_log.clear();
@@ -1777,6 +1778,95 @@ bool CaseInstallFailureFatalOnce(std::string& why)
 		CHECK(r.drawUntilFailed(), "a frame drawn after the wait");
 		std::string t;
 		CHECK(r.scene.fow().failed(t) && t.find("no plot table from the feed") != std::string::npos, "no table: " + t);
+	}
+	return true;
+}
+
+// Ticket 5369 (fork #69): a plot table the feed read from the DLL with no revealed plot for the active team is the game's
+// own state (the human defeated at the start after a map script stopped with a Lua error; a team without units or
+// cities): stock draws every plot unexplored and the game goes on (its defeat screen stands). The install's wait still
+// runs (a revealed plot that comes late is drawn as before), but its end is no failure: LOUD once, the fog installs with
+// every plot unexplored, frames are drawn, the fatal hook is never called. The LOUD line names the active team and its
+// players from the feed's player rows when the feed sends them (ServerUnits), else says they are not known.
+bool CaseNoRevealedStandsDown(std::string& why)
+{
+	// withRows 2: only another team's row (live, fork #69: a player that never got a unit has no row); 1: the human's row,
+	// not alive; 0: no rows (ServerUnits = 0)
+	for(int withRows = 2; withRows >= 0; --withRows)
+	{
+		g_log.clear();
+		g_fatalCalls = 0;
+		Rig r;
+		RigOpt ro;
+		ro.bits = {0};   // the table read with the active team: not one plot revealed
+		if(!r.start(ro, why))
+			return false;
+		if(withRows)
+		{
+			// the feed's player rows: active team 0; its one player (the human) not alive; an AI on team 1 alive
+			SrvFeed::Batch b;
+			SrvFeed::PlayerRecord p0 = {}, p1 = {};
+			p0.player = 0;
+			p0.team = 0;
+			p0.alive = 0;
+			p0.activeTeam = 0;
+			p0.state = 1;   // IsHuman
+			p1.player = 1;
+			p1.team = 1;
+			p1.alive = 1;
+			p1.activeTeam = 0;
+			if(withRows == 1)
+				b.players = {p0, p1};
+			else
+				b.players = {p1};
+			b.snapshotGen = r.table->gen;
+			b.width = r.table->w;
+			b.height = r.table->h;
+			r.scene.fowFeed(b);
+		}
+		CHECK(!r.drawn(), "a frame drawn at once without a revealed plot (the wait must still run)");
+		CHECK(r.scene.fow().holdReasons() & FowScene::kHoldNoRevealed, "the first frame not held for a revealed plot");
+		Sleep(400);
+		bool drawnOne = false;
+		for(int i = 0; i < 300 && !drawnOne; ++i)
+		{
+			std::string t;
+			if(r.scene.fow().failed(t))
+				break;
+			drawnOne = r.drawn();
+			if(!drawnOne)
+				Sleep(20);
+		}
+		std::string t;
+		CHECK(!r.scene.fow().failed(t), "rows " + S(withRows) + ": the fog failed: " + t);
+		bool done = false;
+		FowFatalStep(r.scene, &FatalHook, done);
+		CHECK(g_fatalCalls == 0, "rows " + S(withRows) + ": the fatal hook called");
+		CHECK(drawnOne && r.scene.fow().state() == FowScene::kActive, "rows " + S(withRows) + ": the fog did not install");
+		CHECK(CountLog("LOUD") == 1 && CountLog("ticket 5369") >= 1, "rows " + S(withRows) + ": LOUD " + S(CountLog("LOUD")) +
+		      ", 5369 lines " + S(CountLog("ticket 5369")));
+		if(withRows == 2)
+			CHECK(CountLog("active team 0 (no player row of it: none of its players was ever alive)") == 1,
+			      "rows of another team: the LOUD line does not say so");
+		else if(withRows == 1)
+			CHECK(CountLog("active team 0 (1 player row(s) of it, none alive)") == 1, "rows: the LOUD line does not name the team");
+		else
+			CHECK(CountLog("the player rows are not known") == 1, "no rows: the LOUD line does not say so");
+		// every plot drawn unexplored: the states the mask is built from
+		bool allUnexplored = !r.scene.fow().states().empty();
+		for(auto s : r.scene.fow().states())
+			allUnexplored = allUnexplored && s == cf::PlotState::Unexplored;
+		CHECK(allUnexplored, "a plot not unexplored");
+		// in play: more frames, no further LOUD line, and a plot revealed later is drawn revealed
+		CHECK(r.drawn() && r.drawn(), "no frames after the install");
+		std::vector<uint8_t> bits(kPlots * kPlots, 0);
+		bits[5] = 3;
+		r.table->snapshot(bits);
+		r.batch({});
+		CHECK(r.drawn(), "no frame after a reveal");
+		CHECK(r.scene.fow().states()[5] == cf::PlotState::Visible, "the revealed plot not visible");
+		CHECK(CountLog("LOUD") == 1, "rows " + S(withRows) + ": a second LOUD line");
+		CHECK(r.scene.drawnTotal > 0, "frames drawn " + S(r.scene.drawnTotal));
 	}
 	return true;
 }
@@ -3930,6 +4020,7 @@ const Case kCases[] = {
 	{"box_not_counted", CaseBoxNotCounted},          // ticket 5109
 	{"option", CaseOption},
 	{"install_failure_fatal_once", CaseInstallFailureFatalOnce},
+	{"no_revealed_stands_down_5369", CaseNoRevealedStandsDown},   // ticket 5369 (fork #69)
 	{"in_play_fault_never_fatal", CaseInPlayFaultNeverFatal},
 	{"fow_level", CaseFowLevel},
 	{"clock", CaseClock},

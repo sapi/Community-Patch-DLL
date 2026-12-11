@@ -759,9 +759,52 @@ struct CombatParams {
     // rush_phase3_to_lines in its fight and after its gate: a rush figure of the attacker (not a flyer) whose target
     // stands within the two AttackRadius values (0743's reach) makes no move and strikes from where it stands (offline
     // at once with 1100, live as 5057 (A)'s standing rider: when its machine takes the strike, else combat ready first);
-    // 5071's held strike takes the same reach. A rider outside it keeps the rule before (the re-charge). Off: F1 / F2 as
+    // 5071's held strike takes the same reach. A rider outside it keeps the rule before (the re-charge; 5350: it stands
+    // instead, rider_stands_out_of_reach below). Off: F1 / F2 as
     // before F3, byte for byte. A parity fix (D255); on by default.
     bool rider_strike_in_reach = true;
+    // 5350 (unit-combat-server.md 18.101; 18.75 gap (h); server/evidence/0042/5350/): stock's riders do not re-charge in
+    // phase 4. In the two request-sampled stock records (w208u, w212u: 8 Knight fights, 36 riders) no rider asks 1120 or
+    // 1140 between phase 4's start and its release [L]; a rider whose target stands out of its reach stands combat ready
+    // (1600) where it is and looks again (w208u kn_kill_b r0: 18.3 units from the last defender figure, 1.27 s in
+    // states 1 / 2, no move, no strike [L]). Route S's F3 rider out of reach kept the rule before F3: a re-charge (1120)
+    // to its target and, for a rider without AttackCharge, 5071's run strike (1140) on arrival, a clip with no hit
+    // trigger (5121 lends it 1100's moment); after it the rider's stay run (5088 F5) turned about with F2's 0.8 s walk
+    // stand (kn_kill_b on the live facings, 18.95 (7)). On, read only while rider_strike_in_reach is on, for an F3 rider
+    // (after the F1 gate), standing (its last request not its ride's 1120: a rider still in its run keeps 5071's strike
+    // from the run), whose look() would re-charge (1120) to a target out of the two-AttackRadius reach: no move; it
+    // releases the target, stands combat ready (Wait; no new request when it already is) and looks again in the next
+    // step, striking 1100 once a target stands within the reach (the defender's figures step in by 5061). Only while
+    // another figure of the attacker, not itself one of its open planned deaths, can pay the fight's open need (it
+    // strikes, or one of the figures pickTarget would give it stands within its reach); otherwise the re-charge stays, so the rule neither holds a fight nor makes it
+    // wait for nothing [C] (each such fall-back is noted "5350 re-charge: nobody else engages"; stock's spare defender
+    // figure makes way so that both deep riders reach it, ticket 5356). Off: byte for byte the rule before 5350. A
+    // parity fix (D255); on by default, no host key.
+    bool rider_stands_out_of_reach = true;
+    // 5356 (unit-combat-server.md 18.102; 18.75 gap (a); server/evidence/0042/5356/): which rider dies in phase 4, and the
+    // kill's last defender figure. Stock [L, the four Knight sampler records: 20 fights, 22 phase-4 rider deaths]: in the 6
+    // kills the lone defender striker kills the DEEPEST rider (the C-slot rider in 5, the E rider standing deeper in 1;
+    // route S's LastFirst, the last rider by index, 0 of 6), and over the 14 other records the deepest rider dies in 7
+    // (LastFirst 2). In all 6 kills that striker (the figure no rider's path takes) first makes way: it runs 10.0-11.7
+    // units in 0.37-0.40 s at the riders' charge start to (17.2-17.8, 9.6-10.8) forward / left on the slot frame (5088
+    // F4's), within the reach of both deep riders' slots (C 13.4-14.1, E 9.2-10.0), so both strike it from where they
+    // stand and none re-charges; in the 2 non-kill records it does not run. Route S doomed the last rider by index (the
+    // front rider at B, or E with five riders) and its spare figure stood 17.6 units from E (reach 16): the E rider
+    // re-charged (5350's fall-back) and the front rider never walked to the dead deep rider's slot (kn_kill_b's End).
+    // On, in a fight that rider_line_slots laid out: (S1) when the attacker has planned deaths and is not killed, the
+    // doomed riders are the deepest standing ones by their slot's forward value (C, E, A, D, B; ties lower index; a
+    // LastToDie rider left out), the protected survivor the LastToDie one or the first rider not doomed; (S2) when the
+    // defender is killed, its spare figure (decideSlots' remaining planned death, no rider's pick) runs at the riders'
+    // charge start, with 5073's mover (code and speed), to rider_kill_spare_fwd / _left on the slot frame and stays
+    // doomed; in a fight that is not a kill it runs so only when S1 re-picked and no rider that is not doomed has its
+    // slot within reach of it [I: in stock's two non-kill kn_kill records the phase-4 defender death (figure 4) stands 6.3
+    // units from C and 8.9 from E, and in the kills the spare runs into reach of both [L]; on the live facings route S's
+    // ride picks take figure 4 and leave kn_kill's spare (figure 2) 17.6 units from E, and with the C rider doomed
+    // 5350's fall-back re-charged] (S2 is read only while rush_defender_makes_way is on). Off: byte for byte the rule before
+    // 5356. A parity fix (D255); on by default, no host key.
+    bool rider_deepest_dies = true;
+    float rider_kill_spare_fwd = 17.6f;    // slot frame, world units [L: 17.2-17.8, mean of 6 stock kills 17.6]
+    float rider_kill_spare_left = 10.0f;   // slot frame, world units [L: 9.6-10.8, mean of 6 stock kills 10.0]
     // 0988 (W213; unit-combat-server.md 18.65, from 5078's 18.60 (c) / (d)): stock's attacking crew strikes at phase 2's
     // end, the frame after the last figure of both sides leaves 0xF; a defender with its back to the attacker sits in 0xF
     // through its turn (S5078u: the defenders' 0xF 0.866 s, the facing Gatling crews' 1600 entry at 1.000 [L]), while
@@ -824,17 +867,25 @@ struct CombatParams {
     bool rider_line_slots = true;
     float rider_line_slots_path = 7.0f;   // world units: stock's marked figures 0.2-6.8 units off a path [L W220]
     float rider_line_slots_pass = 6.3f;   // world units: stock's figure dies as a rider passes 5.5-7.7 away [L W220]
-    // 5088 F5 (W220 cause (5) (b), W223 fix): after a kill stock's riders do not walk home: they stay at their slots, which
-    // lie in the plot of the attacker's advance (6 stock kill records [L]: the deep riders move 2-3 units, the front-row
-    // rider walks to a dead rider's slot and the fight ends with it still walking). On, for a rider of a fight that
+    // 5088 F5 (W220 cause (5) (b), W223 fix): after a kill stock's riders do not walk home: they stay at their slots in the
+    // defender's plot (6 stock kill records [L]: the deep riders move 2-3 units, the front-row rider walks to a dead
+    // rider's slot and the fight ends with it still walking; 5130: all 6 are kills WITHOUT the attacker's advance, the
+    // unit stays on its own plot and its figures are drawn home at the removal). On, for a rider of a fight that
     // rider_line_slots laid out, whose defender is killed and whose CombatInput has the attacker's end home (0987's
-    // plumbing: the advance into the combat's plot), with walk_home on (it takes the walk home's place; off, the riders
-    // end where they stand as before): no walk home; the survivors take the slots of the first m entries of
-    // the fight's slot order (m riders standing; a rider whose own slot is among them keeps it, the others the nearest
+    // plumbing: the advance into the combat's plot; 5130: or none, with rider_stay_without_advance below), with walk_home
+    // on (it takes the walk home's place; off, the riders end where they stand as before): no walk home; the survivors
+    // take the slots of the first m entries of the fight's slot order (m riders standing; a rider whose own slot is among them keeps it, the others the nearest
     // free one, in figure order), a run there (1400, the 4776 motion, F2's walk stand first; none within
     // walk_home_min_move: it stands), Done with 1400 until it arrives, as the walk home. Off: byte for byte the rule
     // before 5088 F5. A parity fix (D255); on by default.
     bool rider_advance_stay = true;
+    // 5130 (unit-combat-server.md 18.95): rider_advance_stay for a kill WITHOUT the attacker's end home (no advance: the
+    // 4779 kill cases, stock's 6 kill records). Read only while rider_advance_stay is on. On: the riders stay at their
+    // slots as with an end home, and each figure that stays so is listed in CombatResult::stays: FightMotion places it
+    // in its slot at once after the end (stock's snap home at the removal) instead of the walk back. Off: byte for byte
+    // the rule before 5130 (F5 needs the end home; the riders walk home). A parity fix (D255); on by default, no host
+    // key.
+    bool rider_stay_without_advance = true;
     // 5121 (unit-combat-server.md, "5121"): a strike whose clip is found but has no hit trigger (no Action and no Transfer
     // under its code in the member's .ftsxml: VP's Scout's 1140; the Mobile SAM's 1160, whose clip is its AttackA with
     // the Action triggers listed under 1100 only) never lands, and the fight holds to the limit (the EXE lands a hit only
@@ -851,6 +902,14 @@ struct CombatParams {
     // 1160 never lands, the fight holds to the limit as stock's; every other code (the Scout's 1140, parity per 5156)
     // keeps hitless_strike_lands. Read only while hitless_strike_lands is on.
     bool hitless_city_strike_lands = true;
+    // 5276 (unit-combat-server.md 18.104, from 18.88 [L]: stock's Scout lands its hitless charge attack by its own hit
+    // 1.033-1.099 s after the strike's start, 42 of 44 in the frame the strike, and its clip, ends): hitless_strike_lands
+    // for a strike asked as 1140 and played as 1140. On: it lands once, at its own clip's end (one hit moment at the
+    // clip's duration, no trigger id, no Transfer), in the step its strike ends, instead of at the member's 1100
+    // moments (5121 lent the Scout AttackA's 0.548 s: about 0.5 s early). Off: as 5121 (the 1100 moments). Every other
+    // code keeps hitless_strike_lands (the 1160 keeps hitless_city_strike_lands). Read only while hitless_strike_lands
+    // is on. A parity fix (D255); on by default, no player key, no host key.
+    bool hitless_charge_lands_at_end = true;
     // 5122 (unit-combat-server.md, "5122"): 5077's held stand request goes out live when the controller says the rider
     // plays its shuffle (1450) and takes the request (the mounted machine's run loop again), or rider_stand_wait_s past
     // the switch at the latest; that deadline runs on the fight clock. After one long frame the fight clock is ahead of
@@ -888,6 +947,46 @@ struct CombatParams {
     // branch. MoveRadius approaches, aircraft, ships and cities are unchanged. Off: byte for byte the rule before 5157. A
     // fault fix (D255); on by default, no player key, no host key.
     bool charge_tie_in_reach = true;
+    // 5183 (unit-combat-server.md 18.88; folds 5179): after a charge attack (1140) the omni machine goes back to combat
+    // ready by itself (14 -> 20 -> 12 on the 1140 clip's end, unit-controller.md 6.2), and stock's state setter gives a
+    // figure whose last action was not a movement no new stance request (0321 5.2 / exe-audio.md 13.3), so stock's next
+    // strike, a 1100 from where the figure stands, follows its 1140 with no 1450 and no 1600 [C the .fsmxml; L 18.92 T1:
+    // a figure strikes again one clip after its strike]. Before 5183 route S's figure took 5050 (b)'s attacker stance
+    // (1450, or the hold without a request) and then the 1600 entry before that 1100 (5157 arm E: 0.47 s + 0.17 s a
+    // Scout). On: a figure whose strike from its charge (the Charge branch's 1140) has started counts as combat ready,
+    // as 5071's runStrike does: its next Ready or Wait asks nothing (ready()), until it asks a movement again (1400, 1450
+    // or 1120). Off: byte for byte the rule before 5183. A fault fix (D255); on by default, no player key, no host key.
+    bool charge_strike_leaves_ready = true;
+    // 5190 (folds 5189; unit-combat-server.md 18.103, from 18.92 [L: 24 stock fights, every strike's target] and 18.90 E
+    // [L]): stock's type 2 melee kills in two waves; route S killed in one (its open() let planned + 1 strikers go once,
+    // 288 of 288 runs). Stock's melee has no reservation: every figure may take an enemy target, several share one, and a
+    // figure strikes while its opponent still has deaths (or an owed hit) open; only the front figures reach in phase 3,
+    // the others run on a friendly figure; at the first death the charges still under way look again; a striker strikes
+    // again when its own clip ends (median 1.100 s strike to strike); two hits on one figure in one frame: the first
+    // kills, the second is spent; a figure struck while its strike clip plays finishes the clip, its hit still lands, and
+    // only then does it play its death. On, in a type 2 fight with both sides placed and no RushAttackFormation member on
+    // either side, for the attacker's and the defender's land figures (a "wave figure"): (1) a wave figure takes a target
+    // while its opponent's need (planned - died + owed - paid) is above 0, not its open() (no reservation gate); an
+    // attacking one only when no standing own figure is in front of it (0883's rankAhead test toward the nearest standing
+    // opponent figure: attacker_step_hold_ahead, attacker_step_hold_cone), in phase 3 read once on the positions at the
+    // phase's start, from the attacker's first landing on, on the current ones; without a target it steps as 5068 / 5061
+    // say; (2) in the step after the attacker's first landing a charging attacking figure whose target is dying looks
+    // again where it stands (its move cut there), and one that has its standing target in reach arrives there (its strike
+    // follows as at a charge's end); (3) a striker whose clip ends looks again and, the need still open, strikes from
+    // where it stands (its combat ready is kept: no new 1600); (4) a hit whose aimed figure entered dying in the same step
+    // kills no other figure (it pays an owed hit if one is open, else it is spent); (5) a wave figure struck while its
+    // strike clip plays (started, not stuck; live: the clip is playing) is counted dead at once and leaves every chooser,
+    // but keeps its clip and its target: its hits land at the clip's triggers (also after its death), and at the clip's
+    // end it requests combat ready (1600, still Dying) for one step, as stock's machine shows one frame of 1600 there
+    // [L 18.92], and its death in the next step (1200; removal by death_cap / death_by_variant from there; lead-0042
+    // #36331). Off: byte for byte the rule before 5190. A parity fix (D255); no host key.
+    bool melee_stock_waves = true;
+    // 5190 (1)'s front test from the attacker's first landing on [I: stock's phase-4 front not read per figure]: on, an
+    // attacking wave figure takes a target only when no standing own figure is in front of it on the current positions
+    // (a back figure comes to the front when its front figure falls); off, every attacking wave figure may take one from
+    // the first landing on. Read only while melee_stock_waves is on. An internal test parameter (lead-0042 #36307): not a
+    // host or player key; melee_stock_waves is the one D255 switch. Off, the attacker strikes in one wave (18.103: F4).
+    bool melee_waves_front4 = true;
 };
 
 // ---------------------------------------------------------------------------------------------- the output
@@ -1019,6 +1118,10 @@ struct CombatResult {
     // place 4742 counts, the r-th figure the placement after the fight draws), one entry per survivor of a participant
     // that walked home, in the pairing's order. Empty with the knob off (the rank order: rank i -> place i).
     std::vector<HomePlace> homes;
+    // 5130 (CombatParams::rider_stay_without_advance; additive): the riders that stayed at their slots after a kill
+    // without the attacker's end home (`place` -1), in the order they finished. FightMotion places them home at once after the end
+    // (stock's snap at the removal). Empty with the knob off and for every other fight.
+    std::vector<HomePlace> stays;
 };
 
 // Runs one combat. `attacker` / `defender` are the units' figures (ignored for a city side; pass an empty one; 4776: a

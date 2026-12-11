@@ -225,7 +225,7 @@ class TestStages(StageFixture):
         self.assertEqual(b['x64_config'], 'release')
         lay = Path(b['x64_layout'])
         self.assertTrue(lay.name.startswith(f'x64-{self.x64[:8]}-p'))
-        for rel in ('bin/CvGameCore_Expansion2.dll', 'bin/server.exe', 'proxy/bin/CvGameCore_Expansion2.dll',
+        for rel in ('bin/CvGameCore_Expansion2.dll', 'bin/VP64Server.exe', 'proxy/bin/CvGameCore_Expansion2.dll',
                     'proxy/build-proxy.json', 'SHA256.txt', 'README.txt'):
             self.assertTrue((lay / rel).is_file(), rel)
         self.assertTrue((self.work / 'layout' / f'i0ship-{self.i0[:8]}' / 'CvGameCore_Expansion2.dll').is_file())

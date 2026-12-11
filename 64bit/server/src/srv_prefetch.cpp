@@ -314,7 +314,7 @@ bool SrvPrefetchStart(const std::vector<std::string>& extraNames, SrvPrefetchLog
 	}
 	CloseHandle(h);
 	why = "a low-priority thread reads the program's own image now and " + std::to_string(s.nameCount) +
-	      " DLLs as they load in one PrefetchVirtualMemory call each (ticket 0922)";
+	      " DLLs as they load in one PrefetchVirtualMemory call each";   // ticket 0922
 	return true;
 }
 

@@ -198,6 +198,20 @@ an incremental invalidation would keep the cache identical with much less work, 
   the image (the search path must name the image folders: `SymSetSearchPathW`; without it only exports resolve).
 - Weighting samples by `QueryThreadCycleTime` deltas is required: an unweighted sampler counted idle thread-pool
   threads (whose cycle counters move slightly) as 74 % of all samples.
+- **The sampler's target is one exe name or a comma list (ticket 5357, 2026-12-07) [C, code and unit test].** Since
+  ticket 5135 (`07dd48d31`, on main 2026-12-07 03:36 EST) `tools/testbed/jobs/hostruns.py` `_x64_cmd` names the server
+  `VP64Server.exe,server.exe`; `perf/sampler/sampler.py` `wait_for_child` compared that whole string with one process
+  name, never matched, and every sampled run of `perf/evidence/0964/job0964.py` (`profile_run`), `0562/profile/job0562p.py`
+  and `0911/job0911.py` ended "VP64Server.exe,server.exe did not start (exit 0)". Now `target_names()` splits the list
+  (spaces and case ignored), `wait_for_child` returns the first descendant matching any name (a single name as before;
+  the root itself still counts, as `is_descendant` always did), `check_target` refuses the list if any name is the
+  game EXE's, and `--target` takes the list. Test: `python -I -X utf8 perf/sampler/tests/test_sampler.py`, case
+  `test_name_list` on a fake process table. Jobs hit, from the fetched job records under `C:/c5-64bit-work/*/tb-*`
+  (records never fetched were not checked): only oldpc `20261207-171139-d058` (5322's J-grade; G/L pin/on `-1`
+  sampled runs; its timing part is unaffected); 5322 re-ran the sampled part with its own wrapper
+  (`20261207-173820-9611`, exit 0). The other one-name consumers of that host name (`tbmon.Monitor` through
+  `hostruns.Run`, `perf/tbjobs/series.py`, `longgames.py`, `turnbench.py` `CpuWatch`, `memsampler --server-name`) already
+  split the list since 5135.
 - `psutil.process_iter` over ~550 processes takes ~3.6 s here (7005), too slow for a 5 s load monitor.
 - **A hold began while jobs that had passed the gate were still running (2026-11-11, fixed by 7008).** Four series
   that night: run_d10 started 02:21 ran inside 2800's hold to 02:36; a verifier's AddressSanitizer run from 01:57

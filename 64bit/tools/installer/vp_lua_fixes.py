@@ -12,7 +12,14 @@ trade route quest mark of ChooseTradeUnitNewHome.lua), each at its pinned head; 
 JohnsterID, #13723 (the production list's advisor icons) and #13706 (the Force Resync button; only for a release that
 has the code it fixes, INTRODUCED_BY); ticket 5131 adds #13759 (faster map generation in the two map-generation files,
 six commits at the pinned head) and moves #13750 to its merge commit; ticket 5149 adds #13760 (a binary heap for the
-path search of the Communitas map script, Communitu_79a.lua, one commit at its pinned head). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`) and writes,
+path search of the Communitas map script, Communitu_79a.lua, one commit at its pinned head); ticket 5287 adds #13803
+(network and hot-seat games show the interface without waiting for the map layout, both LoadScreen.lua files, one
+commit at its pinned head, only for a release with #13633's wait, INTRODUCED_BY) and #13805 (the % sign of a building
+tooltip's projected yield modifiers, at its pinned head) with the two tooltip commits upstream merged before it on the
+same InfoTooltipInclude.lua (#13672, #13735), an exact chain; ticket 5295 adds #13809 (the load menu greys out Load Game
+for a save whose mods are not active, and closes its database queries before loading), whose two commits ADD a file to
+the game folder's VPUI (GAME_ADDED); ticket 5381 adds #13827, which re-submits #13809 on newer upstream (the same two
+commits' bytes and one lint commit), for Release-5.5.1 only (RELEASES_OF; 5.5 keeps #13809's). This script reads a clone of upstream (read only: `git rev-parse`, `git show`, `git merge-base`) and writes,
 for each release tag (--release, repeatable; default RELEASES), the rows the installer needs to put upstream's fixed
 files in place of the release's own. Ticket 0917 adds fixes of the patch's own making (vp_own_fixes.OWN_FIXES: exact
 edits of one release's file): their `file` rows have `own:<fix id>` as commits and `-` as pull requests, and the fixed
@@ -32,6 +39,11 @@ Rules ("upstream's bytes or nothing", MC ruling on 0638, #9044):
   change the one game-folder file of vp_own_fixes.GAME_FILES (ticket 5158, the MC's narrow exception #28561: EUI's
   UI_bc1/GameSetup/PopulateUniques.lua; its row's mod folder is UI_bc1, the installer places it under
   <game folder>\\Assets\\DLC);
+- ticket 5295 (MC #34915, the same exception widened by one file): an upstream fix may ADD the one game-folder file of
+  GAME_ADDED (#13809's and #13827's VPUI/FrontEnd/LoadMenu.lua), only for the releases it names, only where the
+  release has no such file (its chain starts from no file: the first commit's parent has none either); its row's mod folder is VPUI and its
+  installed hash `-`; the installer places it under <game folder>\\Assets\\DLC only where no file is, and the removal
+  deletes it only on the fixed hash. Any other release gets a `left` row;
 - ticket 5131 (#13759, the only one in APPLY_ON_TOP): a commit of a pull request in APPLY_ON_TOP that upstream made on a
   file without the earlier fixes of the same file is made on top of them by `git merge-file` (3-way), only when its
   parent's file is the release's or upstream's file at an earlier commit of the chain, and only without a conflict
@@ -61,9 +73,10 @@ import vp_releases  # noqa: E402
 import vp_own_fixes  # noqa: E402  (ticket 0917)
 
 # the releases the committed table covers (ticket 0917: 5.5 for the unit panel's sort; 5.4.8 kept for 0638's rows)
-RELEASES = ('Release-5.4.8', 'Release-5.5')
+RELEASES = ('Release-5.4.8', 'Release-5.5', 'Release-5.5.1')   # 5.5.1: ticket 5384 (D396)
 OWN_PREFIX = 'own:'
-# (commit, pull request, what it fixes): upstream LoneGazebo/Community-Patch-DLL, merged 2026-11-09 and 2026-11-10
+# (commit, pull request, what it fixes): upstream VoxPopuliTeam/Vox-Populi (then LoneGazebo/Community-Patch-DLL, D378),
+# merged 2026-11-09 and 2026-11-10
 FIXES = [
     ('475bd4997dc8abe4052b5242af8f56a98955fdcd', 13463, 'a crash when a game is loaded from inside a game'),
     ('14d16fa3d254171a7e73f2b68bface31057f99ab', 13467,
@@ -115,7 +128,44 @@ FIXES = [
     # Communitu_79a.lua is 5.4.8's and 5.5's own file, so the plain rule (upstream-lua-fixes.md 16)
     ('7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987', 13760,
      "faster map generation: the Communitas map's path search takes its next plot from a binary heap"),
+    # ticket 5287 (D358): open pull request #13803 by vaderkos, one commit on upstream master 525c91ea3; its parent's two
+    # LoadScreen.lua files are Release-5.5's own, so the plain rule; 5.4.8 lacks the wait it removes (INTRODUCED_BY)
+    ('e1297faf3f4ca4301be167341e8d7dd2a325a43d', 13803,
+     'network and hot-seat games show the interface at once, without waiting for the map layout'),
+    # ticket 5287 (D358, MC #34815 option A): open pull request #13805 by azum4roll, one commit on upstream master
+    # 525c91ea3, whose InfoTooltipInclude.lua is 5.5's plus two tooltip-only commits merged upstream after 5.5 (#13672 by
+    # Hokath, #13735 by azum4roll; their defines and text keys are in 5.5's database): all three taken, an exact chain,
+    # so the fixed file is upstream's file at #13805's head; on 5.4.8 the file stays a `left` row (#13467's)
+    ('b057c941145438d263bb6869e59a0a7e2454e840', 13672,
+     "the unit tooltip's era promotions line names its era"),
+    ('e61b7008ae4428eb1d6ba8d096c9d1a347fbc94a', 13735,
+     "unit tooltips: the inquisitor's spread reduction and the buildings a unit's purchase needs"),
+    ('5aa50b6f689d8ca86590fbb184402caf8de5423a', 13805,
+     "the building tooltip's projected yield modifiers show their % sign"),
+    # ticket 5295 (D358, MC #34915): open pull request #13809 by JohnsterID, two commits on upstream master 525c91ea3: the
+    # first adds the game's own load menu to VPUI unchanged, the second greys out Load Game for a save whose mods are not
+    # active (the K52 crash) and closes the queries left open before loading; a file ADDED to the game folder
+    # (GAME_ADDED), Release-5.5 only (upstream-lua-fixes.md 19)
+    ('c629229e82fce4f59f08226f00247f65e16752f1', 13809, "the game's load menu in VPUI, unchanged"),
+    ('5b596238ae2ae6370b9526dabec5ed8c849f7d46', 13809,
+     'the load menu greys out Load Game for a save whose mods are not active, and closes its queries before loading'),
+    # ticket 5381 (D223, MC #37589): open pull request #13827 by JohnsterID re-submits #13809 (merged upstream after the
+    # 5.5.1 tag and reverted by #13821 for luacheck warnings) on upstream master 30c62b947: its first two commits give
+    # LoadMenu.lua byte for byte as c629229e8 and 5b596238a do, the third fixes the luacheck warnings (lint only in
+    # LoadMenu.lua, one global name in .luacheckrc, LEFT_OUT); taken for Release-5.5.1 only (RELEASES_OF), where it ADDS
+    # the file (GAME_ADDED) and so prevents the K52 crash (installer-notes.md 27)
+    ('ac4708618a2f3834a45ef8f704a6989ed90c1712', 13827, "the game's load menu in VPUI, unchanged"),
+    ('cdc69f1a41873d920b0946cec0052e172a61cd59', 13827,
+     'the load menu greys out Load Game for a save whose mods are not active, and closes its queries before loading'),
+    ('7151a94ebc7dca65c2cfb286aa404ae72c87ce89', 13827,
+     "the load menu's luacheck warnings: unused locals and a parameter dropped, one local declared (no change of what "
+     "it does)"),
 ]
+# ticket 5381 (MC #37589): a pull request taken only for these releases; for any other release the table skips it (no
+# row of its own). #13827 re-submits #13809 on upstream master after 5.5.1, so a release takes one of the two: 5.5 (and
+# 5.4.8, whose row is GAME_ADDED's `left` row) #13809's commits, 5.5.1 #13827's. A pull request not named here applies
+# to every release.
+RELEASES_OF = {13809: ('Release-5.4.8', 'Release-5.5'), 13827: ('Release-5.5.1',)}
 # ticket 5131: pull requests whose commits may be made on top of the earlier fixes of the same file when upstream made
 # them on a file without those fixes (see apply_chain); any other fix keeps 0638's rule (an exact chain or a `left` row)
 APPLY_ON_TOP = (13759,)
@@ -124,7 +174,10 @@ APPLY_PREFIX = 'apply:'   # ticket 5131: in the table's commits column, a commit
 # without it has the older code, which the fix does not change, and keeps its row as before (no row and no `left` row
 # for this fix). #13706 changes the resync code of #13379 (6c80fa023, Exe.CanScheduleResync, in Release-5.5); 5.4.8's
 # DiploCorner.lua still calls Game.IsExeWantForceResyncAvailable, and its two DiploCorner rows (#13463) must stay
-INTRODUCED_BY = {13706: ('6c80fa02382e233566f1b2d00db050bc296310cc', 13379)}
+INTRODUCED_BY = {13706: ('6c80fa02382e233566f1b2d00db050bc296310cc', 13379),
+                 # ticket 5287: #13803 removes the load screen's wait for the map layout in network and hot-seat games,
+                 # which #13633 (d1022016b, in Release-5.5) brought in; 5.4.8's LoadScreen.lua closes at once there
+                 13803: ('d1022016bcabbc5a55ab6fcebb37b7b0714a42da', 13633)}
 # the pull requests whose fixes the installer's words call crash fixes (ticket 0638); any other is named by PR_WORDS
 CRASH_PRS = (13463, 13467, 13539)
 # ticket 5113: what a fix that is not a crash fix does, in the installer's words ("fixes for three crashes and ...")
@@ -134,12 +187,21 @@ PR_WORDS = {13750: 'slow map generation', 13748: 'misplaced tropical resources',
             13723: "the production list's missing advisor icons",           # ticket 5124
             13706: "the multiplayer host's missing Force Resync button",     # ticket 5124
             13759: 'slow map generation',                                    # ticket 5131 (said once with #13750)
-            13760: 'slow map generation'}                                    # ticket 5149 (said once with #13750)
+            13760: 'slow map generation',                                    # ticket 5149 (said once with #13750)
+            13803: 'the missing interface at the start of network and hot-seat games',   # ticket 5287
+            13809: 'the crash of a save loaded while its mods are not active',            # ticket 5295
+            13827: 'the crash of a save loaded while its mods are not active',            # ticket 5381
+            # ticket 5287: the three commits of InfoTooltipInclude.lua, said once
+            13672: 'errors in unit and building tooltips', 13735: 'errors in unit and building tooltips',
+            13805: 'errors in unit and building tooltips'}
 # ticket 5113 (D346: an outside author keeps their name): the author named in the notice beside the pull request
 PR_AUTHORS = {13750: 'Alpakinator', 13748: 'Alpakinator', 13755: 'JohnsterID', 13756: 'JohnsterID',
               13723: 'JohnsterID', 13706: 'JohnsterID',   # ticket 5124
               13759: 'vaderkos',   # ticket 5131
-              13760: 'vaderkos'}   # ticket 5149
+              13760: 'vaderkos',   # ticket 5149
+              13803: 'vaderkos', 13672: 'Hokath', 13735: 'azum4roll', 13805: 'azum4roll',   # ticket 5287
+              13809: 'JohnsterID',   # ticket 5295
+              13827: 'JohnsterID'}   # ticket 5381
 # ticket 5113 (MC #26713): a pull request not merged upstream is taken at a pinned head commit; the clone must hold
 # the pull request's head under this ref, fetched with
 #   git -C <clone> fetch upstream +refs/pull/<pr>/head:refs/remotes/upstream/pr/<pr>
@@ -155,7 +217,34 @@ OPEN_PRS = {# ticket 5131: no pin for #13750 any more: merged upstream as 96d5e4
             # ticket 5131: the head of #13759 (its six commits are the fix rows' commits)
             13759: ('refs/remotes/upstream/pr/13759', 'abba5fd55c56caf6789f9c7b461f0326c9d00432'),
             # ticket 5149: the head of #13760 (one commit, the fix row's commit)
-            13760: ('refs/remotes/upstream/pr/13760', '7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987')}
+            13760: ('refs/remotes/upstream/pr/13760', '7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987'),
+            # ticket 5287: the head of #13803 (one commit, the fix row's commit)
+            13803: ('refs/remotes/upstream/pr/13803', 'e1297faf3f4ca4301be167341e8d7dd2a325a43d'),
+            # ticket 5287: the head of #13805 (one commit, the last of InfoTooltipInclude.lua's chain; #13672 and
+            # #13735 are merged upstream, no pin)
+            13805: ('refs/remotes/upstream/pr/13805', '5aa50b6f689d8ca86590fbb184402caf8de5423a'),
+            # ticket 5295: the head of #13809 (two commits, the fix rows' commits), fetched 2026-12-07 09:4x EST
+            13809: ('refs/remotes/upstream/pr/13809', '5b596238ae2ae6370b9526dabec5ed8c849f7d46'),
+            # ticket 5381: the head of #13827 (three commits, the fix rows' commits), fetched 2026-12-09 08:5x EST
+            13827: ('refs/remotes/upstream/pr/13827', '7151a94ebc7dca65c2cfb286aa404ae72c87ce89')}
+# ticket 5384: pull requests of OPEN_PRS that upstream has since merged as ONE squash commit (GitHub's merge_commit_sha,
+# read 2026-12-08 15:4x EST): their pinned head commits are never ancestors of a later release, so a release that holds
+# the merge commit has the fix already and gets no row (as an ancestor fix gets none). Release-5.5.1 holds all six;
+# Release-5.5 holds none. Not #13809: merged as ba471a65e at 20:28Z (after the 5.5.1 tag) and reverted by #13821 at
+# 20:29Z, so its merge commit says nothing about a later release.
+MERGED_AS = {13748: '7c523f548ecd61ec408bb278700f5b94c29c04fe', 13755: '5c24fd187f44c94edae366515e9994288599d2a3',
+             13756: '2790f712fbc93ac24ca5810d42c12c300bf5482e', 13760: 'de942847e1e3a802571ed3eb23bc7ead338e65af',
+             13803: 'fd36a340b866fbb5669102768c30f37c8ad37939', 13805: 'eae8c946815da0b2906157562fa625d1fcd6d2bf'}
+# ticket 5384 (MC #36791, ticket 5384 (4b)): a pull request left out for a release by the MC's word: every file it
+# touches gets a `left` row with this reason for that release, and no fix row. {pr: {release: why}}
+# Ticket 5381 (MC #37589): DROPPED[13809]['Release-5.5.1'] (MC #36791: #13809 merged after 5.5.1 and reverted by #13821)
+# lifted: 5.5.1 takes #13827, the re-submission (RELEASES_OF).
+DROPPED = {# the generator refuses #13759 on 5.5.1 (exit 4): its commits were made on #13748's and #13750's pre-merge
+           # files, and 5.5.1 holds #13748 squash-merged, so no commit's parent file is 5.5.1's or a state of the chain
+           # (5131's 3-way rule). Upstream's bytes or nothing: left out until upstream merges or rebases it.
+           13759: {'Release-5.5.1': "ticket 5384: #13759 (open) was made on files 5.5.1 does not have (#13748 is "
+                                    "squash-merged in 5.5.1); its commits cannot be placed on 5.5.1's bytes by 5131's "
+                                    "rule, so it is left out until upstream merges or rebases it"}}
 MOD_FOLDERS = ('(1) Community Patch', '(2) Vox Populi', '(3a) VP - EUI Compatibility Files', '(4a) Squads for VP')
 LEFT_OUT = {
     'UI_bc1/CityView/CityView.lua': "MC ruling on 0638 (#9044, 2): EUI's own file in the game folder; not loaded while "
@@ -163,7 +252,18 @@ LEFT_OUT = {
     # ticket 5131: #13748's head 21cb1c0 also changes this file
     'LuaCATS/Map.d.lua': "ticket 5131: an editor annotation file of upstream's repository (#13748's 21cb1c0 changes "
                          "one comment in it), not part of any mod: nothing to install",
+    # ticket 5381: #13827's 7151a94eb adds one global name to it
+    '.luacheckrc': "ticket 5381: the luacheck settings of upstream's repository (#13827's 7151a94eb adds one global "
+                   "name), not part of any mod: nothing to install",
 }
+# ticket 5295 (MC #34915, a narrow exception to #9044 (2) beside 5158's #28561): the one game-folder file an upstream
+# fix may ADD (Vox Populi's installer puts VPUI into <game folder>\Assets\DLC in both forms; its .Civ5Pkg files load
+# the FrontEnd folder, so a LoadMenu.lua there replaces the game's own before any mod is active): path -> the releases
+# that get the row; any other release gets a `left` row (GAME_ADDED_LEFT)
+# ticket 5381 (MC #37589): Release-5.5.1 too, by #13827
+GAME_ADDED = {'VPUI/FrontEnd/LoadMenu.lua': ('Release-5.5', 'Release-5.5.1')}
+GAME_ADDED_LEFT = "MC #34915, #37589: added to the game folder for Release-5.5 and Release-5.5.1 only"
+ABSENT = '-'   # the installed hash of a GAME_ADDED row: the release has no such file
 MODPACK_UI = ('CityView.lua', 'LeaderHeadRoot.lua', 'MiniMapPanel.lua', 'MapGenerator.lua')
 MODPACK_UI_APPENDED = ('InGame.lua',)
 HEADER = ("# Vox Populi's own Lua fixes for the installer (ticket 0638, D225): generated by tools/installer/vp_lua_fixes.py "
@@ -173,6 +273,7 @@ HEADER = ("# Vox Populi's own Lua fixes for the installer (ticket 0638, D225): g
           "\tmodpack UI copy\n"
           "# (a fix of the patch's own, ticket 0917: commits own:<fix id> of vp_own_fixes.py, pull requests -)\n"
           "# (ticket 5131: a commit apply:<commit> is made on top of the fixes before it by a 3-way merge)\n"
+          "# (ticket 5295: sha256 installed - for a file the fixes add to the game folder, GAME_ADDED)\n"
           "# left\trelease\tmod folder or -\tpath\twhy\n")
 
 
@@ -228,6 +329,8 @@ def open_pr_refused(repo, prs):
         if got is None:
             return (f'{repo} has no {ref}: fetch it with git -C <clone> fetch upstream '
                     f'+refs/pull/{p}/head:{ref} (pull request #{p} is taken at its head {want[:12]})')
+        if got.strip() != want and p in MERGED_AS and is_ancestor(repo, want, got.strip()):
+            continue   # ticket 5384: merged upstream since; its head went on after the pin, the pinned commit is in it
         if got.strip() != want:
             return (f'{repo}: {ref} points at {got.strip()[:12]}, not at the pinned head {want[:12]} of pull request '
                     f'#{p}: the pull request moved; the fix table follows upstream (a new row), not this build')
@@ -347,6 +450,7 @@ def table(repo, release) -> str:
             rows.append(f'dll\t{release}\t{major}\t{hashlib.sha256(b).hexdigest()}\n')
     # every file the fixes touch, in the order of the fixes; a file touched twice keeps the order
     touched = {}
+    dropped = {}   # ticket 5384: path -> why (DROPPED)
     for commit, pr, _what in FIXES:
         if git(repo, 'cat-file', '-e', commit + '^{commit}', ok=True) is None:
             raise SystemExit(f'vp_lua_fixes: {repo} lacks the commit {commit} (fetch upstream into the clone'
@@ -355,7 +459,16 @@ def table(repo, release) -> str:
         why = open_pr_refused(repo, [pr])   # ticket 5113: an open pull request only at its pinned head
         if why:
             raise SystemExit(f'vp_lua_fixes: {why}')
+        if pr in RELEASES_OF and release not in RELEASES_OF[pr]:   # ticket 5381: the other pull request's release
+            continue
         if is_ancestor(repo, commit, release):
+            continue
+        if pr in MERGED_AS and is_ancestor(repo, MERGED_AS[pr], release):   # ticket 5384: squash-merged upstream
+            continue
+        if release in DROPPED.get(pr, {}):   # ticket 5384: left out by the MC's word, one left row a file
+            for p in git(repo, 'show', '--name-only', '--format=', commit).splitlines():
+                if p.strip():
+                    dropped.setdefault(p.strip(), DROPPED[pr][release])
             continue
         if pr in INTRODUCED_BY:   # ticket 5124: the release lacks the code this fix changes
             intro = INTRODUCED_BY[pr][0]
@@ -368,6 +481,9 @@ def table(repo, release) -> str:
                 touched.setdefault(p.strip(), []).append((commit, pr))
     for path, chain in touched.items():
         mod, rel = split(path)
+        if path in GAME_ADDED:   # ticket 5295
+            rows.append(added_row(repo, release, path, chain))
+            continue
         if path in LEFT_OUT:
             rows.append(f'left\t{release}\t{mod or "-"}\t{path if mod is None else rel}\t{LEFT_OUT[path]}\n')
             continue
@@ -391,9 +507,41 @@ def table(repo, release) -> str:
                                ','.join((APPLY_PREFIX if a else '') + c for (c, _), a in zip(chain, applied)),
                                # ticket 5131: a pull request of several commits is named once
                                ','.join(dict.fromkeys(str(p) for _, p in chain)), ui]) + '\n')
+    for path, why in dropped.items():   # ticket 5384
+        if path in touched:
+            raise Refused(f'{path}: a dropped pull request shares this file with a shipped fix; not handled')
+        mod, rel = split(path)
+        if mod is None and path in GAME_ADDED:
+            mod, rel = path.split('/', 1)
+        rows.append(f'left\t{release}\t{mod or "-"}\t{path if mod is None else rel}\t{why}\n')
     for fix in vp_own_fixes.for_release(release):   # ticket 0917
         rows.append(own_row(repo, release, fix, touched))
     return HEADER + ''.join(rows)
+
+
+def added_row(repo, release, path, chain) -> str:
+    """Ticket 5295 (MC #34915): the row of a GAME_ADDED file, whose fixes ADD it: `file` with the installed hash `-`
+    for a release GAME_ADDED names, else `left`. The plain rule from no file: the release has none, the first commit's
+    parent has none, every later commit's parent is the file at the commit before it; then the fixed file is upstream's
+    blob at the last commit. Anything else is refused (exit 4): such a file is not handled."""
+    mod, rel = path.split('/', 1)
+    if release not in GAME_ADDED[path]:
+        return f'left\t{release}\t{mod}\t{rel}\t{GAME_ADDED_LEFT}\n'
+    if git(repo, 'show', f'{release}:{path}', binary=True, ok=True) is not None:
+        raise Refused(f'{path}: {release} has this file; a GAME_ADDED fix only adds a file the release does not have')
+    if any(p in APPLY_ON_TOP for _c, p in chain):
+        raise Refused(f'{path}: a GAME_ADDED fix is taken by the plain rule only')
+    prev = None
+    for commit, _pr in chain:
+        if git(repo, 'show', f'{commit}^:{path}', binary=True, ok=True) != prev:
+            raise Refused(f"{path}: upstream's file at {commit[:9]}^ is not the file so far (the chain must start from "
+                          f"no file and follow itself)")
+        prev = git(repo, 'show', f'{commit}:{path}', binary=True)
+    if not path.endswith('.lua'):
+        raise Refused(f'{path}: only .lua files are handled (their installed form is CRLF)')
+    fixed = installed(prev, f'{chain[-1][0]}:{path}')
+    return '\t'.join(['file', release, mod, rel, ABSENT, hashlib.sha256(fixed).hexdigest(), str(len(fixed)),
+                      ','.join(c for c, _ in chain), ','.join(dict.fromkeys(str(p) for _, p in chain)), '-']) + '\n'
 
 
 def read(path):

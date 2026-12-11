@@ -43,7 +43,8 @@ enum
 	kTailBytes = 64 * 1024,   // of each log
 	kCopyMax = 256 * 1024,    // a text file larger than this is cut to its last kCopyMax bytes
 	kFailLineMax = 400,       // issue 0186: the quoted server.log line is clipped to this many bytes (+ " [...]")
-	kReasonMax = 600          // ticket 0511: the server's reason ("server's reason: " in report.txt), clipped the same way
+	kReasonMax = 600,         // ticket 0511: the server's reason ("server's reason: " in report.txt), clipped the same way
+	kCompositeCopyMax = 32 * 1024 * 1024  // ticket 0930: the run folder's copy of the compositor's log, at most (head + tail)
 };
 
 struct Hashed
@@ -121,6 +122,17 @@ std::string SystemText();
 // Ticket 0875: SystemText's "frame hand-over: ..." line (the ring's sync in force and its fallback reason, asked of the
 // compositor of this process by its export VPShell_RingSync), with its line end.
 std::string RingSyncLine();
+// Ticket 0930 (fork #18: under Wine/Proton vp64helper does not run, and the run folder the player zips had no compositor
+// log): copies this process's compositor log (VPSHELL_LOG, else <VPSHELL_OUT_DIR or the composite's folder>
+// shell_composite.<pid>.log when it exists, else shell_composite.log: the report's rule) into <runDir>\shell_composite.log,
+// replacing an earlier copy. The source is read with share read, write and delete (the composite holds it open for
+// appending, _SH_DENYNO) up to its size at the call; a log larger than cap keeps its first cap/8 and last 7*cap/8 bytes
+// (whole lines) with one marker line between them that names the bytes left out. Not scrubbed: the run folder's other
+// logs are not either. The proxy calls it at its orderly shutdown (after the server's exit) and in Fatal (after the
+// composite's last pacing lines, before the process ends). *line = one log line, the result or why not. False and no
+// file when no run folder, no compositor log, a read or write error (a half copy is deleted), or the source is the
+// destination. kernel32 only; no lock is taken.
+bool CopyCompositeLog(const std::wstring& runDir, const char* when, std::string* line, size_t cap = kCompositeCopyMax);
 // The last n bytes of a file, from the first line start in them ("" with *why when it cannot be read).
 std::string Tail(const std::string& path, size_t n, std::string* why);
 // Issue 0186: the last line of a log's text that holds the word FAILED or LOUD (upper case, not inside a longer word of

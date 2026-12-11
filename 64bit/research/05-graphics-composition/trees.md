@@ -1037,6 +1037,86 @@ by `make_manifest.py`; numbers in `forest_perdraw_L01.csv`, `forest_perdraw_two_
   water, ice, `drawScreenOverlay`, trees) and the failure route.
 - The overlay pass at the clamp level 4 draws level 4's own list [I: stock has no level-5 list; not seen in a capture].
 
+### 11.6 The reference set and its kept place (ticket 5389, 2026-12-08)
+
+**Where it is now [L, 2026-12-08].** The forest draw tests read their captures from `C5R_FOREST_REF`, default
+**`C:/c5-64bit-work/keep/3907-exports`** (was `F:/c5-64bit-work/0301/3907/exports` until 2026-12-08; changed in
+`render/tests/forest/draw_util.cpp`, `kDefaultRef`). `server/tests/render/shadow/test_unit_shadow.py` reads the same
+place by default (`C5_3907_EXPORTS`). The kept folder holds six whole exports of the 3907 stock catalogue, with
+`README.txt` (readers, originals, how to rebuild) and `SHA256SUMS.txt`; nothing of it is committed (D83).
+
+| Export | Capture (2026-11-14/15, instance c5h-c, RenderDoc 1.47) | Read by default by |
+|---|---|---|
+| `units_land/L01` | `c5h-c_20261115-001115_frame600` | c5r_forest_draw (manifest; its `draws.json` is the presence check), test_unit_shadow |
+| `units_land/L10` | `c5h-c_20261115-002302_frame2173` | test_unit_shadow |
+| `units_sea/S01` | `c5h-c_20261115-003512_frame2904` | test_unit_shadow |
+| `units_sea/S04` | `c5h-c_20261115-004715_frame1141` | c5r_forest_draw |
+| `cities/c_ancient` | `c5h-c_20261115-005741_frame756` | c5r_forest_draw, test_unit_shadow |
+| `p4_shown_all` | `c5h-c_20261114-234839_frame2083` | c5r_forest_draw |
+
+The other 3907 exports (L02-L16, S02, S03, the other cities and p4 frames) stay only at the originals,
+`F:/c5-64bit-work/0301/3907/exports/`, which evidence scripts and epic briefs (0041, 0374, 0375) name by full path
+(cities partly; see below). `render/tools/unitscene/oracle.py` still defaults to `F:/c5-64bit-work/0301/3907/runs` and
+`0301/3909/out/units`: 0301's tree is not removable while those defaults stand [C, 2026-12-08].
+
+**What went [L].** The MC's clean-up of finished F: folders on 2026-12-08 (about 17:2x-18:4x EST) removed
+`F:/c5-64bit-work/0301/3907/exports/cities` (all four cities exports); the 3907 `captures/` folder (every `.rdc`) is
+gone as well (by that clean-up or earlier, not established); `exports/{p4_*, units_land, units_sea, xml}`, `runs/`, `xml/`, `logs/`, `p4/` and the `*_discarded` folders stayed.
+`exports_cities_discarded/c_ancient` is another capture (`c5h-c_20261115-004715_frame1845`, other resource ids, none of
+the manifest's file names), not a substitute. No copy existed on D:.
+
+**The rebuild needs no game [C, L].** 0302's exporter (`tools/harness/rdcexport`, through 3601's `xml_export.walk`)
+reads only the capture's `renderdoccmd convert -c zip.xml` output (`<stem>.xml` and the zip `<stem>` beside it); the
+`.rdc` itself is used only for its file name (and its size in `rdc_export.json`), and an existing conversion is reused.
+The conversions of every 3907 frame survive in `exports/xml/` (26 frames) and `xml/`; `runs/<scenario>/<frame>.json`
+names each frame's capture (`capture.path`, `export.summary.xml`). So a lost export is rebuilt with an empty stand-in
+file of the capture's name:
+
+    : > C:/c5-64bit-work/<t>/captures/<stem>.rdc
+    python -I tools/harness/cli.py rdc-export C:/c5-64bit-work/<t>/captures/<stem>.rdc <new folder> \
+           --xml-dir F:/c5-64bit-work/0301/3907/exports/xml --select all
+
+The exporter names every file `<resource id>_<first 8 hex of its SHA-256>`, so an export whose files carry the names
+`render/evidence/0431/4551/manifest.txt` lists holds the same bytes as the one the tests were written against.
+
+**The rebuild of `cities/c_ancient` [L, 2026-12-08 19:22, workstation].** From the stand-in
+`c5h-c_20261115-005741_frame756.rdc` (0 bytes) and the conversion copied to C: (zip 89,822,607 B, xml 6,564,250 B),
+`--select all`, shader names from the c5h-c instance's EXE (the exporter's default, as in 2026-11): **916 draws, the
+same `by_name` counts, frame 756 and 326,479,314 bytes as the original export's record** (`runs/cities/c_ancient.json`,
+`export.summary`), export 90.6 s. Lesson [L]: the first try wrote straight to `F:/.../exports/cities/c_ancient` and
+made 6-25 draws a minute (F: at 96 % full, `% Disk Time` 190-250 at 75-350 KB/s, shared with other readers): about
+100 min for one export against 1.5 min on C:. Export to C: and copy the finished folder to F:. The stopped attempt is
+kept as `F:/c5-64bit-work/0301/3907/exports/cities/c_ancient.partial-5389` (not deleted: no deletes on F: without the
+ticket's word; it may be removed).
+
+The other three, the same way on C: (2026-12-08 19:53-19:59), each equal to its record in draws, `by_name`, frame and
+bytes: c_renaissance 886 draws / 304,828,635 B (87 s), c_industrial 901 / 326,922,302 B (115 s), c_modern 937 /
+339,665,696 B (95 s). Only c_ancient and c_renaissance were copied back into
+`F:/c5-64bit-work/0301/3907/exports/cities/` (10 min each on F:); the MC stopped the rest at 20:2x (F: was slowing
+beta 8's work): **the kept folder is the reference, the originals' place is partial**; c_industrial and c_modern exist
+only as their conversions in `exports/xml/` and are rebuilt as above when needed. `cities/c_ancient.partial-5389`
+there is the stopped first attempt (incomplete, not a reference).
+
+**The kept copy [L, 2026-12-08 19:23-19:51].** `make_kept_refset.py F:/c5-64bit-work/0301/3907/exports
+C:/c5-64bit-work/keep/3907-exports --from cities/c_ancient=<the C: rebuild>`: **10,469 files, 1,646,253,915 bytes**
+(c_ancient from C:, the five others read from F: at about 4-5 min each); every `<id>_<hash8>` file's SHA-256 matches
+its name. `check_refset.py` on it: c_ancient 916 draws / 1,003 files, p4_shown_all 554 / 896, L01 531 / 931,
+L10 599 / 928, S01 357 / 650, S04 413 / 724, **forest manifest 274 files: all present, sizes as listed** (exit 0).
+
+**The tests on the kept copy [L, 2026-12-08 19:53].** `python render/build.py --build-dir C:/c5-64bit-work/5389/rb
+--test -R c5r_forest` (through `quietlock.py run`), `C5R_FOREST_REF` unset, with `F:/.../exports/cities/c_ancient`
+absent at the time: **c5r_forest_draw, c5r_forest_placement, c5r_forest_shadows passed, 0 skipped**; c5r_forest_draw
+15 of 15 with the numbers of 11.4 unchanged (L01 107,850 drawn / stage 89,669, p4_shown_all 369,788 / 316,227,
+c_ancient 82,912 / 77,063, every difference 0; t3 = 0 against the captured t3: 4,196 pixels, max 95). Record:
+`render/evidence/0431/5389/acceptance.txt`. Not run: `test_unit_shadow.py` on the new default (it needs its own
+binary, `C5_UNIT_SHADOW_BUILD`); its four exports are in the kept copy and `check_refset.py` finds them whole.
+
+**Tools.** `render/tests/forest/check_refset.py ROOT` lists, for every export under ROOT, each file its draws' state
+files name that is missing or of another size, and the same for the forest manifest (exit 0 whole, 1 not).
+`render/tests/forest/make_kept_refset.py SOURCE DEST [--from EXPORT=FOLDER]` copies the six exports into the kept
+folder (copy only, one read of the source, each copy hashed and checked against the exporter's hash name) and writes its
+README and sums. The kept folder is in the D374 backup (`tools/backup/`, `work/keep`).
+
 ## 12. T3 as built (ticket 4552)
 
 Worker W3 of epic 0431, 2026-11-16 15:12 EST on, branch `task-4552-forest-shadows` (from `epic-0431-trees` 56a5823d).

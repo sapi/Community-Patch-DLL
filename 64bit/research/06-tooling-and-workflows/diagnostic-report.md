@@ -20,6 +20,8 @@ report folder only on a failure of the 64-bit path, and players collected the fi
   console (no output handle, `AttachConsole(ATTACH_PARENT_PROCESS)` fails), the helper asks in a message box "Make a
   diagnostic report ...?"; Yes makes it, opens Explorer with the zip selected and says where it is in a second box.
   With a console or an output handle (cmd, a test's pipe) no argument still prints the usage and exits 2, as before.
+  *Corrected 2026-12-06 (ticket 0930, section 14): under Wine/Proton every start has an output handle, so this rule
+  printed the usage to an unseen stdout there; a no-argument start under Wine now always asks.*
 - **Command**: `vp64helper.exe report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]`
   from the patch's folder. `--no-ui` opens nothing and prints `open: explorer /select,<zip>` (the tests; COMMON
   rule 14). Exit 0 done; 1 the folder, `report.txt` or the zip could not be written; 2 usage (`--report`, `--pid` or a
@@ -416,3 +418,153 @@ scrub in part; collaborators are told to write `local: <who> <version>`, no path
   0.1b6)`. The other builders of `srv_exe_crash.cpp`: `test_dll_fatal_report.py` 45/45, `test_savemods.py` 25/25.
 Not verified: the full proxy DLL, helper and server.exe links (`build_proxy.py`, `build_server.py`; the changed files were
 compiled by the tests' own builders), a real local build laid into an installed pack, and the boot line in a live game.
+
+## 13. No internal ids in what a player reads (ticket 0859, 2026-12-04)
+
+**The rule [C].** Every text the shipped patch shows a player or writes into report.txt, popup-summary.txt or the
+diagnostic report is plain words: no decision numbers (`D<n>`, "decision <n>"), coordinator message numbers (`MC #<n>`,
+`MC-B`, `JD #<n>`), ticket, issue or epic numbers, project role names or design-document references (`<name>.md`,
+"design 5.5", `research/`). The ids stay in a source comment beside the text, so the reason stays traceable in the code.
+Developer log lines may keep their ids. Seen in upstream issue 13695 (ticket 0858): the popup said "... cannot be drawn
+(decision 5, D125)" and the proxy's FATAL line "no play, D125".
+
+**Which texts are a player's [C, read 2026-11-29, survey in `tools/export/evidence/0859/`].** The failure popup shows the
+server's own reason first: the render host's `HostConfig::fatal` text, logged as server.log's verdict `result: FAILED:
+<why>` and copied into report.txt as "server's reason" (the scenes' `*FailWhy`, the models' and units' mode reasons,
+`Fail(...)`, the start refusals). report.txt also quotes the last line of server.log and of shell_composite.log with the
+word FAILED or LOUD, so a LOUD line on a failure route is a player text too. The rest: report.txt's header, opening
+paragraph, `[failure]` details and `[session]` lines (the guards' and the boot gate's why, the non-fatal reports, the
+pacing reports); the server's own report.txt (EXE crash, dll-fatal, the option reports: header, title, failure line);
+the proxy's `Fatal()` texts (vpproxy.log's FATAL line); the diagnostic report of `vp64helper report`; the side files
+beside config.ini; `shell_composite.ini` (shipped beside the compositor, its comments included); manifest.json's
+`x86_dlls` origins (the manifest is copied whole into every report).
+
+**What changed (step 2, branch task-0859-player-texts-step2) [C].**
+- Words: a D33 session is a "patch session" in what the player reads (`ProxySession::KindName` returns `patch`, the
+  `[session]` line reads `patch session: config mask ...`); `ConfigFormName(kFormA2)` is `patch form` (was `A''`); the
+  off-switch failure code is `config-patch-form` (was `config-d33`; vp64helper does not key on it, the tests do); "the
+  D119 report" / "the D118 report" are "the error report"; "LOUD: D125 route: %s" is "LOUD: the game is ended: %s"; the
+  compositor's taps say "the server ends the game through its failure route".
+- Headers: `VP64 error report (Vox Populi 64-bit patch)`; the server's own: `VP64 error report (Vox Populi 64-bit patch;
+  <title>)`, for an EXE crash "the game's own process crashed"; `VP64 diagnostic report (Vox Populi 64-bit patch; made on
+  request by vp64helper report)`; `[game DLL] (is the game's DLL the patch's?)`.
+- The proxy's FATAL texts: "the server failed a call in a patch session, so the game was ended", "the server stopped
+  answering in a patch session, ...", "the patch is switched off but config.ini still has the patch's settings, ...",
+  "the patch failed to start and the game has nothing to run on, ...", "the game was not started in DirectX 11 and
+  config.ini has the patch's settings, ... (the patch stays on)", "this version of the game is not supported and ...",
+  "the 64-bit path failed in a patch session, so the game was ended".
+- `shell_composite.ini`: comments rewritten without ids, research paths or tracker paths; keys and values unchanged
+  (compared line by line), so the shipped copy is still the repository file byte for byte.
+- `tools/release/pack.py`: the 32-bit DLL's origin is `tag <release> <the tag's DLL path>` (was followed by `(file <full
+  path of the build folder>)`, a build folder of the project's work drive in the 0858 report); `x86_from_file` gives the file's
+  name only. `tools/release/tests/test_pack_x64_name.py` checks it.
+- `docs/OPTIONS.md`: its player prose without ticket and decision numbers; its quotes of developer log lines and its "For
+  testers" paragraph keep theirs. The HTML comments of `docs/INSTALL.md` and `docs/BETA-TESTERS.md` (maintainer notes, not
+  rendered) were left as they are.
+
+**The check [C].** `tools/export/player_texts.py` (standard library; `--all` lists every player literal that matches a
+rule) with `tools/export/tests/test_player_texts.py` and the allow-list `tools/export/tests/player_texts_allow.tsv`
+(file, exact literal, reason; a stale entry fails; empty on 2026-12-04). It reads the string literals of the shipped
+sources (`proxy/src`, `proxy/helper`, `server/src`, `render/src`, `shell/composite|common|frame|server`, `options`, `ipc`;
+comments are never read, which is the allow-list for comments), the installer's and the release tools' Python literals,
+the Inno Setup scripts' shown text and every line of `shell_composite.ini`. A literal is a player's when: its sink is
+`Fatal(`, `SetFail(`, a reason or why or title assignment, `in.details`/`in.session` push_back or a `fail`/`Fail`/`bad`/
+`Refuse` call; or it is in one of the files that build player texts through buffers (`PLAYER_FILES`: proxy_report,
+proxy_session, proxy_options, proxy_pacing, vp64helper, proxy_cfgini, srv_exe_crash, srv_dll_fatal, the two option
+reports, the seed report, srv_liveterrain_c5r, srv_models_mode, srv_units_mode, the save-variant and save-mods refusals,
+srv_ifaces, srv_main, srv_render_host) and not a log call; or it is a server, render or compositor LOUD/FAILED line that
+says the game ends or names the report or popup (not a TEST line). Left out: `render/src/unitanim/` (the readers of the
+server's own record files) and the server's Lua summary script. A bare four-digit number counts only with a leading
+zero (the ids' form: a quantity such as 1000 ms never has one). Runtime check beside it: `session_unit.cpp` writes the
+report for each of 6 stages x 8 forms (patch/stock session, boot ended, non-fatal) and checks the header and opening
+paragraph have no id.
+
+**Not in the check.** The developer logs (vpproxy.log, server.log, render.log) except the lines named above, the
+exe-crash.txt record and the marker files the proxy reads. Side finding [I, grep 2026-12-04]: VP64Options.ini's header,
+the side file `vp64-options-side.ini` and install.iss say OPTIONS.md is "shipped with the patch", but neither
+`build_installer.py` nor `tools/release` ships it; a follow-up should point those lines at the GitHub page or ship the
+file (a product choice, not an id).
+
+## 14. Logs under Wine/Proton without the helper (ticket 0930, 2026-12-06)
+
+*impl-0930 (account B), branch `task-0930-wine-logs`, offline only: no Linux or Wine machine exists here, so nothing
+below ran under Wine. Fork #18's reporter (Linux, Proton) wrote "I can't run the vp64helper.exe using wine or
+protontricks" and asked for the logs to be collected when the game closes; their run folder had no
+`shell_composite.log`, the one log a frame-rate report needs ([proton-dxvk-frame-rate.md](../08-performance/proton-dxvk-frame-rate.md) 1).*
+
+### 14.1 Why the helper "does not run" under Wine
+
+- **The no-argument start prints the usage where nobody sees it** `[C: Wine's source; I: that this is what the reporter
+  hit]`. Wine gives every process started from Linux (a shell, a file manager's "open with Wine", protontricks, Steam)
+  standard handles made from the Unix descriptors 0, 1 and 2, whatever its PE subsystem: wine-mirror
+  `dlls/ntdll/unix/env.c` `get_initial_console` calls `wine_server_fd_to_handle` for fds 0-2 first and only then returns
+  early for a non-console (`IMAGE_SUBSYSTEM_WINDOWS_CUI`) image (read 2026-12-06 from the GitHub mirror's default branch).
+  vp64helper is `/SUBSYSTEM:WINDOWS` and took a valid `STD_OUTPUT_HANDLE` as "started from a console" (section 2), so a
+  start with no argument printed the usage to the terminal, the desktop session's log or /dev/null and ended with exit 2,
+  with no window. On Windows a double-click has no output handle, so it asks.
+- **A plain `wine` runs in another prefix** `[C: the code; I: the reporter's prefixes]`. The helper finds config.ini by
+  `SHGetFolderPathW(CSIDL_PERSONAL)` (`proxy_cfgini.cpp` `ConfigIniPath`), the Documents folder of the prefix it runs in.
+  `wine vp64helper.exe` uses `~/.wine`, not the game's Proton prefix (`steamapps/compatdata/8930/pfx`), so even
+  `vp64helper report` finds none of the game's files there. protontricks (`protontricks-launch --appid 8930 <exe>`) runs
+  in the game's prefix. The helper's imports (kernel32, user32, gdi32, shell32) and its DXGI read (dxgi.dll by name) are
+  ordinary Win32 calls Wine provides; nothing else in it is known to fail under Wine `[I]`.
+- **Not the cause**: ticket 5198's copy refusal (2026-12-04) came after the report (2026-11-29). Under Proton the helper of
+  the modpack form sits in the game install (`Z:\...\steamapps\common\Sid Meier's Civilization V\...`), which
+  `GameDirFor` finds by the game's EXE above it, so its defaults are allowed `[C]`.
+
+### 14.2 The proxy copies the compositor's log into the run folder (fix 1) `[C, tested 2026-12-06]`
+
+- `ProxyReport::CopyCompositeLog(runDir, when, &line, cap)` (`proxy/src/proxy_report.h`, `.cpp`): the source is the
+  error report's rule `ShellCompositeLog` (`VPSHELL_LOG`, else `<VPSHELL_OUT_DIR or the composite's folder>`
+  `shell_composite.<pid>.log` when it exists, else `shell_composite.log`); the copy is `<run>\shell_composite.log`,
+  replacing an earlier one. The source is read with share read, write and delete: the composite holds its log open for
+  appending with `_SH_DENYNO` (share read and write, no delete), so `CopyFile`-style opens with share read only would fail
+  with a sharing violation. Kernel32 only, a 256 KB `VirtualAlloc` buffer (no large heap block in the EXE's tight 32-bit
+  address space). Over `cap` it keeps the first cap/8 and the last 7/8 (whole lines) with one marker line between them
+  naming the bytes left out and the source path; a half copy after an error is deleted. Not scrubbed: the run folder's
+  other logs are not either.
+- Called from `proxy/src/proxy_rt.cpp` `CopyCompositeLogToRun` only while `shell_composite.dll` is loaded in the process
+  (without one, `<out>shell_composite.log` is an earlier process's log) and only with a run folder:
+  - `Shutdown` (`SetDLLIFace(NULL)`), after the server's exit and the worker threads' stop, cap 32 MB
+    (`kCompositeCopyMax`). Lines the composite writes after it (its `pacing totals: why=exit` at its process detach) are
+    not in the copy; its log writer flushes at least every 100 ms (`shell/composite/log_queue.h`), so the copy is current
+    to about that.
+  - `Fatal`, after `FlushCompositeTotals` (the composite's last pacing lines) and before `TerminateProcess`, cap 8 MB
+    (`kFatalCompositeCopyMax`), to stay inside the 2,000 ms from Fatal to the end (0697).
+  - One vpproxy.log line each: `composite log: <src> copied into the run folder at the shutdown: <n> bytes in <ms> ms`,
+    `... (cut: its head and tail kept, <n> bytes left out)`, or `composite log: not copied at <when>: <why>`.
+- Would it have caught fork #18's sessions? `[L]` All three of the reporter's Proton run folders (2026-11-29 and
+  2026-11-30, read as data under `C:/c5-64bit-work/reports/fork18*`) end through the orderly shutdown (`shutdown:
+  SetDLLIFace(NULL) forwarded`, server exit code 0, `detach: after the orderly shutdown`), so the copy would have run.
+  Their composite logs were 0.45, 1.05 and 11.2 MB (the last a 25-minute session): under the 32 MB cap.
+- Not covered: an EXE crash (the crash filter does no file copy) and a process killed from outside; there the helper's
+  report or a manual zip of `Logs\shell_composite.log` is still the route.
+
+### 14.3 vp64helper asks on a no-argument start under Wine (fix 2) `[C, tested 2026-12-06 on Windows through a seam]`
+
+- `proxy/helper/vp64helper.cpp` `main`: `UnderWine()` (ntdll exports `wine_get_version`, the test of
+  `shell/frame/ring_common.h` `ring::UnderWine`, which the reporter's render.log shows true under Proton: `sync cpu`);
+  under Wine a start with no argument asks with the message box whether or not an output handle exists. When the prefix
+  has no config.ini, a box says no report was made, names `protontricks-launch --appid 8930 vp64helper.exe` and the
+  run folder to zip by hand, exit 5.
+- Test seam (TEST ONLY): `VP64HELPER_TEST_WINE=yes|no` makes `UnderWine` true and answers the boxes, printing each as one
+  `box: <text>` line; the report then prints its `open:` line as `--no-ui` does. Any other value is ignored.
+- Not verified: a real Wine or Proton start (no machine here); whether a file manager's "open with Wine" gives the box a
+  desktop to show on (Wine's own explorer does `[I]`).
+
+### 14.4 Tests `[L, 2026-12-06, workstation, through quietlock]`
+
+- `python -I -X utf8 proxy/tools/test_proxy_session.py --build <any> --scratch <dir> --only unit --asan`: 15/15,
+  session_unit 239/239 in both builds; new checks `0930 copy: ...` (the open `_SH_DENYNO` log byte-equal, a second copy
+  replaces the first, the pid log, `VPSHELL_LOG`, the cap's head, marker and tail, no log, no run folder). Failing first:
+  the unit did not compile before `CopyCompositeLog` existed.
+- `python -I -X utf8 proxy/tools/test_proxy_rt.py --build <b> --scratch <dir> --only-shell`: 145/145 (88 s), with `<b>` a
+  build folder of `build_proxy.py` at the lock's commit (bc9f5dde3) plus a server.exe of the same schema hash
+  (0x765d76dcdc4e55b2); the built proxy with the stand-in composite: `shell-complog` (orderly unload, the run folder's copy
+  byte-equal, the line after the server's exit), `shell-fatal` (the Fatal's copy byte-equal, after the composite's last
+  lines), `shell-on` and `shell-off` (negatives: no log at its name, no compositor).
+- `python -I -X utf8 proxy/tools/test_vp64helper.py --scratch <dir> --asan`: 843/843 (clang and ASan builds); the
+  `wine (ticket 0930)` cases (answer no:
+  the box, no usage, exit 0; yes: the report and its open line; no config.ini: the protontricks box, exit 5; negatives:
+  another seam value and no seam keep the usage, exit 2). Failing first: the three positive cases failed on the old helper
+  (exit 2, the usage), 419/424.

@@ -221,6 +221,13 @@ uint32_t PollPass(ICvGameContext1* ctx)
 // instance results, never kept, crossing every time) are collected once per Update; then n rounds of scalar reads
 // (n = the test_slot_poll value, prepended by RunTestChunk). With lua_mirror=0 every Lua call moves the epoch as
 // before, so this leg hides local_test=stale there, exactly as other impure calls hide it in the real EXE.
+// Ticket 5242: each pass also asks every plot's 17 yields as YieldIconManager.lua's RenderOne does
+// (plot:CalculateYield(y, true), y = 0..16): with [Performance] PlotYieldsOneCrossing = 1 the first plot's calls teach
+// the proxy the values, each later plot's y = 0 is one kRt_LuaSweep and its other 16 are answered from the table (in
+// shadow mode too), so local_verify=1 compares them all with the server's answers and local_test=luastale must fail.
+// The second loop asks the same yields without the display flag (the owner's real yields, as UnitPanel.lua asks them):
+// headless, the display form reads the active team's revealed state, which did not change over Tiny 0-50 on the
+// sample plots (2026-12-05: luastale passed with 2.88 M stale answers), while the plots' owned and improved yields do.
 const char* const kTestLuaLeg =
     "local plots, cities, calls = {}, {}, 0\n"
     "for k = 0, 63 do\n"
@@ -242,6 +249,8 @@ const char* const kTestLuaLeg =
     "  end\n"
     "  for _, c in ipairs(cities) do c:GetOwner() ; c:IsCapital() ; c:GetMaxHitPoints() ; c:IsHasBuilding(0) ; calls = calls + 4 end\n"
     "  for _, pl in ipairs(plots) do pl:GetIndex() ; pl:IsRevealed(0, false) ; pl:IsRevealed(1, false) ; pl:GetNumUnits() ; calls = calls + 4 end\n"
+    "  for _, pl in ipairs(plots) do for y = 0, 16 do pl:CalculateYield(y, true) end ; calls = calls + 17 end\n"
+    "  for _, pl in ipairs(plots) do for y = 0, 16 do pl:CalculateYield(y) end ; calls = calls + 17 end\n"
     "end\n"
     "return calls\n";
 

@@ -217,12 +217,13 @@ const Def kDefs[kCount] = {
 	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
 	 kCatVisual, NULL,
 	 "City garrison shown at the city", NULL, 1},
-	// D250 (the owner, 2026-11-24): 1 = look (d), 2 = look (b); looks (a) and (c) are not offered (ticket 4984)
+	// D250 (the owner, 2026-11-24) and D381 (2026-12-05, ticket 5247): 1 = look (a), the bow to the city at the ship's own
+	// size (was look (d), 0.8 of it), 2 = look (b); looks (c) and (d) are not offered (tickets 4984, 5247)
 	{"Extras", "ShipsMoored", kTypeInt, 0, 0, 2,
 	 "Shows ships in a city, moored on the city's water side (also needs EnableVisualAdditions = 1).\n"
 	 "Needs ServerUnits = 1.\n"
 	 "  0 = off (default).\n"
-	 "  1 = bow to the city, drawn a little smaller; several ships side by side.\n"
+	 "  1 = bow to the city, at the ship's own size; several ships side by side.\n"
 	 "  2 = alongside the shore; several ships end to end.",
 	 kCatVisual, NULL,
 	 "Ships moored in cities"},
@@ -232,10 +233,16 @@ const Def kDefs[kCount] = {
 	 "  0 = off. 1 = on (the default; also needs EnableBugfixes = 1).",
 	 kCatBugfix, NULL,
 	 "Aircraft shown at their base after a move"},
-	{"Extras", "AirInterceptPatrol", kTypeInt, 0, 0, 1,
-	 "Shows your and your team's aircraft on intercept duty flying a holding loop in their range.\n"
-	 "Needs ServerUnits = 1.\n"
-	 "  0 = off (default). 1 = on (also needs EnableVisualAdditions = 1).",
+	// ticket 4986 (MC #29821, the D250 pattern): the value is the look, 1-4 = looks (a)-(d); default 0 until the owner
+	// picks (D169)
+	{"Extras", "AirInterceptPatrol", kTypeInt, 0, 0, 4,
+	 "Shows your and your team's aircraft on intercept duty flying a holding ring round their base\n"
+	 "(also needs EnableVisualAdditions = 1). Needs ServerUnits = 1.\n"
+	 "  0 = off (default).\n"
+	 "  1 = a ring at half the intercept range, at the height of an air strike.\n"
+	 "  2 = a ring at the full intercept range, at the height of an air strike.\n"
+	 "  3 = a ring at half the intercept range, flown low over the base.\n"
+	 "  4 = a small ring of one and a half tiles close to the base.",
 	 kCatVisual, NULL,
 	 "Intercepting aircraft fly a patrol loop"},
 	// id 28 (ticket 4783, MC #8627): route S's switch; default 1 (the MC's: the beta's fights are the server's), a
@@ -530,7 +537,68 @@ const Def kDefs[kCount] = {
 	 "Used only while the patch's server draws the world (ServerRenderer = 1).",
 	 kCatBugfix, NULL,
 	 "Roads over rice farm fields"},
-	// ids 55-61 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06): the UI scale. Not extras
+	// id 55 (ticket 5213, epic 0455 X9, D169/D170: a visual addition, default 0; research/05 extras-units.md 4991, 5213):
+	// the proxy caps the DLL's GetMoveRate answer to the EXE (proxy_brief_movement.cpp) so a walk lasts at most 0.5 s;
+	// air units keep the game's rate. No needsKey: the EXE's own walk is shortened, whoever draws the units
+	{"Extras", "ExperimentBriefMovement", kTypeInt, 0, 0, 1,
+	 "Plays the walks of units that you can see quickly: each move lasts at most half a second,\n"
+	 "however far the unit goes (the game's own walk takes up to 3 seconds). The path is still\n"
+	 "shown, only faster, and the AI players' turns wait less for their walks. Aircraft keep\n"
+	 "their own pace. Where a unit ends up is the same; only the animation is shorter. The game's\n"
+	 "Quick Movement option, when on, skips the walks altogether and wins over this one.\n"
+	 "  0 = off (default): every walk at the game's pace.\n"
+	 "  1 = on (also needs EnableVisualAdditions = 1): walks of at most half a second.",
+	 kCatVisual, NULL,
+	 "Brief unit walks (at most half a second)"},
+	// id 56 (ticket 5260, K60, fork #53, D255; research/06 known-crash-causes.md K60): under Wine the proxy gives
+	// server.exe DXVK_CONFIG "dxvk.enableDescriptorHeap = False" unless the player's DXVK_CONFIG names that option
+	// (ProxyLogic::ServerDxvkEnv). Default 1 proposed (the owner's call at the merge): it acts only under Wine/Proton, and
+	// on the boards of DXVK issue doitsujin/dxvk#6067 the server's drawing does not run without it. Ticket 5270: value 2
+	// = off only on an NVIDIA graphics card (the proxy reads the vendor from Vulkan, ProxyLogic::ReadVulkanGpus; an
+	// unreadable vendor counts as NVIDIA); the default stays 1 (D384)
+	{"Compatibility", "ProtonDescriptorHeapOff", kTypeInt, 1, 0, 2,
+	 "Linux with Proton only (no effect on Windows). Turns off a DXVK feature, the descriptor\n"
+	 "heap, for the patch's server, because with it the server's drawing crashes on some NVIDIA\n"
+	 "systems (GeForce RTX 50 boards with recent Proton). The game itself keeps your settings.\n"
+	 "If your own DXVK_CONFIG already sets dxvk.enableDescriptorHeap, yours is used.\n"
+	 "  1 = on (default): the server gets dxvk.enableDescriptorHeap = False.\n"
+	 "  2 = only with an NVIDIA graphics card: AMD and Intel cards keep DXVK's own choice.\n"
+	 "  0 = off: the server uses DXVK's own choice.",
+	 kCatNone, NULL, "Proton: descriptor heap off for the server"},
+	// id 57 (ticket 5242, fork #18, D255; research/08 yield-icons-scroll.md 9-11): one crossing for a plot's yields
+	// asked by the interface's yield icons (proxy_lua.cpp, SweptCall; kRt_LuaSweep). Default 0 until the owner's word
+	// at the merge (MC #31943)
+	{"Performance", "PlotYieldsOneCrossing", kTypeInt, 0, 0, 1,
+	 "Whether the yields of a map tile that the interface asks for one by one (the yield icons\n"
+	 "on the map ask all of them for every tile that scrolls into view) are fetched from the\n"
+	 "64-bit server in one go instead of one at a time. The answers are the same, and it takes\n"
+	 "less processor time; a smoother scroll was not measured.\n"
+	 "  1 = on: one request for all of a tile's yields.\n"
+	 "  0 = off (default): every yield is asked from the server on its own, as in earlier versions.",
+	 kCatNone, NULL, "Tile yields fetched in one go (speedup)"},
+	// id 58 (ticket 5252, D255; F1 of ticket 5209, the idea from YANYVDU's fork, fork #47; research/03 save-load-time.md
+	// 5-6): a save load's engine stream read in blocks bounded by the save file's body; default 1
+	// (the owner's decision D385; D255: each default is the owner's call)
+	{"Performance", "SaveStreamReadAhead", kTypeInt, 1, 0, 1,
+	 "Reads a save in large blocks while it loads (faster loads with the 64-bit patch: on a huge\n"
+	 "save about eight seconds less). The game's data are the same either way: the blocks are checked\n"
+	 "against the save file, and on any difference the load goes on in small pieces.\n"
+	 "  1 = on (default).\n"
+	 "  0 = off: the save is read in small pieces, as before.",
+	 kCatNone, NULL, "Faster save loading (read in blocks)"},
+	// id 59 (ticket 5297, upstream #13810 part one by the VP64 route, D255; research/03 upstream-13810-terrain-memory.md
+	// 6 and 8): the proxy frees the EXE's start-up terrain pool reserve before each game (proxy_terrainpool.h). Default 0
+	// until the owner's word on the live numbers (D255: each default is the owner's call)
+	{"Memory", "FreeTerrainReserve", kTypeInt, 0, 0, 1,
+	 "Frees the memory the game sets aside at start-up for the terrain of the largest map size\n"
+	 "(178 MB) before each new game and each load, so that the game then takes only what the\n"
+	 "map needs: about 125 MB less on a Standard map, 52 MB less on a Huge map. More room for the\n"
+	 "game's 32-bit process on long games.\n"
+	 "  1 = on.\n"
+	 "  0 = off (default): the game keeps the memory it set aside, as before.",
+	 kCatNone, NULL, "Free unused terrain memory (more headroom)"},
+	// ids 60-66 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06; after the upstream
+	// branch's ids until the UI scale is submitted there, the owner 2026-12-11): the UI scale. Not extras
 	// (CONTRIBUTING-extras.md 1.1: the interface). UIScaling and the five sizes are the installer's checkboxes (the sizes
 	// under UIScaling by their "needs UIScaling = 1"); 1.5x and 2x ticked by default (the owner). UIScale is the size in
 	// use: the installer preselects the largest offered size that fits the monitor, the in-game control changes it during
@@ -1247,7 +1315,7 @@ int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap)
 	return RouteSExtraState(o, kAirAnimationMaxSeconds, buf, cap);
 }
 
-// ================================================================================================ the UI scale (55-61)
+// ================================================================================================ the UI scale (60-66)
 static const int kUIScalePct[kUIScaleSizes + 1] = {0, 125, 150, 200, 250, 300};
 static const char* const kUIScaleName[kUIScaleSizes + 1] = {"off", "1.25x", "1.5x", "2x", "2.5x", "3x"};
 

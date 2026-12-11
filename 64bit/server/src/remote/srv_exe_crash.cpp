@@ -12,6 +12,7 @@
 #include "../../../shell/common/vp_overlays.h"   // ticket 0877: RTSS and the known overlays (header only, by path)
 #include "../../../shell/common/vp_adapters.h"   // ticket 0942: the DXGI adapters and each process's (header only, by path)
 #include "../../../shell/common/vp_build_origin.h"   // ticket 0953: "DLL build: official | local (...)" (header only)
+#include "../../../shell/common/vp_native_machine.h"   // ticket 5365: the native machine (IsWow64Process2; header only)
 #include <windows.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -423,7 +424,7 @@ std::wstring ProxyDir(std::string* how)
 		*how = "server.cfg proxy_dir";
 		return Acp(cfg);
 	}
-	*how = "the parent of server.exe's folder (D28 layout)";
+	*how = "the parent of server.exe's folder";   // the D28 layout
 	return DirOf(ServerDir());
 }
 
@@ -520,6 +521,27 @@ std::wstring PlayerDir(std::string* how)
 	return std::wstring();
 }
 
+// The compositor's log of the game's session (shell_composite.log): VPSHELL_LOG, else <VPSHELL_OUT_DIR>\shell_composite.log,
+// else <player>\Logs\shell_composite.log as the proxy's OutDirFor (the EXE's shell_composite.<pid>.log of a refused
+// rename, ticket 0385, is not looked for); "" when none can be named. player: the report's player folder, or NULL to
+// find it here. Read for [system]'s adapter line (ticket 0942) and attached as shell_composite.log.tail.txt (ticket 5365).
+std::wstring CompositeLog(const std::wstring* player)
+{
+	const std::wstring log = EnvW(L"VPSHELL_LOG");
+	if(!log.empty())
+		return log;
+	std::wstring out = EnvW(L"VPSHELL_OUT_DIR");
+	if(!out.empty())
+	{
+		if(out[out.size() - 1] != L'\\' && out[out.size() - 1] != L'/')
+			out += L"\\";
+		return out + L"shell_composite.log";
+	}
+	std::string how;
+	const std::wstring p = player ? *player : PlayerDir(&how);
+	return p.empty() ? std::wstring() : p + L"\\Logs\\shell_composite.log";
+}
+
 // ---- the report's sections -----------------------------------------------------------------------------------------
 std::string SystemText()
 {
@@ -537,8 +559,9 @@ std::string SystemText()
 		s += "windows: RtlGetVersion not available\n";
 	SYSTEM_INFO si;
 	GetNativeSystemInfo(&si);
-	s += Fmt("processors: %lu (native architecture %u); written by the 64-bit server\n", si.dwNumberOfProcessors,
-	         si.wProcessorArchitecture);
+	// ticket 5365: GetNativeSystemInfo's architecture is the emulated one under x64 emulation on ARM64; the native machine
+	s += Fmt("processors: %lu (%s); written by the 64-bit server\n", si.dwNumberOfProcessors,
+	         VpNativeMachine::ArchText(si.wProcessorArchitecture).c_str());
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
 	if(GlobalMemoryStatusEx(&ms))
@@ -583,21 +606,9 @@ std::string SystemText()
 	s += VpOverlays::ModulesLine("server.exe");
 	s += VpOverlays::ProgramsLine();
 	// ticket 0942 (fork issue #14's hybrid-graphics case): the DXGI adapters, the adapter of the EXE's composite device
-	// (shell_composite.log: VPSHELL_LOG, else VPSHELL_OUT_DIR, else <player>\Logs as the proxy's OutDirFor; the EXE's
-	// shell_composite.<pid>.log of a refused rename, ticket 0385, is not looked for) and this server's (its server.log)
-	std::wstring composite = EnvW(L"VPSHELL_LOG");
-	if(composite.empty())
-	{
-		const std::wstring out = EnvW(L"VPSHELL_OUT_DIR");
-		std::string how;
-		const std::wstring player = out.empty() ? PlayerDir(&how) : std::wstring();
-		if(!out.empty())
-			composite = out + L"\\shell_composite.log";
-		else if(!player.empty())
-			composite = player + L"\\Logs\\shell_composite.log";
-	}
+	// (CompositeLog) and this server's (its server.log)
 	const std::wstring run = Acp(SrvRunDir() ? SrvRunDir() : "");
-	s += VpAdapters::Lines(composite, run.empty() ? std::wstring() : run + L"\\server.log");
+	s += VpAdapters::Lines(CompositeLog(NULL), run.empty() ? std::wstring() : run + L"\\server.log");
 	return s;
 }
 
@@ -709,6 +720,12 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		SrvLog("%s: report: LOUD: the log writer did not write its queue within 2 s: the log tails may miss the last lines", tag);
 	const std::wstring run = Acp(SrvRunDir() ? SrvRunDir() : "");
 	std::vector<std::wstring> tails;
+	// ticket 5365 (fork #67): the compositor's log first, under the fixed name shell_composite.log.tail.txt whatever its
+	// file is called (VPSHELL_LOG): the one log that names every hooked d3d11.dll and dxgi.dll target. When it lies in the
+	// run folder (VPSHELL_OUT_DIR there, or the proxy's copy of ticket 0930) the *.log scan below skips that path.
+	const std::wstring composite = CompositeLog(&c.playerDir);
+	if(!composite.empty())
+		tails.push_back(composite);
 	if(!run.empty())
 	{
 		WIN32_FIND_DATAW fd;
@@ -716,7 +733,8 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		if(h != INVALID_HANDLE_VALUE)
 		{
 			do
-				if(!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				if(!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+				   (composite.empty() || _wcsicmp((run + L"\\" + fd.cFileName).c_str(), composite.c_str()) != 0))
 					tails.push_back(run + L"\\" + fd.cFileName);
 			while(FindNextFileW(h, &fd));
 			FindClose(h);
@@ -744,7 +762,7 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 			if(serverLine.empty())
 				serverLine = Fmt("(none in the last %u KB of server.log)", (unsigned)(kTailBytes / 1024));
 		}
-		std::wstring nm = BaseOf(tails[i]) + L".tail.txt";
+		std::wstring nm = (!composite.empty() && i == 0 ? std::wstring(L"shell_composite.log") : BaseOf(tails[i])) + L".tail.txt";
 		if(GetFileAttributesW((d + L"\\" + nm).c_str()) != INVALID_FILE_ATTRIBUTES)
 			nm = Acp(Fmt("%u-", (unsigned)i)) + nm;
 		if(WriteAll(d + L"\\" + nm, scrubbed, &err))
@@ -810,8 +828,9 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 	}
 
 	std::string r;
-	r += std::string("VP64 error report (Vox Populi 64-bit patch; decision D119, issue 3521; ") +
-	     (c.exeCrash ? "an EXE crash, ticket 0418" : c.title.c_str()) + ")\n";
+	// decision D119, issue 3521; an EXE crash: ticket 0418; no ids in the text (ticket 0859)
+	r += std::string("VP64 error report (Vox Populi 64-bit patch; ") +
+	     (c.exeCrash ? "the game's own process crashed" : c.title.c_str()) + ")\n";
 	r += Fmt("written %04u-%02u-%02u %02u:%02u:%02u (local time) by the 64-bit server\n", t.wYear, t.wMonth, t.wDay,
 	         t.wHour, t.wMinute, t.wSecond);
 	r += "folder: " + U8(d) + "\n";
@@ -837,10 +856,10 @@ bool WriteReport(const Crash& c, std::wstring* dir)
 		std::string first = crashRecordText.substr(0, crashRecordText.find('\n'));
 		while(!first.empty() && (first[first.size() - 1] == '\r' || first[first.size() - 1] == ' '))
 			first.erase(first.size() - 1);
-		r += "the proxy's crash record (exe-crash.txt, ticket 0419): " + first.substr(0, kFailLineMax) + "\n";
+		r += "the proxy's crash record (exe-crash.txt): " + first.substr(0, kFailLineMax) + "\n";
 	}
 	else if(c.exeCrash)
-		r += "the proxy's crash record (exe-crash.txt, ticket 0419): none in the run folder\n";
+		r += "the proxy's crash record (exe-crash.txt): none in the run folder\n";
 	if(!serverLine.empty())
 		r += "server.log, last FAILED or LOUD line: " + serverLine + "\n";
 	r += "\n[patch]\n";
@@ -1262,7 +1281,7 @@ std::string Work()
 		if(!proven || code == 0)
 		{
 			SrvLog("%s", Scrub(Fmt("remote: the EXE (pid %u) ended with exit code 0x%08lX (%lu): not a crash code; no "
-			                       "exe-crash report (ticket 0418; %s%s; ticket 0519)",
+			                       "exe-crash report (%s%s)",  // tickets 0418, 0519
 			                       s_uPeerPid, code, code, why.c_str(),
 			                       proven ? ", but exit code 0 is the game's own clean end" : "")).c_str());
 			return std::string();
@@ -1273,10 +1292,10 @@ std::string Work()
 		c.failure = Scrub(Fmt("exit code: the EXE ended with 0x%08lX (%lu), not an exception code (after a crash, Windows "
 		                      "Error Reporting's \"has stopped working\" box ends the EXE so when the player presses "
 		                      "\"Close program\")\n"
-		                      "proof of the crash: the proxy's crash record: %s (ticket 0519)\n",
+		                      "proof of the crash: the proxy's crash record: %s\n",   // ticket 0519
 		                      code, code, why.c_str()));
 		SrvLog("%s", Scrub(Fmt("remote: the EXE (pid %u) ended with exit code 0x%08lX (%lu): not a crash code, but the "
-		                       "proxy's crash record proves a crash: 0x%08X %s (%s; ticket 0519)",
+		                       "proxy's crash record proves a crash: 0x%08X %s (%s)",  // ticket 0519
 		                       s_uPeerPid, code, code, c.code, c.name, why.c_str())).c_str());
 	}
 	const std::string clause =
@@ -1289,14 +1308,14 @@ std::string Work()
 	std::string why;
 	if(!ReportEnabled(c.proxyIni, &why))
 	{
-		SrvLog("remote: LOUD: exe-crash: %s; no report and no popup (%s; ticket 0418)", clause.c_str(), why.c_str());
+		SrvLog("remote: LOUD: exe-crash: %s; no report and no popup (%s)", clause.c_str(), why.c_str());  // ticket 0418
 		return clause;
 	}
 	c.playerDir = PlayerDir(&c.playerDirHow);
 	const std::string root = SrvCfgStr("report_root", "");
 	c.root = !root.empty() ? Acp(root) : c.playerDir.empty() ? std::wstring() : c.playerDir + L"\\VP64\\reports";
-	SrvLog("%s", Scrub(Fmt("remote: LOUD: exe-crash: %s; writing the D119 report under %s and starting vp64helper popup "
-	                       "(%s; player folder from %s; ticket 0418)",
+	SrvLog("%s", Scrub(Fmt("remote: LOUD: exe-crash: %s; writing the error report under %s and starting vp64helper popup "
+	                       "(%s; player folder from %s)",   // the D119 report, ticket 0418
 	                       clause.c_str(), U8(c.root).c_str(), why.c_str(), c.playerDirHow.c_str())).c_str());
 	const double t0 = SrvNow();
 	std::wstring dir;
@@ -1359,7 +1378,7 @@ void OnAttach(uint32_t uPeerPid)
 	if(!s_hPeer)
 	{
 		SrvLog("remote: LOUD: exe-crash: cannot open the EXE's process (pid %u, error %lu): an EXE crash will not be "
-		       "reported (ticket 0418)",
+		       "reported",   // ticket 0418
 		       uPeerPid, GetLastError());
 		return;
 	}
@@ -1425,7 +1444,7 @@ std::string OnPeerGone()
 	}
 	catch(...)
 	{
-		SrvLog("remote: LOUD: exe-crash: an exception in the EXE-crash report (ticket 0418)");
+		SrvLog("remote: LOUD: exe-crash: an exception in the EXE-crash report");   // ticket 0418
 	}
 	s_strResult = r;
 	InterlockedExchange(&s_lState, 2);
@@ -1457,15 +1476,15 @@ std::string ReportServerFailure(const ServerFailure& f, bool* pOn)
 	std::string why;
 	if(!ReportEnabled(c.proxyIni, &why))
 	{
-		SrvLog("%s: LOUD: no report and no popup (%s; ticket 0422)", c.stage.c_str(), why.c_str());
+		SrvLog("%s: LOUD: no report and no popup (%s)", c.stage.c_str(), why.c_str());   // ticket 0422
 		return std::string();
 	}
 	*pOn = true;
 	c.playerDir = PlayerDir(&c.playerDirHow);
 	const std::string root = SrvCfgStr("report_root", "");
 	c.root = !root.empty() ? Acp(root) : c.playerDir.empty() ? std::wstring() : c.playerDir + L"\\VP64\\reports";
-	SrvLog("%s", Scrub(Fmt("%s: writing the D119 report under %s and starting vp64helper popup (%s; player folder from %s; "
-	                       "ticket 0422)",
+	SrvLog("%s", Scrub(Fmt("%s: writing the error report under %s and starting vp64helper popup (%s; player folder from %s)",
+	                       // the D119 report, ticket 0422
 	                       c.stage.c_str(), U8(c.root).c_str(), why.c_str(), c.playerDirHow.c_str())).c_str());
 	const double t0 = SrvNow();
 	std::wstring dir;
@@ -1608,7 +1627,7 @@ bool WriteFatalRecord(int code, const std::string& why)
 		return false;
 	}
 	std::string t;
-	t += "server-fatal: the 64-bit server ended on purpose (ticket 0641)\n";
+	t += "server-fatal: the 64-bit server ended on purpose\n";   // ticket 0641
 	t += Fmt("exit: %d\n", code);
 	t += Fmt("pid: %lu\n", (unsigned long)GetCurrentProcessId());   // ticket 0744: the proxy's proof after an exception death
 	t += "code: " + r.token + "\n";
@@ -1619,12 +1638,12 @@ bool WriteFatalRecord(int code, const std::string& why)
 	if(!WriteAll(path, Crlf(Scrub(t)), &err))
 	{
 		SrvLog("server-fatal: LOUD: %s\\server-fatal.txt could not be written (error %lu): the proxy's report will not name "
-		       "the server's reason (ticket 0641)",
+		       "the server's reason",   // ticket 0641
 		       run, err);
 		return false;
 	}
 	SrvLog("%s", Scrub(Fmt("server-fatal: %s\\server-fatal.txt written (exit %d, code %s): the proxy's report names the "
-	                       "server's reason (ticket 0641)",
+	                       "server's reason",   // ticket 0641
 	                       run, code, r.token.c_str())).c_str());
 	return true;
 }

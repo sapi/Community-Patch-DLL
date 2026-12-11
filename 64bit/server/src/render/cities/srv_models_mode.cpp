@@ -178,7 +178,7 @@ void ModelModeWriter::onOpenEnd(bool ok, const char* why, int64_t qpc)
 	char line[768];
 	snprintf(line, sizeof(line),
 	         "models: the model layer's open (library, art catalogue, wire index, programs) failed after %.0f ms: %s: the "
-	         "server cannot draw the cities or landmarks (D118)",
+	         "server cannot draw the cities or landmarks",   // D118
 	         m_open.openMs, why && *why ? why : "no reason given");
 	m_open.failFatal++;
 	fail(firstOn(), line);
@@ -196,7 +196,7 @@ bool ModelModeWriter::checkOpen(int64_t qpc)
 		snprintf(line, sizeof(line),
 		         "models: the model layer's open (library, art catalogue, wire index, programs) made no progress for %.0f ms, "
 		         "beyond render_models_open_stall_ms=%.0f (%.0f ms since it began, %llu progress samples): the open hangs; the "
-		         "server cannot draw the cities or landmarks (D118)",
+		         "server cannot draw the cities or landmarks",   // D118
 		         gap, m_openStallMs, since, (unsigned long long)m_open.progress);
 		m_open.stallFatal++;
 	}
@@ -205,7 +205,7 @@ bool ModelModeWriter::checkOpen(int64_t qpc)
 		snprintf(line, sizeof(line),
 		         "models: the model layer's open (library, art catalogue, wire index, programs) has not ended %.0f ms after it "
 		         "began, beyond render_models_open_max_ms=%.0f (longest time without progress %.0f ms): the server cannot draw "
-		         "the cities or landmarks (D118)",
+		         "the cities or landmarks",   // D118
 		         since, m_openMaxMs, m_open.maxGapMs);
 		m_open.maxFatal++;
 	}
@@ -327,7 +327,7 @@ void ModelModeWriter::checkFilter(int64_t qpc)
 		char why[512];
 		snprintf(why, sizeof(why),
 		         "models: the compositor's model filter cannot drop the EXE's %s draws (%s; filterState2 0x%X) while it has "
-		         "latched the %s bit: drawn twice (D118)",
+		         "latched the %s bit: drawn twice",   // D118
 		         BitName(i), FilterReason(reason), word2, BitName(i));
 		(void)qpc;
 		fail(i, why);
@@ -397,8 +397,7 @@ void ModelModeWriter::checkBounds(int64_t qpc)
 			char why[512];
 			snprintf(why, sizeof(why),
 			         "models: %s: the readiness or the tap frames were lost in play for %.0f ms of frames that ran (%.0f ms wall; "
-			         "a stall of the server counts at most %.0f ms), beyond render_models_hold_ms=%.0f: the server cannot draw them "
-			         "(D118)",
+			         "a stall of the server counts at most %.0f ms), beyond render_models_hold_ms=%.0f: the server cannot draw them",   // D118
 			         BitName(i), lostMs(i), ms(m_lostAt[i], qpc), kModelsStepGapMs, m_holdMs);
 			fail(i, why);
 		}
@@ -414,13 +413,13 @@ void ModelModeWriter::checkBounds(int64_t qpc)
 				snprintf(why, sizeof(why),
 				         "models: %s: the option is on but the module was not ready within render_models_install_ms=%.0f of the "
 				         "later of the load's first drawn frame and the model layer's open (open after %.0f ms; then the identity "
-				         "set, the compositor's verdict, tap frames, renderer): the server cannot draw them (D118)",
+				         "set, the compositor's verdict, tap frames, renderer): the server cannot draw them",   // D118
 				         BitName(i), m_installMs, m_open.openMs);
 			else
 				snprintf(why, sizeof(why),
 				         "models: %s: the option is on but the model layer's open has not begun within "
 				         "render_models_install_ms=%.0f of the load's first drawn frame (no game database copy, or no model "
-				         "layer): the server cannot draw them (D118)",
+				         "layer): the server cannot draw them",   // D118
 				         BitName(i), m_installMs);
 			m_c[i].installFatal++;
 			fail(i, why);

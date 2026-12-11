@@ -1,5 +1,5 @@
 // proxy_uidraw.h - the growth of the EXE's per-frame UI draw-list buffers on the product route (ticket 0487; the effect
-// of upstream LoneGazebo/Community-Patch-DLL pull request #13406). Hand-written. Design and findings:
+// of upstream VoxPopuliTeam/Vox-Populi pull request #13406, then LoneGazebo/Community-Patch-DLL). Hand-written. Design and findings:
 // research/03-dll-engine-boundary/upstream-13406-product.md.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //

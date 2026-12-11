@@ -13,7 +13,9 @@
 // (the renderer not opened, a device call failing).
 #pragma once
 #include <d3d11.h>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -47,12 +49,60 @@ struct PoseRequest {
     float yaw = 0;                     // radians, from placement
     float T[3] = {0, 0, 0};            // the figure's model origin, from placement
 };
+struct PoseResolve;                    // 5240: pose.h
+
+// 5250 (the frozen check; research/07-architecture-decisions/architect-2026-12-05-units-prepare-split.md 5.3): while
+// prepare's evaluation runs (its items may run on other threads: ticket 5250's range), the caches its resolve filled
+// must not change. Armed (tests and the server's TEST keys), prepare freezes them around the evaluation and every call
+// that would change one asks check() first: a call while frozen is a violation, counted and handed to the handler
+// (null: a LOUD line on stderr); the server's handler makes it fatal as an owner violation is. Not armed (the product):
+// nothing is frozen and check() is one relaxed load.
+class FrozenCaches {
+public:
+    using Handler = std::function<void(const std::string& line)>;
+    void arm(Handler onViolation) {
+        on_ = std::move(onViolation);
+        armed_ = true;
+    }
+    void disarm() {
+        armed_ = false;
+        on_ = nullptr;
+    }
+    bool armed() const { return armed_; }
+    void freeze(bool on) { frozen_.store(on, std::memory_order_release); }
+    bool frozen() const { return frozen_.load(std::memory_order_acquire); }
+    // True: the caches may change. False: a violation (counted; the handler or stderr told).
+    bool check(const char* what) const {
+        if (!frozen_.load(std::memory_order_relaxed)) return true;
+        violation(what);
+        return false;
+    }
+    uint64_t violations() const { return violations_.load(); }
+
+private:
+    void violation(const char* what) const;   // draw.cpp
+    std::atomic<bool> frozen_{false};
+    mutable std::atomic<uint64_t> violations_{0};
+    bool armed_ = false;
+    Handler on_;
+};
 class PoseSource {
 public:
     virtual ~PoseSource() = default;
     // The mesh's 32 bones x 3 rows of [Rz(yaw) R_k | s Rz(yaw) t_k + T] (rows of bones the mesh does not bind:
     // identity). Codes: ClipNotFound, CurveUnsupported, BadModel.
     virtual UnitStatus rows(const PoseRequest& req, Float4 out[kPaletteBones * 3]) = 0;
+    // 5240 (prepare in three phases, research/07-architecture-decisions/architect-2026-12-05-units-prepare-split.md 4):
+    // a source that answers true splits rows() into resolve(), which does every look-up, check, cache fill and counter
+    // of rows() for the request with rows()'s status and appends one pose work item to `ctx`, and pose.h's
+    // evaluatePose(), which computes that item's rows later from const data, byte-equal to rows(). prepare() asks a
+    // source that does not split for rows() during its resolve phase. ModulePose and the controller's source split.
+    virtual bool splits() const { return false; }
+    virtual UnitStatus resolve(const PoseRequest& req, PoseResolve& ctx) {
+        (void)req;
+        (void)ctx;
+        return UnitStatus::fail(UnitCode::BadInput, "the pose source does not split rows()");
+    }
     // For the pre-check: every clip the member names binds to the model (ClipNotFound, CurveUnsupported, BadModel).
     // Default: Ok (the module's source overrides it with pose.h's bindAll). 5215 (D377): an Ok status may carry
     // warnings "<Kind>: <text>" (bindAll's ClipUndecodable: a dropped clip); precheck() puts the art row and the member
@@ -62,6 +112,8 @@ public:
         (void)model;
         return UnitStatus::Ok();
     }
+    // 5250: the renderer's frozen check (null: none); a source with caches asks it before changing one (FrozenCaches).
+    virtual void watchFrozen(const FrozenCaches* frozen) { (void)frozen; }
 };
 
 // ---------------------------------------------------------------------------------------------- the placement step (L3)
@@ -152,7 +204,34 @@ public:
                 const std::wstring& installRoot = std::wstring());   // "" = the EXE's folder (UnitFormations.xml)
 
     // L0-L3 for every unit of the scene, CPU only. hf: the height field (null: placement fails for every unit).
+    // 5240 (U2 step 1; research/07-architecture-decisions/architect-2026-12-05-units-prepare-split.md 4): in three
+    // phases. Resolve (the calling thread, the scene's order): every check, cache, placement and pose look-up of the
+    // one-pass rule, a unit failing there keeps nothing and takes no block; each unit that passes gets its blocks and
+    // palette region as if every unit succeeds. Evaluate (per unit, the runner below): the pose arithmetic and the
+    // palette and cb0 rows, from const data into the unit's own region, no heap allocation once the scratch has grown.
+    // Emit (the calling thread): a unit that failed in the evaluation keeps nothing; later units' regions and block
+    // numbers move down (the compaction); draws without instances are dropped. The plan is byte for byte the one-pass
+    // rule's (the reference below; render/tests/units/test_prepare_phases.cpp).
     Status prepare(const UnitScene& scene, const heightfield::HeightGrid* hf, FramePlan& out);
+
+    // 5240: the reference path, prepare as before 5240 (one pass per unit, the pose source's rows() per mesh). Off by
+    // default; kept until a release has shipped with the three phases.
+    void setPrepareReference(bool on) { reference_ = on; }
+    bool prepareReference() const { return reference_; }
+    // 5240: how prepare's evaluation runs. runner(n, fn) must call fn(i, slot) once for every i < n, with slot <
+    // kEvaluateSlots and no two calls with the same slot at the same time; any order and any threads (the units' items
+    // are independent: ticket 5250's range). Null (the default): a loop in order on the calling thread, slot 0.
+    static const size_t kEvaluateSlots = 4;
+    using EvaluateFn = std::function<void(size_t item, size_t slot)>;
+    using EvaluateRunner = std::function<void(size_t n, const EvaluateFn& fn)>;
+    void setEvaluateRunner(EvaluateRunner runner) { runner_ = std::move(runner); }
+    // 5240, TESTS ONLY (the compaction has no natural trigger: the evaluation cannot fail on data the resolve passed):
+    // a unit for which `pred` is true fails in the evaluation after writing its rows, status BadModel "test: ...".
+    void setEvaluateFailureForTests(std::function<bool(const UnitInput&)> pred) { testFail_ = std::move(pred); }
+    // 5250: the frozen check (FrozenCaches above). Armed, prepare freezes the art cache (rowOf_, rows_) and the pose
+    // source's caches (watchFrozen) while the evaluation runs. Off by default.
+    FrozenCaches& frozenCaches() { return frozen_; }
+    const FrozenCaches& frozenCaches() const { return frozen_; }
 
     // Uploads the plan's palette, ids and models and issues the draws of every pass in `passes` (the module's own
     // state objects as unit-draws.md 1). Restores nothing of the context's state.
@@ -199,6 +278,14 @@ private:
     bool artCache_ = true;
     std::map<std::string, LoadedRow> rows_;                               // art row -> its L0 and L1
     std::map<std::string, std::pair<UnitStatus, std::string>> rowOf_;    // type \n style \n era -> status, art row
+    // 5240: the reference path, the runner, the test hook and the phases' work (draw.cpp; capacity kept)
+    Status prepareOnePass(const UnitScene& scene, const heightfield::HeightGrid* hf, FramePlan& out);
+    bool reference_ = false;
+    EvaluateRunner runner_;
+    std::function<bool(const UnitInput&)> testFail_;
+    FrozenCaches frozen_;   // 5250
+    struct PrepareWork;
+    std::unique_ptr<PrepareWork> work_;
     struct Gpu;
     Status ensureBuffers(uint32_t paletteBuffers, size_t idBytes);
     bool open_ = false;

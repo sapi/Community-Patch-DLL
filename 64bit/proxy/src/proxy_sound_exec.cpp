@@ -809,7 +809,8 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.stage = "sound-exec";
 	in.code = g_reportCheck;
 	in.details.push_back(g_reportLine);
-	in.details.push_back("non-fatal (ticket 4723, D118): the proxy cannot play the server's fight sounds through this "
+	// ticket 4723, D118
+	in.details.push_back("non-fatal: the proxy cannot play the server's fight sounds through this "
 	                     "EXE's audio; the game goes on, the fights are silent");
 	in.d33 = false;
 	in.nonFatal = true;

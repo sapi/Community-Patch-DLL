@@ -5,14 +5,17 @@
 // server/tests/render/overlay/test_reader_tool.cpp.
 //
 //   shadow_reader_tool.exe --pid PID [--section NAME] [--main NAME] [--seconds S] [--pairs N] [--json OUT] [--readback]
-//                          [--craft W,H,FORMAT --craft-slot S --craft-epoch E]
+//                          [--craft W,H,FORMAT --craft-slot S --craft-epoch E] [--end-hard]
 //
 // --pid: the EXE pid of the section Local\VPShellShadowTap.<pid> (--section names another). --main: the main section
 // (presentCount for the stale rule). --pairs N: stop after N new triples (default 1; 0 = run the whole time). --readback:
 // after each new triple read back word 0 of texel (0,0) and of texel (100,37) of the bound texture and check the triple:
 // in the DLL's test mode texel (0,0) holds frame k in every 16-bit word, ShadowMatrix0 view 0 element 12 holds k and the
 // strength is ((k & 1023) + 1) / 1025 (quality 0: no texture, strength 0); a mismatch is a pairing error. --craft: create
-// the NT-shared texture of slot S, epoch E of EXE pid PID here (tests of the reader without a DLL).
+// the NT-shared texture of slot S, epoch E of EXE pid PID here (tests of the reader without a DLL). --end-hard (tests only,
+// off by default; ticket 5291): after the clean-up, end with TerminateProcess(code) instead of returning, so no DLL gets
+// its process-detach call: the way Windows ends a process whose exit meets a lock held by a thread ExitProcess already
+// killed. What the tool printed must be in the pipe either way.
 // Output: the reader's notes (RNote), then "result: state S accepted A refused R stale T pairs P mismatches M verify OK/BAD
 // why: ...". JSON: {"state", "failReason", "why", "installFailure", "accepted", "refused", "stale", "reopened", "verifyOk",
 // "verifyBad", "mismatches", "inUseSlot", "ackGeneration", "pairs": [{"generation", "slot", "presentCount", "numViews",
@@ -116,6 +119,10 @@ static bool ReadWord(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11ShaderRe
 
 int wmain(int argc, wchar_t** argv)
 {
+	// Ticket 5291: stdout unbuffered, so every line is in the pipe when printed. Buffered, a line printed after the last
+	// fflush (the "result:" line) waited for the /MD CRT's flush in ucrtbase's process detach, which Windows skips when the
+	// exit meets a lock held by a thread it already killed (the D3D11 driver's; seen once under load in the overlay twin).
+	setvbuf(stdout, nullptr, _IONBF, 0);
 	const wchar_t* section = nullptr;
 	const wchar_t* mainName = nullptr;
 	const wchar_t* json = nullptr;
@@ -124,6 +131,7 @@ int wmain(int argc, wchar_t** argv)
 	bool readback = false;
 	unsigned pid = 0, cw = 0, ch = 0, cf = 0, cslot = 0, cepoch = 1;
 	bool craft = false;
+	bool endHard = false;
 	for(int i = 1; i < argc; ++i)
 	{
 		if(!wcscmp(argv[i], L"--pid") && i + 1 < argc)
@@ -140,6 +148,8 @@ int wmain(int argc, wchar_t** argv)
 			pairsWanted = _wtoi(argv[++i]);
 		else if(!wcscmp(argv[i], L"--readback"))
 			readback = true;
+		else if(!wcscmp(argv[i], L"--end-hard"))
+			endHard = true;
 		else if(!wcscmp(argv[i], L"--craft") && i + 1 < argc)
 		{
 			craft = swscanf_s(argv[++i], L"%u,%u,%u", &cw, &ch, &cf) == 3;
@@ -162,7 +172,8 @@ int wmain(int argc, wchar_t** argv)
 	if(!pid)
 	{
 		printf("usage: shadow_reader_tool.exe --pid PID [--section NAME] [--main NAME] [--seconds S] [--pairs N] [--json OUT] "
-		       "[--readback] [--craft W,H,FORMAT --craft-slot S --craft-epoch E] (--pid required)\n");
+		       "[--readback] [--craft W,H,FORMAT --craft-slot S --craft-epoch E] [--end-hard (tests only, off by default: end "
+		       "by TerminateProcess)] (--pid required)\n");
 		return 2;
 	}
 	LogOpen(nullptr, HostLog);
@@ -344,5 +355,7 @@ int wmain(int argc, wchar_t** argv)
 		UnmapViewOfFile(hdr);
 	if(mh)
 		CloseHandle(mh);
+	if(endHard)
+		TerminateProcess(GetCurrentProcess(), (UINT)code);
 	return code;
 }

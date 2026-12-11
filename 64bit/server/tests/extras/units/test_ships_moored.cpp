@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -536,14 +537,15 @@ bool CaseFlagOff()
 }
 
 // D250 (ticket 4984, the owner 2026-11-24): the option's value is the look. The real extra on its row (kShipsMoored), the
-// module configured from an options text: 0 draws nothing (the scene before); 1 = look (d) BowToLandSmall (bow to the
-// city, scale 0.8, side by side 0.5 x 0.8 inner apart); 2 = look (b) AlongShore (hull along the shore, scale 1, end to end
-// 1.1 inner apart). Each value's look line logged once after the first frame.
+// module configured from an options text: 0 draws nothing (the scene before); 1 = look (a) BowToLand (bow to the city at
+// the unit's own art scale, extra scale 1, side by side 0.5 inner apart; D381 2026-12-05, ticket 5247: was look (d) at
+// 0.8); 2 = look (b) AlongShore (hull along the shore, scale 1, end to end 1.1 inner apart). Each value's look line logged
+// once after the first frame.
 bool CaseValues()
 {
-	MooredLook l = MooredLook::BowToLand;
-	EXPECT(!srvextras::MooredLookOfValue(0, l) && l == MooredLook::BowToLand);
-	EXPECT(srvextras::MooredLookOfValue(1, l) && l == MooredLook::BowToLandSmall);
+	MooredLook l = MooredLook::OutToSea;
+	EXPECT(!srvextras::MooredLookOfValue(0, l) && l == MooredLook::OutToSea);
+	EXPECT(srvextras::MooredLookOfValue(1, l) && l == MooredLook::BowToLand);
 	EXPECT(srvextras::MooredLookOfValue(2, l) && l == MooredLook::AlongShore);
 	EXPECT(!srvextras::MooredLookOfValue(3, l) && !srvextras::MooredLookOfValue(-1, l) && l == MooredLook::AlongShore);
 	EXPECT(strcmp(srvextras::MooredLookName(MooredLook::BowToLandSmall), "look (d) BowToLandSmall") == 0 &&
@@ -565,7 +567,7 @@ bool CaseValues()
 	const V vs[] = {
 	    {"[Extras]\nEnableVisualAdditions = 1\n", -1, MooredLook::BowToLand, 0, 0, 0, true},
 	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 0\n", 0, MooredLook::BowToLand, 0, 0, 0, true},
-	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 1\n", 1, MooredLook::BowToLandSmall, 0.8f, 0.5f * 0.8f, kPi, true},
+	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 1\n", 1, MooredLook::BowToLand, 1.0f, 0.5f, kPi, true},
 	    {"[Extras]\nEnableVisualAdditions = 1\nShipsMoored = 2\n", 2, MooredLook::AlongShore, 1.0f, 1.1f, 0.5f * kPi, true},
 	    {"[Extras]\nShipsMoored = 2\n", -2, MooredLook::BowToLand, 0, 0, 0, true},   // the visual switch at its default 0
 	};
@@ -592,7 +594,7 @@ bool CaseValues()
 			continue;
 		}
 		EXPECT(m->anyOn() && LogCount("units extra ShipsMoored: in effect") == 1);
-		MooredLook got = MooredLook::BowToLand;
+		MooredLook got = MooredLook::OutToSea;
 		EXPECT(srvextras::MooredLookOf(*x, got) && got == v.look);
 		f.core.setExtras(m.get());
 		f.core.build(nullptr, &f.grid, 1100, b);
@@ -740,14 +742,18 @@ bool CaseHeldWalking()
 	fr.height = 8;
 	std::string why;
 	EXPECT(e->beginFrame(fr, why));
+	// ticket 5247: a walking ship near its port's centre is moved by the walk fade (a root, no heading); one held at the
+	// neighbour plot's centre (2 inner away) is not
 	struct W
 	{
 		bool hasRoot;
 		float dy;
 		int px;
 		bool walking;
+		bool faded;
 	};
-	const W ws[] = {{false, 0, 3, false}, {true, 0.5f, 3, false}, {true, 1.0f, 3, true}, {false, 0, 4, true}};
+	const W ws[] = {{false, 0, 3, false, false}, {true, 0.5f, 3, false, false}, {true, 1.0f, 3, true, true},
+	                {false, 0, 4, true, false}};
 	for(const W& w : ws)
 	{
 		UnitExtraUnit u = XU(units[0], true, w.px, 2);
@@ -756,10 +762,10 @@ bool CaseHeldWalking()
 		u.rootY = kCy + w.dy;
 		UnitOverride io;
 		EXPECT(e->unit(u, io, why));
-		EXPECT(io.show && io.root == !w.walking && io.heading == !w.walking);
+		EXPECT(io.show && io.root == (!w.walking || w.faded) && io.heading == !w.walking);
 	}
 	MooredCounts c;
-	EXPECT(srvextras::MooredCountsOf(*e, c) && c.walking == 2 && c.placed == 2 && c.ships == 4 && c.ports == 1);
+	EXPECT(srvextras::MooredCountsOf(*e, c) && c.walking == 2 && c.placed == 2 && c.ships == 4 && c.ports == 1 && c.faded == 1);
 	// a ship whose record plot is at sea is not a port: nothing
 	std::vector<SrvFeed::UnitRecord> sea = {Rec(0, 7001, kTrireme, kSea, 3, 0, 1)};
 	fr.units = &sea;
@@ -767,6 +773,189 @@ bool CaseHeldWalking()
 	UnitOverride io;
 	UnitExtraUnit u = XU(sea[0], true, 3, 0);
 	EXPECT(e->unit(u, io, why) && !io.show && !io.root);
+	return true;
+}
+
+// Ticket 5247 (fork #60, point 1): a moored ship walking out of its port starts at its slot, not at the city's centre. The
+// DLL moves the record to the next plot when the walk starts; the scene holds the ship at the plot it left until the walk's
+// first position, then follows the EXE's positions from the city's centre. Through the extra itself, look (d).
+bool CaseLeaveWalk()
+{
+	std::unique_ptr<srvextras::UnitExtra> e = srvextras::MakeShipsMoored(Vp64Opt::kCount, MooredLook::BowToLandSmall);
+	c5r::heightfield::HeightGrid grid = SouthSea();
+	std::vector<SrvFeed::UnitRecord> units = {Rec(0, 5001, kTrireme, kSea, kCityPlot, 0, 1)};
+	UnitExtrasFrame fr;
+	fr.units = &units;
+	fr.grid = &grid;
+	fr.width = 10;
+	fr.height = 8;
+	std::string why;
+	// frame 1: moored (hidden by stock, shown and placed)
+	EXPECT(e->beginFrame(fr, why));
+	UnitOverride io;
+	UnitExtraUnit u = XU(units[0], true);
+	EXPECT(e->unit(u, io, why) && io.show && io.root && io.heading && io.scale == 0.8f);
+	const float slx = io.rootX, sly = io.rootY, syaw = io.yaw;
+	// the next plot (2, 1) = index 12, south-west of the city: water, a neighbour (2 inner from the centre)
+	float nx = 0, ny = 0;
+	EXPECT(cu::plotCentre(grid, 2, 1, nx, ny).ok() && Near(std::hypot(nx - kCx, ny - kCy), 2 * kInner, 0.1f));
+	units[0].plot = 12;
+	units[0].flags = cu::kFlagVisible;
+	// frame 2: the walk's hold (the scene plot is the plot it left, no root): at its slot, the moored heading and scale
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], false, 3, 2);
+	EXPECT(e->unit(u, io, why));
+	EXPECT(io.root && Near(io.rootX, slx) && Near(io.rootY, sly) && io.heading && NearAngle(io.yaw, syaw) && Near(io.scale, 0.8f));
+	EXPECT(!io.show);   // listed by stock already
+	// frame 3: half way to the next plot's centre: half way from the slot, the walk's heading, the scale half way back
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], false, 2, 1);
+	u.hasRoot = true;
+	u.rootX = kCx + 0.5f * (nx - kCx);
+	u.rootY = kCy + 0.5f * (ny - kCy);
+	EXPECT(e->unit(u, io, why));
+	EXPECT(io.root && Near(io.rootX, 0.5f * (slx + nx), 0.05f) && Near(io.rootY, 0.5f * (sly + ny), 0.05f) && !io.heading &&
+	       Near(io.scale, 0.9f));
+	// frame 4: at the next plot's centre: the walk's own place, the mooring dropped
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u.rootX = nx;
+	u.rootY = ny;
+	EXPECT(e->unit(u, io, why) && !io.root && !io.heading && io.scale == 1.0f && !io.show);
+	// frame 5: back half way (a later walk): nothing, it is no longer moored
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u.rootX = kCx + 0.5f * (nx - kCx);
+	u.rootY = kCy + 0.5f * (ny - kCy);
+	EXPECT(e->unit(u, io, why) && !io.root);
+	MooredCounts c;
+	EXPECT(srvextras::MooredCountsOf(*e, c) && c.placed == 1 && c.left == 2 && c.faded == 2 && c.ships == 1);
+
+	// hidden on its way out (the visible flag not yet set): shown; held in a fight: untouched and the mooring dropped
+	std::unique_ptr<srvextras::UnitExtra> h = srvextras::MakeShipsMoored(Vp64Opt::kCount, MooredLook::BowToLandSmall);
+	units[0].plot = kCityPlot;
+	units[0].flags = 0;
+	EXPECT(h->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], true);
+	EXPECT(h->unit(u, io, why) && io.root);
+	units[0].plot = 12;
+	EXPECT(h->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], true, 3, 2);
+	EXPECT(h->unit(u, io, why) && io.show && io.root && Near(io.rootX, slx) && Near(io.rootY, sly));
+	EXPECT(h->beginFrame(fr, why));
+	io = UnitOverride();
+	u.heldInFight = true;
+	EXPECT(h->unit(u, io, why) && !io.show && !io.root);
+	EXPECT(h->beginFrame(fr, why));
+	io = UnitOverride();
+	u.heldInFight = false;
+	EXPECT(h->unit(u, io, why) && !io.root);   // dropped by the hold
+
+	// a ship gone from the table for a frame (no unit() call): its mooring is dropped
+	std::unique_ptr<srvextras::UnitExtra> g = srvextras::MakeShipsMoored(Vp64Opt::kCount, MooredLook::BowToLandSmall);
+	units[0].plot = kCityPlot;
+	EXPECT(g->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], true);
+	EXPECT(g->unit(u, io, why) && io.root);
+	units[0].plot = 12;
+	EXPECT(g->beginFrame(fr, why));   // not asked for this unit
+	EXPECT(g->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], true, 3, 2);
+	EXPECT(g->unit(u, io, why) && !io.root && !io.show);
+	// a ship at sea that was never moored: nothing
+	std::vector<SrvFeed::UnitRecord> sea = {Rec(0, 7001, kTrireme, kSea, 12, cu::kFlagVisible, 1)};
+	fr.units = &sea;
+	EXPECT(g->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(sea[0], false, 3, 2);
+	EXPECT(g->unit(u, io, why) && !io.root && !io.show);
+	EXPECT(Near(srvextras::MooredFadeWeight(0, kInner), 1) && Near(srvextras::MooredFadeWeight(kInner, kInner), 0.5f) &&
+	       srvextras::MooredFadeWeight(1.97f * kInner, kInner) == 0 && srvextras::MooredFadeWeight(-1, kInner) == 0 &&
+	       srvextras::MooredFadeWeight(NAN, kInner) == 0 && srvextras::MooredFadeWeight(1, 0) == 0);
+	return true;
+}
+
+// Ticket 5247: the mirror image, a ship walking into its port reaches its slot without a jump from the city's centre
+bool CaseEnterWalk()
+{
+	std::unique_ptr<srvextras::UnitExtra> e = srvextras::MakeShipsMoored(Vp64Opt::kCount, MooredLook::AlongShore);
+	c5r::heightfield::HeightGrid grid = SouthSea();
+	std::vector<MooredSlot> row;
+	EXPECT(srvextras::PlanMooredRow(grid, kCx, kCy, kInner, 1, MooredLook::AlongShore, row) && row.size() == 1);
+	float nx = 0, ny = 0;
+	EXPECT(cu::plotCentre(grid, 2, 1, nx, ny).ok());
+	// the record is in the city already; the scene holds it at the plot it comes from, then walks it to the city's centre
+	std::vector<SrvFeed::UnitRecord> units = {Rec(0, 5001, kTrireme, kSea, kCityPlot, cu::kFlagVisible, 1)};
+	UnitExtrasFrame fr;
+	fr.units = &units;
+	fr.grid = &grid;
+	fr.width = 10;
+	fr.height = 8;
+	std::string why;
+	EXPECT(e->beginFrame(fr, why));
+	UnitOverride io;
+	UnitExtraUnit u = XU(units[0], false, 2, 1);
+	EXPECT(e->unit(u, io, why) && !io.root && !io.heading);   // at the plot it comes from: the walk's own place
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u = XU(units[0], false, 3, 2);
+	u.hasRoot = true;
+	u.rootX = kCx + 0.25f * (nx - kCx);   // three quarters of the way in
+	u.rootY = kCy + 0.25f * (ny - kCy);
+	EXPECT(e->unit(u, io, why));
+	EXPECT(io.root && !io.heading && Near(io.rootX, u.rootX + 0.75f * (row[0].x - kCx), 0.05f) &&
+	       Near(io.rootY, u.rootY + 0.75f * (row[0].y - kCy), 0.05f));
+	EXPECT(e->beginFrame(fr, why));
+	io = UnitOverride();
+	u.rootX = kCx;   // arrived: at rest, placed at its slot
+	u.rootY = kCy;
+	EXPECT(e->unit(u, io, why) && io.root && io.heading && Near(io.rootX, row[0].x) && Near(io.rootY, row[0].y));
+	MooredCounts c;
+	EXPECT(srvextras::MooredCountsOf(*e, c) && c.walking == 2 && c.faded == 1 && c.left == 0 && c.placed == 1);
+	return true;
+}
+
+// Fork #60, point 3, pinned (ticket 5247): the extra's scale multiplies what prepare gives, and the art define's Scale
+// (ArtDefine_UnitMemberInfos.Scale) is already in the prepared rows (render/src/units/model.cpp builds the model at the
+// member's Scale). So a moored ship is always the look's scale times its own art scale, a mod's raise included.
+bool CaseArtScale()
+{
+	for(float art : {1.0f, 1.5f, 0.6f})
+		for(float look : {0.8f, 1.0f})
+		{
+			cu::FramePlan plan;
+			cu::UnitPlan up;
+			up.player = 0;
+			up.id = 5001;
+			up.placement.rootX = kCx;
+			up.placement.rootY = kCy;
+			cu::FigurePlacement f;
+			f.x = kCx, f.y = kCy, f.z = 1;
+			up.placement.placed = {f};
+			up.first_block = 0;
+			up.blocks = 1;
+			plan.blocks = 1;
+			plan.palette.assign(cu::kPaletteRows, cu::Float4());
+			for(uint32_t k = 0; k < cu::kPaletteBones; ++k)
+			{
+				cu::Float4* r = &plan.palette[2 + 3 * k];
+				r[0] = {art, 0, 0, kCx};
+				r[1] = {0, art, 0, kCy};
+				r[2] = {0, 0, art, 1};
+			}
+			plan.units.push_back(up);
+			std::map<int64_t, UnitXform> xf;
+			xf[UnitKeyOf(0, 5001)].scale = look;
+			EXPECT(ApplyUnitXforms(plan, xf) == (look != 1.0f ? 1u : 0u));
+			const cu::Float4* r = &plan.palette[2];
+			EXPECT(Near(r[0].x, look * art, 1e-6f) && Near(r[1].y, look * art, 1e-6f) && Near(r[2].z, look * art, 1e-6f));
+		}
 	return true;
 }
 
@@ -842,6 +1031,7 @@ const Case kCases[] = {
     {"moored_choice", CaseChoice}, {"moored_row", CaseRow},       {"moored_scene_on", CaseSceneOn},
     {"moored_flag_off", CaseFlagOff}, {"moored_inputs", CaseInputs}, {"moored_held_walking", CaseHeldWalking},
     {"moored_cost", CaseCost},  {"moored_values", CaseValues},
+    {"moored_leave_walk", CaseLeaveWalk}, {"moored_enter_walk", CaseEnterWalk}, {"moored_art_scale", CaseArtScale},
 };
 
 }  // namespace

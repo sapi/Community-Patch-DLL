@@ -1860,3 +1860,114 @@ session, whether it happens on a new game with only Community Patch and (3b) act
 removed (the 32-bit game), and the whole `VP64/reports` folder. Upstream has no matching issue: searches on 2026-11-29
 for "unit flag icon", "unit flags reload" and "icons 43 civ" found nothing relevant (#4708, 2018, is a non-EUI
 wonder-beaten notification without a graphic).
+
+## 11. Upstream #13822: a civ on an observer slot's team stops the city-state turn (ticket 5386, 2026-12-08)
+
+**The report.** VoxPopuliTeam/Vox-Populi #13822 (2026-12-08 17:22 EST): VP 5.5.1 non-EUI, the 43-civ variant, VP64,
+Enlightenment Era, InfoAddict (IGE named in the text, not in the save's mod list), Huge custom World Builder map (the
+player's own `.Civ5Map`, 128 x 84), Marathon, Prince. Ending turn 8 stops the game in the AI turn at `CvMinorCivAI.cpp:1400`
+`UNREACHABLE` (0xC000001D); no stop without city-states. Downloaded under D308 (the save and the VP64 report zip) and
+with the owner's yes (crashlogs.zip, MC #37062), into `C:/c5-64bit-work/5386/` only; nothing of them is committed.
+- The report zip: VP64 built for Release-5.5 (server repo 7345445b8, fork pin 35ed84e90, `major_civs` 43, x64 DLL
+  SHA-256 1379442f... = beta 7's and 0.1b7h1's m43 DLL) on VP 5.5.1 data, EXE 26577625. `[C]`
+- crashes.log: `DLL-Version: Release-5.5-62-g35ed84e905+m43`, `Precondition failed in CvMinorCivAI.cpp:1400`,
+  `Expression: false`, `Message: UNREACHABLE`. `[C]`
+
+**Line 1400 is a sanity check, not a switch.** At Release-5.5 (and 5.5.1, upstream master, beta 8's x64 pin
+x64-0.1b8-pins-h1 077dc9808, line 1404 there; the function is byte-identical in all) it is the opening check of
+`CvMinorCivQuest::IsComplete`:
+`if (!pMinor || !pMinor->isMinorCiv() || (pMinorCapital && !pMinorCapital->plot()) || !pAssignedPlayer ||
+!pAssignedPlayer->isMajorCiv() || (pMajorCapital && !pMajorCapital->plot())) UNREACHABLE();` `[C]`. The 5.5/5.5.1
+data mismatch plays no part (the check reads players and teams only).
+
+**The minidump** `[C]` (cdb on the player's `CvMiniDump_20261208_141954_5.5-62-g35ed84e905+m43_Release.dmp`, the
+exact DLL 1379442f as image, no symbol server; no PDB of beta 7's m43 DLL exists here, so frames are named from the
+code: x64 `.pdata` unwind, the quest record size 0x64, the player stride 0x2898, the loop bound 0x2B = 43):
+- frame 0 `+0xA552E0` the shared assert-and-`ud2` stub (r8d = 0x578 = 1400);
+- frame 1 `+0x6E2C0` `CvMinorCivQuest::IsComplete`: `rsi` = the quest, `edi` = `m_eMinor` loaded from `[rcx]`,
+  `ebp` = `m_eAssignedPlayer` = 21 (frame register), `r15` = `GET_PLAYER(43)` (base + 43 x 0x2898);
+- frame 2 `+0x6D900` `CvMinorCivAI::CalculateFriendshipFromQuests` inlined into `DoCompletedQuests`: the loop over
+  majors 0..42 is at major 21 (`r14` = 0x15), it walks `m_QuestsGiven[21]` and calls `IsComplete(-1)` for each quest of
+  a met, not-at-war major;
+- frames 3-5 `+0x679460`, `+0x806870`, `+0x7A7BA0`: the city-state's turn under `ICvGame1::Update`.
+The dump holds stacks only (no heap or `.data`), so which sub-condition failed is read from the save.
+
+**The save** (`AutoSave_Post_0008 BC-3880.Civ5Save`, read offline with `tools/release/evidence/5386/savequests.py`
+and byte reads) `[C]`:
+- The pregame slot statuses (two copies in the uncompressed header, offsets 1714 and 12196): slot 0 SS_TAKEN, 1..21
+  SS_COMPUTER, **22..42 SS_OBSERVER**, 43..62 SS_COMPUTER (20 city-states). 22 majors play; the 43-civ build's unused
+  major slots are observer slots (`CvPreGame::resetSlots`: `p >= suggestedPlayerCount && p < MAX_MAJOR_CIVS`).
+- The pregame team table (offsets 2234 and 12468): players 0..20 on teams 0..20, **player 21 on team 41**, 22..42 on
+  their own teams, **city-state 43 on team 42**, 44..62 on teams 43..61, barbarians 63.
+- The teams' member lists in the body: **team 41 = {21, 41}**, **team 42 = {42, 43}**, team 43 = {44}.
+- `CvTeam::updateTeamStatus` made a team an observer team when ANY member is an observer slot, so team 41 is an
+  observer team and `CvPlayer(21).isMajorCiv()` is false; team 42 is an observer and minor team.
+- Consistent with that: every quest of player 21 carries 0 rewards (`CalculateRewards` returns at once for a non-major;
+  the other majors' quests carry 22-50 influence), and player 21 holds global quests of city-states 44, 45, 48-52 and 54
+  that no other major had (`CvTeam::isHasMet` answers true for every team when either team is an observer team);
+  city-state 43 gave quests to all 22 playing majors at turn 7 for the same reason. Every quest record is well formed
+  (`m_eMinor` 43..54, `m_eAssignedPlayer` = its list index, start turn 7).
+- So at the end of turn 8, city-state 43 (the first city-state slot, the first to move) checks its quests,
+  `CalculateFriendshipFromQuests` reaches its KILL_CAMP quest to player 21, and `IsComplete`'s check stops the game.
+
+**Where the teams came from** `[I]` (the map file is the player's and was not read): the game was set up from the
+World Builder map. `CvWorldBuilderMapLoader::SetupPlayers` sets each major's team to the map's team byte and each
+city-state's to `(map team - map player count) + MAX_MAJOR_CIVS`. The table above is exactly what a map with 22 majors
+gives whose majors 0..20 are on teams 0..20, major 21 on team 41 and city-states on 21 + k. With 22 major slots that
+table collides with nothing (team 41 is then a city-state slot's unused team; the city-states sit on 21..40). With 43
+major slots, teams 41 and 42 are the observer slots' own teams. Confirm by reading the map's player table.
+Related stock hazard `[C]`: `CvGame::InitPlayers` puts closed major slots on `OBSERVER_TEAM` = `MAX_MAJOR_CIVS - 1`
+as observers ("Fix Really Advanced Setup"), the team of the last major slot.
+
+**Verdict** `[C]`: not caused by the 64-bit patch and not by running a Release-5.5 build on 5.5.1 data. The stock
+32-bit 43-civ DLL runs the same code (the check is a `PRECONDITION`, live in release builds) and stops on the same save;
+beta 8's pin stops too (identical code; not run live: the save needs the Enlightenment Era mod).
+
+**The fix** (fork branch task-5386-observer-team, 22a12e2bc (same tree as the first commit acf9ac8cb) on x64-0.1b8-pins-h1 077dc9808, local, not pushed):
+`CvTeam::updateTeamStatus` marks a team observer only when ALL its members are observer slots, and writes one
+`CustomMods.log` line per team that keeps a playing civ beside observer slots. It runs on load (`CvPlayer::Read`, last
+player), so the player's save plays on. Users of the team observer state checked `[C]`: `CvTeam::isHasMet`,
+`CvTeam::isMajorCiv`, `CvGame` init (observer teams meet all and see all plots), `CvPlot` visibility loops, the natural
+wonder popup, `CvGame::setAIAutoPlay` (moves the active player into an unused major slot set SS_OBSERVER, then
+`updateTeamStatus` of that slot's team) and `InitPlayers`' closed slots on `OBSERVER_TEAM`: all of those teams hold
+observer slots only and stay observer. Changed: only a team mixing an observer slot with a playing civ (corner: an
+autoplay observer slot that shares a playing civ's team sees that team's view, not everything). A second part
+(`SetupPlayers` gives each city-state its own slot's team) is proposed for a later ticket, not beta 8 (MC #37085).
+
+**Failing-first test, headless, no mod needed** (`tools/release/evidence/5386/ff_5386.sh`): a new game on the 43-civ
+build with 22 majors + 20 city-states and slot 21 on team 41 (`std22-team41-fixed-seed.json`), saved at turn 25; the
+header's slots 22..42 set to SS_OBSERVER (`patch_slots.py`, as in the player's save); loaded and played 3 turns.
+Results: section 11.1.
+
+### 11.1 The failing-first runs (headless, 2026-12-08, `[L]`)
+Inputs: VP 5.5.1 test data (`C5_RELEASE=Release-5.5.1`, 5381's `testdata551`), arms in `C:/c5-64bit-work/5386/arms`
+(`arms_5386.sh`: b7m43 = beta 7 / 0.1b7h1's m43 payload, server 65035121, DLL 1379442f = the player's; b8m43 = beta 8's
+rel43 50B0F537 with the 5381 jobs' server bc9f5dde3).
+- **The spec's slot team does not survive the headless setup** `[L]`: `std22-team41-fixed-seed.json` asks for slot 21 on
+  team 41, but the save shows slot 21 on team 21: the server's `PhasePregame` calls `setWorldSize` after `setTeamType`,
+  and that resets the slots. The same game shows the stock behaviour the player's game had: `CvGame::InitPlayers` made
+  the closed major slots 22..42 SS_OBSERVER on `OBSERVER_TEAM` 42.
+- **The test save therefore gets its team by a patch** (`patch_team.py`): from the turn-25 save of that game (b8m43,
+  Continents Standard, 22 majors + 20 city-states, seeds 5386/13822; `ff_5386.sh gen`), unpacked with
+  `server/tools/civ5save.py`, observer slot 41 moves onto major 14's team (pregame team table, both copies; team 14's
+  member list {14} -> {14, 41}, team 42's loses 41; body length kept) and the parts are packed again. Major 14 holds
+  quests of city-states 48 and 51 there.
+- **Load and play 3 turns** (`ff_5386.sh load`): **b7m43 STOPS** at `CvMinorCivAI.cpp:1400` `UNREACHABLE` with the
+  same six DLL frames as the player's minidump (+0xa5534a, 0x6efcc, 0x6dab1, 0x67f7f4, 0x8137a4, 0x7aabd1); **b8m43
+  STOPS** the same, symbolized with its PDB: `CvPreconditionFailedFormat` <- `CvMinorCivQuest::IsComplete`
+  (CvMinorCivAI.cpp:1400) <- `CalculateFriendshipFromQuests` <- `DoCompletedQuests` <- `DoTestActiveQuests` <-
+  `DoTurnQuests` <- `CvPlayer::setTurnActive`. About 5 s per run once the game folder is in the OS cache; the first
+  scan of `testdata551`'s game folder on a busy F: took 569 s (the server's VFS walk, phase boot).
+- **The fix arm** (fixm43 = fast43 of acf9ac8cb, DLL a7c996c7..., beside the b8m43 server; `build_5386.sh fast43`, 90 s):
+  the patched save **PASSES** to turn 28 and to turn 50, with one `CustomMods.log` line `Team 14 has 1 observer slot(s)
+  among 2 members: kept as a playing team`. Control on the unpatched turn-25 save (well-formed teams): b8m43 and fixm43
+  to turn 35, `final-summary.txt` identical.
+- **The team state as the game sees it** (`probe_5386.sh`, `probe_5386.lua`: `Teams[t]:IsHasMet` over the 62 other civ
+  teams; an observer team answers true for all): with the bug, team 14 = {14, 41} has met 62 of 62 (an observer team);
+  with the fix, 15 of 62 (a playing team); the observers-only team 42 = {22..40, 42} has met 62 of 62 on every arm, so
+  observer-only teams stay observer. The unpatched save reads the same on b8m43 and fixm43.
+- **The release-config fix** (rel43 release-pgo of acf9ac8cb with beta 8's profile vp64-077dc9808, DLL 696254b5...,
+  link 303 s; 17 of 30,168 functions unmatched, beta 8's rel43 16): the patched save PASSES to turn 28; the unpatched
+  save to turn 35 gives a `final-summary.txt` identical to b8m43's; the team probe reads team {14, 41} 15 of 62 met
+  (playing) and team 42 62 of 62 (observer). build.py warns that the profile was trained on 077dc9808, not on the
+  fix's commit (the release take's retrain rule, `research/08-performance/speedup-p1-pgo.md` 11).

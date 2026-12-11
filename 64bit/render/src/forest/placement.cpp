@@ -149,7 +149,7 @@ Status parseForestsXml(const char* text, size_t size, ForestParams& out)
     if (p.griddedTrees != 0)
         return Status::fail(Err::Unsupported, "forests.xml: gridded_trees_per_tile " + std::to_string(p.rawGridded) +
                                                   " rounds to " + std::to_string(p.griddedTrees) +
-                                                  "; gridded placement is not implemented (trees.md 2.3)");
+                                                  "; gridded placement is not implemented");   // trees.md 2.3
     out = p;
     return Status::Ok();
 }

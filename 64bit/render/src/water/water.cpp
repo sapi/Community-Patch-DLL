@@ -1075,7 +1075,7 @@ Status Renderer::fieldDigest(std::vector<uint64_t>& out) const {
 Status Renderer::setMesh(System s, const Mesh& m) {
     if (!p_) return Status::fail(Err::NotFound, "setMesh: init not done");
     if (s == System::Ocean)
-        return Status::fail(Err::Unsupported, "setMesh: the ocean mesh is built per frame by the module (water-system.md 10.2)");
+        return Status::fail(Err::Unsupported, "setMesh: the ocean mesh is built per frame by the module");   // water-system.md 10.2
     if (s != System::River && s != System::Wave) return Status::fail(Err::BadLayout, "setMesh: unknown system");
     if (!m.vb.empty() || !m.ib.empty() || !m.draws.empty()) {
         if (m.stride == 0) return Status::fail(Err::BadLayout, "setMesh: stride 0");

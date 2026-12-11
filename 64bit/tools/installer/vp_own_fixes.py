@@ -1,8 +1,8 @@
 """Changes of the patch's own making to Vox Populi's Lua files, placed by the installer like Vox Populi's own fixes
 (ticket 0917; the route of ticket 0638, D225; research/03-dll-engine-boundary/upstream-lua-fixes.md section 9).
 
-Vox Populi's files are GPL-3.0 (Community-Patch-DLL, LoneGazebo/Community-Patch-DLL), as this repository (D22, COMMON
-rule 13). Nothing here is a file of Vox Populi: each fix is a list of exact text edits, each made on the release's own
+Vox Populi's files are GPL-3.0 (VoxPopuliTeam/Vox-Populi, formerly LoneGazebo/Community-Patch-DLL, D378), as this
+repository (D22, COMMON rule 13). Nothing here is a file of Vox Populi: each fix is a list of exact text edits, each made on the release's own
 file as the release tag holds it (LF line ends; the installed form is CRLF, vp_lua_fixes.installed). The quoted Lua
 lines are taken from the file named in each fix at its release tag. An edit's old text must occur exactly once in that
 file, or the fix is refused (exit 4 of vp_lua_fixes.py, a Refused of build_installer.py).
@@ -187,6 +187,10 @@ OWN_FIXES = [
 ]
 # the same fix for Release-5.4.8's copy of the file (the installer of a 5.4.8 beta, D355), when that file has the line
 OWN_FIXES.append(dict(OWN_FIXES[-1], release='Release-5.4.8'))
+# Ticket 5384 (D396, beta 8 for VP 5.5.1 only): the three 5.5 fixes for Release-5.5.1, whose (3a) LUA/UnitPanel.lua and
+# UI_bc1/GameSetup/PopulateUniques.lua are the same files as 5.5's (GitHub compare Release-5.5...Release-5.5.1 changes
+# neither; apply() refuses an edit whose old text is not found exactly once, so a changed file would stop the table)
+OWN_FIXES += [dict(f, release='Release-5.5.1') for f in OWN_FIXES if f['release'] == 'Release-5.5']
 
 
 class EditRefused(Exception):

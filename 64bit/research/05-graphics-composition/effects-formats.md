@@ -156,6 +156,22 @@ binaries. Neither its code nor its format notes were read here. Whether we may r
 GPL-3.0-or-later under D22, and its origin under D83's intent) is a question for the MC, as `granny-ro-js` was in the
 sheet's 3.4. LEGO Universe's `.psb` version may differ from 100.
 
+**The block's draw-side fields** (ticket 5289, 2026-12-07; the behaviour is in `effects-server.md` 5.14.1) `[C: EXE
+build 4390913's quad writer; counts over the 1,162 distinct blocks of the workstation's install]`:
+
+- **Byte +0x1F9 picks the quad builder**: 0 = axis quad (a diamond; 479 blocks), 1 = corner quad (650), 2 = strip / trail
+  (15, plus 17 forced by bit 0x40000000 of +0x178), 3 = triangle (1), 4 = not drawn. Bit 0x8000000 forces 1 (no block).
+- **u32 +0x178, the draw bits**: the facing 0x08 / 0x10 / 0x20 / 0x40 (1 / 31 / 108 / 51 blocks); the axis locks
+  0x800000 / 0x1000000 / 0x2000000 (1 / 16 / 1); per particle, "face the emitter" 0x80000 (6) and "along the velocity"
+  0x4000000 (265).
+- **u32 +0x21C, the blend, 0-7**: 0 alpha, 1 add, 2 subtract (REV_SUBTRACT), 3 and 4 multiply, 5 ONE / INV_SRC_COLOR,
+  6 alpha-add, 7 premultiplied (ONE / INV_SRC_ALPHA). The table is in 5.14.1.
+- **Floats +0x198 and +0x19C (the size row's x and y)** are the quad's width and height factors. The quad's
+  half-extents are 0.5 x the particle's size x these.
+- **+0x290 and the second name list from +0x294**: in 338 of the 342 blocks with +0x290 = 1 (FakeVolume), and in no
+  other block, the names include one `fx_gradient_*.dds` (256 x 4, BC3, 3 mips). This is the FakeVolume set's t1
+  `[I for the binding]`.
+
 ## 5. Model effects [C for the examples; the 66 were not all summarised]
 
 - 66 model definitions -> `.fxsxml` (one `<Mesh>`, `<Texture>` preload hints as for landmarks) -> `.gr2`, read with the
@@ -1360,3 +1376,190 @@ so no extraction is needed. Evidence: `models/evidence/4787/test_psb.{plain,asan
   buffer; the slot rule against flag 2, no extension, a non-printable character, an empty name, the unaligned `?.dds`
   case, a field without its NUL, a slot-like pair inside a slot's padding, a field crossing the block end; 20,000
   seeded mutations (3,562 accepted with the chain invariant, 16,438 refused with a code), no crash.
+
+## 17. E6 in progress: the FX model effects the server draws (ticket 4791, route S stage B, 2026-12-05/06)
+
+Written by W251 (the static read, 2026-12-05) and W254 (the library, 2026-12-05/06), workers of epic 0042, branch
+`task-4791-model-effects`. Code: `render/include/c5r/effects/model_effects.h`, `render/src/effects/model_effects.cpp`,
+`render/tests/effects/test_model_effects.cpp`; state and hand-over: `render/evidence/0042/4791/STATE-4791.md`. Marks:
+[C] read in the install's files or the EXE's old build 4390913 (behaviour only: no listing, bytes or address here,
+D83 / D202), [I] inferred. Status 2026-12-06 01:3x (W258): the CPU library and its tests are built; the D3D11
+renderer (`model_effect_draw.h/.cpp`, test `test_model_effect_draw.cpp`) and the server route (17.6, 17.7) are written
+and committed, their builds and tests wait for the gap rule (results below when run); the capture settled the four
+readings (17.4, 17.8: three overturned, and the drawn pixel program is a 2-layer one). Status 2026-12-06 22:0x (W271,
+replaces "the live look is not done"): every 4791 test passes plain and ASan, and the live look (17.9) shows the
+server drawing the tread on a walking landship as stock does.
+
+### 17.1 What stage B takes [C for the counts, 2026-12-06, the workstation's render_game_dir install]
+
+- 4786's library loads **66** model definitions and **15** model references with `<Animation>` (both as section 1
+  said). A VisEffect goes to stage B only when the server draws all of it: at least one model, no particles, no
+  children (`isModelOnlyEffect`): **54** of the 538 VisEffects (resolved with DIRT / DIRT / "" for the variables).
+  The others stay with stage A (the shell's player) until 4788-4790 draw particles.
+- The materials of those 54 effects' models: FXShader 29 (AlphaMode 8 with ZMode 4: 7, ZMode 7: 22), FXShader_Skinned
+  23 (a8 z0: 2, z4: 15, z7: 6), SimpleShader 8 (a8 z4: 7, a0 z4: 1), BuildingShader 6 (a8 z4: 5, a0 z4: 1),
+  BuildingShader_Skinned 1 (a8 z4). **The ZMode does not follow rigid / skinned** (corrects W251's first note, which
+  had 4 = rigid, 7 = skinned). Only FXShader / FXShader_Skinned use the FX programs below; the SimpleShader and
+  BuildingShader models need their own sets (not in 4791's first cut [I]).
+- The tread (`ART_DEF_VEFFECT_TANK_TREADS` and `_02`, unit-server-scene.md 19.14) is model-only: one model
+  (`WW1_Tank_Treads.fxsxml`, fScrollTime 1.0, fScale 1.0), one FXShader material, AlphaMode 8, ZMode 4, time parameters
+  ElapsedTime and LifeTime.
+
+### 17.2 The FX programs and the material [C, W251's static read and the install's .gr2 files]
+
+- FXShader (rigid) and FXShader_Skinned share one pixel program; their vertex programs differ. Rigid VS inputs:
+  POSITION (4 components), TEXCOORD (2), NORMAL (3); cb0 rows 0-3 = the world matrix (row vectors); cb2 rows 3-7 =
+  the units' camera layout (eye, view-projection). Skinned VS: POSITION (3), TEXCOORD, NORMAL, BLENDWEIGHT,
+  BLENDINDICES (3 used); cb0 = 32 bones x 3 rows (the units' palette form); weights renormalised over three.
+- CORRECTION (W258, 2026-12-06, from W255's capture #32161 on 4791, [L]): the tread is NOT drawn with the 5-layer
+  pixel program below but with a different, 2-layer one (PS cb0 rows 0-5, s0-s5, t0-t5; 17.8). Which materials, if
+  any, the EXE draws with the 5-layer program is not known; the server uses the 2-layer program. The 5-layer reading
+  is kept as W251 wrote it (it replaced nothing; it is no longer the drawn program's description):
+- The (5-layer) pixel program draws five layers k = 0..4 with maps t(3k) base, t(3k+1) UV scroll map, t(3k+2) alpha lookup.
+  Per layer: the scroll map at the mesh uv gives a direction (-2 (r - 0.5), 2 (g - 0.5)), each component 0 within
+  0.002 of 0.5, times a speed (b, a), times ElapsedTime, added to uv; the base map is read there and squared (to
+  linear); the layer's alpha = base.a^2 x lookup.r(at ElapsedTime / LifeTime)^2 x lookup.a(at the mesh uv)^2; layer 0
+  starts the sum premultiplied and layers 1-4 go "over" it; the output is the square root. ElapsedTime = PS b1 row 0 x,
+  LifeTime = b1 row 1 x. An unbound layer adds nothing. (`fxScrollUv`, `fxLayerAlpha`, `fxAlphaLookupU` restate this
+  for the tests; the server draws with the EXE's own program, read from the player's EXE by SHA-256 digest.)
+- The material's ExtendedData (FireGrafixMaterial): ParameterSet `FXShaderMaxData` names the time registers
+  (ElapsedTime 0, LifeTime 1); `FXShaderTextures` names the 15 maps BaseTextureMap0, UVScrollingMap0, AlphaLookupMap0
+  ... 4 with the file names in ParamDataT. These parameters win over the .fxsxml's texture list, as for units
+  (unit-renderer.md 10.8; `fxMapSlots`); a material without the set takes the .fxsxml list for layer 0 by role [I].
+  The tread binds base `WW1_tank_DIFF`, scroll `FX_UV_LeftToRight_01`, alpha `white_alpha`.
+
+### 17.3 The EXE's instance [C, W251's static read] and the library's set
+
+The EXE reads fScale and fScrollTime and puts 1.0 in place of a value not above 0. Each model-effect instance keeps its
+age (0 at the start, plus the frame's dt each frame), the definition's fScrollTime, the world matrix, the scale (the
+VisEffect's times the reference's), an end time (the VisEffect's duration; a re-post moves it to age + duration) and a
+lasting flag; it lives while the flag is set or the end time is above the age. Per draw it hands the model's draw item
+the age and age / fScrollTime. `ModelEffectSet` keeps the same rules for the records the trigger stream sends
+(start / re-post, move, stop, tick); a stop ends the instance at the next tick [I].
+
+### 17.4 The four readings: W254's inference [I] and the capture's values [L] (`FxReadings`)
+
+Settled on 2026-12-06 by W255's capture of the landship's tread (17.8; #32161 on 4791). The code's defaults are the
+measured values (`kFxReadingsMeasured`); `kFxReadingsInferred` keeps W254's inference of 2026-12-05 for the trace.
+Three of the four were overturned.
+
+| Field | W254's [I] (2026-12-05) | Measured [L] (2026-12-06, oldpc tb1, build 4390913) |
+|---|---|---|
+| `elapsed_is_age`, `second_is_age_over_scroll` | ElapsedTime = age in PS b1 row 0, LifeTime = fScrollTime in b1 row 1 | the two time values are PS **cb0 row 4 x and row 5 x**; both equal the age on the tread (0.233-0.800 s in 12 draws): the first = age, the second = age / fScrollTime (fScrollTime 1.0 there). Which one the program calls ElapsedTime cannot be told on the tread. OVERTURNED (second value, and the buffer) |
+| `blend_one_src_alpha`, `depth_test`, `depth_write`, `cull_back_ccw` | ONE / INV_SRC_ALPHA (colour and alpha); LESS_EQUAL without depth write; no culling | blend colour **ONE + dest x SRC_ALPHA**, alpha **ZERO + dest x SRC_ALPHA**, ADD, write mask all, no alpha-to-coverage; depth LESS_EQUAL **with** depth write, no stencil; **CULL_BACK, front counter-clockwise**, depth clip on, no bias, no scissor. OVERTURNED (blend, depth write, culling); LESS_EQUAL confirmed. The blend is "over" only if the program writes the transmittance (1 - coverage) into alpha [I, the program's code is not read] |
+| `sampler_wrap` | WRAP, linear | one sampler object in s0-s5: MIN_MAG_MIP_LINEAR, WRAP in u, v, w, LOD 0 to FLT_MAX. CONFIRMED |
+| `local_before_record` | scale(scale x fScale) x Transform x record matrix | every basis row has length 0.1111 = member Scale 0.11 x the VisEffect's scale 1.01 (fScale 1); the two treads' translations differ by 1.0000 along the record's -y axis, the Transform's (0, -1, 0) turned by the record's rotation and not scaled by 0.11. CONFIRMED (the record matrix carries rotation and translation, no scale). The FX_Treads bone itself was not compared |
+
+AlphaMode 8 with ZMode 4 is measured; ZMode 7 takes the same states in the code [I, no draw of it captured].
+
+### 17.5 Lockstep (D242) [C for the code as written, 2026-12-06; L not yet]
+
+The model effects add nothing the frame waits for: instances advance by the frame's dt (`TriggerStream::
+modelEffectsFrame`, called in the units host's `beginBody` after the props) from records the server's own trigger stream
+already holds, and draw inside the units host's scene pass after the units of each wrap copy, against their depth, in
+the same frame the interface is matched to. The only extra work on a frame is one-time: the renderer opens (the FX
+programs from the EXE) on the first frame with an instance, and an effect's .gr2 and maps load on its first instance
+(a short hitch on that frame, never a wait on the interface). With `render_model_effects` 0 (the default, D255) no
+diverter exists, `modelEffects()` is null, no tick or draw runs and the key is not written into a bundle's
+render_config, so the frame and the bundle are main's byte for byte.
+
+### 17.6 The D3D11 draw (`ModelEffectRenderer`, W258, 2026-12-06) [L where the capture saw it; I where marked]
+
+- Programs: the rigid FX vertex program [L: the tread's VS is byte-identical to W251's container], the skinned one
+  [C, not captured] and the **2-layer** pixel program [L] are found in the player's EXE by the SHA-256 of their DXBC
+  containers (`kFxRigidVsSha256`, `kFxSkinnedVsSha256`, `kFxPsSha256`; taken on build 4390913; whether build 26577625
+  holds the same containers is checked by the test `install_programs_in_exe_by_digest` on the workstation's render EXE).
+  Nothing but the digests is in the repository. (Corrected 2026-12-06 by W258: `kFxPsSha256` named W251's 5-layer
+  container until the capture.)
+- Streams: rigid 32 bytes in the EXE's own order [L]: POSITION R32G32B32 at 0 (read as xyzw, w = 1), NORMAL R32G32B32
+  at 12, TEXCOORD R32G32 at 24 (the EXE repacks the .gr2's 60-byte vertex; the tread: 96 vertices, 264 indices).
+  Skinned 48 bytes [I]: the same, then BLENDWEIGHT float3 at 32 and BLENDINDICES as four bytes, uint, at 44. Positions
+  and normals pass the file's basis at scale 1 (`c5m::unit_basis`, the units' rule [I] for FX files); fScale goes into
+  the world matrix. Indices 32-bit; one draw per triangle group with its own material.
+- Constants [L]: ONE buffer is VS cb0 (rigid) and PS cb0: rows 0-3 the world (row vectors), rows 4 and 5 the two time
+  values (`fxPsB1(fxTimes(age, part's fScrollTime))` at `kFxPsTimeRow`), rows 6-7 written 0 (the EXE leaves stale
+  values there; the program does not declare them). VS cb2 = the scene pass's cb1 (the units' camera layout: eye row 3,
+  view-projection rows 4-7; 128 bytes read). Skinned [I]: VS cb0 = 32 bones x 3 rows in the units' palette form, in the
+  first cut the instance's world in every bound bone's rows (the rest pose; the 15 animated references are NOT posed
+  yet), PS cb0 as for rigid.
+- Maps [L]: t0-t5 (`fxTwoLayerMaps`): layer 0 = the material's t0-t2; layer 1 = its t3-t5, or t0-t2 again when it binds
+  nothing in layer 1 (the tread's t3-t5 are the same views as t0-t2); a material with a map past layer 1 is skipped and
+  counted (`skipped_layers`: no known program draws it). Through `units::ModelCache::texture` (a map name without an
+  extension takes `.dds`). Samplers s0-s5 one state.
+- States: blend by AlphaMode and depth by ZMode from `fxBlendDesc` / `fxDepthDesc`, rasterizer `fxRasterDesc`, all
+  under `kFxReadingsMeasured` (17.4); a group whose material is not FXShader / FXShader_Skinned or whose modes are
+  outside the census is skipped and counted (no guess).
+- The GPU test draws one tread instance (age 0.35 s) on a hardware device, else WARP, into a 128 x 128 target under a
+  top-down orthographic camera and counts the written pixels (no picture kept); where no device can be made it prints a
+  named skip line and passes (testkit's skip() would fail `build.py --test`).
+
+### 17.7 The server route (T1, T2; W258, 2026-12-06) [C for the code as written]
+
+- `render_model_effects` (server.cfg, default 0, `0` / `1`; srv_render_host.cpp) reaches the units host through
+  `UnitsOptions::modelEffects` (srv_units_scene.h; a free setter in the units module broke the link of
+  render_host_test.exe, which builds the render host without the units sources, 2026-12-06) and becomes
+  `TriggerStreamConfig::modelEffects`.
+- T1 (srv_trigger_stream): on, a `ModelDivert` sink sits in front of the section only (the offline log still gets every
+  record): an EffectStart whose effect name is one of the install's model-only VisEffects, while route S is taken (R9),
+  starts an instance of the stream's `ModelEffectSet` (`recordWorld(pos, orient)`, the record's scale, the duration
+  fBaseDuration x fBaseDurationScale, lasting when the record has FOLLOWS or LOOP, as the shell's player makes FOLLOWS a
+  lasting 0x29 and the rest one-shots) and is not written to the section; its EffectMove and EffectStop move and stop
+  it; an OwnerEnd goes on to the section and also stops the owner's lasting instances (R7); after each tick the shell's
+  25 s lasting cap applies (a fight's instance from its start, a unit-owned prop from its last record). The tread's own
+  duration is 0.02 s (fBaseDuration x fBaseDurationScale, the install, 2026-12-06, test output): it lives by being
+  lasting (the props route sends FOLLOWS and stops it when no trigger is active), not by its duration.
+  While route S is not taken every record goes on (the section drops them; the EXE draws its own). With no section (the
+  offline runs) the records go on to the log and the instances are kept as well (observe). The tread props of 0795's
+  route reach the same sink, so srv_walk_effects.cpp needed no change.
+- T2 (srv_units_scene.cpp): the set is ticked by the frame clock in `beginBody`; `drawModelEffects` runs after each
+  wrap copy's scene pass with that pass's targets and cb1. A failure (programs not found, an effect's files) is said once
+  as a LOUD line and that effect, or the route for the load, is not drawn.
+- How it replaces fallback C for the tread (unit-server-scene.md 19.14): with `render_units_props` 1 the server already
+  sends the tread VisEffects at the figures' FX_Treads bones and the shell drops the EXE's copy; with
+  `render_model_effects` 1 too, those records no longer reach the shell and the server draws the tread itself.
+
+### 17.8 The tread capture (W255, 2026-12-06, #32161 on 4791) [L]
+
+- Setup: oldpc testbed instance tb1, oldpc's own EXE build 4390913, DLL i0ship-26234371-ia, VP 5.4.8 (CP/VP/EUI),
+  Vibrant Textures; a Tiny save copy at turn 9; RenderDoc 1.47 by the D57 preload; one UNIT_WWI_TANK (member Scale
+  0.11, 2 figures) walked back and forth between two flat plots by one Lua move order a second for 45 s (quick movement
+  turned off in memory first: quiet-testbed.md 35). 11 single-frame captures, 5 with tread draws, 12 tread draws.
+- The draw: indexed, instanced call with 264 indices from index 1, triangle list, vertex stride 32 (96 vertices),
+  layout POSITION / NORMAL / TEXCOORD at 0 / 12 / 24. Two draws per walking figure (the two VisEffects), four when both
+  figures walk; their order varies within a pair.
+- Programs: the VS is W251's rigid FX container; the PS is a 2-layer program of its own (2,084 bytes, W251's FX PS's
+  input and output signatures, declares only cb0 rows 0-5, s0-s5 and t0-t5) [C for its declarations only; no listing
+  kept]. One buffer is VS cb0 and PS cb0 (rows 0-3 identical); rows 4 and 5 x carry the time values (y, z, w 0); rows
+  6-7 hold stale values. PS cb1 is bound with 0 bytes; VS cb2 is the 128-byte camera.
+- Maps: t0 256 x 256 BC2 with 9 mips (base), t1 4 x 4 RGBA8 with 3 mips (scroll), t2 4 x 4 BC3 with 3 mips (alpha
+  lookup); t3-t5 are the same views as t0-t2; t6-t14 null.
+- The values per field: 17.4. The times of the two draws of one figure are equal; two figures differ (their clips
+  started at different times); 0.80 s exceeds the 0.7 s duration, as a re-post extends it (17.3).
+- Not measured: a skinned FX draw, ZMode 7, an effect with fScrollTime other than 1 (which would tell the two time
+  slots apart), the FX_Treads bone's own matrix, consecutive frames (single captures of different ages).
+- The captures, conversions and per-draw reads stayed outside git (W255's scratch, deleted after the answers).
+
+### 17.9 The tests and the live look (W270, W271, 2026-12-06) [L]
+
+- Tests on the code of 846301814 (branch head 9b268f6ec, main 1ba87da41 merged; F:/c5-64bit-work/4791r-t), every step
+  exit 0 and nothing skipped: under ASan (/WX) the canary, the launcher and the two 4791 targets
+  `c5r_effects_test_model_effects` and `c5r_effects_test_model_effect_draw` with 0 ASan reports (W270, 19:0x); Release:
+  the same two targets, the render library and the whole render ctest (118 of 118, 997 s), then the server side
+  (`test_scene_units` 183/183, the effect routes, trigger emitter and walk-effect runners, `trigger_scene` with the
+  product switches PASS, the render host build) (W271, 20:51-21:28).
+- The live look (MC-B's grant #34133; scripts in `render/evidence/0042/4791/look_4791.py` and the runbook line on it):
+  oldpc `tb1-55` (VP 5.5 copy, oldpc's EXE build 4390913), save REL55-TINY_0008 (turn 8), quick movement off in memory,
+  one spawned UNIT_WWI_TANK (2 figures) walked along a 60-degree bend next to the capital, 2 repeats of 6 s, frames by
+  dupcap. Product arm (job 20261206-214543-a97c): this branch's server.exe (build_server --offline --config release on
+  the pin at deps/dll.lock), its proxy and composite, `render_units_props=1` and `render_model_effects=1` as TEST ONLY
+  server.cfg lines. Stock arm (job 20261206-215130-e510): the same save and walk, the EXE drawing everything.
+- Product logs: `units: model effects (4791): on, the server draws the model-only VisEffects`; units props (0795): live
+  4, starts 8, moves 112, refused 0, no bone 0; no other LOUD line than the three TEST ONLY ones and the known
+  load-time `held_skip` at frames 25-26 (effects-server.md). Restore checks equal in both arms (product_path's backup
+  verify, and the autosave copies restored with 0 created files left).
+- By eye, the same frame numbers of both arms (512 x 411 PNGs): the tread's links are drawn on both track bands of both
+  hulls while the tanks walk, in the product as in stock, and the walk dust is drawn in both. Not judged at this size:
+  the scroll speed, the alpha over life and the exact colour of the links (the product's links read a little lighter
+  than stock's in some frames [I]: frames were taken at different walk times, so this is no measurement). A matched
+  capture would settle it.
+- The frames stayed outside git (C:/c5-64bit-work/0042/w271/look; D112).

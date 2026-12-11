@@ -9,6 +9,7 @@
 //             frame's time stays bounded, 4096 lines are kept in order, the rest dropped and counted, ONE drop line
 //   bytes     the 4 MiB bound: 3000 lines of 1.4 KB with the writer held: the kept bytes fit, a second episode's line
 //   notes     RNote reaches render.log and (through the host's function, as server.exe's SrvLog) server.log
+//   long body (5273) a 3,000-byte line and note whole, a 5,000-byte line cut at 4,095 bytes, the cut said once
 //   exit      lines queued then LogShutdown: all written, the exit line, later lines written synchronously
 //   crash     child: writer held, 300 notes queued, an access violation; the filter (as LogException) flushes on the
 //             crash path and reads server.log back as the D119 report does: every note and the exception line are there
@@ -221,6 +222,37 @@ void CaseNotes()
 	      "notes: 100 notes in render.log (%zu) and server.log (%zu), in order", r.size(), s.size());
 }
 
+// ticket 5273: the line body is 4,096 bytes (was 1,536): a 3,000-byte line and note are written whole through the writer,
+// the note also to server.log; a 5,000-byte line is cut at 4,095 bytes, keeps its end of line, and the first cut of the
+// run is said once after it
+void CaseLongBody()
+{
+	const std::string mid(3000, 'm'), big(5000, 'b');
+	RLog("t6 line %s END", mid.c_str());
+	RNote("t6 note %s END", mid.c_str());
+	RLog("t6 big %s END", big.c_str());
+	RLog("t6 big %s END", big.c_str());
+	RLog("t6 after");
+	Check(LogSync(5000), "long body: synced");
+	std::vector<std::string> r = Lines(ReadAll(g_dir + L"\\render.log"));
+	std::vector<std::string> s = Lines(ReadAll(g_dir + L"\\server.log"));
+	for(std::vector<std::string>* v : {&r, &s})   // the files are text mode (CR LF)
+		for(std::string& l : *v)
+			if(!l.empty() && l.back() == '\r')
+				l.pop_back();
+	const std::vector<std::string> line = Tagged(r, " t6 line "), note = Tagged(r, " t6 note "), big2 = Tagged(r, " t6 big ");
+	const std::vector<std::string> snote = Tagged(s, "] render: t6 note ");
+	Check(line.size() == 1 && line[0].size() == 13 + 3012 && line[0].compare(line[0].size() - 4, 4, " END") == 0,
+	      "long body: the 3,000-byte line whole in render.log (%zu bytes)", line.empty() ? (size_t)0 : line[0].size());
+	Check(note.size() == 1 && note[0].size() == 13 + 3012 && snote.size() == 1 &&
+	          snote[0].compare(snote[0].size() - 4, 4, " END") == 0,
+	      "long body: the 3,000-byte note whole in render.log and server.log");
+	Check(big2.size() == 2 && big2[0].size() == 13 + 4095 && big2[1].size() == 13 + 4095,
+	      "long body: the 5,000-byte lines cut at 4,095 bytes, each on a line of its own");
+	Check(Count(r, "render log: the line before was cut at 4095 bytes") == 1 && Count(r, "t6 after") == 1,
+	      "long body: the cut said once, the line after it whole");
+}
+
 void CaseExit()
 {
 	for(int i = 0; i < 2000; ++i)
@@ -384,6 +416,7 @@ int wmain(int argc, wchar_t** argv)
 	CaseBlocked();
 	CaseBytes();
 	CaseNotes();
+	CaseLongBody();   // ticket 5273
 	CaseExit();
 	CaseCrash(dir);
 	CaseStuckExit(dir);

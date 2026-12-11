@@ -267,13 +267,14 @@ PoseStatus checkMesh(const PoseModel& pm, uint32_t mi) {
     return PoseStatus();
 }
 
-// Skeleton s's world transforms with clip cc at t (wrapped or clamped by `loop`).
-PoseStatus sampleWorld(const PoseModel& pm, int32_t s, const CachedClip& cc, float t, bool loop,
-                       std::vector<Mat4>& world) {
+// Skeleton s's world transforms with clip cc at t (wrapped or clamped by `loop`). 5240: `local` is the caller's
+// container (every element is written; a scratch keeps its capacity), the arithmetic as before.
+PoseStatus sampleWorldWith(const PoseModel& pm, int32_t s, const CachedClip& cc, float t, bool loop,
+                           std::vector<Mat4>& local, std::vector<Mat4>& world) {
     const c5m::Skeleton& sk = pm.skeletons[static_cast<size_t>(s)];
     const Conj cj = conjOf(cc.basis);
     const float tc = c5m::clip_time(t, cc.duration, loop);
-    std::vector<Mat4> local(sk.bones.size());
+    local.resize(sk.bones.size());
     for (size_t b = 0; b < sk.bones.size(); ++b) {
         const int32_t ti = b < cc.bound.bone_track.size() ? cc.bound.bone_track[b] : -1;
         if (ti < 0) {
@@ -293,11 +294,17 @@ PoseStatus sampleWorld(const PoseModel& pm, int32_t s, const CachedClip& cc, flo
     return PoseStatus();
 }
 
-// A mesh's palette rows from its skeleton's world transforms.
-void paletteOf(const PoseModel& pm, const PoseModel::MeshBind& mb, const std::vector<Mat4>& w, float scale,
-               float yaw_rad, const float T[3], std::vector<c5m::Row34>& rows) {
+PoseStatus sampleWorld(const PoseModel& pm, int32_t s, const CachedClip& cc, float t, bool loop,
+                       std::vector<Mat4>& world) {
+    std::vector<Mat4> local;
+    return sampleWorldWith(pm, s, cc, t, loop, local, world);
+}
+
+// A mesh's palette rows from its skeleton's world transforms. 5240: `skin` is the caller's container.
+void paletteOfWith(const PoseModel& pm, const PoseModel::MeshBind& mb, const std::vector<Mat4>& w, float scale,
+                   float yaw_rad, const float T[3], std::vector<c5m::Row34>& skin, std::vector<c5m::Row34>& rows) {
     const std::vector<Mat4>& iw = pm.inverse_world[static_cast<size_t>(mb.skeleton)];
-    std::vector<c5m::Row34> skin;
+    skin.clear();
     skin.reserve(mb.bones.size());
     for (int32_t bi : mb.bones) {
         const Mat4 m = mul(w[static_cast<size_t>(bi)], iw[static_cast<size_t>(bi)]);
@@ -306,6 +313,12 @@ void paletteOf(const PoseModel& pm, const PoseModel::MeshBind& mb, const std::ve
         skin.push_back(r);
     }
     c5m::palette_rows(skin, scale, yaw_rad, T, rows);
+}
+
+void paletteOf(const PoseModel& pm, const PoseModel::MeshBind& mb, const std::vector<Mat4>& w, float scale,
+               float yaw_rad, const float T[3], std::vector<c5m::Row34>& rows) {
+    std::vector<c5m::Row34> skin;
+    paletteOfWith(pm, mb, w, scale, yaw_rad, T, skin, rows);
 }
 
 }  // namespace
@@ -417,21 +430,25 @@ PoseStatus checkProgram(const PoseModel& pm, const unitanim::PoseProgram& prog, 
     return PoseStatus();
 }
 
-// 4466: skeleton s's world transforms from a checked program; `get(clip, skeleton, cc)` binds a Sample node's clip.
+// 4466: skeleton s's world transforms from a checked program; `get(k, clip, skeleton, cc)` binds node k's clip.
+// 5240: the containers are the caller's (a scratch keeps their capacity; `poses` may hold more vectors than nodes, and
+// every one used is reset to the default pose first), the arithmetic as before.
 template <class GetClip>
-PoseStatus programWorld(GetClip get, const PoseModel& pm, const unitanim::PoseProgram& prog, int32_t s,
-                        std::vector<Mat4>& world) {
+PoseStatus programWorldWith(GetClip get, const PoseModel& pm, const unitanim::PoseProgram& prog, int32_t s,
+                            std::vector<std::vector<BonePose>>& poses, std::vector<Basis>& bases,
+                            std::vector<Mat4>& local, std::vector<Mat4>& world) {
     const c5m::Skeleton& sk = pm.skeletons[static_cast<size_t>(s)];
     const size_t nb = sk.bones.size();
-    std::vector<std::vector<BonePose>> poses(prog.nodes.size());
-    std::vector<Basis> bases(prog.nodes.size());
-    for (size_t k = 0; k < prog.nodes.size(); ++k) {
+    const size_t nn = prog.nodes.size();
+    if (poses.size() < nn) poses.resize(nn);
+    bases.assign(nn, Basis());
+    for (size_t k = 0; k < nn; ++k) {
         const unitanim::PoseNode& n = prog.nodes[k];
         std::vector<BonePose>& P = poses[k];
-        P.resize(nb);
+        P.assign(nb, BonePose());
         if (n.kind == unitanim::PoseNode::Sample) {
             const CachedClip* cc = nullptr;
-            PoseStatus st = get(n.clip, static_cast<uint32_t>(s), cc);
+            PoseStatus st = get(k, n.clip, static_cast<uint32_t>(s), cc);
             if (!st.ok()) return st;
             bases[k] = cc->basis;
             const float tc = c5m::clip_time(n.t, cc->duration, false);
@@ -477,9 +494,9 @@ PoseStatus programWorld(GetClip get, const PoseModel& pm, const unitanim::PosePr
             blendBone(*pa, *pb, n.w * m, P[b]);
         }
     }
-    const std::vector<BonePose>& F = poses.back();
-    const Conj cj = conjOf(bases.back());
-    std::vector<Mat4> local(nb);
+    const std::vector<BonePose>& F = poses[nn - 1];
+    const Conj cj = conjOf(bases[nn - 1]);
+    local.resize(nb);
     for (size_t b = 0; b < nb; ++b)
         local[b] = F[b].rest ? pm.rest[static_cast<size_t>(s)][b]
                              : apply(cj, c5m::compose_transform(F[b].p, F[b].q, F[b].ss));
@@ -487,6 +504,17 @@ PoseStatus programWorld(GetClip get, const PoseModel& pm, const unitanim::PosePr
     if (!c5m::world_from_local(sk, local, world, &ae))
         return fail(PoseErr::BadModel, pm.key + ": " + c5m::anim_err_name(ae.code) + ": " + ae.what);
     return PoseStatus();
+}
+
+// The one-call form (4466): `get(clip, skeleton, cc)`, containers of its own.
+template <class GetClip>
+PoseStatus programWorld(GetClip get, const PoseModel& pm, const unitanim::PoseProgram& prog, int32_t s,
+                        std::vector<Mat4>& world) {
+    std::vector<std::vector<BonePose>> poses;
+    std::vector<Basis> bases;
+    std::vector<Mat4> local;
+    auto byName = [&get](size_t, const std::string& clip, uint32_t sk, const CachedClip*& cc) { return get(clip, sk, cc); };
+    return programWorldWith(byName, pm, prog, s, poses, bases, local, world);
 }
 
 bool sameBits(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
@@ -585,6 +613,7 @@ ModulePose::ModulePose(c5m::FileProvider& files, const c5m::StringDatabase* stri
 ModulePose::ModulePose(ClipFileLoader loader) : cache_(std::move(loader)) {}
 
 UnitStatus ModulePose::model(const MemberArt& member, const UnitModel& m, const PoseModel*& out) {
+    mayChange("ModulePose::model");   // 5250: the frozen check (units.h FrozenCaches)
     out = nullptr;
     // 4466: the pair of the last request (every mesh of a figure asks again): the same art by name, no key built
     if (last_pm_ && &member == last_member_ && &m == last_model_ && m.gr2 == last_gr2_ &&
@@ -631,6 +660,7 @@ UnitStatus ModulePose::model(const MemberArt& member, const UnitModel& m, const 
 
 PoseStatus ModulePose::clipFor(const PoseModel& pm, const std::string& clip, uint32_t skeleton,
                                const CachedClip*& out) {
+    mayChange("ModulePose::clipFor");   // 5250
     out = nullptr;
     const ClipRef ref{&pm, skeleton, &clip};
     auto it = clips_.find(ref);
@@ -666,6 +696,7 @@ PoseStatus ModulePose::usableClip(const PoseModel& pm, const std::string& clip, 
 
 UnitStatus ModulePose::memoRows(const PoseModel& pm, const PoseRequest& req, const std::string* clip, float t,
                                 bool loop, const unitanim::PoseProgram* prog, Float4 out[kPaletteBones * 3]) {
+    mayChange("ModulePose::memoRows");   // 5250
     // the checks of poseFigure (clip) or poseFigureProgram (prog, more than one node), in their order
     PoseStatus st;
     if (prog) {
@@ -731,6 +762,7 @@ UnitStatus ModulePose::memoRows(const PoseModel& pm, const PoseRequest& req, con
 }
 
 UnitStatus ModulePose::rows(const PoseRequest& req, Float4 out[kPaletteBones * 3]) {
+    mayChange("ModulePose::rows");   // 5250: the frozen check (units.h FrozenCaches)
     identityRows(out);
     if (!req.member || !req.model || !req.mesh)
         return UnitStatus::fail(UnitCode::BadInput, "pose request without member, model or mesh");
@@ -835,6 +867,7 @@ UnitStatus ModulePose::bindAll(const MemberArt& member, const UnitModel& m) {
 
 UnitStatus ModulePose::rowsProgram(const PoseRequest& req, const unitanim::PoseProgram& prog,
                                    Float4 out[kPaletteBones * 3]) {
+    mayChange("ModulePose::rowsProgram");   // 5250
     identityRows(out);
     if (!req.member || !req.model || !req.mesh)
         return UnitStatus::fail(UnitCode::BadInput, "pose request without member, model or mesh");
@@ -855,6 +888,25 @@ UnitStatus ModulePose::rowsProgram(const PoseRequest& req, const unitanim::PoseP
     return UnitStatus::Ok();
 }
 
+UnitStatus ModulePose::warmClip(const PoseRequest& req, const std::string& clip) {
+    mayChange("ModulePose::warmClip");   // 5250
+    if (!req.member || !req.model || !req.mesh)
+        return UnitStatus::fail(UnitCode::BadInput, "pose request without member, model or mesh");
+    const PoseModel* pm = nullptr;
+    UnitStatus us = model(*req.member, *req.model, pm);
+    if (!us.ok()) return us;
+    PoseStatus st = checkMesh(*pm, req.mesh->index);
+    if (!st.ok()) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+    const PoseModel::MeshBind& mb = pm->meshes[req.mesh->index];
+    if (mb.skeleton < 0) return UnitStatus::Ok();   // no bindings: no clip asked (as memoRows / resolveMemo)
+    // clipFor, not usableClip: a dropped clip is kept as dropped (its entry bound), and its stand-in, the member's default
+    // clip, is the 5298 warm's; usableClip would count a dropped request (droppedRequests) that no figure made
+    const CachedClip* cc = nullptr;
+    st = clipFor(*pm, clip, static_cast<uint32_t>(mb.skeleton), cc);
+    if (!st.ok() && !(cc && cc->undecodable)) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+    return UnitStatus::Ok();
+}
+
 UnitStatus ModulePose::clipDuration(const MemberArt& member, const UnitModel& m, const std::string& clip, float& out) {
     out = 0;
     const PoseModel* pm = nullptr;
@@ -869,6 +921,234 @@ UnitStatus ModulePose::clipDuration(const MemberArt& member, const UnitModel& m,
         return UnitStatus::Ok();
     }
     return UnitStatus::fail(UnitCode::BadModel, pm->key + ": no mesh with a skeleton");
+}
+
+// ---------------------------------------------------------------------------------------------- 5240: resolve, evaluate
+// rows() / rowsProgram() / memoRows() in two halves (pose.h PoseWork; research/07-architecture-decisions/
+// architect-2026-12-05-units-prepare-split.md 4). The resolve half keeps their checks, statuses and cache calls in their
+// order; programWorld's two basis checks are made here too (they read only the bindings: which bones a node leaves at
+// rest and each Sample's file basis), so that the first failure of a request is the one rows() reports and the
+// evaluation cannot fail on what the resolve passed. The evaluate half runs the same arithmetic functions as rows()
+// (sampleWorldWith, programWorldWith, paletteOfWith) with the scratch's containers.
+
+struct PoseScratch::Data {
+    std::vector<Mat4> local;
+    std::vector<std::vector<Mat4>> worlds;          // the figure's world slots
+    std::vector<std::vector<BonePose>> poses;       // a program's nodes
+    std::vector<Basis> bases;
+    std::vector<c5m::Row34> skin, rows;
+};
+
+PoseScratch::PoseScratch() : d(new Data()) {}
+PoseScratch::~PoseScratch() = default;
+
+namespace {
+
+// programWorld's second basis check at blend node k (its bases differ from the model's): true when a bone is at rest in
+// exactly one of the node's two inputs. Rest flags follow the bindings only: a Sample node leaves a bone at rest when
+// its clip has no track for it; a Blend node when both inputs leave it at rest. (Rare: allocates.)
+bool restMixAt(const PoseModel& pm, const unitanim::PoseProgram& prog, int32_t s, const CachedClip* const* clips,
+               size_t k) {
+    const size_t nb = pm.skeletons[static_cast<size_t>(s)].bones.size();
+    std::vector<std::vector<char>> rest(k + 1, std::vector<char>(nb, 1));
+    for (size_t j = 0; j <= k; ++j) {
+        const unitanim::PoseNode& n = prog.nodes[j];
+        if (n.kind == unitanim::PoseNode::Sample) {
+            const CachedClip* c = clips[j];
+            for (size_t b = 0; b < nb; ++b) {
+                const int32_t ti = b < c->bound.bone_track.size() ? c->bound.bone_track[b] : -1;
+                rest[j][b] = ti < 0 ? 1 : 0;
+            }
+            continue;
+        }
+        const std::vector<char>& A = rest[static_cast<size_t>(n.a)];
+        const std::vector<char>& B = rest[static_cast<size_t>(n.b)];
+        for (size_t b = 0; b < nb; ++b) {
+            if (A[b] && B[b]) continue;                  // stays at rest
+            if (j == k && (A[b] || B[b])) return true;   // one input at rest, the other not
+            rest[j][b] = 0;
+        }
+    }
+    return false;
+}
+
+bool sameTimeBits(float a, uint32_t bits) {
+    uint32_t x = 0;
+    std::memcpy(&x, &a, sizeof x);
+    return x == bits;
+}
+
+}  // namespace
+
+UnitStatus ModulePose::resolveMemo(const PoseModel& pm, const PoseRequest& req, const std::string* clip, float t,
+                                   bool loop, const unitanim::PoseProgram* prog, PoseResolve& ctx) {
+    mayChange("ModulePose::resolveMemo");   // 5250
+    // memoRows' checks, in its order
+    PoseStatus st;
+    if (prog) {
+        st = checkProgram(pm, *prog, req.scale, req.yaw, req.T);
+    } else if (!std::isfinite(t) || !std::isfinite(req.scale) || !std::isfinite(req.yaw) || !finite3(req.T)) {
+        st = fail(PoseErr::BadInput, pm.key + ": t, scale, yaw or T not finite");
+    }
+    if (st.ok()) st = checkMesh(pm, req.mesh->index);
+    if (!st.ok()) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+    const PoseModel::MeshBind& mb = pm.meshes[req.mesh->index];
+    PoseWork w;
+    w.pm = &pm;
+    w.mesh = req.mesh->index;
+    w.scale = req.scale;
+    w.yaw = req.yaw;
+    w.T[0] = req.T[0];
+    w.T[1] = req.T[1];
+    w.T[2] = req.T[2];
+    if (mb.skeleton < 0) {   // no bindings: identity rows, no clip asked
+        w.kind = PoseWork::Identity;
+        ctx.items.push_back(w);
+        return UnitStatus::Ok();
+    }
+    const bool fortified = req.unit && (req.unit->flags & kFlagFortified);
+    const CachedClip* cc = nullptr;
+    if (!prog) {
+        bool swapped = false;
+        st = usableClip(pm, *clip, static_cast<uint32_t>(mb.skeleton), fortified, cc, swapped);
+        if (!st.ok()) return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+        if (swapped) loop = true;   // 5215: as memoRows
+    }
+    uint32_t tb = 0;
+    std::memcpy(&tb, &t, sizeof tb);
+    // the per-figure memo: an earlier item of this figure that sampled the same skeleton of the same model the same way
+    for (size_t j = ctx.figure; j < ctx.items.size(); ++j) {
+        const PoseWork& o = ctx.items[j];
+        if (o.kind != PoseWork::Sample && o.kind != PoseWork::Program) continue;
+        if (o.pm != &pm || pm.meshes[o.mesh].skeleton != mb.skeleton) continue;
+        const bool same = prog ? (o.kind == PoseWork::Program && o.prog == prog)
+                               : (o.kind == PoseWork::Sample && o.clip == cc && sameTimeBits(o.t, tb) && o.loop == loop);
+        if (!same) continue;
+        w.kind = PoseWork::Reuse;
+        w.world = o.world;
+        ctx.items.push_back(w);
+        ++world_hits_;
+        return UnitStatus::Ok();
+    }
+    if (prog) {
+        // programWorld's bindings (usableClip per Sample node) and basis checks, in node order
+        const size_t base = ctx.clips.size();
+        const size_t nn = prog->nodes.size();
+        rbases_.assign(nn, nullptr);
+        for (size_t k = 0; k < nn; ++k) {
+            const unitanim::PoseNode& n = prog->nodes[k];
+            if (n.kind == unitanim::PoseNode::Sample) {
+                const CachedClip* c = nullptr;
+                bool swapped = false;   // 5215: a dropped clip's Sample samples the default clip (clamped, as any Sample)
+                st = usableClip(pm, n.clip, static_cast<uint32_t>(mb.skeleton), fortified, c, swapped);
+                if (!st.ok()) {
+                    ctx.clips.resize(base);
+                    return UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+                }
+                ctx.clips.push_back(c);
+                rbases_[k] = &c->basis;
+                continue;
+            }
+            ctx.clips.push_back(nullptr);
+            const Basis& ba = *rbases_[static_cast<size_t>(n.a)];
+            if (!sameBasis(ba, *rbases_[static_cast<size_t>(n.b)])) {
+                ctx.clips.resize(base);
+                return UnitStatus::fail(UnitCode::BadModel, pm.key + ": program node " + std::to_string(k) +
+                                                                ": blend of clips in different file bases");
+            }
+            rbases_[k] = &ba;
+            if (!sameBasis(pm.basis, ba) && restMixAt(pm, *prog, mb.skeleton, &ctx.clips[base], k)) {
+                ctx.clips.resize(base);
+                return UnitStatus::fail(UnitCode::BadModel, pm.key + ": program node " + std::to_string(k) +
+                                                                ": a rest bone and a clip in different file bases");
+            }
+        }
+        w.kind = PoseWork::Program;
+        w.prog = prog;
+        w.clips = static_cast<uint32_t>(base);
+    } else {
+        w.kind = PoseWork::Sample;
+        w.clip = cc;
+        w.t = t;
+        w.loop = loop;
+    }
+    w.world = ctx.worlds++;
+    ctx.items.push_back(w);
+    ++world_samples_;
+    return UnitStatus::Ok();
+}
+
+UnitStatus ModulePose::resolve(const PoseRequest& req, PoseResolve& ctx) {
+    mayChange("ModulePose::resolve");   // 5250
+    if (!req.member || !req.model || !req.mesh)
+        return UnitStatus::fail(UnitCode::BadInput, "pose request without member, model or mesh");
+    const PoseModel* pm = nullptr;
+    UnitStatus us = model(*req.member, *req.model, pm);
+    if (!us.ok()) return us;
+    const std::string* clip = &req.clip;
+    if (clip->empty()) {
+        const bool fortified = req.unit && (req.unit->flags & kFlagFortified);
+        const int32_t ai = defaultClipIndex(*pm, fortified);
+        if (ai < 0 || pm->animations[static_cast<size_t>(ai)].file.empty())
+            return UnitStatus::fail(UnitCode::ClipNotFound, pm->key + ": no default clip (ec 1000" +
+                                                                std::string(fortified ? " or 1520" : "") + ")");
+        clip = &pm->animations[static_cast<size_t>(ai)].file;
+    }
+    us = resolveMemo(*pm, req, clip, req.t, true, nullptr, ctx);
+    if (!us.ok()) return us;
+    ++samples_;
+    return UnitStatus::Ok();
+}
+
+UnitStatus ModulePose::resolveProgram(const PoseRequest& req, const unitanim::PoseProgram& prog, PoseResolve& ctx) {
+    mayChange("ModulePose::resolveProgram");   // 5250
+    if (!req.member || !req.model || !req.mesh)
+        return UnitStatus::fail(UnitCode::BadInput, "pose request without member, model or mesh");
+    const PoseModel* pm = nullptr;
+    UnitStatus us = model(*req.member, *req.model, pm);
+    if (!us.ok()) return us;
+    if (prog.nodes.empty()) return UnitStatus::fail(UnitCode::BadInput, pm->key + ": empty pose program");
+    us = prog.single() ? resolveMemo(*pm, req, &prog.nodes[0].clip, prog.nodes[0].t, false, nullptr, ctx)
+                       : resolveMemo(*pm, req, nullptr, 0, false, &prog, ctx);
+    if (!us.ok()) return us;
+    ++samples_;
+    return UnitStatus::Ok();
+}
+
+bool evaluatePose(const PoseResolve& ctx, size_t i, PoseScratch& s, Float4 out[kPaletteBones * 3], UnitStatus& failed) {
+    const PoseWork& w = ctx.items[i];
+    if (w.kind == PoseWork::Rows) {   // a source that does not split: its rows() answer
+        std::memcpy(out, &ctx.rows[w.rows], sizeof(Float4) * kPaletteBones * 3);
+        return true;
+    }
+    identityRows(out);
+    if (w.kind == PoseWork::Identity) return true;
+    PoseScratch::Data& d = *s.d;
+    const PoseModel& pm = *w.pm;
+    const PoseModel::MeshBind& mb = pm.meshes[w.mesh];
+    if (d.worlds.size() <= w.world) d.worlds.resize(static_cast<size_t>(w.world) + 1);
+    std::vector<Mat4>& world = d.worlds[w.world];
+    if (w.kind != PoseWork::Reuse) {
+        PoseStatus st;
+        if (w.kind == PoseWork::Sample) {
+            st = sampleWorldWith(pm, mb.skeleton, *w.clip, w.t, w.loop, d.local, world);
+        } else {
+            const CachedClip* const* clips = ctx.clips.data() + w.clips;
+            auto get = [clips](size_t k, const std::string&, uint32_t, const CachedClip*& cc) {
+                cc = clips[k];
+                return PoseStatus();
+            };
+            st = programWorldWith(get, pm, *w.prog, mb.skeleton, d.poses, d.bases, d.local, world);
+        }
+        if (!st.ok()) {
+            identityRows(out);
+            failed = UnitStatus::fail(poseErrUnitCode(st.code), st.msg);
+            return false;
+        }
+    }
+    paletteOfWith(pm, mb, world, w.scale, w.yaw, w.T, d.skin, d.rows);
+    copyRows(d.rows, out);
+    return true;
 }
 
 }}  // namespace c5r::units

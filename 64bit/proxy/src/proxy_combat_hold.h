@@ -91,6 +91,16 @@ void SetReportSink(ReportFn report);
 // afterMs: since the take; started: the server had started the fight (its per-fight bound fired), else the outer bound.
 typedef void (*WatchdogFn)(uint32_t eventId, DWORD afterMs, bool started);
 void SetWatchdogSink(WatchdogFn watchdog);
+// Ticket 5257: the same sink with the bound that fired named (route S's line names it). When set, it is called INSTEAD of
+// the plain sink above. stalledMs: for kBoundStalled, the time since the last start or end of any hold (else 0).
+enum WatchdogBound
+{
+	kBoundOuter = 0,    // never started by the server: the outer bound (limit + grace) x (1 + queue position) from the take
+	kBoundStarted = 1,  // started by the server: its own bound, limit + grace from the start
+	kBoundStalled = 2   // never started: the stalled-queue bound (5257), limit + grace after the last start or end of any hold
+};
+typedef void (*WatchdogBoundFn)(uint32_t eventId, DWORD afterMs, int bound, DWORD stalledMs);
+void SetWatchdogBoundSink(WatchdogBoundFn watchdog);
 
 // ---- arming ---------------------------------------------------------------------------------------------------------
 // What the hold needs of the running EXE, resolved by the binding (TargetOf, through the build table) or given by a
@@ -150,6 +160,13 @@ void ReleaseAll();
 // bound is the OUTER one from its take: (limit + grace) x (1 + its queue position, the holds still held and not ended
 // at its take), so a burst of fights the server plays one after another is not cut by the watchdog while it waits, and
 // a fight the server never starts is still bounded. Both bounds end the same way (LOUD, the watchdog sink). Any thread.
+// Ticket 5257 (fork #49's 88 s hold): the STALLED-QUEUE bound beside the outer one. The queue's head, the oldest hold
+// that is not started and that no later-taken hold has passed (a hold taken after it started: the server skipped it, the
+// outer bound's case), is dropped (limit + grace) after the last start or end of any hold, or after its own take when
+// that is later, when nothing has started or ended since and no started fight is still held. The outer bound stays the
+// upper limit: the rule only shortens a wait, never fires while a started fight plays, and a hold at queue position 0
+// keeps its 22 s. Its drop is the outer bound's (LOUD naming the bound, the watchdog sink); counted apart and in the
+// watchdog drops.
 void FightStarted(uint32_t eventId);
 // The EXE's main thread, once per frame: the drops whose OwnerEnd came or whose watchdog is due.
 void OnFrame();
@@ -158,8 +175,8 @@ void FrameHook();
 void Chain(void (*existing)());
 
 // "combat hold: state active, takes N (not visualised N, misses N, no slot N), drops N (OwnerEnd N, watchdog N, not
-// played N), gone N, unknown OwnerEnd N, held now N, frames N, ..., not held before route S was taken N (gate open|closed,
-// released not taken N)"
+// played N), gone N, unknown OwnerEnd N, held now N, frames N, ..., outer-bound drops N, stalled-queue drops N, not held
+// before route S was taken N (gate open|closed, released not taken N)"
 void CountersLine(char* out, size_t cap);
 
 // ---- the product glue (proxy_combat_hold.cpp, not in the offline test) ----------------------------------------------
@@ -189,6 +206,7 @@ long Released();                // holds dropped by ReleaseAll (4783)
 long Starts();                  // FightStarted that started a hold (4783)
 long UnknownStarts();           // FightStarted for an id without a hold
 long DropsOuter();              // watchdog drops by the outer bound (never started); counted in DropsWatchdog too
+long DropsStalled();            // 5257: watchdog drops by the stalled-queue bound; in DropsWatchdog too, not in DropsOuter
 long NotTaken();                // 5238: carried combat calls while the take gate was closed (no hold taken)
 long ReleasedNotTaken();        // 5238: holds released because the gate closed or reopened after their take
 int Held();                     // holds in the table now

@@ -132,6 +132,8 @@ bool CvDllDatabaseUtility::CacheGameDatabaseData()
 	// Packages that can replace this mod's tables, for the database error report
 	CvDatabaseUtility::LogContentPackages();
 
+	LogStrategicViewIconLimits();
+
 	//HACK Legacy 'FindInfoByType' support.
 	//In order to support the legacy code still using the old infos system,
 	//all of the id/type pairs must be added to gc.m_infosMap
@@ -528,6 +530,207 @@ void CvDllDatabaseUtility::DatabaseRemapper()
 }
 
 //------------------------------------------------------------------------------
+// REFERENCES Parent without a column list names the parent's primary key.
+static std::string GetForeignKeyParentColumn(Database::Connection& kDB, Database::Results& kForeignKey, const std::string& strParent)
+{
+	const char* szColumn = kForeignKey.GetText(4);
+	if (szColumn && *szColumn)
+		return szColumn;
+
+	const std::string strSQL = "pragma table_info(" + strParent + ");";
+	Database::Results kColumns;
+	if (kDB.Execute(kColumns, strSQL.c_str()))
+	{
+		const int iKeyPosition = kForeignKey.GetInt(1) + 1;
+		while (kColumns.Step())
+			if (kColumns.GetInt(5) == iKeyPosition)
+				return kColumns.GetText(1);
+	}
+	return std::string();
+}
+
+//------------------------------------------------------------------------------
+// The checks and Database.log lines of Database::Connection::ValidateFKConstraints, with two changes: the lines
+// name the parent's column, as a reference without one checks the primary key and not the Type, and a parent
+// that is not a table of the main database (the localization views such as Language_en_US) is copied once
+// into an indexed temp table. Checked against the view itself, SQLite rebuilds the view's index for every
+// foreign key that points at it, which was most of the time the check took.
+static bool ValidateFKConstraints(Database::Connection& kDB)
+{
+	kDB.LogMessage("Validating Foreign Key Constraints...");
+
+	std::vector<std::string> vTables;
+	{
+		Database::Results kTables;
+		if (!kDB.Execute(kTables, "select name from sqlite_master where type = 'table'"))
+			return false;
+		while (kTables.Step())
+			vTables.push_back(kTables.GetText(0));
+	}
+	std::vector<std::string> vSortedTables(vTables);
+	std::sort(vSortedTables.begin(), vSortedTables.end());
+
+	char szSQL[512];
+
+	// Copy the parents first, while no other statement is open
+	std::map<std::string, std::string> mapParentCopies; // "parent.column" -> temp table holding that column
+	for (std::vector<std::string>::const_iterator itTable = vTables.begin(); itTable != vTables.end(); ++itTable)
+	{
+		sprintf_s(szSQL, "pragma foreign_key_list(%s);", itTable->c_str());
+		Database::Results kForeignKeys;
+		if (kDB.Execute(kForeignKeys, szSQL))
+		{
+			while (kForeignKeys.Step())
+			{
+				const std::string strParent = kForeignKeys.GetText(2);
+				// only an explicitly named column can refer to a view.
+				const char* szColumn = kForeignKeys.GetText(4);
+				if (szColumn && *szColumn && !std::binary_search(vSortedTables.begin(), vSortedTables.end(), strParent))
+					mapParentCopies[strParent + "." + szColumn] = std::string();
+			}
+		}
+	}
+	uint uiCopy = 0;
+	for (std::map<std::string, std::string>::iterator itCopy = mapParentCopies.begin(); itCopy != mapParentCopies.end(); ++itCopy)
+	{
+		const std::string::size_type uiDot = itCopy->first.rfind('.');
+		const std::string strParent = itCopy->first.substr(0, uiDot);
+		const std::string strColumn = itCopy->first.substr(uiDot + 1);
+		char szCopy[64];
+		sprintf_s(szCopy, "ValidateFKParent%u", uiCopy++);
+		// "create table ... as select" keeps the column's affinity, NULLs and duplicates, so "not in" finds the same rows
+		sprintf_s(szSQL, "create temp table %s as select \"%s\" as Value from %s;", szCopy, strColumn.c_str(), strParent.c_str());
+		if (kDB.Execute(szSQL))
+		{
+			itCopy->second = szCopy;
+			sprintf_s(szSQL, "create index temp.%s_Value on %s(Value);", szCopy, szCopy);
+			kDB.Execute(szSQL);
+		}
+		// Without a copy the check below reads the parent itself, and fails or passes as before
+	}
+
+	bool bValid = true;
+	bool bChecked = true;
+	char szMessage[1024];
+	for (std::vector<std::string>::const_iterator itTable = vTables.begin(); itTable != vTables.end() && bChecked; ++itTable)
+	{
+		const char* szTable = itTable->c_str();
+		sprintf_s(szSQL, "pragma foreign_key_list(%s);", szTable);
+		Database::Results kForeignKeys;
+		if (!kDB.Execute(kForeignKeys, szSQL))
+		{
+			bValid = false;
+			break;
+		}
+
+		while (kForeignKeys.Step())
+		{
+			const std::string strParent = kForeignKeys.GetText(2);
+			const std::string strFrom = kForeignKeys.GetText(3);
+			const std::string strParentColumn = GetForeignKeyParentColumn(kDB, kForeignKeys, strParent);
+			if (strParentColumn.empty())
+			{
+				sprintf_s(szMessage, "Cannot resolve the parent column for foreign key %s(%s).", szTable, strFrom.c_str());
+				kDB.LogError(szMessage);
+				bValid = false;
+				continue;
+			}
+			std::string strCheckTable = strParent;
+			std::string strCheckColumn = strParentColumn;
+			std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.find(strParent + "." + strParentColumn);
+			if (itCopy != mapParentCopies.end() && !itCopy->second.empty())
+			{
+				strCheckTable = "temp." + itCopy->second;
+				strCheckColumn = "Value";
+			}
+
+			const char* szFrom = strFrom.c_str();
+			sprintf_s(szSQL, "select \"%s\" from %s where %s not null and %s not in (select \"%s\" from %s);",
+				szFrom, szTable, szFrom, szFrom, strCheckColumn.c_str(), strCheckTable.c_str());
+			Database::Results kInvalid;
+			if (!kDB.Execute(kInvalid, szSQL))
+			{
+				sprintf_s(szMessage, "Failure to check references for foreign key %s(%s).", szTable, szFrom);
+				kDB.LogError(szMessage);
+				kDB.LogError(kDB.ErrorMessage());
+				bValid = false;
+				bChecked = false;
+				break;
+			}
+			while (kInvalid.Step())
+			{
+				bValid = false;
+				// the value can have any length (a text written where a text key belongs), so don't use szMessage
+				const std::string strMessage = std::string("Invalid Reference on ") + szTable + "." + strFrom + " - \"" + kInvalid.GetText(0)
+					+ "\" does not exist in " + strParent + "(" + strParentColumn + ")";
+				kDB.LogError(strMessage.c_str());
+			}
+		}
+	}
+
+	for (std::map<std::string, std::string>::const_iterator itCopy = mapParentCopies.begin(); itCopy != mapParentCopies.end(); ++itCopy)
+	{
+		if (!itCopy->second.empty())
+		{
+			sprintf_s(szSQL, "drop table temp.%s;", itCopy->second.c_str());
+			kDB.Execute(szSQL);
+		}
+	}
+
+	kDB.LogMessage(bValid ? "Passed Validation." : "Failed Validation.");
+	return bValid;
+}
+
+//------------------------------------------------------------------------------
+// The strategic view has room for 64 resource, 64 improvement and 32 feature icons. It gives each ArtDefine_StrategicView row
+// of these types one, in the order of the query below (a resource row only if its type is also a landmark type), and a row
+// past the room draws no icon. Log the counts and name those rows, so a mod that adds art can see why an icon is missing.
+void CvDllDatabaseUtility::LogStrategicViewIconLimits()
+{
+	struct StrategicViewTileType
+	{
+		const char* szTileType;
+		int iMaxIcons;
+	};
+	static const StrategicViewTileType aTileTypes[] = { { "Resource", 64 }, { "Improvement", 64 }, { "Feature", 32 } };
+
+	std::set<std::string> landmarkTypes;
+	Database::Results kLandmarks;
+	if (DB.Execute(kLandmarks, "SELECT Type FROM ArtDefine_LandmarkTypes"))
+	{
+		while (kLandmarks.Step())
+			landmarkTypes.insert(kLandmarks.GetText(0));
+	}
+
+	for (size_t i = 0; i < sizeof(aTileTypes) / sizeof(aTileTypes[0]); i++)
+	{
+		const bool bLandmarkTypesOnly = strcmp(aTileTypes[i].szTileType, "Resource") == 0;
+		int iIcons = 0;
+		std::vector<std::string> vPastRoom;
+		Database::Results kRows;
+		// The same query as the game's, so the rows come in the same order
+		if (DB.Execute(kRows, "Select StrategicViewType, Asset from ArtDefine_StrategicView where TileType = ?"))
+		{
+			kRows.Bind(1, aTileTypes[i].szTileType);
+			while (kRows.Step())
+			{
+				const char* szType = kRows.GetText(0);
+				if (bLandmarkTypesOnly && landmarkTypes.find(szType) == landmarkTypes.end())
+					continue;
+				if (iIcons >= aTileTypes[i].iMaxIcons)
+					vPastRoom.push_back(szType);
+				iIcons++;
+			}
+		}
+		CUSTOMLOG("Strategic view %s icons: %d of %d", aTileTypes[i].szTileType, iIcons, aTileTypes[i].iMaxIcons);
+		for (std::vector<std::string>::const_iterator it = vPastRoom.begin(); it != vPastRoom.end(); ++it)
+		{
+			CUSTOMLOG("  no room, draws no icon: %s", it->c_str());
+		}
+	}
+}
+
+//------------------------------------------------------------------------------
 bool CvDllDatabaseUtility::ValidateGameDatabase()
 {
 	//This function contains a suite of useful game database unit tests that will
@@ -547,7 +750,7 @@ bool CvDllDatabaseUtility::ValidateGameDatabase()
 	//Validate FK constraints
 	{
 		cvStopWatch watch("Validate FK Constraints");
-		DB.ValidateFKConstraints();
+		ValidateFKConstraints(DB);
 	}
 
 	LogMsg("Performing Localization Checks");

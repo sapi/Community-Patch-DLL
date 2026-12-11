@@ -871,7 +871,37 @@ void TriggerEmitter::effect(const TriggerIn& t, const FightRef& f)
 		++c_.noPosition;
 		return;
 	}
-	VPTrigRecord r = base(VPTRIG_EFFECT_START, f, t.player, t.unit, t.figure, t.instance);
+	const bool follows = d > 0 && !t.bone.empty();
+	// 5378 (EmitterParams::effectsByTrigger): a lasting effect lives by its trigger, its records carry instance 0
+	const bool byTrigger = p_.effectsByTrigger && d > 0;
+	if(byTrigger)
+	{
+		// the same trigger of the same figure and fight while its effect lives (or is held after its clip's end): stock
+		// re-posts it under the same key, so it is renewed under its handle, not started again
+		const uint32_t file = t.file.empty() ? 0 : nameIndex(VPTRIG_NAME_TRIGGERFILE, t.file);
+		for(auto& kv : effects_)
+		{
+			Effect& x = kv.second;
+			if(!x.byTrigger || x.fseq != f.seq || x.player != t.player || x.unit != t.unit || x.figure != t.figure ||
+			   x.trigger != t.trigger || x.file != file || x.name != ni)
+				continue;
+			VPTrigRecord m = base(VPTRIG_EFFECT_MOVE, f, t.player, t.unit, t.figure, 0);
+			m.handle = x.handle;
+			memcpy(m.pos, pos, sizeof(pos));
+			memcpy(m.orient, orient, sizeof(orient));
+			push(t.offset, 0, m);
+			memcpy(x.pos, pos, sizeof(pos));
+			x.instance = t.instance;   // the clip instance that posted it last: its ClipEnded releases it
+			x.bone = t.bone;
+			x.follows = follows;
+			x.left = d - late + x.hold;
+			x.released = false;
+			x.born = true;             // its left counts from this frame's end, as a start's
+			++c_.effectsRenewed;
+			return;
+		}
+	}
+	VPTrigRecord r = base(VPTRIG_EFFECT_START, f, t.player, t.unit, t.figure, byTrigger ? 0 : t.instance);
 	r.handle = ++nextHandle_;
 	r.name = ni;
 	r.file = t.file.empty() ? 0 : nameIndex(VPTRIG_NAME_TRIGGERFILE, t.file);
@@ -884,7 +914,6 @@ void TriggerEmitter::effect(const TriggerIn& t, const FightRef& f)
 		scale = 1.0f;
 	}
 	r.scale = scale;
-	const bool follows = d > 0 && !t.bone.empty();
 	if(follows)
 		r.flags = VPTRIG_FLAG_FOLLOWS_OWNER;
 	r.ec = t.ec;
@@ -909,8 +938,26 @@ void TriggerEmitter::effect(const TriggerIn& t, const FightRef& f)
 		e.left = d - late;
 		e.follows = follows;
 		memcpy(e.pos, pos, sizeof(pos));
+		if(byTrigger)
+		{
+			// 5378: the hold follows the interval's end too (stock's posts stop there)
+			e.byTrigger = true;
+			e.trigger = t.trigger;
+			e.file = r.file;
+			e.name = ni;
+			e.hold = holdOf(name);
+			e.left += e.hold;
+		}
 		effects_[e.handle] = e;
 	}
+}
+
+double TriggerEmitter::holdOf(const std::string& name) const
+{
+	auto it = holds_.find(name);
+	if(it != holds_.end() && std::isfinite(it->second) && it->second > 0)
+		return it->second;
+	return std::isfinite(p_.effectHold) && p_.effectHold > 0 ? p_.effectHold : 0.0;
 }
 
 void TriggerEmitter::stopSoundTrigger(const TriggerIn& t, const FightRef& f)
@@ -949,12 +996,25 @@ void TriggerEmitter::endOwner(const srvunits::OwnerEnd& e)
 	// the owner's lasting effects stop before its end (1.5 items 2 and 4); its loops are the shell's (R7)
 	for(auto it = effects_.begin(); it != effects_.end();)
 	{
-		const Effect& x = it->second;
+		Effect& x = it->second;
 		const bool mine = clip ? (x.player == e.player && x.unit == e.unit && x.figure == e.figure && x.instance == e.instance)
 		                       : (x.fseq != 0 && x.fseq == e.seq);
+		if(mine && clip && x.byTrigger)
+		{
+			// 5378: its clip instance's end stops the posts: released, stopped its hold later unless renewed
+			if(!x.released)
+			{
+				x.released = true;
+				if(x.left > x.hold)
+					x.left = x.hold;
+				++c_.effectsReleased;
+			}
+			++it;
+			continue;
+		}
 		if(mine)
 		{
-			VPTrigRecord r = base(VPTRIG_EFFECT_STOP, f, x.player, x.unit, x.figure, x.instance);
+			VPTrigRecord r = base(VPTRIG_EFFECT_STOP, f, x.player, x.unit, x.figure, x.recInstance());
 			r.handle = x.handle;
 			push(dt_, 1, r);
 			++c_.effectsOwnerEnd;
@@ -1075,7 +1135,7 @@ void TriggerEmitter::ageEffects()
 			e.left -= dt_;
 			if(e.left <= 1e-9)
 			{
-				VPTrigRecord r = base(VPTRIG_EFFECT_STOP, f, e.player, e.unit, e.figure, e.instance);
+				VPTrigRecord r = base(VPTRIG_EFFECT_STOP, f, e.player, e.unit, e.figure, e.recInstance());
 				r.handle = e.handle;
 				push(dt_, 0, r);
 				++c_.effectsEnded;
@@ -1096,7 +1156,7 @@ void TriggerEmitter::ageEffects()
 				const float dx = p[0] - e.pos[0], dy = p[1] - e.pos[1], dz = p[2] - e.pos[2];
 				if(dx * dx + dy * dy + dz * dz > p_.moveEpsilon * p_.moveEpsilon)
 				{
-					VPTrigRecord r = base(VPTRIG_EFFECT_MOVE, f, e.player, e.unit, e.figure, e.instance);
+					VPTrigRecord r = base(VPTRIG_EFFECT_MOVE, f, e.player, e.unit, e.figure, e.recInstance());
 					r.handle = e.handle;
 					memcpy(r.pos, p, sizeof(p));
 					memcpy(r.orient, q, sizeof(q));

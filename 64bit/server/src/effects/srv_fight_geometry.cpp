@@ -181,6 +181,35 @@ float FightGeometry::ground(float x, float y) const
 	return (std::max)(c5r::units::heightAtWorld(*grid_, x, y), grid_->waterZ);
 }
 
+bool FightGeometry::hitHeight(int32_t player, int32_t unit, int32_t figure, float x, float y, float& z)
+{
+	if(!grid_ || !std::isfinite(x) || !std::isfinite(y))
+	{
+		++c_.hitHeightNoGrid;
+		return false;
+	}
+	// the target's member as the planner takes it (figure 0 when the hit names none); a city has none
+	float th = 0;
+	if(const c5r::units::MemberArt* m = unit >= 0 ? memberOf(player, unit, figure >= 0 ? figure : 0) : nullptr)
+	{
+		if(m->domain == "Air")
+		{
+			++c_.hitHeightAir;
+			return false;   // the core's height of a flying target stands
+		}
+		auto r = rows_.find(m->member);
+		if(r != rows_.end() && std::isfinite(r->second.targetHeight))
+		{
+			th = r->second.targetHeight;
+			++c_.hitHeightRow;
+		}
+	}
+	// the EXE's landing (effects-server.md 1.1 item 4): the terrain, or the water level on water, plus TargetHeight
+	z = ground(x, y) + th;
+	++c_.hitHeights;
+	return true;
+}
+
 bool FightGeometry::frameOf(int32_t player, int32_t unit, int32_t figure, c5r::effects::FigureFrame& out)
 {
 	++c_.figureAsks;

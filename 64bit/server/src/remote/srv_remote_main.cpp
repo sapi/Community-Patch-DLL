@@ -293,6 +293,8 @@ static bool ReportHead()
 	SrvBudget::Final("report");   // ticket 4652: the last, partial turn (a no-op when off or after kRt_Shutdown's)
 	if(!bRt)
 		Report("report: written before the attach (SrvRemote::Init did not run): no call counts, no call tables");
+	else
+		EndLoadReadAhead("at the server's end");   // ticket 5252: a save load whose end was not seen
 	{
 		const std::string he = SrvHiddenEmbark::Summary();   // ticket 0573 ("" without the export)
 		if(!he.empty())
@@ -434,6 +436,30 @@ std::string UiRecordSummary()
 	return s_uiTally.Summary();
 }
 
+// Ticket 5283: kRt_Boot's wire protocol line (server.log) and, on a mismatch, its refusal, which an older proxy shows
+// as its dll-boot failure in the D118 report and popup, so it names both numbers and the remedy itself.
+static std::string WireProtocolText(uint32_t uProxyWire, bool bOk)
+{
+	char sz[640];
+	if(bOk)
+		sprintf_s(sz, "wire protocol %u (the proxy's and this server's: match)", vpw::kWireProtocol);
+	else if(uProxyWire == vpw::kWireProtocolNone)
+		sprintf_s(sz,
+		          "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) sends no "
+		          "wire protocol number (it is older than this check), the patch's server (VP64\\server.exe) speaks wire "
+		          "protocol %u. The two files come from different VP64 versions (a partial update, a copied file or a "
+		          "mixed set). Run the VP64 patch installer again.",
+		          vpw::kWireProtocol);
+	else
+		sprintf_s(sz,
+		          "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks wire "
+		          "protocol %u, the patch's server (VP64\\server.exe) speaks wire protocol %u. The two files come from "
+		          "different VP64 versions (a partial update, a copied file or a mixed set). Run the VP64 patch installer "
+		          "again.",
+		          uProxyWire, vpw::kWireProtocol);
+	return sz;
+}
+
 // Runtime methods of the proxy (vp_wire.h), except the Lua ones (srv_remote_lua.cpp).
 bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
 {
@@ -445,6 +471,9 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 		std::string strDll = vpipc::read_string(args);
 		if(!args.ok())
 			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_Boot: bad arguments");
+		// Ticket 5283: the proxy's wire protocol version, when it sends one (a proxy older than 5283 sends none: 0).
+		const uint32_t uProxyWire = args.remaining() >= 4 ? args.u32() : vpw::kWireProtocolNone;
+		const bool bWireOk = args.ok() && vpw::WireProtocolMatch(vpw::kWireProtocol, uProxyWire);
 		SrvRemote::LockOpen(uProxyPid);  // issue 2700: the proxy's lock-want words (absent with local_answers=0)
 		SrvBudget::OpenBlock(uProxyPid); // ticket 4652: the proxy's turn block (only with VP64_TURN_BUDGET=1)
 		SrvExeCrash::NoteBoot();         // ticket 0418: the report's "time since kRt_Boot"
@@ -452,7 +481,10 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 			strDll = SrvCfgStr("dll");
 		const vpipc::Handle null_ = {0u, 0};
 		std::string msg;
-		if(s_pContext)
+		Report("boot: %s", WireProtocolText(uProxyWire, bWireOk).c_str());
+		if(!bWireOk)
+			msg = WireProtocolText(uProxyWire, false);   // refused before the DLL is loaded: nothing of it runs
+		else if(s_pContext)
 			msg = "already booted";
 		else
 		{
@@ -493,7 +525,7 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 				}
 			}
 		}
-		const bool ok = s_pContext != NULL;
+		const bool ok = bWireOk && s_pContext != NULL;
 		Report("boot: proxy pid %u, dll %s: %s%s", uProxyPid, strDll.c_str(), ok ? "context " : "FAILED: ",
 		       ok ? "registered" : msg.c_str());
 		if(!ok)
@@ -504,6 +536,7 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 		write_string(ret, ok ? std::string("ok") : msg);
 		ret.handle(ok ? SrvRt::Register(s_pContext, vpk_most_derived(kT_ICvGameContext1)) : null_);
 		ret.u32(GetCurrentProcessId());
+		ret.u32(vpw::kWireProtocol);   // ticket 5283: after every older field, so an older proxy reads what it did
 		return true;
 	}
 	case vpw::kRt_Shutdown:
@@ -582,7 +615,16 @@ bool HandleRt(uint32_t method, vpipc::Reader& args, vpipc::Writer& ret, vpipc::C
 		const uint32_t token = args.u32();
 		if(!args.ok())
 			return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRt_StreamOpenPull: bad arguments");
-		ret.u32(SrvRemote::StreamOpenPull(token));
+		// Ticket 5252: the engine stream's key, the session's absolute start and the flags, when the proxy sends them
+		uint32_t key = 0, abs = 0, flags = 0;
+		const bool hasPos = args.remaining() >= 12;
+		if(hasPos)
+		{
+			key = args.u32();
+			abs = args.u32();
+			flags = args.u32();
+		}
+		ret.u32(SrvRemote::StreamOpenPull(token, hasPos && args.ok(), key, abs, flags));
 		return true;
 	}
 	default:

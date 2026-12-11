@@ -66,6 +66,9 @@ bool SrvRoadConnectionAnyOwner();
 // Ticket 5173 (srv_extra_roads.cpp): true once the server's road layout (RoadLayout 1 or 2) has been made, so that the
 // plot reads mark city plots (PlotRecord flags bit 4) for its hub rule; the unit test defines its own.
 bool SrvRoadCityMarks();
+// Ticket 5192 (srv_extra_roads.cpp): an improvement type's art define, for the road layout's fort and citadel hubs (the
+// snapshot's improvement loop below, next to the farm's); the unit test defines its own.
+void SrvRoadHubImprovementTagSeen(int improvementId, const char* artDefineTag);
 
 namespace
 {
@@ -662,7 +665,9 @@ namespace
 				for(int i = 0, n = pCtx->GetNumImprovementInfos(); i < n; ++i)
 					if(ICvImprovementInfo1* q = pCtx->GetImprovementInfo((ImprovementTypes)i))
 					{
-						srvrender::FarmImprovementTagSeen(i, q->GetArtDefineTag());
+						const char* tag = q->GetArtDefineTag();
+						srvrender::FarmImprovementTagSeen(i, tag);
+						SrvRoadHubImprovementTagSeen(i, tag);   // ticket 5192: the same tag, no new DLL call
 						q->Destroy();
 					}
 				for(int i = 0, n = pCtx->GetNumResourceInfos(); i < n; ++i)

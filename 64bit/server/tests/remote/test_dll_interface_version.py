@@ -243,7 +243,8 @@ def e2e(s, b, standins, pinned_dll):
                       'FAILED: kRt_Boot: interface version missing: the DLL has no %s export' % EXPORT))
     for name, dll, want_ok, want_line in cases:
         c = ecr.Case(root, name, exe, fake)
-        for f in ('server.exe', 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
+        sname = ecr.server_exe_name(bins)   # ticket 5135
+        for f in (sname, 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
             shutil.copy2(bins / f, c.proxy / 'VP64' / f)
         (c.run / 'server.log').unlink()
         c.cfg.update({'dll': str(dll), 'lua_dll': str(c.proxy / 'VP64' / 'lua51_x64.dll'),
@@ -253,7 +254,7 @@ def e2e(s, b, standins, pinned_dll):
         cfg = c.write_cfg()
         go = c.d / 'go'
         go.write_text('go\n', encoding='ascii')
-        p = rt.OnDesktop(ecr.desk().name, [str(c.exe), str(c.proxy / 'VP64' / 'server.exe'), str(cfg), '0', str(go),
+        p = rt.OnDesktop(ecr.desk().name, [str(c.exe), str(c.proxy / 'VP64' / sname), str(cfg), '0', str(go),
                                            'incall'], ecr.safe_env(), c.d / 'standin.txt', cwd=c.d)
         src = p.wait(90)
         out = p.text()

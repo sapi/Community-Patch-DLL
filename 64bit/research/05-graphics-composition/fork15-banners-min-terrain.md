@@ -37,8 +37,10 @@ closure line ("not VP64's: the 43-civ files with the DX11 game") where they diff
   switch and s9 after the removal show it not loaded]. But the removal keeps the compositor's logs in `Logs` (box
   unticked by default) and the game does not clear them, so the reporter's Logs zip can hold a compositor log from an
   earlier patched session [L, s9]. That is the likely source of JohnsterID's finding [I: the zips' dates were not read].
-  A fix ticket is drafted: `tracker/issues/5199-compositor-logs-outlive-removal.md (ticket 5199)` (the logs into `Logs/VP64/`, or moved
-  there at the removal).
+  Fixed by ticket 5199 (2026-12-04, branch `task-5199-compositor-logs-outlive-removal`, not in beta 7): the removal
+  with the box unticked now moves those files into `Logs\VP64\old\<stamp>\` beside a note that the patch was removed
+  (`../06-tooling-and-workflows/installer-notes.md` section 22); the compositor still writes into `Logs`. Removals by
+  earlier installers left them where they were.
 - **Correction (2026-12-04) to 0900's closure:** 0900 closed fork #15 as "the 43-civ files with the DX11 game (possibly on
   Intel Arc)". The 43-civ files and the GPU are not the mechanism. The mechanism is the EXE's texture table at Terrain
   Detail Minimum, with or without the patch.
@@ -78,7 +80,7 @@ about line 3424). Every off path ends elsewhere:
 | The off switch, `vp64helper off` (`vpproxy.ini` mode=off) | the proxy loads `CvGameCore_Expansion2_x86.dll` (VP's own DLL) and forwards to it; `OnBootOff` installs only the farm builder guard and the UI queue guard (D224, D225); with config.ini still in the patch's form: no play, the report (0635) | **not loaded** [C; L in section 4 once run] |
 | The failure popup's "Remove 64bit patch" (failed=1, D240) | as the off switch | **not loaded** [C] |
 | An unknown EXE build, the DX9 or Touch EXE (0863) | the EXE-build gate: the 32-bit fallback DLL (or no play in the A'' form) | **not loaded** [C] |
-| The installer's *Remove the patch* | every file of the record deleted when its hash matches, among them `shell_composite.dll`, `.sha256`, `.ini` (`install.iss` `P64DeleteOwn` lines 1494-1496); VP's DLL back by hash | **gone** [C]; the compositor's **logs stay** in `Documents/My Games/.../Logs` unless the box "also remove logs, reports and your settings" is ticked (unticked by default, `patch64.iss` `RemoveLogsBox`, `/REMOVELOGS=0`) |
+| The installer's *Remove the patch* | every file of the record deleted when its hash matches, among them `shell_composite.dll`, `.sha256`, `.ini` (`install.iss` `P64DeleteOwn` lines 1494-1496); VP's DLL back by hash | **gone** [C]; the compositor's **logs stay** in `Documents/My Games/.../Logs` unless the box "also remove logs, reports and your settings" is ticked (unticked by default, `patch64.iss` `RemoveLogsBox`, `/REMOVELOGS=0`); since ticket 5199 (branch, 2026-12-04) the unticked removal moves them into `Logs\VP64\old\<stamp>\` |
 | Unticking Community Patch in the mods menu | the EXE loads no `(1) Community Patch` DLL at all | not loaded |
 | VP's own installer over the patch | VP's installer deletes `(1) Community Patch` (installer-notes 11.3) | gone; logs stay |
 

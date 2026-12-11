@@ -25,15 +25,34 @@ inline uint32_t Kind(uint32_t type) { return type & kKindMask; }
 inline bool IsEngine(uint32_t type) { return (type & kEngineBit) != 0; }
 inline uint32_t MakeType(uint32_t kind, bool engine) { return (kind & kKindMask) | (engine ? kEngineBit : 0u); }
 
+// ------------------------------------------------------------------------------------- the wire protocol version
+// Ticket 5283: the version of everything this file and the generated tables put on the wire between the proxy and
+// the server (the runtime methods, their argument and RETURN layouts, the stream conventions, the statuses).
+// RAISE IT BY ONE WITH ANY CHANGE TO THE WIRE from now on: a new or changed runtime method, an argument or a RETURN
+// field added, removed or reordered, a new convention for generated calls (ticket 5248's push token on every Write*
+// was such a change). The proxy sends it with kRt_Boot and the server answers with its own; a pair that differs
+// refuses to go on at that first call, and the player gets the D118 report and popup naming both numbers and the
+// remedy (run the VP64 patch installer again). 0 is what a side older than ticket 5283 shows (it sends no number).
+// History: 1 = the wire of ticket 5283 (5248's push token and 5252's read-ahead included).
+const uint32_t kWireProtocol = 1u;
+const uint32_t kWireProtocolNone = 0u;  // the other side sent no number: it is older than ticket 5283
+// The pair goes on only with equal numbers; a side without the number (0) never matches.
+inline bool WireProtocolMatch(uint32_t mine, uint32_t theirs) { return theirs != kWireProtocolNone && theirs == mine; }
+
 // --------------------------------------------------------------------------------------- runtime methods
 // Method ids of generated calls are (kT_<I> << 16) | method index. Runtime methods use type ids that no interface
 // has: 0xFFF0 for proxy -> server, 0xFFF1 for server -> proxy (engine side). "ret" is the RETURN payload.
+// Any change here raises kWireProtocol above (ticket 5283).
 enum RtMethod
 {
 	// proxy -> server
-	kRt_Boot = 0xFFF00001u,            // args: u32 proxy pid, str game DLL path ("" = the server's config).
-	                                   // ret: u32 ok (1/0), str message, handle of the DLL's game context (kind of
-	                                   // its most derived ICvGameContext), u32 server pid.
+	kRt_Boot = 0xFFF00001u,            // args: u32 proxy pid, str game DLL path ("" = the server's config), then
+	                                   // (ticket 5283) u32 the proxy's kWireProtocol (absent: an older proxy, read
+	                                   // as 0). ret: u32 ok (1/0), str message, handle of the DLL's game context
+	                                   // (kind of its most derived ICvGameContext), u32 server pid, then (ticket
+	                                   // 5283) u32 the server's kWireProtocol (absent: an older server, read as 0).
+	                                   // The server checks the number before it loads the DLL: a mismatch answers
+	                                   // ok 0, a message naming both numbers and the remedy, and the null handle.
 	kRt_Shutdown = 0xFFF00002u,        // args: u32 reason (0 = orderly, after SetDLLIFace(NULL)). ret: str report path.
 	                                   // The server writes its report and exits after sending the RETURN.
 	kRt_Stats = 0xFFF00003u,           // args: none. ret: str (the server's counter table, TSV).
@@ -61,7 +80,10 @@ enum RtMethod
 	// issue 2500 (live): an engine read stream without a known size (the real EXE's decompressing save stream reports
 	// GetSizeLeft() 0x7FFFFFFF and ReadIt never comes up short) cannot be read ahead: the server pulls exactly the bytes
 	// the DLL reads (kRtE_StreamRead), so the engine stream ends where the in-process DLL would have left it.
-	kRt_StreamOpenPull = 0xFFF00022u,  // args: u32 proxy stream token. ret: u32 session id (a pull session).
+	// Ticket 5252: then (a proxy with the save read-ahead) u32 the engine stream's key (its address in the EXE), u32 the
+	// session's absolute start (the bytes the DLL consumed from that stream before it, counted by the proxy) and u32
+	// flags (kStreamPullReadAhead); the server reads them only when present (an older proxy sends the token only).
+	kRt_StreamOpenPull = 0xFFF00022u,  // args: u32 proxy stream token[, u32 key, u32 abs start, u32 flags]. ret: u32 session id (a pull session).
 	// issue 2700 (local answers, proxy-design section 16): canonical DLL objects and the game-core lock they stand for.
 	kRt_Canon = 0xFFF00040u,           // args: u32 generation, u32 code (vpw::CanonCode), i32 index. ret: handle (the
 	                                   // server's permanent object of that code and index, made with the lock
@@ -88,6 +110,16 @@ enum RtMethod
 	// counted, never retried as a call). args: bytes (32: UiBridge::Record, version 1). The server puts it into the
 	// renderer's feed (SrvFeed::kUiMirror) and counts it; no DLL code reads it (rule R1).
 	kRt_UiRecord = 0xFFF00050u,
+	// ticket 5242 (fork #18, [Performance] PlotYieldsOneCrossing): one pure-listed DLL Lua function called once per value
+	// of one argument, in one crossing (the yield icons' 17 Plot.CalculateYield of a plot). args: value callee (kLCFunc
+	// only, as kRt_LuaCall's), u32 index of the swept argument (0-based, < nargs), u32 m (1..kLuaSweepMax), m x f64 the
+	// values (integers 0..kLuaSweepMax-1), u32 nargs word (as kRt_LuaCall's: phase bits 30-31; bit 29 unused), nargs x
+	// value (the swept one included; its value is ignored). The server runs the function m times in a row with the
+	// argument replaced, each call protected as a kRt_LuaCall's (server/src/remote/srv_lua_sweep.h). ret: u32 m, m x
+	// bytes (u32 len, the bytes, padded to 4): what kRt_LuaCall's RETURN would be for that value. Pure: the proxy keeps
+	// the scalar replies under the D30 rule (proxy_lua.cpp, the sweep). Value 0x15 (the Lua family), so that a kind
+	// another branch appends after kRt_UiRecord cannot collide with it.
+	kRt_LuaSweep = 0xFFF00015u,
 
 	// server -> proxy (served by the proxy on the thread waiting in a call)
 	kRtE_LuaGetGlobal = 0xFFF10001u,   // args: u32 engine Lua thread id, str name. ret: value.
@@ -115,6 +147,129 @@ enum RtMethod
 	kRtE_LuaRaise = 0xFFF10008u
 };
 const int32_t kPlotBatchMax = 48;  // ticket 0951: the most plots one kRt_PlotBatch returns
+const uint32_t kLuaSweepMax = 64;  // ticket 5242: the most values one kRt_LuaSweep runs (the values are 0..63)
+
+// Ticket 5242: the values the proxy sweeps are the swept argument's values the script itself has passed to that
+// function before (a set of 64 bits, lo = values 0..31, hi = 32..63), and a sweep starts only on a miss of the set's
+// smallest value (the start of a loop over the yields): a caller that asks one value alone never makes the server run
+// the others. Pure functions here, so proxy/tools/rt_tests/sweep_values_unit.cpp tests them alone.
+// The bit of a value: true when v is an integer 0..63.
+inline bool LuaSweepBit(double v, uint32_t& bit)
+{
+	if (!(v >= 0.0 && v < (double)kLuaSweepMax) || v != (double)(int)v) return false;
+	bit = (uint32_t)(int)v;
+	return true;
+}
+inline uint32_t LuaSweepCount(uint32_t lo, uint32_t hi)
+{
+	uint32_t n = 0;
+	for (uint32_t x = lo; x; x &= x - 1) ++n;
+	for (uint32_t x = hi; x; x &= x - 1) ++n;
+	return n;
+}
+// A miss of `bit` starts a sweep: the set holds it and at least one more value, and it is the smallest.
+inline bool LuaSweepTrigger(uint32_t lo, uint32_t hi, uint32_t bit)
+{
+	if (bit >= kLuaSweepMax || LuaSweepCount(lo, hi) < 2) return false;
+	const uint32_t word = bit < 32 ? lo : hi, b = bit & 31u;
+	if (!((word >> b) & 1u)) return false;
+	if (bit < 32) return (lo & ((1u << b) - 1u)) == 0;
+	return lo == 0 && (hi & ((1u << b) - 1u)) == 0;
+}
+// The set's values in ascending order into out (kLuaSweepMax places); returns how many.
+inline uint32_t LuaSweepValues(uint32_t lo, uint32_t hi, double* out)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < kLuaSweepMax; ++i)
+		if (((i < 32 ? lo : hi) >> (i & 31u)) & 1u) out[n++] = (double)i;
+	return n;
+}
+
+// Ticket 5242 F2b: the proxy's lean cache of a swept function's answers (research/08-performance/yield-icons-scroll.md
+// section 11). Keyed by (function id, the instance's token, a small key of the other arguments: LuaLeanSmall), one
+// entry holds the replies (the exact kRt_LuaCall reply bytes, at most kLuaLeanReplyMax) of the swept argument's 64
+// values read in one Lua epoch. A few entries per thread and function, no string key, no lock, no global map: the proxy
+// keeps one LuaLeanSet per thread and swept function, and answers only while the Lua epoch is the entry's (checked by
+// the caller). Pure functions here, so proxy/tools/rt_tests/sweep_values_unit.cpp tests them alone.
+const uint32_t kLuaLeanWays = 4;
+const uint32_t kLuaLeanReplyMax = 32;
+struct LuaLeanEntry
+{
+	uint32_t used;  // 0 = empty
+	uint32_t id, tok, skey;
+	long epoch;     // the Lua epoch its replies were read in
+	uint32_t lo, hi;  // the values held (bit = value, as LuaSweepBit)
+	uint8_t len[kLuaSweepMax];
+	uint8_t rep[kLuaSweepMax][kLuaLeanReplyMax];
+};
+struct LuaLeanSet
+{
+	LuaLeanEntry e[kLuaLeanWays];
+	uint32_t next;  // the entry the next new key replaces (round robin)
+};
+// The small key: nargs in bits 0-3, then 2 bits for each argument i (1 = nil, 2 = false, 3 = true; 0 for the instance
+// at 0 and the swept argument) at bit 4 + 2 * i. code(i) is the argument's code; false = not lean (nargs out of 2..14,
+// or another argument that is not nil or a boolean).
+inline bool LuaLeanSmall(uint32_t nargs, uint32_t sweptArg, const uint8_t* codes, uint32_t& skey)
+{
+	if (nargs < 2 || nargs > 14 || sweptArg == 0 || sweptArg >= nargs) return false;
+	skey = nargs;
+	for (uint32_t i = 1; i < nargs; ++i)
+	{
+		if (i == sweptArg) continue;
+		if (codes[i] < 1 || codes[i] > 3) return false;
+		skey |= (uint32_t)codes[i] << (4 + 2 * i);
+	}
+	return true;
+}
+inline LuaLeanEntry* LuaLeanFind(LuaLeanSet& s, uint32_t id, uint32_t tok, uint32_t skey)
+{
+	for (uint32_t w = 0; w < kLuaLeanWays; ++w)
+	{
+		LuaLeanEntry& e = s.e[w];
+		if (e.used && e.tok == tok && e.skey == skey && e.id == id) return &e;
+	}
+	return 0;
+}
+// The reply of value `bit` held for the Lua epoch `now` (any epoch when anyEpoch: local_test=luastale), or 0.
+inline const uint8_t* LuaLeanGet(const LuaLeanEntry* e, uint32_t bit, long now, bool anyEpoch, uint32_t& len)
+{
+	if (!e || bit >= kLuaSweepMax || (e->epoch != now && !anyEpoch)) return 0;
+	if (!(((bit < 32 ? e->lo : e->hi) >> (bit & 31u)) & 1u)) return 0;
+	len = e->len[bit];
+	return e->rep[bit];
+}
+// The entry for the key, holding only replies of `epoch`: an entry of the key with another epoch is emptied; a new key
+// takes the next entry in turn.
+inline LuaLeanEntry& LuaLeanTake(LuaLeanSet& s, uint32_t id, uint32_t tok, uint32_t skey, long epoch)
+{
+	LuaLeanEntry* e = LuaLeanFind(s, id, tok, skey);
+	if (!e)
+	{
+		e = &s.e[s.next % kLuaLeanWays];
+		s.next = (s.next + 1) % kLuaLeanWays;
+		e->used = 1;
+		e->id = id;
+		e->tok = tok;
+		e->skey = skey;
+		e->lo = e->hi = 0;
+	}
+	else if (e->epoch != epoch)
+		e->lo = e->hi = 0;
+	e->epoch = epoch;
+	return *e;
+}
+// Keeps value bit's reply; false (nothing kept) when it is longer than kLuaLeanReplyMax or bit is out of range.
+inline bool LuaLeanStore(LuaLeanEntry& e, uint32_t bit, const void* p, uint32_t len)
+{
+	if (bit >= kLuaSweepMax || len > kLuaLeanReplyMax) return false;
+	const uint8_t* b = static_cast<const uint8_t*>(p);
+	for (uint32_t i = 0; i < len; ++i) e.rep[bit][i] = b[i];
+	e.len[bit] = (uint8_t)len;
+	if (bit < 32) e.lo |= 1u << bit;
+	else e.hi |= 1u << (bit - 32);
+	return true;
+}
 const uint32_t kRtTypeProxyToServer = 0xFFF0u;
 const uint32_t kRtTypeServerToProxy = 0xFFF1u;
 
@@ -161,7 +316,8 @@ const uint32_t kLuaMaxDepth = 16;
 const uint32_t kLuaMaxBytes = 4u * 1024u * 1024u;
 
 // ------------------------------------------------------------------------------------- stream parameters
-// FDataStream& parameters of generated methods (direction by method name: Read*/read* = in, Write*/write* = out):
+// FDataStream& parameters of generated methods (direction by method name: Read*/read* = in, Write*/write* = out).
+// A change to these conventions raises kWireProtocol (ticket 5283):
 //   in:  args  u32 session id (from kRt_StreamOpen), u32 offset (bytes of the session already consumed)
 //        ret   (after the return value and the other out-parameters) u32 bytes consumed by this call
 //   out: args  u32 push token (ticket 5248; 0 = none): the proxy's token for the engine stream (vp_stream_push.h)
@@ -193,11 +349,23 @@ enum ReturnStatus
 // (proxy/src/proxy_hooks_human.cpp); type 0xFFF2 so the runtime's Lua channel (0xFFF1) is not involved.
 // issue 2500 (live): server -> proxy read of a pull session's engine stream. args: u32 token, u32 n. ret: bytes
 // (what the engine stream's ReadIt(n) gave). Outside the enum so appends there by other issues cannot collide.
+// Ticket 5252: args may go on with u32 ahead (the server sends it only when > 0): the proxy reads n + ahead bytes with ONE
+// ReadIt and returns them all (a save load's read-ahead, bounded by the save file's body; srv_save_readahead.h).
 const uint32_t kRtE_StreamRead = 0xFFF10010u;
+// Ticket 5269 (the load direction of 5248): the most one kRtE_StreamRead asks for, n + ahead together. Its answer (bytes:
+// u32 length + data) then fits the channel's default data area (vpipc::ChannelConfig::dataBytes, 256 KiB), so the proxy's
+// RETURN never spills into a buffer of its own and its read buffer is at most this size: the 32-bit EXE never holds a
+// large DLL read whole. The server cuts a larger DLL read into pulls of at most this size, each one engine ReadIt (the
+// engine stream gives the same bytes in order: its reads simply come in pieces); the proxy refuses n + ahead above it as
+// bad arguments. The server's read-ahead block (SrvReadAhead::kBlockBytes, srv_save_readahead.h) is the same number
+// (checked at compile time in srv_rt.cpp).
+const uint32_t kStreamReadPiece = 240u * 1024u;
 // ticket 5248 (fork #59): server -> proxy, one piece of a stream-out body the server pushes into the engine stream of a
 // call in flight. args: u32 push token (the out parameter's, vp_stream_push.h), bytes (at most StreamPush::kPushPiece).
 // ret: nothing. The proxy WriteIt()s the piece at once, in 4 KB pieces.
 const uint32_t kRtE_StreamWrite = 0xFFF10011u;
+// Ticket 5252: kRt_StreamOpenPull's flags. Bit 0: [Performance] SaveStreamReadAhead is 1 (the server may read ahead).
+const uint32_t kStreamPullReadAhead = 1u;
 
 const uint32_t kRtTypeServerToProxyHuman = 0xFFF2u;
 enum RtHumanMethod

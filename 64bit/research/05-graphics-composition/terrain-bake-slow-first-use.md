@@ -650,9 +650,21 @@ and `ids_wait_reads`, with "counted 200 held 2430"; rerun alone, the suite passe
 (`WaitProgressCase` in `server/tests/render/forest/test_forest_scene.cpp`: `counted > 200 && counted < 280 && held >= 1200`)
 [C]: the counted time came out exactly at the 200-ms bound, which the check's strict `> 200` refuses, while the wait itself
 ended as it should (held 2,430 ms: the 1.5-s read loop stretched under load). Why load makes the count land exactly on the
-bound is not measured [I: coarser steps when `Sleep(40)` / `Sleep(20)` overrun and `GetTickCount64`'s 15.6-ms ticks]. Until the
-check is loosened (for instance `counted >= 200`), treat a `forest-scene` failure with this text in a loaded run as a flake and
-rerun the suite alone before calling it a regression; any other text is a real finding.
+bound is not measured [I: coarser steps when `Sleep(40)` / `Sleep(20)` overrun and `GetTickCount64`'s 15.6-ms ticks]. (Until
+ticket 5279 this said: treat that text in a loaded run as a flake and rerun alone; since 5279 it is a real finding.)
+Seen on 2026-12-06 by ticket 5243 (workstation, branch `task-5243-tree-shadow-lag` before 5279's fix reached it, which
+changes neither the waits nor these cases) [L]: `ids_wait_reads` alone failed with "counted 200 held 2362" (plain, loaded)
+and "counted 200 held 2382" (ASan, loaded); the other 36 cases passed. 5279 below explains and fixes it (merged into the
+5243 branch 2026-12-07).
+
+**Fixed by ticket 5279 [C, L, 2026-12-06, workstation, impl-5279, branch `task-5279-forest-wait-under-load`, `server/evidence/5279/`].**
+"counted 200" is a legal end: the product fails once `countedMs > 200` and prints it with `%.0f`, so a crossing step past the
+bound by under 0.5 ms prints 200 [C]; the case now checks `counted >= 200 && counted <= 200 + the longest step span + 1 && held >=
+1200` (the span from one test step's start to the next one's end, measured with `QpcToMs(Qpc())`; every clock step of the wait
+lies inside one), and reads 256 KiB a step instead of 128 KiB, because beside a 32-process CPU load main's `ids_wait_reads` also
+ended during the progress (257 ms counted, 0 marks: a mark only every second step, the first after the 200 ms) [L]. Before:
+alone 3 of 3, loaded 4 of 5; after: alone 3 of 3 (counted 203-223, longest step 48-56 ms), loaded 5 of 5 (counted 201-239,
+longest step 62-197 ms), all 31 forest cases alone pass; the reported "counted 200" did not recur in main's 5 loaded runs (10 case runs).
 
 ### 7.8 A modal box of the EXE during the load: the WorkerPlanner texture box and the install waits (ticket 5091, 2026-12-01)
 

@@ -291,7 +291,9 @@ t18 (56 x 36, wraps). Dumps, screenshots and a README: `D:/c5-64bit-work/i2-grou
   = 1; +0x0C / +0x10 samples X / Y = 64 W / **64 (H + 4)** (8192 x 5376, 3584 x 2560: four plot rows of margin);
   +0x14 tiles per row (X/16), +0x18 tile rows (Y/16), +0x1C directory (8-byte entries: word +0 != 0 -> constant tile
   with value word +4, else dword +4 = index into the pool), +0x24 tile count, +0x28 pool (256 ushort per 16 x 16 tile,
-  row-major). Every tile was a pool tile on both maps (0 constant tiles). +0x9C capacity 243,200; +0xA0..+0xB8 =
+  row-major). Every tile was a pool tile on both maps (0 constant tiles). +0x9C capacity 243,200 *(2026-12-07, ticket
+  5297: +0x9C is the start-up reserve count; the pools' own capacities are +0x30 and +0x70, equal to it unless freed;
+  research/03-dll-engine-boundary/upstream-13810-terrain-memory.md 8.1)*; +0xA0..+0xB8 =
   X, Y, sx, sy, 0.2, ox, oy; +0xC0 / +0xC4 = X, Y * 0.866. *Corrects `stubs/coupling.md` 2.1 ("+0x10 / +0x1C
   directory and tile pool"): +0x10 is samples Y; the directory is +0x1C and the pool +0x28.*
 - **Height**: `z = u16 * [0x9F9E34] * [grid+0xB0]` with [0x9F9E34] = 1/255 (0.0039215689) and 0.2, i.e. **z = v/255 *

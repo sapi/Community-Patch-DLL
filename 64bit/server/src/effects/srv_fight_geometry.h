@@ -49,6 +49,9 @@ struct GeometryCounters
 	// figure is drawn at its placement's heading); launches from such a figure, and those turned to face their target
 	// (projectilePose on)
 	uint64_t figureYawUnknown = 0, planYawUnknown = 0, planYawToTarget = 0;
+	// 5358 (hitHeight): hit heights given (of them with a member's TargetHeight row), refused for an aircraft target,
+	// refused without a height grid
+	uint64_t hitHeights = 0, hitHeightRow = 0, hitHeightAir = 0, hitHeightNoGrid = 0;
 	uint64_t arts = 0, artFails = 0;
 	uint64_t speedMembers = 0, speedWeapons = 0;
 	double boneDistSum = 0, boneDistMax = 0;   // |bone point - figure origin| over the bones given (a plausibility check)
@@ -93,6 +96,9 @@ public:
 	float figureScale(int32_t player, int32_t unit, int32_t figure) override;
 	bool figure(int32_t player, int32_t unit, int32_t figure, float out[3]) override;
 	bool unit(int32_t player, int32_t unit, float out[3]) override;
+	// 5358: ground(x, y) + the target member's TargetHeight (0 without a member row, a city included); false without a
+	// height grid or for a target whose member is an aircraft (domain "Air": the core gives its height).
+	bool hitHeight(int32_t player, int32_t unit, int32_t figure, float x, float y, float& z) override;
 
 	// EffectRoutes::FlightPlanner with `now` = the routes' clock.
 	bool plan(const TriggerIn& transfer, const std::string& effect, const float from[3], double now,

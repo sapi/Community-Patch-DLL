@@ -1388,8 +1388,11 @@ is bit-equal in that build too).
   of its pass); `game_missing_texture_file_in_the_install` (an empty install: NotFound, nothing drawn);
   `game_ref_A_roadfarm` .. `game_ref_D_run4_f337` (11.4, with a second run on a new device, and the no-decal arm);
   `game_ref_textures_from_the_install`. A missing reference tile or install fails the test by name (not a skip).
-- Inputs: `C5R_EXE`; `C5R_DECAL_REF` (default `F:/c5-64bit-work/0166/4104/ref`); `C5R_DECAL_GAME_DIR` (default
+- Inputs: `C5R_EXE`; `C5R_DECAL_REF` (default the kept folder `C:/c5-64bit-work/keep/4104-decal-ref/ref`;
+  `C5R_DECAL_VT_CAPTURE` default its `vt/5478_272734ef.bin`); `C5R_DECAL_GAME_DIR` (default
   `F:/c5-instances/c5h-g/install`, the captures' install) and `C5R_DECAL_MODS` (default its `MODS/(2) Vox Populi`).
+  *Corrected 2026-12-08 by 5392 (11.7): the defaults were `F:/c5-64bit-work/0166/4104/ref` and
+  `F:/c5-64bit-work/0166/4109/exports/frame1286_bake/textures/5478_272734ef.bin`, now the kept folder's originals.*
   Make the reference: `python -I render/tests/decal/mkref_decal.py F:/c5-64bit-work/0166/4109/ref/<tile>
   F:/c5-64bit-work/0166/4104/ref/<tile> --install F:/c5-instances/c5h-g/install --mods "<MODS>/(2) Vox Populi"`.
 
@@ -1405,6 +1408,39 @@ is bit-equal in that build too).
   A8R8G8B8 height map is sampled by the EXE with its channels in their meaning (B8G8R8A8); with that, 37 more huge
   textures are bit-equal and none gets worse. The pass's `createFromDds` still applies the old rule (a fix for its owner).*
   *Fixed 2026-11-15 by 4113 (17.2): `createFromDds` creates A8R8G8B8 files as B8G8R8A8.*
+
+### 11.7 "Hangs after Start": a saturated input drive, and the test's guard (ticket 5392, 2026-12-08)
+
+- **Symptom** [L, W300, 0136 #37101 and #37127]: on 2026-12-08 `c5r_decal_test` showed nothing after ctest's `Start`
+  three times in one tree on main (18:10-18:20, 18:22-18:24, 18:43), once with no other quietlock job; each run was
+  ended by hand. W290's run of the same test at 02:5x that day took about 11 s.
+- **Cause** [I, strong; diskwatch `L`]: every input the test read by default was on F:, and F: was saturated in each
+  window. The standing diskwatch record (`%USERPROFILE%/c5-ops/diskwatch/diskwatch-20261208.jsonl`,
+  `tools/scenelib/diskwindow.py --disk F:`): 18:22-18:24 busy 100 %, read latency median 769 ms; 18:40-18:46 busy 99 %,
+  median 320 ms; 17:40-19:00 busy 97 %, median 457 ms, 0.14 MB/s read median; W290's window 02:40-03:10 idle 100 %,
+  0 ms. The load was mostly the MC's clean-up `rm` of `F:/c5-64bit-work/0301` (17:47-18:4x, 0136 #37134), which was not
+  a quietlock job, hence "no other job registered". The test reads about 1,100 reference files (376 MB with repeats),
+  the VT capture and six gamefs scans of the c5h-g install and its MODS; at 0.3-0.8 s per request that is tens of
+  minutes, and testkit prints only at the end into ctest's pipe, so the run looked hung. Not seen: a stack of a hung run
+  (no process query, lead's call). Ruled out by reading [C]: no change in the test or in `render/src/decal`,
+  `render/src/gamefs` since 2026-11-23; the loader's waits (`decal_pass.cpp` drawBlend's `cv.wait` for a name in flight,
+  `stopLoader`'s join) take their predicate under the lock and notify after the insert, no lost wake-up. They stay
+  unbounded; nothing points at them.
+- **Fix** [L, 2026-12-08 21:06-21:23 EST, workstation, branch `task-5392-decal-hang`, Release clang-cl build on F:]:
+  (1) the reference tiles and the VT capture moved to the kept folder `C:/c5-64bit-work/keep/4104-decal-ref`
+  (`ref/<tile>`, `vt/5478_272734ef.bin`, README; 250 files, 79.7 MB, SHA-256 equal to
+  `render/evidence/0166/4104/ref_manifest.txt` by `render/evidence/0042/5392/check_keep.py`), the defaults changed
+  (11.5); the install arm still reads `F:/c5-instances/c5h-g` (a whole install does not go to the kept folder).
+  (2) stdout unbuffered and a timed phase line before every input-heavy step (reference tile, bake, gamefs open, loader
+  arms) with the reference bytes read so far. (3) a watchdog thread (`C5R_DECAL_WATCHDOG_S`, default 300 s, 0 = off)
+  that prints one line `c5r_decal_test: WATCHDOG FAIL: ... Still in: <phase> ... Inputs: ...` and ends the process with
+  exit 1 by `TerminateProcess` (a failure, never a skip). (4) `TIMEOUT 600` on the ctest test as the backstop.
+- **Runs** (evidence `render/evidence/0042/5392/`): watchdog at 1 s: the line names the phase, `Failed` in 1.4 s
+  (failing-first); as shipped: `Passed` 18.5 s, 15 run, 0 failed (F: quiet then, 0.45 ms); the whole render ctest 123 of
+  123 passed, decal 17.1 s, 640 s in all. The gamefs opens of the install took 0.1-1.5 s each on a quiet F:.
+- **For the next reader**: a render test that "hangs" with its inputs on F: is first checked against the diskwatch
+  record for its window; `render/tools/bakecompare/test_bakecompare_4106.py` still reads `F:/c5-64bit-work/0166/4106`
+  and `4111` by default (passed to the MC, 2026-12-08).
 
 ## 12. Wiring as built (4105)
 
@@ -3343,8 +3379,10 @@ few vertices in that one-sample band; it is left out too (no such record was see
   outside the world's x range 0 .. MAX (the EXE's draw never takes them); the first: batch B slot S, rectangle (...)`. Never a
   LOUD line, never per Present.
 - **Unchanged**: every other invalid record still fails the layout check (FAILED LAYOUT, retried, the last good set kept):
-  not finite, min > max in y (also the clamped form in y: no census has one, and the ticket keeps it a refusal), min > max
-  in x without the clamped side exactly at the world's edge. The server's reader (`srv_decal_tap.cpp`) is not changed: the
+  not finite, min > max in y without the clamped side at the world's edge, min > max in x without the clamped side exactly
+  at the world's edge. (Corrected 2026-12-07, ticket 5342: the clamped form in y and the corner form are left out too since
+  `OutsideWorld` replaced `OutsideX`, section 24; was "min > max in y (also the clamped form in y: no census has one, and
+  the ticket keeps it a refusal)", which made K66 fatal.) The server's reader (`srv_decal_tap.cpp`) is not changed: the
   tap never publishes such a record, and an image that carries one is still refused there (`DREF_RECT`; test row
   `rect_seam_form`). The two readers agree on the rule "a published set never holds the clamped seam form". Accepting it in
   the server instead was tried and dropped (2026-11-21): `render/src/decal/decal_set.cpp` builds its per-tile grid only
@@ -3615,3 +3653,105 @@ built for it); its offline case covers the reporter's exact image.
 
 **Workaround for players until the fix ships:** restart the game (quit to desktop) before starting or loading a game on a
 smaller map than the one played last in the same session.
+
+## 24. A new game on a smaller map after a load: old-map records clamped outside the world in y (ticket 5342, K66)
+
+Found by ticket 5297 (impl-5297a, 2026-12-07 10:16 and 10:27, c5h-a: VP 5.4.8 mods form, EXE 4390913, main 7323b3a85 with
+section 23's fix, `[Memory] FreeTerrainReserve` both 1 and 0): load the Standard save TS0438-M-T150 (79 x 53), Exit to Main
+Menu, MODS NEXT BACK (proxy boot 2), SINGLE PLAYER, PLAY NOW (Duel 40 x 24 Continents): fatal 2 of 2 through the D118 path,
+code `render-decals`, server exit 5, `decals cannot install: no decal set within 20000 ms after the load`. Not section 23's
+cause (that fix is in the build; the refusal here is the tap's own layout check, not the server's). Evidence (not in git):
+`C:/c5-64bit-work/5297/live-c5h-a/newgame-{on,off}-fatal` (run folders and the composite log).
+
+### 24.1 The cause [C from the logs and the tap's code; I for where the records come from]
+
+- **The tap's first read of the new game fails its layout check, once, and never reads a good set again**
+  (`shell_composite.log` of each run, read 2026-12-07 by impl-5342a):
+  `decal_tap: LOUD: FAILED LAYOUT: batch 0 slot 6: rectangle (875.942, 2328.69, 936.631, 1791) or priority 0.4 not valid -
+  the last good image stays; retried` (run "on", 10:16:32) and `batch 0 slot 8: rectangle (2755.97, 2800.1, 2559, 1791)`
+  (run "off", 10:27:44); then no decal_tap line for the rest of each game. The new world is 2560 x 1792 samples (the
+  camera's grid constants: `samples 2560x1792 (map 40x24 plots)`), so max x 2559 and max y 1791 are its last column and row.
+- **The form**: priority 0.4 (the river bed, 2.2); min y past the new world's north edge (2328.69, 2800.1 > 1791) and max y
+  exactly the world's max y; in run "off" the same in x too (min x 2755.97 > max x 2559 = the world's max x). That is
+  AddDecal's clamp of section 21.1 (each side on its own, min raised to the world's min, max lowered to the world's max) on a
+  decal whose vertices all lie past the north edge: the y form 21.1 predicted ("the same holds in y ... not seen in any
+  census"), and its corner form. On a 40 x 24 map no producer of the new game lays a river bed 500-1000 samples past the
+  north edge; positions that lie inside the OLD 79 x 53 map (its decal area 79 x 57 tiles, y up to about 3648) point at river-bed
+  records laid at old-map positions after the new world's rectangle was set, so clamped to it (24.4: census `[L]`; which
+  producer lays them and why is `[I]`).
+- **Why fatal** (`shell/composite/decal_tap.cpp` before this fix `[C]`): `OutsideX` (21.2) accepted only the x form with y
+  in order; any other inverted rectangle fails the batch read (FAILED LAYOUT). A failed read is retried DT_LAYOUT_TRIES times
+  and then stays FAILED until the records pass again, i.e. until a batch changes. These records never change (no producer
+  touches the old map's rivers in the new game), so every read meets them again: no set of the new load is ever published,
+  the server's reader waits on the old load's closed section (`cannot open the image section 'Local\VPShellDecal.<pid>.4'
+  (error 2)`) and its install bound (12.4, 0958) ends the game after 20 s without load progress (40.9 s after the field in
+  run "off").
+- **The EXE never draws them** (18.3 `[C]`, from another agent's decompile; not re-checked here): the draw takes a record
+  only when its rectangle overlaps the tile's on BOTH axes, inclusively, and the tile rectangle is [o - 1, o + e] with e =
+  65 (64 in the last column) on both axes. With min y 537 or more samples past the world's max y, no tile's rectangle
+  reaches it. So leaving such records out of the set equals the stock picture, as for 0649's x form.
+
+### 24.2 The fix (ticket 5342, branch task-5342-decals-newgame) [C]
+
+- `OutsideWorld(rect, world min x, min y, max x, max y)` replaces `OutsideX`: finite; the clamped form (`ClampedOut`: max ==
+  the world's max and min > it, or min == the world's min and max < it, compared exactly against TDS+0x6C..+0x78 of the same
+  poll) on at least one axis, and the other axis in order or in the clamped form too. Such a live record is left out of the
+  set exactly as 21.2 describes (slots kept for the walk, still in the safety net's pool hash, one log line per generation,
+  never LOUD). The log line now names both ranges: `decal_tap: generation G leaves out N decal record(s) outside the world
+  (x 0 .. MAXX, y 0 .. MAXY; the EXE's draw never takes them); the first: batch B slot S, rectangle (...)`.
+- **Unchanged**: an inverted axis without its clamped side exactly at the world's edge still fails the layout check (a new
+  negative case, `badrecty`), and so does anything not finite. The server's reader is unchanged (the tap never publishes
+  such a record; `DREF_RECT` still refuses one). The install bound and the D118 end are unchanged (D242: no skip of the check,
+  only the EXE's own clamped form is recognised).
+- **Limit `[I]`**, as 21.1's: a record whose min lies within the one- or two-sample band past the max edge (the last row's
+  tile reaches world max y + 2 when the tile grid ends at the world's edge) would be drawn by the EXE in that band and is
+  left out too; none was seen.
+- **Tests** (`shell/tests/test_decal_tap.py`, the synthetic world 0 .. 3583 x 0 .. 2559): `decal_test=seamy` (was 0649's
+  negative "the form in y still fails"; now three records: past the north edge with the live run's x, past the south edge,
+  and the corner form) must publish generation 1 with them left out and no LOUD line
+  (`test_records_past_the_north_or_south_edge_are_left_out`); `decal_test=newmap` replays the live sequence: load 1's set
+  acknowledged, then gridSeq 2 with two such river beds added: generation 2 of load 2 must come, `changedSince 0`, the two
+  left out (`test_new_game_with_old_map_records_clamped_to_the_new_world_publishes`); `badrecty` (y inverted, not at the
+  edge) must still be FAILED LAYOUT.
+
+### 24.3 Live (2026-12-07 11:13-12:09 EST, impl-5342a, workstation, hidden instances, a D155 watcher per launch) [L]
+
+Layouts: the 5.4.8 arm by `server/evidence/0600/lay.py` with server+proxy built from this branch (VP64Server.exe
+`65f1ad40...`, proxy `f7fd678b...`, 5.4.8 pin e11d5b9ef) and either the fix's composite (`d23fca03...`) or the
+failing-first composite (`5cba0bb5...`: the same tree with `outY = false`, i.e. 0649's x-only rule = main's behaviour);
+the 5.5 arm by 0.1b7h1's installer (`b28b9ef0...`, deliverables folder, read only). Driver
+`server/evidence/5342/live5342.sh` (sequence: load, Exit to Main Menu by Lua, MODS NEXT BACK = proxy boot 2, SINGLE PLAYER,
+PLAY NOW; verdict = the EXE alive 90 s after the field, a decal set READY, no FAILED, no `server-fatal.txt`). PLAY NOW plays
+the instance's stored setup, which differs per instance: c5h-a Duel 40 x 24, c5h-c Huge 128 x 80, c5h-55-a 97 x 66. The
+Lua channel is dead in the front end (no `PreGame` call possible there), so the map size of the new game is chosen by the
+instance, and the load before it by the save.
+
+| Instance (EXE, VP) | Composite | Load -> new game | Result |
+|---|---|---|---|
+| c5h-a (4390913, 5.4.8) | failing-first (main's rule) | TS0438-M-T150 79 x 53 -> Duel 40 x 24 | **FATAL** as reported: `FAILED LAYOUT: batch 0 slot 0: rectangle (771.635, 2426.62, 829.384, 1791) or priority 0.4`, 9 s after PLAY NOW; `server-fatal.txt` code render-decals, exit 5, 49.1 s after the field; the game ended (D118), no box left |
+| c5h-a | the fix | the same, 3 tries | all PASS; try 3 (12:07) met the records: `generation 4 leaves out 3 decal record(s) outside the world (x 0 .. 2559, y 0 .. 1791 ...); the first: batch 0 slot 0, rectangle (828.136, 2657.92, 895.068, 1791)`, the same line at generation 5, the server's set in use, alive 90 s; tries 1 and 2 had no such record (it is not laid in every new game) |
+| c5h-c (4390913, 5.4.8) | failing-first, then the fix | TS0438-M-T150 79 x 53 -> Huge 128 x 80 (larger) | both PASS (no record outside: a larger new world holds every old position) |
+| c5h-55-a (26577625, 5.5) | 0.1b7h1 as installed | HI-KIT-MEDIEVAL-LARGE-55-T200 87 x 59 -> 97 x 66 (larger) | PASS |
+| c5h-55-a | 0.1b7h1 as installed | VP55-HUGE_0350-B 128 x 80 -> 97 x 66 (smaller) | PASS, 1 try: no record outside the world in that game |
+| c5h-55-a | the fix laid over 0.1b7h1 by hash (manifest rewritten, test only) | the same Huge -> 97 x 66 | PASS: `generation 4 leaves out 3 decal record(s) outside the world (x 0 .. 6207, y 0 .. 4479 ...); the first: batch 0 slot 196, rectangle (6851.87, 2170.15, 6207, 2213.48)` (an x-form record, which 0649's rule already left out) |
+
+**0.1b7h1 (the players' build)**: not reproduced in its one smaller-map try, but exposed `[C]`: `shell/composite/decal_tap.cpp`
+last changed before this fix on 2026-12-03 (3a760cab4, ticket 5163), before beta 7's cut, so 0.1b7h1's tap has the same
+x-only rule as the failing-first build that ended the game on c5h-a. The fatal needs a record past the north or south edge
+in the new game's first read; it came in 1 of 4 Standard -> Duel games on c5h-a today (2 of 2 in 5297's runs).
+Instances restored by hash (backups verified, tree diffs empty outside run outputs, provision verify ok, leftovers clean)
+and released.
+
+### 24.4 The records, by census [L, 4390913 only]
+
+`shell/tools/decal_probe.py --verts` of the running EXE before Exit to Main Menu (old map) and 90 s into the new game
+(`server/evidence/5342/k66_census.py` decodes each inverted record's vertices back to the producer's points), c5h-a try 3:
+three live records, batch 0 slots 0-2, priority 0.4, triangles 24 / 42 / 30, textures 1954-1959 (not the 1960-1963 of the
+old map's river beds there), all three with the rectangle (828.136, 2657.919, 895.068, 1791): producer points x 828.1 ..
+895.1, y 2657.9 .. 2720.7, i.e. 866 or more samples past the new map's last row and inside the old map, where the old map
+had river beds (batch 0 slots 70-75, x 740.8 .. 989.0, y 2687.6 .. 3018.9). None equals an old-map record (other textures,
+other extents): they are laid anew at the old map's positions, after the new world's rectangle was set, and never touched
+again (the same first record at generations 4 and 5). Which producer lays them, and why with old positions, is `[I]` (not
+needed for the fix: the EXE's draw never takes them, 24.1). decal_probe.py refuses on 26577625 (its category-name anchor
+0xA26D58 is not in the build catalogue), so the 5.5 arm has no census.
+

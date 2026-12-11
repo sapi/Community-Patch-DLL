@@ -74,7 +74,16 @@ public:
 			      "model bits stay 0 and the EXE draws its cities and landmarks");
 		}
 		if(m_layer)
+		{
 			m_layer->setDrawAll(o.drawAll);
+			m_layer->setPaletteOwn(o.paletteOwn);   // ticket 5234
+		}
+		if(o.any() && !o.paletteOwn && !m_palRowsSaid)   // ticket 5234
+		{
+			m_palRowsSaid = true;
+			RNote("LOUD: models: render_models_palette_buffer=rows - TEST ONLY: the skinned draws' palette view is made per "
+			      "draw call on the frame's DYNAMIC row block (the build before ticket 5234)");
+		}
 		// ticket 0709
 		bool envSet = false;
 		m_keep = KeepOptionsOf(o, envSet);
@@ -107,6 +116,7 @@ public:
 		if(m_layer)
 		{
 			m_layer->setDrawAll(m_opt.drawAll);
+			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
 			m_layer->setKeep(m_keep);   // ticket 0709
 		}
 	}
@@ -418,10 +428,10 @@ public:
 		if(used + 1 < n)   // ticket 4882: drawn at the frame's camera; the shift that avoided (px of the scene target)
 			_snprintf_s(out + used, n - used, _TRUNCATE,
 			            " cam frames=%lld exact_n=%lld exact_max_px=%.3f older_n=%lld older_mean_px=%.2f older_max_px=%.2f "
-			            "win_max_px=%.2f refl_win_max_px=%.2f env_unknown=%u",
+			            "win_max_px=%.2f refl_win_max_px=%.2f env_unknown=%u env_low=%u",
 			            (long long)m_c.camFrames, (long long)m_c.shiftExactN, m_c.shiftExactMaxPx, (long long)m_c.shiftOlderN,
 			            m_c.shiftOlderN ? m_c.shiftOlderSumPx / (double)m_c.shiftOlderN : 0.0, m_c.shiftOlderMaxPx,
-			            m_winMaxPx[0], m_winMaxPx[1], m_c.envUnknown);
+			            m_winMaxPx[0], m_winMaxPx[1], m_c.envUnknown, m_c.envLow);
 		m_winMaxPx[0] = m_winMaxPx[1] = 0;
 		used = strlen(out);
 		if(used + 1 < n)   // ticket 0709: the instances the EXE culled at the drawn tap's camera, drawn from an older tap
@@ -487,6 +497,14 @@ public:
 			            (unsigned long long)(m_geom->keepBytes() >> 20), (unsigned long long)g.kept, g.keptNow,
 			            (unsigned long long)(g.keptBytes / 1024), (unsigned long long)(g.keptBytesMax / 1024),
 			            (unsigned long long)g.returned, (unsigned long long)g.keptEvicted);
+		}
+		// ticket 5234 (fork #52): the skinned palette's route and its checks (both passes)
+		if(strlen(out) + 1 < n)
+		{
+			const size_t u = strlen(out);
+			_snprintf_s(out + u, n - u, _TRUNCATE, " pal buf=%s nonfinite=%lld zero=%lld views=%lld",
+			            m_opt.paletteOwn ? "own" : "rows", (long long)m_c.palNonFinite, (long long)m_c.palZeroBones,
+			            (long long)m_c.palViewsMade);
 		}
 	}
 	ModelsCounters counters() const override
@@ -788,6 +806,7 @@ private:
 				return;
 			}
 			m_layer->setDrawAll(m_opt.drawAll);
+			m_layer->setPaletteOwn(m_opt.paletteOwn);   // ticket 5234
 			m_layer->setKeep(m_keep);   // ticket 0709
 		}
 		if(!m_layer || m_openStarted || m_dbPath.empty())
@@ -967,6 +986,10 @@ private:
 		m_c.unknownDraws += st.unknownDraws;
 		m_c.envMissing += st.envMissing;
 		m_c.envUnknown = st.envUnknown;
+		m_c.envLow = st.envLow;   // ticket 5341
+		m_c.palNonFinite += st.palNonFinite;   // ticket 5234
+		m_c.palZeroBones += st.palZeroBones;
+		m_c.palViewsMade += st.palViewsMade;
 		if(pass == 0)   // ticket 0709
 		{
 			m_c.keepEntries = st.keepEntries;
@@ -1087,6 +1110,7 @@ private:
 	uint32_t m_publishedBits = 0, m_ackedBits = 0;
 	bool m_setAcked = false;
 	bool m_ownSaid = false;
+	bool m_palRowsSaid = false;   // ticket 5234: the TEST ONLY route's line, once
 	bool m_failed = false;
 	std::string m_failWhy;
 	std::shared_ptr<const std::vector<uint8_t>> m_fileImage;

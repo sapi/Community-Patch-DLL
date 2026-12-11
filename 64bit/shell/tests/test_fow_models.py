@@ -423,6 +423,32 @@ def _qpc():
     return q.value
 
 
+def _qpf():
+    import ctypes
+    f = ctypes.c_longlong()
+    ctypes.windll.kernel32.QueryPerformanceFrequency(ctypes.byref(f))
+    return f.value
+
+
+def _day_s(t):
+    """Seconds since local midnight of a time.time() value: the clock of the composite's log stamps (GetLocalTime)."""
+    lt = time.localtime(t)
+    return lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec + (t % 1.0)
+
+
+def _stamp_s(line):
+    """The composite log line's stamp (HH:MM:SS.mmm, local time) in seconds since local midnight."""
+    m = re.match(r"(\d\d):(\d\d):(\d\d)\.(\d{3}) ", line)
+    assert m, line
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)) + int(m.group(4)) / 1000.0
+
+
+def _after_ms(a_s, b_s):
+    """a - b in ms on the seconds-since-midnight clock, across a midnight between them."""
+    d = (a_s - b_s) % 86400.0
+    return (d - 86400.0 if d > 43200.0 else d) * 1000.0
+
+
 def write_exebox(main, open_, boxes, open_qpc, closed_ticks, watch_qpc, title=b"Texture Load Error"):
     """The proxy's box block (shell_shared.h VPShellExeBox) under its seqlock, as proxy_exe_box.cpp writes it."""
     seq = struct.unpack_from("<I", main.read(EXEBOX_OFFSET, 4))[0]
@@ -439,10 +465,21 @@ def test_exe_box_is_not_counted_in_the_wait(run, tmp_path):
     writes it) is left out of the wait for the first mask. The host presents at its full rate (60 map frames well inside the
     wait); a box up from the wait's start for 4 s, then gone: no TIMEOUT while it is up, TIMEOUT 1500 ms of map frames after
     it is gone, its text naming the box time not counted; one note naming the box. Negative: test_no_mask_in_time_is_a_timeout
-    (no block written: the bound as before)."""
+    (no block written: the bound as before).
+
+    Ticket 5251: the box time is checked against what this test wrote, not a wall-clock floor. The wait starts at the
+    host's first map frame (the Present that logs INSTALLED, after the host process, its device and the DLL are up), which
+    is after the box opened; the host leaves out only the box's part inside its wait (the box up to the first map frame is
+    the base of VpExeBoxPause, not counted). So "EXE boxes N ms" = the box written (closed - open, QPC) less the time from
+    its open to the wait's start, which load stretches (a 3500 ms floor failed at 3498, 3394 and 3348 ms under load on
+    2026-12-05). Checked, with a tolerance of 1/16 of the box written: N is never more than the box written; N is the box
+    written less the time from its open to the INSTALLED stamp; and the counted wait in the TIMEOUT text is the time from
+    the box's close to the TIMEOUT stamp (only the time outside the box counts). A box counted in the wait moves both by
+    the box's whole length (4 s, 16 x the tolerance)."""
     import threading
     pid = start_host(run, dict(fow_models_test="ok", fow_models_wait_ms="1500"), seconds=14)
     open_qpc = _qpc()
+    t_open = time.time()
     write_exebox(run.main, True, 1, open_qpc, 0, open_qpc)
     stop = threading.Event()
 
@@ -458,14 +495,26 @@ def test_exe_box_is_not_counted_in_the_wait(run, tmp_path):
     stop.set()
     th.join()
     closed = _qpc()
+    t_closed = time.time()
     write_exebox(run.main, False, 1, 0, closed - open_qpc, closed)
-    t_closed = time.monotonic()
     assert not [ln for ln in flines(run) if "FAILED" in ln], flines(run)
     line = run.wait_log(r"fow_models: LOUD: FAILED TIMEOUT: no mask from the server within 1500 ms of map frames", timeout_s=8)
-    took = time.monotonic() - t_closed
-    assert 1.0 <= took < 4.0, (took, time.monotonic() - t0, line)
-    m = re.search(r"EXE boxes (\d+) ms not counted", line)
-    assert m and 3500 <= int(m.group(1)) <= 5500, line
+    took = time.monotonic() - t0
+    box_ms = (closed - open_qpc) * 1000.0 / _qpf()   # the box this test wrote
+    tol = box_ms / 16.0
+    inst = [ln for ln in flines(run) if "fow_models: INSTALLED:" in ln]
+    assert len(inst) == 1, flines(run)
+    start_ms = _after_ms(_stamp_s(inst[0]), _day_s(t_open))   # the wait's start (at most the INSTALLED stamp) after the open
+    m = re.search(r"\((\d+) map frames in (\d+) ms, .*EXE boxes (\d+) ms not counted", line)
+    assert m, line
+    waited, boxes = int(m.group(2)), int(m.group(3))
+    after_ms = _after_ms(_stamp_s(line), _day_s(t_closed))   # the TIMEOUT after the box closed
+    facts = dict(box_written_ms=round(box_ms), wait_start_after_open_ms=round(start_ms), boxes_ms=boxes, waited_ms=waited,
+                 timeout_after_close_ms=round(after_ms), tol_ms=round(tol), took_s=round(took, 2), line=line)
+    print("5251 facts:", json.dumps(facts))
+    assert boxes <= box_ms + 1, facts   # never more box than was written (%.0f rounding)
+    assert boxes >= box_ms - max(0.0, start_ms) - tol, facts   # the box's whole part inside the wait is left out
+    assert abs(after_ms - (waited - max(0.0, -start_ms))) <= tol, facts   # the counted wait is the time outside the box
     notes = [ln for ln in flines(run) if "the EXE showed a box for" in ln]
     assert len(notes) == 1 and "\"Texture Load Error\", box 1): not counted in the wait for the first mask" in notes[0], notes
     r = prod.result()

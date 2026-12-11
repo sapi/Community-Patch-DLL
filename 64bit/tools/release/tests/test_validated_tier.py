@@ -229,7 +229,8 @@ class TinySavePath(unittest.TestCase):
         I = self.inst
         for tag in ('Release-5.5', 'Release-5.5.0', 'Release-5.5-beta5'):
             self.assertEqual(I.vp_of_tag(tag), '5.5', tag)
-        for tag in ('Release-5.4.8', 'Release-5.4.8-beta4', 'Release-5.5.1', 'master', None):
+        # ticket 5381 (D396): Release-5.5.1 is its own release, '5.5.1' (was None, impl-5384 #36770; test_vp551_5381.py)
+        for tag in ('Release-5.4.8', 'Release-5.4.8-beta4', 'master', None):
             self.assertIsNone(I.vp_of_tag(tag), tag)
         self.assertEqual(I.tiny_save(NS(tag='Release-5.4.8'), {}), (I.TINY_SAVE, I.TINY_SHA256))
         p, h = I.tiny_save(NS(tag='Release-5.5'), {})

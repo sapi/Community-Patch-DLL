@@ -111,6 +111,14 @@ Token LuaBegin();      // ok when nothing impure (Lua epoch) is in flight and th
 bool LuaGet(const std::string& key, std::string& value);
 // Bracketed fill (D30 condition 3) and condition 2 (the server's engine word unchanged across the read).
 void LuaPut(const Token& t, const std::string& key, const std::string& value);
+// Ticket 5242 F2b, for the swept functions' lean cache (proxy_lua.cpp; vp_wire.h LuaLean*), which keeps its entries
+// itself: LuaNow gives the Lua epoch when a hit may be answered (local answers on, nothing impure in flight, no
+// generation change: LuaGet's condition); LuaKeep says whether replies read under t may be kept with t.epoch (LuaPut's
+// checks; a read during which the server called the engine is counted as not kept); LuaAnswered counts a local answer
+// as a UI-Lua hit.
+bool LuaNow(long& epoch);
+bool LuaKeep(const Token& t);
+void LuaAnswered();
 // Shadow mode: the next crossing of this thread (the pure-listed kRt_LuaCall) is discounted in the Lua epoch; after
 // its End, LuaShadowEnd closes the discount.
 void LuaShadowMarkNext();

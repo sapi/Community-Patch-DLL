@@ -795,7 +795,9 @@ ok; **save test PASS 09:15-09:37** (30,666 / 351,496 / 689,879 = the reference c
 0084, 0103, oldsave ok; refsave ok; **instance** (c5h-b, 09:42-09:59): tiny **181,998** and huge **402,070** answers
 verified, 0 mismatches, 0 lock errors, no FALLBACK. **wholegames** (local): the first run's Standard Pangaea and Small
 Pangaea arms failed at 11:09:14 within 0 s with rc 3221225794 (0xC0000142, STATUS_DLL_INIT_FAILED: no process could
-start at that moment; the agent session was paused by the account's usage limit at the same time) [L; cause I]; rerun
+start at that moment; the agent session was paused by the account's usage limit at the same time) [L; cause I;
+corrected 2026-12-04, ticket 5216: not the machine as a whole but the run's own process tree, whose console host had
+gone with the paused or stopped task shell: `research/06-tooling-and-workflows/test-runs-no-error-boxes.md` 2-3]; rerun
 11:31-14:57: **4 of 4 x64 = x86, identical**, the same endings and rows as the first take (903,979 / 2,255,970 /
 1,622,664 / 1,708,434). **hi_journey**: on c5h-f (14:57-15:41) release-basic passed on both routes but release-large
 failed **identically on both routes** at step 11 ("plot [50, 50] not under the cursor at its pixel now, nor after a

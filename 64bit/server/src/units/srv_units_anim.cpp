@@ -4,6 +4,7 @@
 #include "srv_units_anim.h"
 
 #include <algorithm>
+#include <chrono>   // ticket 5347: ApplyTimes (steady clock; this file is also linked without srv_render_common)
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -198,10 +199,90 @@ void AnimFeed::walkStops(const UnitsCore& core, ca::TimelineFrame& out)
 	}
 }
 
+// ---- ticket 5196 (hunk H3): the flight clip of a unit an extra flies (the header: flying) --------------------------------
+void AnimFeed::flying(int32_t owner, int32_t id, bool on, bool held)
+{
+	if(!m_started)
+		return;
+	if(!on && m_flying.empty() && m_flightWant.empty())
+		return;   // nothing flies: every grounded unit of the table passes here
+	const int64_t key = UnitKeyOf(owner, id);
+	if(held)
+	{
+		m_flightWant.erase(key);
+		if(m_flying.erase(key))
+			m_c.flightForgot++;   // the fight owns the figures: no event
+		return;
+	}
+	if(on == (m_flying.count(key) != 0))
+		m_flightWant.erase(key);
+	else
+		m_flightWant[key] = on;
+}
+
+// At the close's end, after the creates and the table follow, before the walks' stops and turns: the changes asked by this
+// frame's build. Every want is asked again by the next build, so none is kept past the close.
+void AnimFeed::flights(const UnitsCore& core, ca::TimelineFrame& out)
+{
+	for(const auto& kv : m_flightWant)
+	{
+		const int64_t key = kv.first;
+		const bool on = kv.second;
+		const int32_t owner = (int32_t)(key >> 32), id = (int32_t)(uint32_t)key;
+		if(!m_held.count(key) || m_hold.named(owner, id) || m_returning.count(std::make_pair(owner, id)))
+		{
+			if(!m_held.count(key) && m_flightGone.count(key))
+				m_c.flightForgot++;   // removed in this close with no create after it: forgotten, not waiting
+			else
+				m_c.flightWaits++;
+			continue;
+		}
+		auto fc = m_face.find(key);
+		int facing = fc != m_face.end() && fc->second >= 0 && fc->second <= 5 ? fc->second : -1;
+		SrvFeed::UnitRecord r;
+		if(facing < 0 && core.record(owner, id, r) && r.facing >= 0 && r.facing <= 5)
+			facing = r.facing;
+		ca::TimelineEvent ev;
+		ev.player = owner;
+		ev.id = id;
+		if(facing >= 0)
+		{
+			ev.kind = on ? ca::EventKind::Move : ca::EventKind::Arrive;
+			ev.a = facing;
+			ev.b = 0;   // Move: no path
+		}
+		else
+		{
+			ev.kind = ca::EventKind::Action;
+			ev.action = on ? ca::ActionKind::Run : ca::ActionKind::Idle;   // 1400 / 1000 for every figure
+			m_c.flightNoFacing++;
+		}
+		out.events.push_back(ev);
+		m_c.events++;
+		if(on)
+		{
+			m_flying.insert(key);
+			m_c.flightMoves++;
+		}
+		else
+		{
+			m_flying.erase(key);
+			m_c.flightArrives++;
+			if(facing >= 0)
+				m_face[key] = (int8_t)facing;   // issue 4772's rule follows the arrive event (WalkFacings::follow)
+		}
+	}
+	m_flightWant.clear();
+	m_flightGone.clear();
+}
+
 void AnimFeed::start()
 {
 	m_started = true;
 	m_startPending = true;
+	m_flying.clear();       // ticket 5196: the start's creates park every unit; a flight is asked again by the next build
+	m_flightWant.clear();
+	m_flightGone.clear();
 	m_ops.clear();
 	m_combats.clear();   // issue 4774
 	m_late.clear();      // issue 4783
@@ -693,6 +774,7 @@ void AnimFeed::setFightPlayer(AnimFightPlayer* p)
 	m_freezeNow.clear();
 	m_fightHeldMoves.clear();
 	m_fightHeldDest.clear();   // ticket 0987
+	m_fightNotes.clear();      // ticket 5117 (1): the old clock's fights are gone with it
 }
 
 void AnimFeed::setAirCap(double seconds)
@@ -785,7 +867,81 @@ void AnimFeed::endFights(const std::vector<OwnerEnd>& ends, const UnitsCore& cor
 			m_loud.push_back("fight seq " + std::to_string(e.seq) + " (event id " + std::to_string(e.owner) +
 			                 ") refused by the choreography: " + e.text +
 			                 ": it ends at once (OwnerEnd Refused), its held ops come back now, its figures stay idle");
+		// ticket 5117 (1): the fight's end line, every fight (the note taken at its add; none: a fight of a clock before it)
+		auto ni = m_fightNotes.find(e.seq);
+		FightNote n;
+		if(ni != m_fightNotes.end())
+		{
+			n = ni->second;
+			m_fightNotes.erase(ni);
+		}
+		char head[200];
+		snprintf(head, sizeof(head), "units: fight end (5117): seq %u event %u %s after %.3f s (frames %lld-%lld)", e.seq, e.owner,
+		         fightEndName(e.why), e.elapsed, (long long)n.addFrame, (long long)frameId);
+		std::string line = head;
+		if(!n.behind.empty())
+			line += ", queued behind a fight of its " + n.behind;
+		line += ": " + (n.kind.empty() ? std::string("kind ?") : n.kind) + "; attacker " +
+		        (n.attacker.empty() ? std::string("?") : n.attacker) + heldText(n.ao, n.au) + "; defender " +
+		        (n.defender.empty() ? std::string("?") : n.defender) + heldText(n.dob, n.du);
+		if(e.why == FightEnd::Refused)
+			line += "; refused: " + e.text;
+		m_endLines.push_back(line);
 	}
+}
+
+// Ticket 5117 (1): "owner/unit TYPE" (the controller's input first, then the table's record), or "city owner/city".
+std::string AnimFeed::sideText(const UnitsCore& core, int32_t owner, int32_t unit, int32_t city) const
+{
+	if(unit < 0)
+		return city >= 0 ? "city " + std::to_string(owner) + "/" + std::to_string(city) : std::string("none");
+	std::string type;
+	const cu::UnitInput* in = m_runner ? m_runner->controller().unitInput(owner, unit) : nullptr;
+	if(in)
+		type = in->unit_type;
+	SrvFeed::UnitRecord r;
+	if(type.empty() && core.record(owner, unit, r))
+	{
+		const auto t = core.lookups().units.find(r.unitType);
+		type = t != core.lookups().units.end() ? t->second : "type " + std::to_string(r.unitType);
+	}
+	return std::to_string(owner) + "/" + std::to_string(unit) + " " + (type.empty() ? std::string("(no record)") : type);
+}
+
+// Ticket 5117 (1): the controller's hold of a unit side at the fight's end: "" when held and well (or no runner, a city)
+std::string AnimFeed::heldText(int32_t owner, int32_t unit) const
+{
+	if(!m_runner || unit < 0)
+		return "";
+	const ca::AnimStatus* st = m_runner->controller().status(owner, unit);
+	if(!st)
+		return " (not held by the controller)";
+	if(!st->ok())
+		return std::string(" (failed in the controller: ") + ca::name(st->code) + ")";
+	return "";
+}
+
+void AnimFeed::noteFight(const UnitsCore& core, const SrvFeed::CombatRecord& rec, bool attackerBehind, bool defenderBehind)
+{
+	FightNote n;
+	n.kind = "kind " + std::to_string(rec.kind) + ((rec.flags & SrvFeed::kCombatRanged) ? " ranged" : " melee");
+	if(rec.flags & SrvFeed::kCombatBombing)
+		n.kind += " bombing";
+	if(rec.flags & SrvFeed::kCombatAirSweep)
+		n.kind += " air-sweep";
+	if(rec.nuclearLevel > 0)
+		n.kind += " nuclear " + std::to_string((int)rec.nuclearLevel);
+	if((rec.flags & SrvFeed::kCombatGameRead) && !(rec.flags & SrvFeed::kCombatActiveTurn))
+		n.kind += " ai-turn";   // the clock's barrier while the human watches (0321 3.3)
+	n.attacker = sideText(core, rec.attackerOwner, rec.attackerUnit, rec.attackerCity);
+	n.defender = sideText(core, rec.defenderOwner, rec.defenderUnit, rec.defenderCity);
+	n.ao = rec.attackerOwner;
+	n.au = rec.attackerCity >= 0 ? -1 : rec.attackerUnit;
+	n.dob = rec.defenderOwner;
+	n.du = rec.defenderCity >= 0 ? -1 : rec.defenderUnit;
+	n.behind = attackerBehind && defenderBehind ? "attacker and defender" : attackerBehind ? "attacker" : defenderBehind ? "defender" : "";
+	n.addFrame = m_frameId;
+	m_fightNotes[rec.seq] = n;
 }
 
 void AnimFeed::fightsFrame(const UnitsCore& core, ca::TimelineFrame& out)
@@ -855,6 +1011,9 @@ void AnimFeed::fightsFrame(const UnitsCore& core, ca::TimelineFrame& out)
 				continue;
 			const CombatIn& c = m_combats[(size_t)o.combat];
 			const uint64_t fightsBefore = m_clock->counters().fights;
+			// ticket 5117 (1): whether an earlier fight (playing or queued) names one of its units, before it is added
+			const bool aBehind = c.rec.attackerUnit >= 0 && m_clock->inFight(c.rec.attackerOwner, c.rec.attackerUnit);
+			const bool dBehind = c.rec.defenderUnit >= 0 && m_clock->inFight(c.rec.defenderOwner, c.rec.defenderUnit);
 			std::string aw;
 			if(!m_clock->add(c.rec, c.members.empty() ? nullptr : c.members.data(), (uint32_t)c.members.size(), aw, c.cityPlot,
 			                 c.resumed))   // ticket 0742
@@ -865,6 +1024,7 @@ void AnimFeed::fightsFrame(const UnitsCore& core, ca::TimelineFrame& out)
 			}
 			if(m_clock->counters().fights == fightsBefore)
 				continue;   // Quick Combat or not visualised: no fight, nothing held (0321 4.1, 7)
+			noteFight(core, c.rec, aBehind, dBehind);   // ticket 5117 (1)
 			// issue 4726: the attacker, the defender, the interceptor and the damage members that are units (their damage
 			// and deaths are the fight's area hits: in the EXE they wait as children of the combat, 0321 3.2's parent rule)
 			std::vector<std::pair<int32_t, int32_t>> fighters;
@@ -1161,11 +1321,49 @@ bool AnimFeed::createOf(const UnitsCore& core, int32_t owner, int32_t id, ca::Ti
 	return true;
 }
 
+// Ticket 5118 (acceptance 4): a held unit's bound art before a remove + create, and the swap line after it.
+AnimFeed::ArtBefore AnimFeed::artBefore(int64_t key) const
+{
+	ArtBefore b;
+	auto he = m_heldEmbarked.find(key);
+	auto hr = m_heldRow.find(key);
+	if(he == m_heldEmbarked.end() || hr == m_heldRow.end())
+		return b;
+	b.have = true;
+	b.embarked = he->second;
+	b.row = hr->second;
+	return b;
+}
+
+void AnimFeed::swapLine(const UnitsCore& core, int32_t owner, int32_t id, const ArtBefore& b, const char* why)
+{
+	const int64_t key = UnitKeyOf(owner, id);
+	auto he = m_heldEmbarked.find(key);
+	auto hr = m_heldRow.find(key);
+	if(!b.have || he == m_heldEmbarked.end() || hr == m_heldRow.end() || (he->second == b.embarked && hr->second == b.row))
+		return;
+	std::string type = "(no record)";
+	SrvFeed::UnitRecord r;
+	if(core.record(owner, id, r))
+	{
+		auto t = core.lookups().units.find(r.unitType);
+		type = t != core.lookups().units.end() ? t->second : "unit type " + std::to_string(r.unitType);
+	}
+	const char* w = why ? why : (he->second != b.embarked ? "the Embark's model swap" : "a creation of a held key");
+	char line[512];
+	snprintf(line, sizeof(line), "units: art swap (5118): unit %d/%d %s: %s -> %s (embarked %d -> %d; %s, frame %lld)", owner, id,
+	         type.c_str(), b.row.empty() ? "the land row" : b.row.c_str(), hr->second.empty() ? "the land row" : hr->second.c_str(),
+	         b.embarked ? 1 : 0, he->second ? 1 : 0, w, (long long)m_frameId);
+	m_endLines.push_back(line);
+	m_artSwaps++;
+}
+
 void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::TimelineFrame& out, std::vector<cu::PlayerInput>& players)
 {
 	out = ca::TimelineFrame();
 	players.clear();
 	m_loud.clear();   // issue 4739: before the start's creates (was in fightsFrame, after them)
+	m_endLines.clear();   // ticket 5117 (1)
 	// the clock (decision 6): the step between two drawn frames of the scene's frame clock; the first frame steps 0
 	double dt = m_haveFrame ? (tMs - m_lastMs) / 1000.0 : 0.0;
 	if(!std::isfinite(dt) || dt < 0)
@@ -1210,11 +1408,14 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		m_held.insert(key);
 		m_unformed.erase(key);
 		m_heldEmbarked[key] = (ev.unit.flags & cu::kFlagEmbarked) != 0;
+		m_heldRow[key] = ev.unit.art_row;   // ticket 5118
 		owners.insert(owner);
 		m_face[key] = ev.unit.facing;   // issue 4772
 		m_routeBuild.erase(key);        // ticket 5222
 		m_routeWalk.erase(key);
 		endWalk(key);
+		if(m_flying.erase(key) && !m_flightWant.count(key))
+			m_flightWant[key] = true;   // ticket 5196: the create parks it (1000); still flying: the move again after it
 		return true;
 	};
 	auto doRemove = [&](int32_t owner, int32_t id) {
@@ -1226,10 +1427,20 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 			m_c.removes++;
 		}
 		m_heldEmbarked.erase(key);
+		m_heldRow.erase(key);   // ticket 5118
 		m_face.erase(key);   // issue 4772
 		m_routeBuild.erase(key);   // ticket 5222
 		m_routeWalk.erase(key);
 		endWalk(key);
+		// ticket 5196: a removed unit flies no more (no event); a create in this close (an embark swap, the table follow)
+		// gets its move again: the want is dropped at the close's end when the controller does not hold the unit then
+		// (counted flightForgot, lead-0042 #35749 point 2)
+		if(m_flying.erase(key))
+		{
+			m_flightGone.insert(key);
+			if(!m_flightWant.count(key))
+				m_flightWant[key] = true;
+		}
 	};
 	if(m_startPending)
 	{
@@ -1340,9 +1551,11 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		}
 		if(o.kind == SrvFeed::kUnitCreated || (o.kind == SrvFeed::kUnitEmbark && !held))
 		{
+			const ArtBefore before = artBefore(key);   // ticket 5118: the swap line
 			if(held)
 				doRemove(o.owner, o.id);   // a creation of a held key: remove + create (era change, S3)
-			doCreate(o.owner, o.id);
+			if(doCreate(o.owner, o.id) && held)
+				swapLine(core, o.owner, o.id, before, nullptr);   // an Embark's model swap (S3) or an era change
 			continue;
 		}
 		const bool mapped = o.kind == SrvFeed::kUnitMoved || o.kind == SrvFeed::kUnitTeleported || o.kind == SrvFeed::kUnitRebased ||
@@ -1595,11 +1808,17 @@ void AnimFeed::close(const UnitsCore& core, double tMs, int64_t frameId, ca::Tim
 		const bool tableEmbarked = (r.flags & cu::kFlagEmbarked) != 0;
 		if(he != m_heldEmbarked.end() && he->second != tableEmbarked)
 		{
+			const ArtBefore before = artBefore(key);   // ticket 5118: the swap line
 			doRemove(owner, id);
 			if(doCreate(owner, id))
+			{
 				m_c.rereads++;
+				swapLine(core, owner, id, before, "the table follow (4739)");
+			}
 		}
 	}
+	if(!m_flightWant.empty())
+		flights(core, out);        // ticket 5196 (H3): the flight clip's starts and ends, after the frame's creates
 	if(m_posExe && !m_walks.empty())
 		walkStops(core, out);      // ticket 5237: the roots' stops and moves on, before the turns
 	if(m_posExe && !m_walks.empty())
@@ -1767,6 +1986,9 @@ bool AnimRunner::apply(const ca::TimelineFrame& f, const std::vector<cu::PlayerI
 		why = "the controller is not open";
 		return false;
 	}
+	using ApplyClock = std::chrono::steady_clock;   // ticket 5347: ApplyTimes
+	using ApplyMs = std::chrono::duration<double, std::milli>;
+	const ApplyClock::time_point q0 = ApplyClock::now();
 	if(!players.empty())
 		m_ctl.addPlayers(players);
 	for(const cu::PlayerInput& p : players)   // ticket 5079: the player rows as the controller has them (tableInput's art)
@@ -1882,7 +2104,16 @@ bool AnimRunner::apply(const ca::TimelineFrame& f, const std::vector<cu::PlayerI
 			}
 		m_fightFlags.swap(flags);
 		for(const std::string& l : m_feed->lastLoud())
-			core.note(Status::kAnimFailed, "", "issue 4774: %s", l.c_str());   // the first 20, then every 100th
+		{
+			// ticket 5256: an owner-0 end ('fight seq N ends ... with no EXE event id', 4783) is said once per fight with a
+			// once key outside the per-status limit (the first 20, then every 100th), which other AnimFailed lines (the
+			// embarked art's) may have used up; the key also carries the owner-0 end count, so a seq seen again after a
+			// load is said too. Every other line as before.
+			std::string key;
+			if(l.compare(0, 10, "fight seq ") == 0 && l.find(" with no EXE event id") != std::string::npos)
+				key = "owner0|" + l.substr(10, l.find(' ', 10) - 10) + "|" + std::to_string(m_feed->counters().ownerZeroEnds);
+			core.note(Status::kAnimFailed, key, "issue 4774: %s", l.c_str());
+		}
 	}
 	// issue 4724: the walks back that are over (as returning() told the feed in this frame's close) end; the others step
 	// by the frame's dt; every motion goes to the placement for this frame's prepare
@@ -1930,7 +2161,12 @@ bool AnimRunner::apply(const ca::TimelineFrame& f, const std::vector<cu::PlayerI
 				m_ctl.setRate(ca::Controller::UnitKey(p, id), m_feed->fights()->unitRate(p, id));
 			}
 	}
+	const ApplyClock::time_point q1 = ApplyClock::now();
 	const ca::AnimStatus st = m_ctl.apply(f, drawn);
+	const ApplyClock::time_point q2 = ApplyClock::now();
+	m_times.pre_ms = ApplyMs(q1 - q0).count();
+	m_times.ctl_ms = ApplyMs(q2 - q1).count();
+	m_times.post_ms = 0;
 	if(!st.ok())
 	{
 		why = std::string(ca::name(st.code)) + ": " + st.text;
@@ -1964,6 +2200,7 @@ bool AnimRunner::apply(const ca::TimelineFrame& f, const std::vector<cu::PlayerI
 		          s.player, s.id, type.c_str(), ca::name(s.status.code), s.status.text.c_str());
 	}
 	m_failed.swap(failedNow);
+	m_times.post_ms = ApplyMs(ApplyClock::now() - q2).count();   // ticket 5347
 	return true;
 }
 
@@ -2394,9 +2631,38 @@ void AnimRunner::fillFigures(cu::UnitScene& sc) const
 	{
 		auto it = by.find(UnitKeyOf(u.player, u.id));
 		u.figures = it == by.end() ? std::vector<cu::FigureInput>() : it->second;
+		if(m_followBound)
+			followBound(u);   // ticket 5118: after the view, before the view remembers it
 	}
 	if(m_feed)
 		m_feed->view().remember(sc, copy);   // issue 4774: the base of a view taken next frame
+}
+
+// Ticket 5118 (header: setDrawnArtFollowsBound): a unit the controller holds is drawn with the art row and the embarked bit
+// of the input it bound at its last create, when the scene's differ (the figures are of that art).
+void AnimRunner::followBound(cu::UnitInput& u) const
+{
+	const int64_t key = UnitKeyOf(u.player, u.id);
+	const cu::UnitInput* b = m_ctl.unitInput(u.player, u.id);
+	const uint8_t be = b ? (uint8_t)(b->flags & cu::kFlagEmbarked) : 0, de = (uint8_t)(u.flags & cu::kFlagEmbarked);
+	if(!b || (b->art_row == u.art_row && be == de))
+	{
+		m_following.erase(key);   // the episode (if any) ends: the two agree again, or the controller does not hold it
+		return;
+	}
+	if(m_following.insert(key).second)
+	{
+		char line[512];
+		snprintf(line, sizeof(line),
+		         "units: drawn art follows the controller (5118): unit %d/%d %s drawn with %s (embarked %d), the controller's "
+		         "figures' art; the scene had %s (embarked %d)",
+		         (int)u.player, (int)u.id, u.unit_type.c_str(), b->art_row.empty() ? "the land row" : b->art_row.c_str(), be ? 1 : 0,
+		         u.art_row.empty() ? "the land row" : u.art_row.c_str(), de ? 1 : 0);
+		m_followLines.push_back(line);
+	}
+	u.art_row = b->art_row;
+	u.flags = (uint8_t)((u.flags & ~cu::kFlagEmbarked) | be);
+	m_followCount++;
 }
 
 // ---- issue 4774: the fight player on the runner's controller (4782's FightPlayer, 4775's CombatRun) -----------------------

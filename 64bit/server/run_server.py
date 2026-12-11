@@ -156,6 +156,12 @@ def set_save_mods(save: Path, mods) -> str:
     return 'set'
 
 
+def server_exe(b: Path) -> Path:
+    """Ticket 5135 (D366): the server in a build_server.py bin folder: VP64Server.exe, else server.exe of a build before
+    the rename."""
+    return next((b / n for n in ('VP64Server.exe', 'server.exe') if (b / n).is_file()), b / 'VP64Server.exe')
+
+
 def sha256(p: Path) -> str:
     h = hashlib.sha256()
     with p.open('rb') as f:
@@ -402,7 +408,7 @@ def main():
     # machine's commit (131 GB on 2026-11-17).
     cap = None if a.mem_cap_gb is None else int(a.mem_cap_gb * (1 << 30))
     with (run / 'server-stdout.txt').open('w', encoding='utf-8') as out:
-        cp = jobcap.run([str(b / 'server.exe'), '--config', str(run / 'server.cfg')], cap, timeout=a.timeout,
+        cp = jobcap.run([str(server_exe(b)), '--config', str(run / 'server.cfg')], cap, timeout=a.timeout,
                         log=print, stdout=out, stderr=subprocess.STDOUT, cwd=str(run))
     for e in cp.jobcap_events:
         print(f"run_server: the memory cap ended or held pid {e['pid']} ({e['image']}): {e['action']}")
@@ -497,14 +503,14 @@ def write_remote_config(a):
         k, _, v = kv.partition('=')
         cfg[k] = v
     lines = ['# remote-mode server.cfg written by server/run_server.py --remote-config (epic 2300)',
-             f'# server: {b / "server.exe"} --remote --section <name> --config {a.remote_config.resolve()}']
+             f'# server: {server_exe(b)} --remote --section <name> --config {a.remote_config.resolve()}']
     if loc_db:
         lines.append(f'# localization database {a.loc_db} sha256 {sha256(loc_db)}')
     lines += [f'{k}={v}' for k, v in cfg.items()]
     path = a.remote_config.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    print(f'run_server: remote-mode config written to {path} (run folder {run}); server_exe={b / "server.exe"}')
+    print(f'run_server: remote-mode config written to {path} (run folder {run}); server_exe={server_exe(b)}')
 
 
 def game_over_line(report: Path):

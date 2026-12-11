@@ -16,10 +16,13 @@
 #include <vector>
 
 #include "units/srv_units_core.h"
+#include "units/srv_units_anim.h"   // ticket 5196 (hunk H3): AnimFeed::flying
 #include "extras/units/srv_units_extras.h"
 #include "extras/units/srv_unit_garrison.h"
 #include "../../../../render/src/extras/units/garrison_perimeter.h"   // issue 4983 (D243): the module's decorator
 #include "srv_options.h"
+#include "srv_render_common.h"   // ticket 5273: RLog / RNote, LogOpen
+#include "srv_render_scene.h"    // ticket 5273: Scene::totalsLine
 
 // server.exe's SrvOptions() (server/src/srv_options.cpp) for the render units: every option at its default
 static Vp64Opt::Options g_options;
@@ -139,11 +142,12 @@ struct Fixture
 {
 	FakePort port;
 	UnitsCore core;
-	Fixture() : core(port, Log)
+	explicit Fixture(int8_t facing1002 = 2) : core(port, Log)   // ticket 5196: the fighter's facing (7: none for a flight)
 	{
 		port.players = {Player(0, 0, 0), Player(1, 1, 0)};
 		port.units = {Rec(0, 1001, 7, 23, cu::kFlagVisible, 1), Rec(0, 1002, 8, 23, 0, 2), Rec(0, 1003, 7, 24, cu::kFlagDead, 3),
 		              Rec(0, 1004, 7, 25, cu::kFlagInvisible, 4), Rec(1, 2001, 7, 26, cu::kFlagInvisible, 5)};
+		port.units[1].facing = facing1002;
 		core.setDatabase(TestLookups(), nullptr);
 		core.onBatch(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 23), Ev(2, SrvFeed::kUnitCreated, 0, 1002, 8, 0, 23),
 		                      Ev(3, SrvFeed::kUnitCreated, 0, 1003, 7, 0, 24), Ev(4, SrvFeed::kUnitCreated, 0, 1004, 7, 0, 25),
@@ -635,6 +639,264 @@ bool CaseHeldInFight()
 	return true;
 }
 
+// ---- ticket 5196 (hunk H3): UnitOverride::flying -> the controller's move (1400) / arrive (1000) at the frame's close ----
+namespace ca = c5r::unitanim;
+
+// The events a frame gives one unit, by kind
+struct UnitEvents
+{
+	int moves = 0, arrives = 0, runs = 0, idles = 0, other = 0, facing = -9;
+	int total() const { return moves + arrives + runs + idles + other; }
+};
+UnitEvents EventsFor(const ca::TimelineFrame& tf, int owner, int id)
+{
+	UnitEvents e;
+	for(const ca::TimelineEvent& ev : tf.events)
+	{
+		if(ev.player != owner || ev.id != id || ev.kind == ca::EventKind::Create)
+			continue;
+		if(ev.kind == ca::EventKind::Move)
+			e.moves++, e.facing = ev.a;
+		else if(ev.kind == ca::EventKind::Arrive)
+			e.arrives++, e.facing = ev.a;
+		else if(ev.kind == ca::EventKind::Action && ev.action == ca::ActionKind::Run && ev.figures.all)
+			e.runs++;
+		else if(ev.kind == ca::EventKind::Action && ev.action == ca::ActionKind::Idle && ev.figures.all)
+			e.idles++;
+		else
+			e.other++;
+	}
+	return e;
+}
+
+// The scene and the controller's feed of one fixture, frame by frame (build, then close, as UnitsHost does)
+struct FlightRig
+{
+	Fixture f;
+	AnimFeed feed;
+	ca::TimelineFrame tf;
+	std::vector<cu::PlayerInput> players;
+	BuiltFrame b;
+	double t = 1100;
+	int64_t id = 1;
+	explicit FlightRig(UnitsExtras* m, int8_t facing1002 = 2) : f(facing1002)
+	{
+		if(m)
+			f.core.setExtras(m);
+		f.core.setAnimFeed(&feed);
+		feed.start();
+	}
+	void frame()
+	{
+		f.core.build(nullptr, nullptr, t, b, id);
+		feed.close(f.core, t, id, tf, players);
+		t += 33;
+		id++;
+	}
+};
+
+// The extra flies 1002 (the hidden fighter in the city) while `fly` is set: shown, lifted, flying
+StandIn* Flier(const bool* fly, bool setFlying = true)
+{
+	StandIn* x = new StandIn();
+	x->fn = [fly, setFlying](const UnitExtraUnit& u, UnitOverride& io, std::string&) {
+		if(u.rec->id == 1002 && *fly)
+		{
+			io.show = true;
+			io.root = true;
+			io.rootX = 100;
+			io.rootY = 50;
+			io.lift = 60;
+			io.flying = setFlying;
+		}
+		return true;
+	};
+	return x;
+}
+
+bool CaseFlyingClip()
+{
+	g_log.clear();
+	bool fly = false;
+	std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+	FlightRig r(m.get());
+	r.frame();   // the start's creates; nothing flies
+	EXPECT(r.feed.holds(0, 1002) && EventsFor(r.tf, 0, 1002).total() == 0 && r.feed.flyingUnits() == 0);
+	// the override starts: one move (1400) at this frame's close, with the unit's facing (2, its create's)
+	fly = true;
+	r.frame();
+	UnitEvents e = EventsFor(r.tf, 0, 1002);
+	EXPECT(e.moves == 1 && e.total() == 1 && e.facing == 2 && r.feed.givenFlying(0, 1002));
+	EXPECT(EventsFor(r.tf, 0, 1001).total() == 0);   // a unit the extra leaves alone: nothing
+	// the level held: no event in the next frames
+	for(int i = 0; i < 5; ++i)
+	{
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);
+	}
+	// the override ends: one arrive (1000), then nothing
+	fly = false;
+	r.frame();
+	e = EventsFor(r.tf, 0, 1002);
+	EXPECT(e.arrives == 1 && e.total() == 1 && e.facing == 2 && !r.feed.givenFlying(0, 1002) && r.feed.flyingUnits() == 0);
+	r.frame();
+	EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);
+	EXPECT(r.feed.counters().flightMoves == 1 && r.feed.counters().flightArrives == 1 && r.feed.counters().flightNoFacing == 0);
+	// #7520 point 3: a unit held in a fight is never given one. It flies; the fight holds it: forgotten, no event (no
+	// arrive: the fight owns the figures); while held, nothing; released and still flown: the move again
+	fly = true;
+	r.frame();
+	EXPECT(EventsFor(r.tf, 0, 1002).moves == 1);
+	r.f.core.setHeldInFight(0, 1002, true);
+	for(int i = 0; i < 3; ++i)
+	{
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).total() == 0 && !r.feed.givenFlying(0, 1002));
+	}
+	EXPECT(r.feed.counters().flightForgot == 1 && r.f.core.counters().xHeld >= 3);
+	r.f.core.setHeldInFight(0, 1002, false);
+	r.frame();
+	e = EventsFor(r.tf, 0, 1002);
+	EXPECT(e.moves == 1 && e.total() == 1);   // released while the extra still flies it: exactly one move (#35749)
+	for(int i = 0; i < 3; ++i)
+	{
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);
+	}
+	// held from the start of a flight: never a move
+	fly = false;
+	r.frame();
+	EXPECT(EventsFor(r.tf, 0, 1002).arrives == 1);
+	r.f.core.setHeldInFight(0, 1002, true);
+	fly = true;
+	for(int i = 0; i < 3; ++i)
+	{
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);
+	}
+	r.f.core.setHeldInFight(0, 1002, false);
+	fly = false;
+	r.frame();
+	EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);   // it never flew: nothing to land
+	EXPECT(r.feed.counters().flightMoves == 3 && r.feed.counters().flightArrives == 2);
+	return true;
+}
+
+// The flight's edges: no facing (action run / idle); the module dropped mid-flight (it lands); a removal (forgotten, no
+// event); a load (start: the creates park every unit, the move again); an extra that lifts without the level: no event;
+// no extra in effect: the frames' events are those of a scene with no module
+bool CaseFlyingEdges()
+{
+	g_log.clear();
+	bool fly = true;
+	{
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+		FlightRig r(m.get(), 7);   // facing 7 (no direction): the record and the create give no facing 0-5
+		r.frame();
+		UnitEvents e = EventsFor(r.tf, 0, 1002);
+		EXPECT(e.runs == 1 && e.total() == 1 && r.feed.counters().flightNoFacing == 1);
+		fly = false;
+		r.frame();
+		e = EventsFor(r.tf, 0, 1002);
+		EXPECT(e.idles == 1 && e.total() == 1 && r.feed.counters().flightNoFacing == 2);
+	}
+	{
+		// the extras module goes away mid-flight (the host drops a module with nothing in effect): the unit lands
+		fly = true;
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+		FlightRig r(m.get());
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).moves == 1);
+		r.f.core.setExtras(nullptr);
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).arrives == 1 && r.feed.flyingUnits() == 0);
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).total() == 0);
+	}
+	{
+		// a removal of a flying unit: forgotten with no event of its own (the remove)
+		fly = true;
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+		FlightRig r(m.get());
+		r.frame();
+		EXPECT(r.feed.givenFlying(0, 1002));
+		r.f.port.units.erase(r.f.port.units.begin() + 1);
+		r.f.core.onBatch(BatchOf({Ev(6, SrvFeed::kUnitDestroyed, 0, 1002, 0, 0, 23)}), r.t - 10);
+		const uint64_t forgot = r.feed.counters().flightForgot, waits = r.feed.counters().flightWaits;
+		r.frame();
+		UnitEvents e = EventsFor(r.tf, 0, 1002);
+		EXPECT(!r.feed.givenFlying(0, 1002) && e.moves == 0 && e.arrives == 0 && r.feed.flyingUnits() == 0);
+		// lead-0042 #35749 point 2: counted as forgotten, not as a wait
+		EXPECT(r.feed.counters().flightForgot == forgot + 1 && r.feed.counters().flightWaits == waits);
+	}
+	{
+		// mode exe (lead-0042 #35749 point 1): the flight's move opens no walk, so a flying unit gets no stop, resume, turn or
+		// stand from the walks' code while it flies: after N closes its events are its one move only
+		fly = false;
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+		FlightRig r(m.get());
+		r.f.core.setPositionsExe(true);
+		EXPECT(r.feed.positionsExe());
+		r.frame();
+		fly = true;
+		int moves = 0, others = 0;
+		for(int i = 0; i < 12; ++i)
+		{
+			r.frame();
+			const UnitEvents e = EventsFor(r.tf, 0, 1002);
+			moves += e.moves;
+			others += e.total() - e.moves;
+			EXPECT(r.feed.walksOpen() == 0 && !r.feed.walkOpen(0, 1002));
+		}
+		const AnimCounters& c = r.feed.counters();
+		EXPECT(moves == 1 && others == 0 && c.stands == 0 && c.standsDropped == 0 && c.resumes == 0 && c.arrivesStood == 0 &&
+		       c.turns == 0 && c.walkSamples == 0);
+		fly = false;
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).arrives == 1 && EventsFor(r.tf, 0, 1002).total() == 1);
+	}
+	{
+		// a load (the controller starts again): the move again after the start's creates
+		fly = true;
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly)});
+		FlightRig r(m.get());
+		r.frame();
+		EXPECT(EventsFor(r.tf, 0, 1002).moves == 1);
+		r.feed.start();
+		r.frame();
+		bool created = false;
+		size_t createAt = 0, moveAt = 0;
+		for(size_t i = 0; i < r.tf.events.size(); ++i)
+		{
+			const ca::TimelineEvent& ev = r.tf.events[i];
+			if(ev.player == 0 && ev.id == 1002 && ev.kind == ca::EventKind::Create)
+				created = true, createAt = i;
+			if(ev.player == 0 && ev.id == 1002 && ev.kind == ca::EventKind::Move)
+				moveAt = i;
+		}
+		EXPECT(created && moveAt > createAt && EventsFor(r.tf, 0, 1002).moves == 1);
+	}
+	// E2: an extra that lifts but gives no level, and no module at all: the same events frame for frame (no flight event)
+	{
+		fly = true;
+		std::unique_ptr<UnitsExtras> m = ModuleOf({Flier(&fly, false)});
+		FlightRig a(m.get()), n(nullptr);
+		for(int i = 0; i < 6; ++i)
+		{
+			if(i == 4)
+				fly = false;
+			a.frame();
+			n.frame();
+			EXPECT(a.tf.events.size() == n.tf.events.size());
+			for(size_t k = 0; k < a.tf.events.size(); ++k)
+				EXPECT(a.tf.events[k].kind == n.tf.events[k].kind && a.tf.events[k].player == n.tf.events[k].player &&
+				       a.tf.events[k].id == n.tf.events[k].id && a.tf.events[k].a == n.tf.events[k].a);
+		}
+		EXPECT(a.feed.counters().flightMoves == 0 && a.feed.counters().flightArrives == 0 && a.feed.flyingUnits() == 0);
+	}
+	return true;
+}
+
 // The host: the module's counts in the "units 1s" and "units totals" lines; animating from an extra
 bool CaseHostLines()
 {
@@ -665,7 +927,9 @@ bool CaseHostLines()
 	host->secondLine(line, sizeof(line));
 	EXPECT(strstr(line, " | x shown=0 show_refused=0 root=0 heading=0 scaled=0 foot=0 held=0 bad=0 | extras StandIn on ov=0"));
 	host->totalsLine(line, sizeof(line));
-	EXPECT(strstr(line, " | x shown=0") && strstr(line, " | extras StandIn on"));
+	// ticket 5273: the extras' part is a line of its own ('units extras totals:'), no longer the totals line's end
+	EXPECT(!strstr(line, " | x shown=") && !strstr(line, " | extras "));
+	EXPECT(LogCount("units extras totals: | x shown=0 show_refused=0 ") == 1 && LogCount(" | extras StandIn on ov=0") == 1);
 	return true;
 }
 
@@ -1275,6 +1539,148 @@ bool CasePerimeterGarrisons()
 	return true;
 }
 
+// ---- ticket 5273: the render log's line body ------------------------------------------------------------------------
+
+// A render.log of this case's own (srvrender::LogOpen), read back as its lines' bodies (the "hh:mm:ss.mmm " head dropped)
+struct RenderLogFile
+{
+	wchar_t path[MAX_PATH] = L"";
+	explicit RenderLogFile(const wchar_t* tag)
+	{
+		wchar_t dir[MAX_PATH];
+		if(GetTempPathW(MAX_PATH, dir) > 0)
+			swprintf_s(path, L"%stest_units_extras_%s_%lu.log", dir, tag, GetCurrentProcessId());
+		DeleteFileW(path);
+		srvrender::LogOpen(path, nullptr);
+	}
+	std::vector<std::string> close()
+	{
+		srvrender::LogClose();
+		srvrender::LogOpen(nullptr, nullptr);
+		std::vector<std::string> bodies;
+		FILE* f = nullptr;
+		if(_wfopen_s(&f, path, L"rb") != 0 || !f)
+			return bodies;
+		std::string text;
+		char buf[4096];
+		size_t n;
+		while((n = fread(buf, 1, sizeof(buf), f)) > 0)
+			text.append(buf, n);
+		fclose(f);
+		DeleteFileW(path);
+		size_t at = 0;
+		while(at < text.size())
+		{
+			size_t end = text.find('\n', at);
+			if(end == std::string::npos)
+				end = text.size();
+			std::string line = text.substr(at, end - at);
+			if(!line.empty() && line.back() == '\r')   // render.log is written in text mode (CR LF)
+				line.pop_back();
+			bodies.push_back(line.size() >= 13 ? line.substr(13) : line);
+			at = end + 1;
+		}
+		return bodies;
+	}
+};
+
+// The units totals line with every optional group the host gives without a game (mode exe: pos exe, 5237's stops=, 5256's
+// coreless=; 5222's route_work=; the jobs) and a module of eight extras, written by the scene (Scene::totalsLine, RNote) to
+// a render.log: the line is whole (its last field is the jobs' inline=) and under the old 1,535-byte body, and the extras'
+// part is the line 'units extras totals:' with every extra. Before 5273 the extras' part ended the totals line.
+bool CaseTotalsLineWhole()
+{
+	g_log.clear();
+	RenderLogFile rl(L"totals");
+	FakePort port;
+	UnitsOptions o;
+	o.positionsExe = true;
+	std::unique_ptr<SceneUnits> host = MakeSceneUnitsWith(o, port,
+	                                                      [](const std::wstring&, Env&, std::string& why) {
+		                                                      why = "test";
+		                                                      return false;
+	                                                      },
+	                                                      [](const char* line) {   // the product's: RNote (MakeSceneUnits)
+		                                                      Log(line);
+		                                                      srvrender::RNote("%s", line);
+	                                                      },
+	                                                      []() { return 0.0; });
+	UnitsHostProbe* probe = dynamic_cast<UnitsHostProbe*>(host.get());
+	EXPECT(probe);
+	const char* names[] = {"FixUnitPlacement", "GarrisonVisible",    "ShipsMoored",     "FixAirBases",
+	                       "AirInterceptPatrol", "PerimeterGarrisons", "AirRebaseFlight", "StandInEighth"};
+	std::vector<StandIn*> xs;
+	for(const char* nm : names)
+	{
+		StandIn* x = new StandIn();
+		x->nm = nm;
+		xs.push_back(x);
+	}
+	std::vector<std::unique_ptr<srvextras::UnitExtra>> v;
+	for(StandIn* x : xs)
+		v.emplace_back(x);
+	probe->attachExtras(srvextras::MakeUnitsExtrasWith(std::move(v)), Vp64Opt::Options(), true);
+	EXPECT(probe->extras());
+	srvrender::Scene s;
+	s.setUnits(std::move(host));
+	char out[8192];
+	s.totalsLine(out, sizeof(out));
+	const std::vector<std::string> bodies = rl.close();
+	std::string totals, extras;
+	for(const std::string& b : bodies)
+	{
+		if(b.compare(0, 14, "units totals: ") == 0)
+			totals = b;
+		if(b.compare(0, 20, "units extras totals:") == 0)
+			extras = b;
+	}
+	printf("totals_line_whole: units totals %zu bytes, units extras totals %zu bytes\n  ...%s\n  %s\n", totals.size(), extras.size(),
+	       totals.size() > 120 ? totals.substr(totals.size() - 120).c_str() : totals.c_str(), extras.c_str());
+	EXPECT(!totals.empty());
+	EXPECT(totals.find(" pos exe ") != std::string::npos && totals.find(" route_work=") != std::string::npos);
+	EXPECT(totals.find(" stops=") != std::string::npos && totals.find(" coreless=") != std::string::npos);
+	// whole: its last field is the jobs' (no extras' part after it) and it fits the old body with room
+	const size_t jobs = totals.rfind(" | jobs ");
+	EXPECT(jobs != std::string::npos);
+	long long a = -1, b = -1;
+	int used = 0;
+	EXPECT(sscanf_s(totals.c_str() + jobs, " | jobs %lld inline=%lld%n", &a, &b, &used) == 2 && jobs + used == totals.size());
+	EXPECT(totals.size() < 1535);
+	EXPECT(totals.find(" | x shown=") == std::string::npos && totals.find(" | extras ") == std::string::npos);
+	// the extras' line: once, with the seam's counts and every extra
+	EXPECT(LogCount("units extras totals:") == 1);
+	EXPECT(extras.find("units extras totals: | x shown=0 show_refused=0 root=0 heading=0 scaled=0 foot=0 held=0 bad=0") == 0);
+	for(const char* nm : names)
+		EXPECT(extras.find(std::string(" | extras ") + nm + " on ov=0 shown=0 scaled=0 failures=0") != std::string::npos);
+	EXPECT(extras.size() < 1535);
+	return true;
+}
+
+// The render log's line body (srv_render_common.cpp Emit): a 3,000-byte body is written whole (it was cut at 1,535 bytes);
+// one over 4,095 bytes is cut there, and the first cut of the run is said once in a line after it.
+bool CaseRenderLogBody()
+{
+	RenderLogFile rl(L"body");
+	const std::string mid(3000, 'm'), big(5000, 'b');
+	srvrender::RLog("body3000 %s END", mid.c_str());
+	srvrender::RLog("body5000 %s END", big.c_str());
+	srvrender::RLog("body5000 %s END", big.c_str());
+	srvrender::RNote("after");
+	const std::vector<std::string> bodies = rl.close();
+	size_t cutNotes = 0;
+	for(const std::string& b : bodies)
+		cutNotes += b.find("render log: the line before was cut at 4095 bytes") != std::string::npos;
+	printf("render_log_body: %zu lines, %zu %zu %zu bytes, cut notes %zu\n", bodies.size(), bodies.size() > 0 ? bodies[0].size() : 0,
+	       bodies.size() > 1 ? bodies[1].size() : 0, bodies.size() > 3 ? bodies[3].size() : 0, cutNotes);
+	EXPECT(bodies.size() >= 5);
+	EXPECT(bodies[0] == "body3000 " + mid + " END");
+	EXPECT(bodies[1].size() == 4095 && bodies[1].compare(0, 9, "body5000 ") == 0);
+	EXPECT(bodies[2].find("render log: the line before was cut at 4095 bytes, its head: \"body5000 bbb") == 0);
+	EXPECT(bodies[3].size() == 4095 && cutNotes == 1);
+	EXPECT(bodies[4] == "after");
+	return true;
+}
+
 struct Case
 {
 	const char* name;
@@ -1284,9 +1690,11 @@ const Case kCases[] = {
     {"null_factory", CaseNullFactory},   {"override_root", CaseOverrideRoot}, {"show", CaseShow},
     {"scale_heading", CaseScaleHeading}, {"server_units_off", CaseServerUnitsOff}, {"failing_extra", CaseFailingExtra},
     {"held_in_fight", CaseHeldInFight},  {"host_lines", CaseHostLines},
+    {"flying_clip", CaseFlyingClip},     {"flying_edges", CaseFlyingEdges},   // ticket 5196 (hunk H3)
     {"garrison_choice", CaseGarrisonChoice}, {"garrison_scene", CaseGarrisonScene},
     {"garrison_off_and_fail", CaseGarrisonOffAndFail}, {"garrison_cost", CaseGarrisonCost},
     {"garrison_registered", CaseGarrisonRegistered}, {"perimeter_garrisons", CasePerimeterGarrisons},
+    {"totals_line_whole", CaseTotalsLineWhole},   {"render_log_body", CaseRenderLogBody},   // ticket 5273
 };
 
 }  // namespace

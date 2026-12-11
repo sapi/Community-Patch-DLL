@@ -504,3 +504,110 @@ overlay, cloud and Workshop behaviour, achievements with mods, one account on tw
 sessions, D3D11 in a disconnected session, multiplayer identity. Valve's statements are quoted from
 partner.steamgames.com (`doc/api/steam_api`, `doc/sdk/api`, `doc/features/drm`) as read 2026-11-29; the pages are not in
 `research/sources/` (public, Valve's).
+
+## 11. D404: the second Steam account's sign-in on oldpc (one-off, 2026-12-08)
+
+Written 2026-12-08 21:4x-22:4x EST by the D404 sign-in one-off (account A, branch `oneoff-d404-signin`). Purpose: the
+second Steam account (D404) for real-Steam multiplayer between the two test machines (epic 5393 T12, this ticket's L6).
+No agent types, stores or reads a user name, password or Steam Guard code; the owner signs in personally; no agent
+switches, signs out, starts or restarts a Steam client. Records are read-only ssh reads (`steamstate.ps1`, in the MC's
+side-session notes folder with the raw JSON; account folders by position, the signed-in account only as zero/non-zero
+and its folder position; account folders compared across hosts only by a per-run salted hash; no account id or name left
+the hosts).
+
+### 11.1 Layout and time
+
+- **Layout (MC #37403/#37417, 2026-12-08 21:5x-22:2x; the owner's own proposal to the Architect at 22:05; **confirmed by the
+  owner in words 2026-12-08 22:37 EST, "Yes, confirmed", to the one-off's question on the layout and the time**):** **oldpc holds the second account for good** (routine work too); **the laptop keeps the owner's
+  account and is not touched**. Both machines stay online. No account switching by agents (asked, then withdrawn, not
+  granted). So the appointment is **one sign-in: the second account on oldpc, "Remember me"**.
+  *Replaced 2026-12-08 22:2x: "new account on the laptop, the owner's on oldpc" (MC #37387). Why it changed: oldpc's
+  copies start with no Steam client (11.3) and the laptop's copies run beside the owner's signed-in client, so the laptop
+  keeps its account and no laptop copy changes.*
+- **Time: Thu 2026-12-10 21:00 EST** (inside the owner's 20:00-24:00 window), fallback Fri 2026-12-11 21:00 if a beta 8
+  hotfix pass runs then. lead-5381 #37392 (21:47): beta 8's testbed use (laptop: tb1-551 sweep and flash; oldpc:
+  tb1-551/tb2-551 game jobs; Wed about 14:00 to Thu about 06:00) ends Thu 08:00 with the installers; nothing planned
+  Thu 20:00-24:00 or later that night. lead-5381 confirms by Thu 12:00 on thread 5381.
+
+### 11.2 Before: both machines' Steam state, 2026-12-08 21:48 EST [L, read-only ssh]
+
+| | oldpc | laptop |
+|---|---|---|
+| `steam.exe` | **not running**; Steam's `logs\*.txt` last written **2026-11-19 20:42** (closed on D200's day); last boot 2026-11-17 02:04 | running, session 4, since 2026-12-04 17:17 |
+| signed in (HKCU `ActiveProcess\ActiveUser`) | 0 | non-zero, the only account folder (position 0) |
+| `userdata` account folders | 4 (folder dates 2020-11-09, 2021-12-28, 2022-05-04, 2026-11-12); `8930` data only in **position 2 = the laptop's account, i.e. the owner's** (salted-hash comparison 2026-12-08 22:2x); 6 files, 4,811 KB, newest 2026-05-09 20:07 | 1 (the owner's); `8930` 6 files, 4,811 KB, newest 2026-12-08 01:31 |
+| app manifest 8930 | `buildid` **4390913**, `StateFlags` 4, `AutoUpdateBehavior` 1, `LastUpdated` 1623617353 (2021-06-13); **no pending update recorded** (Steam has not run since the update shipped) | `buildid` 4390913, `StateFlags` 6, `TargetBuildID` 26577625, `BytesToDownload` 10,028,400, `BytesDownloaded` 0, `AutoUpdateBehavior` 1: the pending update of 2026-11-29 (9.3), still not triggered |
+| installed depots | 23 (8931-8933, 16860-16863, 16865-16868, 99610-99613, 16870, 16871, 235580, 235581, 235584, 235585, 266720, 16873); 19 DLC entries | the same 23 and 19 |
+| `CivilizationV_DX11.exe` | `d2ccb491...` 16,982,840 B, 2023-02-18 | `ba0c491b...` 16,982,584 B, 2026-11-11 |
+| `CivilizationV.exe` / `_Tablet.exe` | `0d4fe1e3...` 10,602,296 B / `05769301...` 16,991,032 B | `56f578be...` / `567f8239...` |
+| `steam_api.dll` in the Steam install | **`a29eee16...`, 18,752,936 B, 2026-04-25: not Valve's** (Valve's is 120,616 B `b0fd893e...`); plus `steam_appid.txt` (4 B, 2026-03-25). It predates this project; not ours [I]; left untouched (MC #37403) | Valve's `b0fd893e...`; no `steam_appid.txt` |
+| `Assets\DLC` extra folders | `MP_AUTOPLAY_VP_5_2_3`, `VPUI`, `VT`, `UI_bc1` (besides the stock ones) | stock only |
+| free space | C: 28.3 GB, D: 202, E: 104, F: 680 | C: 241.8 GB |
+
+Every test copy on both machines (oldpc `tb1`, `tb2`, `tb1-55`, `tb2-55`, `tb1-551`, `tb2-551`; laptop `tb1`, `tb2`,
+`tb1-55`, `tb1-551`) runs **the host's own Steam EXE of build 4390913** (`set-exe`; oldpc `d2ccb491...`, laptop
+`ba0c491b...`) with **the test copies' own `steam_api.dll` `665bb50b...`** (16,379,904 B); **none uses Valve's** [L, the
+copies' files hashed 2026-12-08 21:5x].
+
+### 11.3 What on oldpc depends on the owner's account (MC #37417 item 1)
+
+- **With no Steam client: nothing** [L]. Steam's logs end 2026-11-19 20:42 and no `steam.exe` runs, yet headed game
+  jobs passed on oldpc since (e.g. `20261208-102843-4af5` 5378 J2, the 5384 load-and-turn jobs on `tb1-551`/`tb2-551`
+  2026-12-08 16:1x, rc 0). A CEG copy of build 4390913 with the test copies' own `steam_api.dll` starts when no Steam client runs at all.
+  headless-and-parallel-testing.md 4.6 ("the test instances therefore need Steam running") holds only where a Steam
+  client runs and answers the handshake (1108) [I: the EXE's path without a responder is not decompiled].
+- **No oldpc copy uses Valve's `steam_api.dll`** (11.2), so no copy calls `SteamAPI_Init` against oldpc's client.
+- **The intermediate tier's `oldexe` stage does not run on oldpc**: it runs on the workstation instance `c5h-a`
+  (validation-tiers.md, the stage table).
+- **Open, the one real risk [I]:** after the sign-in a `steam.exe` signed in to the **second** account will run on oldpc
+  and answer the CEG handshake for EXEs whose CEG data Steam made for the owner's account (oldpc's EXE of 2023-02-18;
+  the only account with Civ V data there is the owner's). CEG is at least machine-bound (the workstation's copy failed on
+  the laptop with `0x8000DEAD`, quiet-testbed 15.2 try 2); whether it is also account-bound is not known. So oldpc's copies
+  may stop starting once the client runs. **Check at the appointment, with the owner still there:** one front-end launch
+  of `tb1-551` on oldpc (testbed job, MC-B's grant, about 3 min) right after the sign-in.
+  - If it starts: nothing on oldpc depends on the owner's account; done.
+  - If it fails: (a) build 26577625 copies on oldpc (no CEG, every copy the same file, headless-and-parallel 3.8b): the
+    two builds' golden copies differ in 11 files, **114.8 MB** (the three EXEs, `lua51_Win32.dll`, `Launcher.exe`, the
+    database and localization DLLs, the three stock game-core DLLs, `ConquestDeluxeTextures.fpk`; measured from
+    `F:/c5-64bit-work/golden/*.sha256.json` 2026-12-08); `commission.py set-exe` only takes the host's own Steam EXE
+    today, so a `bases.json` item and a `set-exe --build 26577625` form are needed: about 1-2 h of agent work plus about
+    30 min of oldpc time; or (b) the mirror layout (second account on the laptop), which carries the same risk for the
+    laptop's copies. (a) is the lasting cure and also what T12 needs (Valve's `steam_api.dll` with the second account
+    needs an EXE not tied to the owner). The MC decides.
+- **The laptop is unchanged**: owner's client, owner-made CEG EXEs, as since 2026-11-11.
+
+### 11.4 oldpc's build and what Steam does with a new account (item 2) [I until the after-record]
+
+oldpc's Steam install is build **4390913** (manifest and EXE hashes above). Started again after three weeks, Steam will
+update its own client (not the game) and learn of build 26577625; with `AutoUpdateBehavior` 1 it should mark the update
+pending without downloading, as on the laptop since 2026-11-29. A new account does not by itself re-fetch the game; Steam
+re-makes a CEG EXE only when a user launches the game through Steam, which nobody does (D200). If the second account
+lacks a DLC the install carries, Steam may drop that depot at the next update of the game. The after-record repeats
+11.2 (manifest fields, depots, EXE and `steam_api.dll` hashes) to show what changed. Also: a running Steam client (and its
+web helper) adds background CPU on oldpc; the first quiet jobs afterwards should be read against
+`quiet_foreign_cores_max` 0.10 [I].
+
+### 11.5 DLC (item 3)
+
+Both installs carry the same 19 DLC entries (both expansions: 16870 Gods & Kings, 235580 Brave New World; the civ, map
+and scenario packs). The routine copies use the test copies' own `steam_api.dll` and their own files, so they do not depend on
+the second account's licences [I]. T12 (Valve's `steam_api.dll`, real Steam) does: a DLC the account lacks is not
+active for it, and the multiplayer staging room refuses Ready when players' DLC differ ("another player is using a DLC
+that is not installed", multiplayer-missing-dlc.md). The Complete Edition covers all of it. The owner checks the
+account's DLC list in the Steam client at the sign-in.
+
+### 11.6 The owner's checklist (proposed 2026-12-08)
+
+oldpc only (Steam is closed there; the laptop is not touched): 1. start Steam; 2. sign in to the **second account**,
+tick **Remember me**, enter its Steam Guard code; 3. if Steam updates itself, let it; 4. Library > Civilization V >
+Properties > DLC: all owned; 5. do not press Play or Update on Civilization V; 6. leave Steam running and online
+(minimised); 7. optional, the owner's own setting: Settings > Interface > "Run Steam when my computer starts", so it comes
+back signed in after a Windows Update restart; 8. tell the one-off "done" and stay about 5 min for the smoke launch;
+9. close any VNC viewer to oldpc when done (quiet jobs, 0975).
+
+Not verified, for the owner: how long Steam keeps a remembered sign-in valid without the owner (Steam may ask again after
+a long time or a Steam Guard event).
+
+### 11.7 After
+
+(To be written after the sign-in: the same read-only record, the smoke launch, and what changed.)

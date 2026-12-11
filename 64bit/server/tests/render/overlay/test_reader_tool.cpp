@@ -5,13 +5,16 @@
 // Written 2026-11-14 for this repository (GPL-3.0-or-later).
 //
 //   test_reader_tool.exe --section NAME [--seconds S] [--pairs N] [--json OUT] [--readback]
-//                        [--craft W,H,MIPS,FORMAT --craft-pid PID --craft-slot S]
+//                        [--craft W,H,MIPS,FORMAT --craft-pid PID --craft-slot S] [--end-hard]
 //
 // --pairs N: stop after N new pairs were bound (default 1; 0 = run the whole time). --readback: after each new pair,
 // read back texel (0,0) of mips 0 and 5 and texel (100,37) of mip 0 of the bound texture (staging copy on this device)
 // and check the pair: in the DLL's test mode texel (0,0) holds frame k (r = k, g = k >> 8) and OverlayProj view 0
 // element 12 holds k; a mismatch is a pairing error. --craft: create the NT-shared texture of slot S of EXE pid PID
-// here (tests of the reader without a DLL; the test writes the block and the overlay section itself).
+// here (tests of the reader without a DLL; the test writes the block and the overlay section itself). --end-hard (tests
+// only, off by default; ticket 5291): after the clean-up, end with TerminateProcess(code) instead of returning, so no DLL gets its process-detach call:
+// the way Windows ends a process whose exit meets a lock held by a thread ExitProcess already killed. What the tool
+// printed must be in the pipe either way.
 // Output: the reader's notes (RNote) on stdout, then "result: state S accepted A refused R stale T pairs P mismatches M
 // why: ...". JSON: {"state", "failReason", "why", "accepted", "refused", "stale", "pairs": [{"generation", "slot",
 // "presentCount", "numViews", "proj0": [16], "texel0", "texel5", "texelKnown", "k"}], "mismatches"}.
@@ -107,6 +110,10 @@ static bool ReadTexel(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11ShaderR
 
 int wmain(int argc, wchar_t** argv)
 {
+	// Ticket 5291: stdout unbuffered, so every line is in the pipe when printed. Buffered, a line printed after the last
+	// fflush (the "result:" line) waited for the /MD CRT's flush in ucrtbase's process detach, which Windows skips when the
+	// exit meets a lock held by a thread it already killed (the D3D11 driver's; seen once under load, rule A 5277).
+	setvbuf(stdout, nullptr, _IONBF, 0);
 	const wchar_t* section = nullptr;
 	const wchar_t* json = nullptr;
 	double seconds = 10;
@@ -114,6 +121,7 @@ int wmain(int argc, wchar_t** argv)
 	bool readback = false;
 	unsigned cw = 0, ch = 0, cm = 0, cf = 0, cpid = 0, cslot = 0;
 	bool craft = false;
+	bool endHard = false;
 	for(int i = 1; i < argc; ++i)
 	{
 		if(!wcscmp(argv[i], L"--section") && i + 1 < argc)
@@ -126,6 +134,8 @@ int wmain(int argc, wchar_t** argv)
 			pairsWanted = _wtoi(argv[++i]);
 		else if(!wcscmp(argv[i], L"--readback"))
 			readback = true;
+		else if(!wcscmp(argv[i], L"--end-hard"))
+			endHard = true;
 		else if(!wcscmp(argv[i], L"--craft") && i + 1 < argc)
 		{
 			craft = swscanf_s(argv[++i], L"%u,%u,%u,%u", &cw, &ch, &cm, &cf) == 4;
@@ -148,7 +158,8 @@ int wmain(int argc, wchar_t** argv)
 	if(!section)
 	{
 		printf("usage: test_reader_tool.exe --section NAME [--seconds S] [--pairs N] [--json OUT] [--readback] [--craft W,H,MIPS,FORMAT "
-		       "--craft-pid PID --craft-slot S] (--section required)\n");
+		       "--craft-pid PID --craft-slot S] [--end-hard (tests only, off by default: end by TerminateProcess)] (--section "
+		       "required)\n");
 		return 2;
 	}
 	LogOpen(nullptr, HostLog);
@@ -280,5 +291,7 @@ int wmain(int argc, wchar_t** argv)
 	dev->Release();
 	UnmapViewOfFile(hdr);
 	CloseHandle(mh);
+	if(endHard)
+		TerminateProcess(GetCurrentProcess(), (UINT)code);
 	return code;
 }

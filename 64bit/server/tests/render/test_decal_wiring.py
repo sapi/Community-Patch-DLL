@@ -462,7 +462,7 @@ def test_install_failure_is_fatal_once(rig, tap, case):
     m = re.search(r"result: fatal hook code (\d+): (.*)", out)
     assert m and int(m.group(1)) == 5, out[-2000:]
     want = {"no_tap": "no decal set within 1500 ms after the load", "pattern": "FAILED PATTERN", "seh": "FAILED SEH"}[case]
-    assert want in m.group(2) and "D125" in m.group(2), m.group(2)
+    assert want in m.group(2) and "D125" not in m.group(2), m.group(2)   # ticket 0859: no internal ids in the fatal reason
     t = rig.text()
     assert len(re.findall(r"LOUD: decals cannot install", t)) == 1, t[-3000:]
     assert decal_totals(t)["install failure"] == 1

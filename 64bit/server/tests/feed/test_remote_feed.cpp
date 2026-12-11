@@ -51,6 +51,9 @@ bool SrvRoadConnectionAnyOwner() { return g_connAnyOwner; }
 // ticket 5173 (srv_extra_roads.cpp in server.exe): the road layout's city marks in effect; off unless a test turns it on
 static bool g_cityMarks = false;
 bool SrvRoadCityMarks() { return g_cityMarks; }
+// ticket 5192 (srv_extra_roads.cpp in server.exe): the road layout's fort and citadel types by art define (the stand-in
+// context has no improvement types, so the snapshot's loop never calls it here)
+void SrvRoadHubImprovementTagSeen(int, const char*) {}
 // ticket 4932's call in srv_remote_feed.cpp (feed/srv_render_events.cpp is not built here): this test's link broke since
 // 4932 (found by 4726, 2026-11-20: "undefined symbol SrvRenderEvents::SetTurn")
 namespace SrvRenderEvents

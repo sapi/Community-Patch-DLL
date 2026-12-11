@@ -349,7 +349,8 @@ int ReadSide(const std::wstring& path, std::string vals[], std::string* err)
 
 std::string SideText(const std::string vals[])
 {
-	std::string s = std::string(kSideHeader) + "\r\n; patch turned off in it (decision D119). Written by the patch; read by \"vp64helper off\".\r\n"
+	// decision D119; no ids in the text a player may open (ticket 0859)
+	std::string s = std::string(kSideHeader) + "\r\n; patch turned off in it. Written by the patch; read by \"vp64helper off\".\r\n"
 	                "; Do not edit. <absent> = the key was not in config.ini.\r\n" + kSideMagic + "\r\n";
 	for (size_t j = 0; j < kNumKeys; ++j) s += std::string(kKeys[j]) + "=" + vals[j] + "\r\n";
 	// a former key's record (issue 3805) is kept while the side file lives (only an older build wrote one)
@@ -964,7 +965,7 @@ struct OptSide
 std::string OptSideText(const OptSide& s)
 {
 	return "; vp64-options-side.ini: VP64Options.ini as it was before \"vp64helper on\" set [Renderer] ServerRenderer = 1\r\n"
-	       "; (the Vox Populi 64-bit patch's one switch, issue 0030). Written by the patch; read by \"vp64helper off\".\r\n"
+	       "; (the Vox Populi 64-bit patch's one switch). Written by the patch; read by \"vp64helper off\".\r\n"  // issue 0030
 	       "; Do not edit. The files are written as hexadecimal bytes.\r\n" +
 	       std::string(kOptSideMagic) + "\r\nexisted=" + (s.existed ? "1" : "0") + "\r\nbefore=" + Hex(s.before) +
 	       "\r\nafter=" + Hex(s.after) + "\r\nreplaced=" + Hex(s.replaced) + "\r\n";
@@ -1490,7 +1491,8 @@ std::string GfxWithValue(const GfxParsed& p, const std::string& v)
 
 std::string GfxSideText(const std::string& v)
 {
-	return std::string(kGfxSideHeader) + "\r\n; 64-bit patch set to 16 (ticket 0984). Written by the patch; read by "
+	// ticket 0984
+	return std::string(kGfxSideHeader) + "\r\n; 64-bit patch set to 16. Written by the patch; read by "
 	       "\"vp64helper terrain-cap off\". Do not edit.\r\n" + kGfxSideMagic + "\r\n" + kTerrainCapKey + "=" + v + "\r\n";
 }
 

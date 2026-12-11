@@ -44,6 +44,12 @@ Documents folder. The logs carry %USERPROFILE%, the user name and a SteamID64 to
   norec-255 / stale-pid / stale-time / rec-nopid / rec-0: no report, no helper ("not a crash code" and why)
   rec-firstline / rec-nocode: the code from the record's first line; none in the record: the exit code
   rec-pack-off  pack=0: no report, no popup, the clause returned; rec-c5: an exception exit code with a record: as before
+  Ticket 5365 (the compositor's log, the one file that names every hooked d3d11/dxgi target, fork #67): crash also checks
+  shell_composite.log.tail.txt = the last 64 KB of <player>/Logs/shell_composite.log (an 80 KB log: first line cut, last
+  line kept, scrubbed), once, and its [attachments] line; stackbuf (negative): no log there, no tail, one "not attached"
+  line; composite-log (VPSHELL_LOG naming composite-5365.log elsewhere: attached under the fixed name), composite-outdir
+  (VPSHELL_OUT_DIR), composite-run (VPSHELL_OUT_DIR = the run folder, whose *.log are tails already: one tail, not two);
+  each reads the adapter line from the same file. test_dll_fatal_report.py checks the dll-fatal report the same way.
 Part 2, with --build-out B (a build_server.py --out tree): the real server.exe with a vpipc stand-in EXE
 (ticket 0641: render5 / render5-pack0, a deliberate end at kRt_Boot by a refused render_size: exit 5, server-fatal.txt;
 pack=1 ends at once with no server-report.txt and no call tables, pack=0 writes them as before)
@@ -80,6 +86,12 @@ FAKE_HELPER = REPO / 'proxy' / 'tools' / 'rt_tests' / 'fake_helper.cpp'
 LIBS = ['user32.lib', 'advapi32.lib']
 check = rt.check
 DESKS = {}
+
+
+def server_exe_name(bins):
+    """Ticket 5135 (D366): the server's file name in a build_server.py bin folder: VP64Server.exe, else server.exe of a
+    build before 5135."""
+    return next((n for n in ('VP64Server.exe', 'server.exe') if (Path(bins) / n).is_file()), 'VP64Server.exe')
 STEAMID = '76561198000000042'
 _k32 = ctypes.WinDLL('kernel32', use_last_error=True)
 _k32.OpenProcess.restype = ctypes.c_void_p
@@ -93,8 +105,10 @@ def desk():
 
 
 def safe_env(extra=None, base=None):
+    # ticket 5365: VPSHELL_LOG / VPSHELL_OUT_DIR would move the compositor's log out of the case's layout
     e = {k: v for k, v in (base or os.environ).items() if k.upper() not in ('C5_DOCUMENTS', 'VPPROXY_TEST_CONFIG_INI',
-                                                                            'VPPROXY_INI', 'VP64_OPTIONS')}
+                                                                            'VPPROXY_INI', 'VP64_OPTIONS', 'VPSHELL_LOG',
+                                                                            'VPSHELL_OUT_DIR')}
     e.update(extra or {})
     return e
 
@@ -232,6 +246,57 @@ def check_report(tag, name, folder, code_line, extra_files=(), want_tails=('serv
     return r
 
 
+COMPOSITE_HEAD = 'COMPOSITE-HEAD-5365'
+COMPOSITE_LAST = 'COMPOSITE-LAST-5365'
+
+
+def composite_log(adapter="Fake iGPU 0942"):
+    """Ticket 5365: a shell_composite.log of about 80 KB. Its first line is beyond the last 64 KB; its last lines hold the
+    profile folder, the user name and a SteamID64 (the scrub), a hook line of fork #67's kind (made-up bytes) and the
+    "host adapter" line ticket 0942 reads."""
+    prof = os.environ.get('USERPROFILE', 'C:\\Users\\nobody')
+    pad = ''.join('[  0.%03d] composite: padding line %05d of the 5365 test\n' % (i % 1000, i) for i in range(1600))
+    return ('[  0.000] %s the first line, cut off by the 64 KB tail\n' % COMPOSITE_HEAD + pad +
+            '[  1.000] composite: log of %s\\Documents\\My Games\\x\\Logs for %s, steam %s\n' %
+            (prof, os.environ.get('USERNAME', 'nobody'), STEAMID) +
+            '[  1.100] hook ID3D11Device::CreateBuffer var 0 target 0x6A1BC3A0 (d3d11.dll+0x9C3A0) orig 90 90 90 90 90\n'
+            "[  1.200] host adapter '%s' LUID 0000000300000004\n" % adapter +
+            '[  1.300] %s\n' % COMPOSITE_LAST)
+
+
+def attachments(report):
+    """The lines of report.txt's [attachments] section."""
+    r = report.replace('\r\n', '\n')
+    a = r.find('\n[attachments]')
+    if a < 0:
+        return []
+    body = r[a + 1:].split('\n', 1)[1] if '\n' in r[a + 1:] else ''
+    return body.split('\n\n', 1)[0].split('\n')
+
+
+def check_composite(tag, name, folder, src_name='shell_composite.log'):
+    """Ticket 5365: shell_composite.log.tail.txt in the report folder (once), the last 64 KB, scrubbed, and its line under
+    [attachments] naming the source file."""
+    names = files(folder)
+    t = (Path(folder) / 'shell_composite.log.tail.txt')
+    body = t.read_bytes().decode('utf-8', errors='replace') if t.exists() else ''
+    check('%s %s (5365): shell_composite.log.tail.txt attached, once' % (tag, name),
+          'shell_composite.log.tail.txt' in names and
+          not [n for n in names if n != 'shell_composite.log.tail.txt' and n.endswith('shell_composite.log.tail.txt')],
+          str(names))
+    check('%s %s (5365): the tail is the last 64 KB (first line cut, the last line and the hook line kept, the profile '
+          'folder as %%USERPROFILE%%)' % (tag, name),
+          0 < len(body.encode('utf-8')) <= 64 * 1024 + 256 and COMPOSITE_HEAD not in body and COMPOSITE_LAST in body and
+          '(d3d11.dll+0x9C3A0)' in body and '%USERPROFILE%\\Documents\\My Games' in body and
+          ('<user>' in body or len(os.environ.get('USERNAME', '')) < 3), '%d bytes; %r' % (len(body), body[-400:]))
+    att = attachments(text(Path(folder) / 'report.txt'))
+    line = [ln for ln in att if ln.startswith('shell_composite.log.tail.txt: ')]
+    check('%s %s (5365): [attachments] lists it: "shell_composite.log.tail.txt: the last 64 KB of <...>%s"'
+          % (tag, name, src_name),
+          len(line) == 1 and re.match(r'shell_composite\.log\.tail\.txt: the last 64 KB of .+[\\/]' + re.escape(src_name) +
+                                      '$', line[0]) is not None, str(att))
+
+
 def unit_cases(s, unit, fake, tag, env_base=None):
     root = s / tag
     root.mkdir(parents=True, exist_ok=True)
@@ -243,8 +308,9 @@ def unit_cases(s, unit, fake, tag, env_base=None):
     c.cfg['unit_child_code'] = 'C0000005'
     # ticket 0942: the last game's adapter lines (the composite's in <player>\Logs, the server's in its server.log; the last
     # "using adapter" line counts)
-    (c.player / 'Logs' / 'shell_composite.log').write_text(
-        "[  1.000] host adapter 'Fake iGPU 0942' LUID 0000000300000004\n", encoding='utf-8')
+    # ticket 5365: a compositor log over 64 KB (its first line must be cut off), private strings in its last 64 KB, the
+    # hook lines of fork #67's kind; the adapter line stays the last "host adapter" line
+    (c.player / 'Logs' / 'shell_composite.log').write_text(composite_log(), encoding='utf-8')
     with open(c.run / 'server.log', 'a', encoding='utf-8') as fh:
         fh.write("[ 0.003] render: using adapter 'Fake dGPU 0942' LUID 0000000300000005 (largest dedicated video memory)\n"
                  "[ 0.004] render: using adapter 'Fake iGPU 0942' LUID 0000000300000004 (asked for)\n")
@@ -260,6 +326,7 @@ def unit_cases(s, unit, fake, tag, env_base=None):
     crash_folder = dirs[0] if dirs else None
     if crash_folder:
         r = check_report(tag, 'crash', crash_folder, '0xC0000005 ' + AV, ('vpproxy.ini', 'server.cfg', 'popup-summary.txt'))
+        check_composite(tag, 'crash', crash_folder)   # ticket 5365: <player>\Logs\shell_composite.log
         rn = r.replace('\r\n', '\n')
         check('%s crash: the times (the EXE ran, the save load, kRt_Boot, the attach)' % tag,
               re.search(r'the EXE started .* ran \d+\.\d s\n', rn) and
@@ -269,11 +336,16 @@ def unit_cases(s, unit, fake, tag, env_base=None):
               re.search(r'server\.log, last FAILED or LOUD line: .*remote: LOUD: exe-crash: the EXE ended with exception '
                         r'code 0xC0000005', rn) is not None, rn[:1200])
         check('%s crash: the record of ticket 0419 is "none"' % tag,
-              'exe-crash.txt, ticket 0419): none in the run folder' in rn, '')
+              'exe-crash.txt): none in the run folder' in rn, '')
         check('%s crash: [exe] names the exit code; [hashes] has the EXE and server.exe; [system] has windows' % tag,
               'exit code: 0xC0000005 (%s)' % AV in rn and '\nEXE: ' in rn and '\nserver.exe: ' in rn and
               '\nwindows: ' in rn, '')
         sysl = rn[rn.find('[system]'):]
+        # ticket 5365: the native machine from IsWow64Process2 beside GetNativeSystemInfo's architecture
+        check('%s crash (5365): [system] "processors: N (native architecture A; native machine <name> (0x<hex>)); written '
+              'by the 64-bit server"' % tag,
+              re.search(r'(?m)^processors: \d+ \(native architecture \d+; native machine (\S.* \(0x[0-9A-F]{4}\)|not known '
+                        r'\(IsWow64Process2 .*\))\); written by the 64-bit server$', sysl) is not None, sysl[:600])
         nad = re.findall(r'^dxgi adapters: (\d+) \(as DXGI lists them', sysl, re.M)
         check('%s crash: [system] has the DXGI adapters (live), the EXE\'s and the server\'s adapter from the logs, '
               'the same adapter (ticket 0942)' % tag,
@@ -340,10 +412,44 @@ def unit_cases(s, unit, fake, tag, env_base=None):
         r = check_report(tag, 'stackbuf', dirs[0], '0xC0000409 STATUS_STACK_BUFFER_OVERRUN (fail fast)', ('exe-crash.txt',),
                          want_tails=('server.log', 'vpproxy.log', 'render.log'))
         check('%s stackbuf: the 0419 record\'s first line is quoted' % tag,
-              'exe-crash.txt, ticket 0419): exception 0xC0000005 at CivilizationV_DX11.exe+0x37C1C0 thread 1234 (test '
+              'exe-crash.txt): exception 0xC0000005 at CivilizationV_DX11.exe+0x37C1C0 thread 1234 (test '
               'record)' in r, '')
         check('%s stackbuf: no Lua.log of the other folder: named "not attached"' % tag,
               'not attached: ' in r and 'Lua.log' in r, '')
+        # ticket 5365 (negative): no compositor log in that player folder: none attached, one "not attached" line
+        check('%s stackbuf (5365): no shell_composite.log in the player folder: no tail, [attachments] says "not attached: '
+              '<...>shell_composite.log cannot be read"' % tag,
+              'shell_composite.log.tail.txt' not in files(dirs[0]) and
+              len([ln for ln in attachments(r) if re.match(r'\(not attached: .+[\\/]Logs[\\/]shell_composite\.log cannot be '
+                                                           r'read, error \d+\)$', ln)]) == 1, str(attachments(r)))
+
+    # ticket 5365: the compositor's log where the proxy's environment puts it (VPSHELL_LOG, any name; VPSHELL_OUT_DIR);
+    # VPSHELL_OUT_DIR = the run folder (its *.log are tails already): one tail, not two
+    for name in ('composite-log', 'composite-outdir', 'composite-run'):
+        c = Case(root, name, unit, fake)
+        c.cfg['unit_child_code'] = 'C0000005'
+        (c.player / 'Logs' / 'shell_composite.log').write_text('[0.0] %s the wrong log\n' % COMPOSITE_LAST.lower(),
+                                                              encoding='utf-8')
+        if name == 'composite-log':
+            other = c.d / 'elsewhere'
+            src, env = other / 'composite-5365.log', {'VPSHELL_LOG': str(c.d / 'elsewhere' / 'composite-5365.log')}
+        elif name == 'composite-outdir':
+            other = c.d / 'outdir'
+            src, env = other / 'shell_composite.log', {'VPSHELL_OUT_DIR': str(other)}
+        else:
+            other = c.run
+            src, env = other / 'shell_composite.log', {'VPSHELL_OUT_DIR': str(other)}
+        other.mkdir(parents=True, exist_ok=True)
+        src.write_text(composite_log('Fake 5365 adapter'), encoding='utf-8')
+        rc, out = peer(c, [], E(env))
+        dirs = c.report_dirs()
+        check('%s %s (5365): exit 3, one report' % (tag, name), rc == 3 and len(dirs) == 1, '%s %s' % (rc, dirs))
+        if dirs:
+            check_composite(tag, name, dirs[0], src.name)
+            rr = text(dirs[0] / 'report.txt')
+            check('%s %s (5365): the adapter line read from the same file (the wrong log in <player>\\Logs not used)'
+                  % (tag, name), 'Fake 5365 adapter' in rr and COMPOSITE_LAST.lower() not in
+                  text(dirs[0] / 'shell_composite.log.tail.txt'), rr[rr.find('[system]'):][:1500])
 
     # options_file
     c = Case(root, 'options', unit, fake, run_pattern=False)
@@ -525,11 +631,11 @@ def record_cases(root, unit, fake, tag, E):
               % (tag, pid),
               '\nexit code: the EXE ended with 0x000000FF (255), not an exception code (after a crash, Windows Error '
               'Reporting' in rn and re.search(r'\nproof of the crash: the proxy\'s crash record: exe-crash\.txt names this '
-                                              r'EXE \(process %d\), written .* s after the EXE started\) \(ticket 0519\)\n'
+                                              r'EXE \(process %d\), written .* s after the EXE started\)\n'
                                               % pid, rn) is not None, rn[:1500])
         check('%s rec-255: the record\'s first line quoted; [exe] says exit code 0x000000FF (255; not an exception code'
               % tag,
-              'exe-crash.txt, ticket 0419): exception 0xC0000005 %s at CivilizationV_DX11.exe+0x136580' % AV in rn and
+              'exe-crash.txt): exception 0xC0000005 %s at CivilizationV_DX11.exe+0x136580' % AV in rn and
               '\nexit code: 0x000000FF (255; not an exception code: the crash is proven by the proxy\'s crash record' in rn,
               rn[:2500])
         hc = c.helper_calls(want=1)
@@ -592,7 +698,7 @@ def record_cases(root, unit, fake, tag, E):
           rc == 3 and len(dirs) == 1 and res == ['the EXE ended with exception code 0xC0000005 (%s)' % AV] * 3 and
           '[failure]\nstage: exe-crash\ncode: 0xC0000005 %s\nexe: ' % AV in text(dirs[0] / 'report.txt').replace('\r\n', '\n')
           and 'exit code: 0xC0000005 (%s)' % AV in text(dirs[0] / 'report.txt') and
-          'exe-crash.txt, ticket 0419): exception 0xC0000409 STATUS_STACK_BUFFER_OVERRUN' in text(dirs[0] / 'report.txt'),
+          'exe-crash.txt): exception 0xC0000409 STATUS_STACK_BUFFER_OVERRUN' in text(dirs[0] / 'report.txt'),
           '%s %s %s' % (rc, res, dirs))
 
 
@@ -641,9 +747,10 @@ def e2e(s, b, fake, standin):
                                    ('render5', 'C0000005', 'incall', {'render': '1', 'render_size': '10x10'}),
                                    ('render5-pack0', 'C0000005', 'incall', {'render': '1', 'render_size': '10x10'})):
         c = Case(root, name, standin, fake, pack='0' if name.endswith('pack0') else '1')
-        for f in ('server.exe', 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
+        sname = server_exe_name(bins)   # ticket 5135: VP64Server.exe, or server.exe of an older build
+        for f in (sname, 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll'):
             shutil.copy2(bins / f, c.proxy / 'VP64' / f)
-        server = c.proxy / 'VP64' / 'server.exe'
+        server = c.proxy / 'VP64' / sname
         (c.run / 'server.log').unlink()   # the real server writes its own
         c.cfg.update({'dll': str(bins / 'CvGameCore_Expansion2.dll'), 'lua_dll': str(c.proxy / 'VP64' / 'lua51_x64.dll'),
                       'db_dll': str(c.proxy / 'VP64' / 'CvGameDatabase_x64.dll'),
@@ -847,7 +954,7 @@ def fatal_record_cases(s, unit, tag):
         pid = re.search(r'(?m)^PID (\d+)\r?$', out)
         check('%s fatal %s (%s): server-fatal.txt has the six lines (CRLF, one line each), the exit code, the pid (ticket '
               '0744), the token, the summary and the reason, scrubbed' % (tag, code, why[:30]),
-              len(lines) == 7 and lines[6] == '' and lines[0] == 'server-fatal: the 64-bit server ended on purpose (ticket 0641)'
+              len(lines) == 7 and lines[6] == '' and lines[0] == 'server-fatal: the 64-bit server ended on purpose'
               and lines[1] == 'exit: %s' % code and pid is not None and lines[2] == 'pid: %s' % pid.group(1) and
               lines[3] == 'code: %s' % token and lines[4] == 'summary: ' + words
               and lines[5].startswith('reason: ' + why + '  second line in %USERPROFILE%\\Documents') and

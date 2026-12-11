@@ -256,6 +256,7 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 		FrameJobs::Options jo;
 		jo.workers = o.frameJobs;
 		jo.jitter = o.frameJobsJitter;
+		jo.help = o.frameJobsHelp;   // ticket 5250
 		std::string jwhy;
 		if(!m_jobs->start(jo, jwhy))
 			RNote("LOUD: %s (ticket 0711)", jwhy.c_str());
@@ -266,6 +267,11 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 		                                                           : "runs inline at its join (no worker)",
 		      o.frameJobsJitter ? "; LOUD: TEST KEY render_test_frame_jobs_jitter=1: 0-5 ms sleeps at each fork and job start, owner "
 		                          "checks fatal" : "");
+		RNote("frame jobs: help %s (render_frame_jobs_help, ticket 5250): the units' evaluation %s", FrameJobsHelpName(o.frameJobsHelp),
+		      o.frameJobsHelp == kFrameJobsHelpAll    ? "is a pure range taken by the job's thread, the render thread at the join and an "
+		                                                "idle worker"
+		      : o.frameJobsHelp == kFrameJobsHelpJoin ? "is a pure range taken by the job's thread and the render thread at the join"
+		                                              : "runs in order on the job's thread (no helper)");
 	}
 	{   // ticket 0753 (J3): record ahead (SceneOptions::recordAhead), resolved on this device; the deferred context made here
 		D3D11_FEATURE_DATA_THREADING th = {};
@@ -481,7 +487,18 @@ c5r::Status Scene::init(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Scene
 			fo.idsWaitMs = o.forestIdsWaitMs;
 			fo.cutWaitMs = o.forestCutWaitMs;     // ticket 4553's reader (made once the EXE's pid is known)
 			fo.cutForceFail = o.forestCutFail;
+			fo.asyncCompose = o.forestDecalAsync;   // ticket 5226
+			fo.shadowAhead = o.forestShadowAhead;   // ticket 5243
 			m_forest->init(dev, fo);
+			RNote(o.forestShadowAhead ? "forest: render_forest_shadow_ahead=1: every forest / jungle plot's Tree_Shadow decal is made ahead "
+			                            "(at the table's apply and a record's change, refreshed after a cut change), so a plot's first "
+			                            "build in a view changes no decal (ticket 5243)"
+			                          : "forest: render_forest_shadow_ahead=0: a plot's Tree_Shadow decal is made at its first build in a "
+			                            "view (ticket 5243)");
+			RNote(o.forestDecalAsync ? "forest: render_forest_decal_async=1: a change of the Tree_Shadow decals is merged into the decal set "
+			                           "on a worker; the residency gets each change after the set holding it (ticket 5226)"
+			                         : "forest: render_forest_decal_async=0: the Tree_Shadow decals are merged into the decal set on the "
+			                           "render thread at every change (ticket 5226)");
 		}
 		else
 			RNote("terrain scene: render_forest=0: no trees");
@@ -940,8 +957,32 @@ void Scene::tapPoll()
 	applyField(wantTilePlots());
 }
 
+const char* Scene::pollPartName(int i)
+{
+	static const char* const kNames[kPpCount] = {"units",   "tap",     "water", "overlay", "decal",   "shadow",       "ice",  "forest",
+	                                             "forest_decal", "roads", "farm", "models",  "residency", "live_terrain", "tiles"};
+	return i >= 0 && i < kPpCount ? kNames[i] : "?";
+}
+
+namespace {
+// ticket 5226: one Qpc a step of Scene::poll, the time since the step before added to its part
+struct PollLap
+{
+	double* ms;
+	int64_t t;
+	explicit PollLap(double* m) : ms(m), t(Qpc()) {}
+	void mark(int part)
+	{
+		const int64_t n = Qpc();
+		ms[part] += QpcToMs(n - t);
+		t = n;
+	}
+};
+}  // namespace
+
 void Scene::poll()
 {
+	PollLap lap(m_pollMs);   // ticket 5226
 	if(m_units)   // epic 0375, issue 4454: the unit database's generation, the pre-check's end
 	{
 		m_units->poll();
@@ -949,6 +990,7 @@ void Scene::poll()
 		if(m_unitsMode)
 			m_unitsMode->onPoll(m_units->ready(), Qpc());
 	}
+	lap.mark(kPpUnits);
 	if(!m_hdr)
 	{
 		// epic 0301, issue 3903: the offline player's form (no section, the inputs from a bundle): the overlay source and
@@ -970,26 +1012,37 @@ void Scene::poll()
 		return;
 	}
 	tapPoll();
+	lap.mark(kPpTap);   // ticket 5226: each step's time (pollSplit)
 	m_water.poll();   // issue 3607: the water tap (acked in every mode)
+	lap.mark(kPpWater);
 	overlayPoll();    // issue 3704
+	lap.mark(kPpOverlay);
 	decalPoll();      // issue 4105
+	lap.mark(kPpDecal);
 	shadowPoll();     // issue 4308
+	lap.mark(kPpShadow);
 	icePoll();
+	lap.mark(kPpIce);
 	if(m_forest)   // epic 0431, ticket 4554: the cut tap's reader for this EXE (ticket 4553), the published feature ids
 	{
 		m_forest->setExePid(exePid());
 		if(m_forest->poll())
 			m_dirty = true;
 	}
+	lap.mark(kPpForest);
 	forestDecalPoll();
+	lap.mark(kPpForestDecal);
 	roadsDecalPoll();  // ticket 4934
+	lap.mark(kPpRoads);
 	farmDecalPoll();   // epic 0528, ticket 4852
+	lap.mark(kPpFarm);
 	if(m_models)       // epic 0561, ticket 4875: the model tap for this EXE, the identity set, the model bits
 	{
 		m_models->setExePid(exePid());
 		if(m_models->poll(Qpc()))
 			m_dirty = true;
 	}
+	lap.mark(kPpModels);
 	if(!m_rInit)
 		return;
 	if(m_res)
@@ -1000,13 +1053,16 @@ void Scene::poll()
 		// issue 4305: the art types changed after the field (a table that came later, a new load's): the styles again
 		if(m_haveField && m_res->takeStylesChanged() && ApplyTileStyles(*m_r, *m_res))
 			m_dirty = true;
+		lap.mark(kPpResidency);
 		liveTerrainStep();   // epic 0465, ticket 4907: live terrain (srv_liveterrain_scene.cpp)
+		lap.mark(kPpLiveTerrain);
 		return;
 	}
 	if(!m_tap)
 		return;
 	if(m_tap->poll(*m_r))
 		m_dirty = true;
+	lap.mark(kPpTiles);
 	// issue 3306: the source asks for another tile size (srv_tile_source.h wantedTilePlots); rebuild from the kept field,
 	// then let the source apply what it waited for in the same iteration. A fixed render_tile_plots is never overridden.
 	const uint32_t want = m_tap->wantedTilePlots();
@@ -1600,6 +1656,11 @@ c5r::Status Scene::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, I
 		m_units->drawScene(ctx, rtv, dsv, w, h, UnitsCameraOf(f), m_haveGrid ? &m_grid : nullptr);
 		unitsFrameDone();   // epic 0040, issue 4753: the mode word's unit bit from this frame's readiness
 	}
+	// ticket 4790 (route S stage B, E5; render_particles, default 0, D255): the Fork particles of the particle-only
+	// VisEffects after the units' pass and before the cloud planes (stock draws them after the units), the three wrap
+	// copies sorted together; failures are LOUD once and turn the route off for the load, the frame stands. Off: no call
+	if(m_units && m_opt.unitsOpt.particles)
+		m_units->drawParticles(ctx, rtv, dsv, w, h, UnitsCameraOf(f));
 	vppacing::PassMark(vppacing::kStDraw, &Qpc);   // ticket 0688: the cloud planes, the path
 	if(m_models)   // ticket 4875: the model bits from this frame's readiness (srv_models_mode.h)
 		m_models->frameDone(Qpc());
@@ -1738,7 +1799,7 @@ void Scene::secondLine(char* out, size_t n)
 	}
 	if(m_units)   // epic 0375, issue 4454: a line of its own
 	{
-		char ul[2048];
+		char ul[4096];   // ticket 5273: 2048 -> 4096 (with the extras' and the mode's parts the line passes 2,000 bytes)
 		m_units->secondLine(ul, sizeof(ul));
 		if(m_unitsMode)   // epic 0040, issue 4753: bit= and the loss counters
 			m_unitsMode->appendLine(ul, sizeof(ul));
@@ -1802,7 +1863,7 @@ void Scene::totalsLine(char* out, size_t n)
 		      (long long)m_rac.midLists, (long long)m_rac.noPrediction, (long long)m_rac.mispredicted);
 	if(m_units)   // epic 0375, issue 4454: a line of its own (the host's line is 4,096 bytes)
 	{
-		char ul[2048];
+		char ul[4096];   // ticket 5273: as the 1 s line's (the extras' part is a line of its own since 5273)
 		m_units->totalsLine(ul, sizeof(ul));
 		RNote("%s", ul);
 		// epic 0040, issue 4753: a line of its own (the totals line is near the log's 1,536-byte body already)
@@ -1983,7 +2044,7 @@ void Scene::overlayPoll()
 		_snprintf_s(b, sizeof(b), _TRUNCATE, "overlay tap FAILED (VPOVL_FAILED reason %u %s): ", m_ovl->failReason(),
 		            OverlayFailName(m_ovl->failReason()));
 		m_ovlFailWhy = std::string(b) + (m_ovl->why().empty() ? std::string("(no text)") : m_ovl->why()) +
-		               "; the borders, highlights and selection cannot be drawn (decision 5, D125)";
+		               "; the borders, highlights and selection cannot be drawn";   // decision 5, D125
 		m_ovlFailed = true;
 		RNote("LOUD: %s", m_ovlFailWhy.c_str());
 	}
@@ -2049,7 +2110,7 @@ void Scene::decalFail(const std::string& why)
 		return;
 	m_decalFailed = true;
 	m_decalFailWhy = "decals cannot install: " + why +
-	                 "; roads, railroads, farm fields and river beds cannot be drawn (decision 6 of epic 0166, D118, D125)";
+	                 "; roads, railroads, farm fields and river beds cannot be drawn";   // decision 6 of epic 0166, D118, D125
 	RNote("LOUD: %s", m_decalFailWhy.c_str());
 }
 
@@ -2754,7 +2815,7 @@ void Scene::shadowFail(const std::string& why)
 		return;
 	m_shFailed = true;
 	m_shFailWhy = "the models' shadow cannot install: " + why +
-	              "; the shadows of units, cities and improvements on the ground cannot be drawn (epic 0169, D118, D125)";
+	              "; the shadows of units, cities and improvements on the ground cannot be drawn";   // epic 0169, D118, D125
 	RNote("LOUD: %s", m_shFailWhy.c_str());
 }
 
@@ -2763,7 +2824,7 @@ void Scene::iceFail(const std::string& why)
 	if(m_iceFailed)
 		return;
 	m_iceFailed = true;
-	m_iceFailWhy = "the polar ice cannot install: " + why + "; the ice at the poles cannot be drawn (epic 0169, D118, D125)";
+	m_iceFailWhy = "the polar ice cannot install: " + why + "; the ice at the poles cannot be drawn";   // epic 0169, D118, D125
 	RNote("LOUD: %s", m_iceFailWhy.c_str());
 }
 

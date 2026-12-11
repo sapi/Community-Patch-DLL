@@ -3,6 +3,7 @@
 # debug: 798 unique sites, written 2026-11-10 04:15:59 -0500 from git e9d0c4837 (Release-5.4.8-6-ge9d0c4837).
 # release: 798 unique sites (kept from the previous file).
 # Ticket 0764 (2026-11-25): + the 10 lua_tointeger-to-int sites of Release-5.5's Lua API (x64-vp55 debug gate); union, the 5.4.8 rows kept. Triage: Lua numbers read as int coordinates, ids and settings, in int range on both builds (as 3505 found on master).
+# Ticket 5381 (2026-12-08, impl-5381a): + 1 site of VP 5.5.1's City.Plots iterator (upstream #13648, CvLuaCity::lPlotsAux, CvLuaCity.cpp:854 col 94; release gate of the pgo-instr build of 077dc9808, debug row added alike); union, every row kept. Triage: benign, the Lua value is the plot index the iterator itself pushed (lua_pushinteger(*it) of a std::set<int>), in int range.
 config	count	file	col	message	code	lines
 debug	1	CvGameCoreDLLUtil/include/CvLuaArgTemplates.h	10	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'int'	return lua_tointeger(L, idx);	19
 debug	1	CvGameCoreDLLUtil/include/CvWeightedVector.h	18	implicit conversion loses integer precision: 'size_type' (aka 'unsigned long long') to 'int'	return m_items.size();	142
@@ -274,6 +275,7 @@ debug	1	CvGameCoreDLL_Expansion2/Lua/!CvLuaApi.h	64	implicit conversion loses in
 debug	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	15	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'int'	int iValue = lua_tointeger(L, 2);	2935,3104
 debug	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int x = lua_tointeger(L, 2);	2748
 debug	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int y = lua_tointeger(L, 3);	2749
+debug	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	94	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const key_type' (aka 'const int')	std::set<int>::const_iterator it = lua_isnil(L, -1) ? siPlots.begin() : siPlots.upper_bound(lua_tointeger(L, -1));	854
 debug	7	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'int'	int iChange = lua_tointeger(L, 2);	2948,3188,3205,3222,3290,3313,3573
 debug	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	17	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int iX = lua_tointeger(L, 2);	2832,2890
 debug	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	17	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int iY = lua_tointeger(L, 3);	2833,2891
@@ -830,6 +832,7 @@ release	1	CvGameCoreDLL_Expansion2/Lua/!CvLuaApi.h	64	implicit conversion loses 
 release	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	15	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'int'	int iValue = lua_tointeger(L, 2);	2935,3104
 release	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int x = lua_tointeger(L, 2);	2748
 release	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int y = lua_tointeger(L, 3);	2749
+release	1	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	94	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const key_type' (aka 'const int')	std::set<int>::const_iterator it = lua_isnil(L, -1) ? siPlots.begin() : siPlots.upper_bound(lua_tointeger(L, -1));	854
 release	7	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	16	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'int'	int iChange = lua_tointeger(L, 2);	2948,3188,3205,3222,3290,3313,3573
 release	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	17	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int iX = lua_tointeger(L, 2);	2832,2890
 release	2	CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp	17	implicit conversion loses integer precision: 'lua_Integer' (aka 'long long') to 'const int'	const int iY = lua_tointeger(L, 3);	2833,2891

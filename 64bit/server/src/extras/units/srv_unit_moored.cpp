@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
+#include <map>
 
 #include "c5r/heightfield/heightfield.h"
 #include "c5r/units/placement.h"
@@ -42,7 +44,7 @@ bool MooredLookOfValue(int value, MooredLook& look)
 {
 	switch(value)
 	{
-	case 1: look = MooredLook::BowToLandSmall; return true;   // D250: look (d)
+	case 1: look = MooredLook::BowToLand; return true;        // D381 (was look (d) by D250): bow to land, the art scale
 	case 2: look = MooredLook::AlongShore; return true;       // D250: look (b)
 	default: return false;
 	}
@@ -194,9 +196,26 @@ MooredChoice ChooseMoored(const UnitExtraUnit& u, bool port, bool walking, const
 	return c;
 }
 
+float MooredFadeWeight(float d, float inner)
+{
+	if(!std::isfinite(d) || !std::isfinite(inner) || !(inner > 0) || d < 0)
+		return 0.0f;
+	const float w = 1.0f - d / (kMooredFadeShare * inner);
+	return w < kMooredFadeMin ? 0.0f : w >= 1 ? 1.0f : w;
+}
+
 namespace {
 
 int64_t KeyOf(int32_t owner, int32_t id) { return ((int64_t)owner << 32) | (uint32_t)id; }
+
+// Ticket 5247: where a ship was last moored (its port plot's centre and its slot), kept across frames for its walk out
+struct Mooring
+{
+	int32_t px = -1, py = -1;
+	float cx = 0, cy = 0;
+	MooredSlot slot;
+	uint64_t frame = 0;   // the frame (MooredCounts::frames) it was last used in; older than the frame before: dropped
+};
 
 // One live ship on a port plot this frame (the frame's plan, sorted by key as the scene's table is)
 struct PortShip
@@ -262,6 +281,9 @@ public:
 		if(!m_grid)
 			return true;   // no height field this frame: the scene draws no unit either; nothing to do
 		m_c.frames++;
+		// ticket 5247: a mooring not used in the frame before belongs to a ship gone from the table (or no longer drawn)
+		for(auto it = m_moored.begin(); it != m_moored.end();)
+			it = it->second.frame + 1 < m_c.frames ? m_moored.erase(it) : std::next(it);
 		// E6: a field that gives no plot centres is an input missing: off for the session (the module's one line)
 		if(!GarrisonInnerRadius(*m_grid, m_inner, why))
 		{
@@ -277,16 +299,21 @@ public:
 		(void)why;
 		if(!m_grid || !u.rec || u.rec->domain != kDomainSea)
 			return true;
-		const PortShip* p = find(KeyOf(u.rec->owner, u.rec->id));
+		const int64_t key = KeyOf(u.rec->owner, u.rec->id);
+		const PortShip* p = find(key);
 		if(!p || p->plot != u.rec->plot)
-			return true;   // not a live ship on a port plot this frame
+		{
+			// not a live ship on a port plot this frame; ticket 5247: one that was moored and is walking out
+			leaving(u, key, io);
+			return true;
+		}
 		m_c.ships++;
 		const MooredChoice c = ChooseMoored(u, true, walking(u, *p), p->placed ? &p->slot : nullptr);
 		switch(c.kind)
 		{
-		case MooredChoice::Held: m_c.held++; return true;
+		case MooredChoice::Held: m_c.held++; m_moored.erase(key); return true;
 		case MooredChoice::Walking: m_c.walking++; break;
-		case MooredChoice::NoWaterSide: m_c.noWaterSide++; break;
+		case MooredChoice::NoWaterSide: m_c.noWaterSide++; m_moored.erase(key); break;
 		case MooredChoice::Placed: m_c.placed++; break;
 		default: return true;
 		}
@@ -304,6 +331,33 @@ public:
 			io.yaw = c.slot.yaw;
 			if(c.slot.scale != 1.0f)
 				io.scale = c.slot.scale;
+			Mooring& m = m_moored[key];
+			m.px = p->px;
+			m.py = p->py;
+			m.cx = p->cx;
+			m.cy = p->cy;
+			m.slot = c.slot;
+			m.frame = m_c.frames;
+		}
+		else if(c.kind == MooredChoice::Walking && p->placed)
+		{
+			// ticket 5247: walking in (or a walk that starts here): towards this port's slot, plus what is left of a walk out
+			// of another port it was moored at
+			float sx, sy;
+			if(!sceneRootOf(u, sx, sy))
+				return true;
+			float ox = 0, oy = 0, ds = 0;
+			addFade(sx, sy, p->cx, p->cy, p->slot, ox, oy, ds);
+			auto it = m_moored.find(key);
+			if(it != m_moored.end() && (it->second.px != p->px || it->second.py != p->py))
+			{
+				if(addFade(sx, sy, it->second.cx, it->second.cy, it->second.slot, ox, oy, ds) > 0)
+					it->second.frame = m_c.frames;
+				else
+					m_moored.erase(it);
+			}
+			if(ox != 0 || oy != 0 || ds != 0)
+				applyFade(sx, sy, ox, oy, ds, io);
 		}
 		return true;
 	}
@@ -361,6 +415,80 @@ private:
 		}
 	}
 
+	// Ticket 5247: where the scene draws the unit this frame: its root, else its scene plot's centre
+	bool sceneRootOf(const UnitExtraUnit& u, float& x, float& y) const
+	{
+		if(u.hasRoot)
+		{
+			x = u.rootX;
+			y = u.rootY;
+			return std::isfinite(x) && std::isfinite(y);
+		}
+		return u.plotX >= 0 && u.plotY >= 0 && cu::plotCentre(*m_grid, u.plotX, u.plotY, x, y).ok();
+	}
+
+	// Adds w x (the slot - the port's centre) to (ox, oy) and w x (the slot's scale - 1) to ds for a scene root at (sx, sy);
+	// returns w
+	float addFade(float sx, float sy, float cx, float cy, const MooredSlot& s, float& ox, float& oy, float& ds) const
+	{
+		const float w = MooredFadeWeight(std::hypot(sx - cx, sy - cy), m_inner);
+		if(w > 0)
+		{
+			ox += w * (s.x - cx);
+			oy += w * (s.y - cy);
+			ds += w * (s.scale - 1.0f);
+		}
+		return w;
+	}
+
+	void applyFade(float sx, float sy, float ox, float oy, float ds, UnitOverride& io)
+	{
+		io.root = true;
+		io.rootX = sx + ox;
+		io.rootY = sy + oy;
+		const float s = 1.0f + ds;
+		if(s != 1.0f && s > 0)
+			io.scale = s;
+		m_c.faded++;
+	}
+
+	// Ticket 5247: a ship that was moored and whose record has left its port (the DLL moves the record to the next plot when
+	// the walk starts): drawn from its slot towards the scene's walk while its scene root is within kMooredFadeShare inner
+	// radii of the port's centre; the mooring dropped after that, on a fight hold, or once it is no live ship
+	void leaving(const UnitExtraUnit& u, int64_t key, UnitOverride& io)
+	{
+		auto it = m_moored.find(key);
+		if(it == m_moored.end())
+			return;
+		float sx, sy;
+		if(!IsLiveShip(*u.rec) || u.heldInFight || !sceneRootOf(u, sx, sy))
+		{
+			m_moored.erase(it);
+			return;
+		}
+		const Mooring& m = it->second;
+		float ox = 0, oy = 0, ds = 0;
+		if(!(addFade(sx, sy, m.cx, m.cy, m.slot, ox, oy, ds) > 0))
+		{
+			m_moored.erase(it);
+			return;
+		}
+		it->second.frame = m_c.frames;
+		if(u.hiding)
+		{
+			io.show = true;   // shown while moored: it stays shown on its way out (the seam's refusals still apply)
+			m_c.shown++;
+		}
+		applyFade(sx, sy, ox, oy, ds, io);
+		// waiting at its port for the walk's first position (the scene holds it at the plot it left): the moored heading
+		if(!u.hasRoot && u.plotX == m.px && u.plotY == m.py)
+		{
+			io.heading = true;
+			io.yaw = m.slot.yaw;
+		}
+		m_c.left++;
+	}
+
 	const PortShip* find(int64_t key) const
 	{
 		auto it = std::lower_bound(m_ships.begin(), m_ships.end(), key,
@@ -389,13 +517,14 @@ private:
 	std::vector<PortShip> m_ships;    // this frame's port ships (capacity kept across frames)
 	std::vector<size_t> m_order;      // m_ships by plot, then key
 	std::vector<MooredSlot> m_row;    // one port's row
+	std::map<int64_t, Mooring> m_moored;   // ticket 5247: each ship's last mooring, by key (for its walk out)
 };
 
 }  // namespace
 
 std::unique_ptr<UnitExtra> MakeShipsMoored(Vp64Opt::Id id)
 {
-	return std::unique_ptr<UnitExtra>(new ShipsMoored(id, MooredLook::BowToLandSmall, false));   // the look: configure's
+	return std::unique_ptr<UnitExtra>(new ShipsMoored(id, MooredLook::BowToLand, false));   // the look: configure's
 }
 
 std::unique_ptr<UnitExtra> MakeShipsMoored(Vp64Opt::Id id, MooredLook look)

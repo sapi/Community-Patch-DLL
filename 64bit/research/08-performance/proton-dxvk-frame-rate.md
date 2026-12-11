@@ -34,7 +34,9 @@ also runs on DXVK. 22 major civs, VP 5.5. Load to exit 93 s; in game 18:39:41-18
 
 The run folder had **no `shell_composite.log`**. The proxy points the composite at `VPSHELL_OUT_DIR` =
 `Documents\My Games\Sid Meier's Civilization 5\Logs\` (vpproxy.log), not the run folder, and the helper that would collect it
-does not run under Wine. The reporter sent that log in step 2. The idea of collecting it without the helper is ticket 0930.
+does not run under Wine. The reporter sent that log in step 2. The idea of collecting it without the helper is ticket 0930: since
+2026-12-06 the proxy copies the compositor's log into the run folder at its end, and why the helper failed under Wine is
+[diagnostic-report.md](../06-tooling-and-workflows/diagnostic-report.md) 14.
 
 **CPU sync is in force, as fork PR #7 planned** `[L]`. render.log 18:39:01.049: `ring sink: generation 1: 4 slots 2560x1440
 sync cpu (fence handle 0x0 in pid 0)`. The EXE asked for CPU sync (`ring_source.cpp`, `ring::UnderWine()`) `[C]`. There is no

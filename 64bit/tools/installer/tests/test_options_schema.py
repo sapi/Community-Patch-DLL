@@ -35,7 +35,7 @@ def setUpModule():
     SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix='t9081-', dir=SCRATCH_ROOT))
     STATE['tmp'] = tmp
-    exe = tmp / 'standin' / 'VP64' / 'server.exe'
+    exe = tmp / 'standin' / 'VP64' / 'VP64Server.exe'   # ticket 5135: the staged server's name
     exe.parent.mkdir(parents=True)
     r = subprocess.run([str(CLANGXX), '-O1', '-std=c++14', '-I', str(REPO / 'options' / 'include'),
                         '-I', str(REPO / 'server' / 'src'), str(HERE / 'standin_server.cpp'),
@@ -93,7 +93,7 @@ class VerbOutput(unittest.TestCase):
         self.assertNotIn(3, ids)   # a reserved id (empty key); 14 is FixUnknownWonderBase since 0613
         self.assertNotIn(39, ids)   # ticket 0896 (D316): reserved, was 0784's HideTreadEffect
         self.assertTrue(all(len(r) == 10 for r in rows + text_rows))
-        self.assertEqual(ids[-28:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61])   # plan-ui-scale-option.md: UIScaling, the five sizes, UIScale (55-61); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
+        self.assertEqual(ids[-33:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66])   # plan-ui-scale-option.md: UIScaling, the five sizes, UIScale (60-66, after the upstream branch's ids); 5297: FreeTerrainReserve (59); 5252: SaveStreamReadAhead (58); 5242: PlotYieldsOneCrossing (57); 5260: ProtonDescriptorHeapOff (56); 5213: ExperimentBriefMovement (55); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
                                                                    # LeaderScenes, RenderFrameJobs; ticket 0755: FixSmoothWheel;
                                                                    # 0747: KeepRuns; 39 reserved since 0896 (D316); ticket 0789:
                                                                    # ModelStore; ticket 0787: DeferAIDiplomacy (41) and
@@ -127,8 +127,10 @@ class ThePage(unittest.TestCase):
         self.assertIn('; ServerRenderer = 1).\r\n', STATE['ini'])
         # [Renderer] three times in the file; [Shell] since ticket 0680's WindowTitlePrefix (main 964849f24; this pin was
         # not updated then and failed on main until ticket 4984, 2026-11-24); [Logs] since ticket 0747's KeepRuns;
-        # [Interface] since plan-ui-scale-option.md's UI scale (the whole-number sections come before the text ones)
-        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Interface', 'Shell', 'Extras'])
+        # [Compatibility] since ticket 5260's ProtonDescriptorHeapOff; [Interface] since plan-ui-scale-option.md's UI scale
+        # (ids 60-66, after [Memory]; the whole-number sections come before the text ones)
+        self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Compatibility', 'Memory', 'Interface', 'Shell',
+                                 'Extras'])   # 5297: [Memory]
 
     def test_interface_scale_tree(self):
         # plan-ui-scale-option.md 3 (the owner, 2026-12-06): "Scale the interface" with the five sizes and the size in use
@@ -156,6 +158,7 @@ class ThePage(unittest.TestCase):
         self.assertIn('  BakedTileCameraRadius = -1 (radio -1, 0..128)', s)
         self.assertIn('  AiUpdateTickMs = 0 (radio 0, 1..100, -1)', s)
         self.assertIn('  HiddenEmbarks = 1 (checkbox)', s)                  # the release's set over the default
+        self.assertIn('  PlotYieldsOneCrossing = 0 (checkbox)', s)          # ticket 5242: off until the owner's word (D255)
         self.assertIn('    ModelStore = 1 (checkbox)', s)                   # ticket 0789: on by default (D255), under
                                                                             # ServerRenderer (it needs the server's renderer)
         ex = s[s.index('[Extras]'):]
@@ -184,7 +187,8 @@ class ThePage(unittest.TestCase):
         self.assertIn('    RoadConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6)', vis)
         self.assertIn('    RailConnectionLook = 0 (radio 0, 1, 2, 3, 4, 5, 6)', vis)
         self.assertIn('    RoadLayout = 0 (radio 0, 1, 2)', vis)
-        # D250 (ticket 4984): ShipsMoored's three values, 1 = look (d), 2 = look (b), under the visual switch
+        # D250 (ticket 4984): ShipsMoored's three values, 1 = look (a) since D381 (ticket 5247; was look (d)), 2 = look (b),
+        # under the visual switch
         self.assertIn('    ShipsMoored = 0 (radio 0, 1, 2)', vis)
         sm = next(o for o in p.opts if o.key == 'ShipsMoored')
         self.assertEqual((sm.min, sm.max, sm.default, sm.category, sm.parent),
@@ -192,6 +196,17 @@ class ThePage(unittest.TestCase):
         self.assertEqual([(lo, hi) for lo, hi, _c, _t in sm.values], [(0, 0), (1, 1), (2, 2)])
         self.assertIn('bow to the city', sm.values[1][3] + sm.values[1][2])
         self.assertIn('alongside the shore', sm.values[2][3] + sm.values[2][2])
+        # ticket 4986 (MC #29821, the D250 pattern): AirInterceptPatrol's five values, 1-4 = looks (a)-(d), under the
+        # visual switch
+        self.assertIn('    AirInterceptPatrol = 0 (radio 0, 1, 2, 3, 4)', vis)
+        ai = next(o for o in p.opts if o.key == 'AirInterceptPatrol')
+        self.assertEqual((ai.min, ai.max, ai.default, ai.category, ai.parent),
+                         (0, 4, 0, osch.CAT_VISUAL, 'EnableVisualAdditions'))
+        self.assertEqual([(lo, hi) for lo, hi, _c, _t in ai.values], [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)])
+        self.assertIn('half the intercept range, at the height', ai.values[1][3] + ai.values[1][2])
+        self.assertIn('full intercept range', ai.values[2][3] + ai.values[2][2])
+        self.assertIn('flown low over the base', ai.values[3][3] + ai.values[3][2])
+        self.assertIn('one and a half tiles', ai.values[4][3] + ai.values[4][2])
         self.assertEqual(sum(1 for x in s if not x.startswith('[')), len(p.opts))
 
     def test_d255_rows(self):
@@ -212,6 +227,20 @@ class ThePage(unittest.TestCase):
         # ticket 0980 (D340): the AMD fix on by default; the release's option set does not name it, so the page starts ticked
         _i, mc = p.by_key('ModelCaptureStaging')
         self.assertEqual((mc.default, mc.start, mc.min, mc.max, mc.parent), (1, 1, 0, 1, None))
+        # ticket 5252 (D255): the save stream's read-ahead, a checkbox under [Performance] after MaxFrameRate, ticked by
+        # its proposed default 1 (the owner's call at the merge)
+        self.assertIn('  SaveStreamReadAhead = 1 (checkbox)', perf)
+        self.assertGreater(perf.index('  SaveStreamReadAhead = 1 (checkbox)'), perf.index('  MaxFrameRate = 0 (radio 0, 1..1000)'))
+        _i, ra = p.by_key('SaveStreamReadAhead')
+        self.assertEqual((ra.default, ra.start, ra.min, ra.max, ra.parent, ra.title),
+                         (1, 1, 0, 1, None, 'Faster save loading (read in blocks)'))
+        # ticket 5297 (D255): the terrain reserve's free, a checkbox in its own [Memory] section, unticked by its table
+        # default 0 (the owner's call on the live numbers); the release's option set does not name it
+        self.assertIn('[Memory]', s)
+        self.assertEqual(s[s.index('[Memory]') + 1], '  FreeTerrainReserve = 0 (checkbox)')
+        _i, ft = p.by_key('FreeTerrainReserve')
+        self.assertEqual((ft.section, ft.default, ft.start, ft.min, ft.max, ft.parent, ft.title),
+                         ('Memory', 0, 0, 0, 1, None, 'Free unused terrain memory (more headroom)'))
         _i, mf = p.by_key('MaxFrameRate')
         self.assertIsNone(mf.parent)
         self.assertEqual((mf.min, mf.max, mf.default, mf.title), (0, 1000, 0, 'Frame rate limit (pictures a second)'))
@@ -398,6 +427,28 @@ class ThePage(unittest.TestCase):
             page('i3', option_set={('logs', 'keepruns'): 0})
         self.assertIn('outside 1 to 100', str(cm.exception))
 
+    def test_proton_descriptor_heap_off_row(self):
+        """Ticket 5260 (K60, D255): [Compatibility] ProtonDescriptorHeapOff, its own section after [Logs] and before
+        [Shell]; on by default (D384); not an extra. Ticket 5270: 0-2 (2 = NVIDIA only), so three radio buttons in the
+        help's order 1, 2, 0."""
+        p = page('i3')
+        s = osch.summary(p)
+        self.assertIn('[Compatibility]', s)
+        self.assertEqual(s[s.index('[Compatibility]') + 1], '  ProtonDescriptorHeapOff = 1 (radio 1, 2, 0)')
+        self.assertLess(s.index('[Logs]'), s.index('[Compatibility]'))
+        self.assertLess(s.index('[Compatibility]'), s.index('[Shell]'))
+        i, o = p.by_key('ProtonDescriptorHeapOff')
+        self.assertEqual((o.section, o.min, o.max, o.default, o.start, o.category, o.parent, o.title),
+                         ('Compatibility', 0, 2, 1, 1, osch.CAT_NONE, None, 'Proton: descriptor heap off for the server'))
+        self.assertEqual([(lo, hi) for lo, hi, _c, _t in o.values], [(1, 1), (2, 2), (0, 0)])
+        pas = osch.pascal(p)
+        self.assertIn("  Opts.Add('Compatibility|ProtonDescriptorHeapOff|1|0|2|R|1|0|-1|"
+                      "Proton: descriptor heap off for the server');", pas)
+        self.assertTrue(any(ln.startswith(f"  Vals.Add('{i}|2|2|2 = only with an NVIDIA graphics card") for ln in pas), pas)
+        for v in (0, 2):
+            _i, o = page('i3', option_set={('compatibility', 'protondescriptorheapoff'): v}).by_key('ProtonDescriptorHeapOff')
+            self.assertEqual(o.start, v)
+
     def test_text_rows_refused(self):
         """Ticket 0745: a text row that the page could not carry, or that disagrees with the default file."""
         def refused(fragment, **kw):
@@ -523,6 +574,113 @@ class Refusals(unittest.TestCase):
         self.assertEqual(osch.parse_option_set('# c\r\nRenderer\tServerUnits\t1\r\n'), {('renderer', 'serverunits'): 1})
 
 
+AIR = ('extras', 'airanimationmaxseconds')
+
+
+def offer_page(option_set=None, offers=None):
+    return osch.build_page(STATE['schema'], STATE['ini'], option_set or {}, 'i3', offers)
+
+
+def vals_rows(lines, key_index):
+    """The Vals.Add lines of the option at key_index, as their Pascal string bodies."""
+    pre = f"  Vals.Add('{key_index}|"
+    return [ln[len("  Vals.Add('"):-len("');")] for ln in lines if ln.startswith(pre)]
+
+
+class Offers(unittest.TestCase):
+    """Ticket 5388 (D392): a range option's number box can carry the release's offer (AirAnimationMaxSeconds: start 0 =
+    off, the box offers 3); the Pascal side (box shows 3, choosing "1 to 20" writes 3) is the page self-test of
+    tools/harness/tests/test_installer.py (test_options_page_offer)."""
+
+    def test_start_outside_the_range_with_an_offer(self):
+        pg = offer_page({AIR: 0}, {AIR: 3})
+        i, o = pg.by_key('AirAnimationMaxSeconds')
+        self.assertEqual((o.start, o.offer), (0, 3))
+        self.assertEqual(osch.offer_range(o), (1, 20))
+        rows = vals_rows(osch.pascal(pg), i)
+        self.assertEqual(len(rows), 2, rows)
+        self.assertTrue(rows[0].startswith(f'{i}|0|0|0 = off') and rows[0].count('|') == 3, rows[0])   # no offer field
+        self.assertTrue(rows[1].startswith(f'{i}|1|20|1 to 20 = ') and rows[1].endswith('|3'), rows[1])
+        self.assertEqual(rows[1].count('|'), 4, rows[1])
+        self.assertIn('AirAnimationMaxSeconds = 0 (radio 0, 1..20, box offers 3)', '\n'.join(osch.summary(pg)))
+
+    def test_start_in_the_range_keeps_its_value(self):
+        """The start in the range: unchanged behaviour (the box shows the start; the row still names the offer, which
+        the page uses only when the value is outside the range)."""
+        pg = offer_page({AIR: 7}, {AIR: 3})
+        i, o = pg.by_key('AirAnimationMaxSeconds')
+        self.assertEqual((o.start, o.offer), (7, 3))
+        self.assertIn('AirAnimationMaxSeconds = 7 (radio 0, 1..20, box offers 3)', '\n'.join(osch.summary(pg)))
+        self.assertTrue(vals_rows(osch.pascal(pg), i)[1].endswith('|3'))
+
+    def test_no_offer_is_the_page_of_before(self):
+        before = osch.pascal(offer_page({AIR: 0}))
+        self.assertEqual(before, osch.pascal(osch.build_page(STATE['schema'], STATE['ini'], {AIR: 0}, 'i3')))
+        self.assertEqual(before, osch.pascal(offer_page({AIR: 0}, {})))
+        i, o = offer_page({AIR: 0}).by_key('AirAnimationMaxSeconds')
+        self.assertIsNone(o.offer)
+        self.assertTrue(all(r.count('|') == 3 for r in vals_rows(before, i)))
+        self.assertFalse(any('box offers' in s for s in osch.summary(offer_page({AIR: 0}))))
+        # every Vals row of the page without offers has four fields (the offer field appears only where one is given)
+        self.assertFalse(any(ln.startswith('  Vals.Add(') and ln.count('|') != 3 for ln in before))
+
+    def test_offer_outside_the_ranges_refused(self):
+        for v, why in ((21, 'lies in none of its "a to b" value lines (1 to 20)'),
+                       (0, 'lies in none of its "a to b" value lines (1 to 20)'),     # "0 = off" is no range
+                       (-1, 'lies in none')):
+            with self.assertRaises(osch.SchemaError) as cm:
+                offer_page({AIR: 0}, {AIR: v})
+            self.assertIn(why, str(cm.exception))
+        for offers, why in (({('extras', 'nosuch'): 3}, 'which the schema does not have'),
+                            ({('renderer', 'airanimationmaxseconds'): 3}, 'which the schema does not have'),
+                            ({('renderer', 'serverrenderer'): 1}, 'which `vp64helper on` sets'),
+                            ({('renderer', 'serverunits'): 1}, 'which is a checkbox'),
+                            ({('shell', 'windowtitleprefix'): 1}, 'which is a text option')):
+            with self.assertRaises(osch.SchemaError) as cm:
+                offer_page({}, offers)
+            self.assertIn(why, str(cm.exception))
+
+    def test_build_installer_refuses_an_offer_outside_the_range(self):
+        """The build's own path (options_page with the work's manifest offers): exit-4 refusal (Refused), and the build
+        record names the offer when it fits."""
+        pay = STATE['tmp'] / 'pay-offer'
+        for v in ('std', 'm43'):
+            (pay / v / 'VP64').mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(STATE['exe'], pay / v / 'VP64' / 'VP64Server.exe')
+
+        class W:
+            def __init__(self, offers):
+                self.offers = offers
+        good = {'Extras': {'AirAnimationMaxSeconds': 3}}
+        lines, rec = bi.options_page(pay, {'std': W(good), 'm43': W(good)}, STATE['tmp'] / 'out-offer1', 'i3')
+        self.assertEqual(rec['option_offers'], {'Extras.AirAnimationMaxSeconds': 3})
+        self.assertTrue(any(ln.endswith("|3');") and '|1|20|1 to 20 = ' in ln for ln in lines))
+        self.assertIn('    AirAnimationMaxSeconds = 0 (radio 0, 1..20, box offers 3)', rec['tree'])
+        with self.assertRaises(bi.Refused) as cm:
+            bi.options_page(pay, {'std': W({'Extras': {'AirAnimationMaxSeconds': 25}})}, STATE['tmp'] / 'out-offer2',
+                            'i3')
+        self.assertIn('AirAnimationMaxSeconds = 25, which lies in none', str(cm.exception))
+        lines, rec = bi.options_page(pay, {'std': W(None)}, STATE['tmp'] / 'out-offer3', 'i3')
+        self.assertNotIn('option_offers', rec)
+        self.assertEqual(bi.offer_keys(None), {})
+        self.assertEqual(bi.offer_keys(good), {AIR: 3})
+
+    def test_descriptor_and_pack_carry_offers_for_i3_only(self):
+        rd = bi.release_descriptor()
+        self.assertEqual(rd.parse_options('x', 'option_offers', {'Extras': {'AirAnimationMaxSeconds': 3}}),
+                         {'Extras': {'AirAnimationMaxSeconds': 3}})
+        pk = bi.release_pack()
+        self.assertIsNone(pk.check_offers('i3', None))
+        self.assertEqual(pk.check_offers('i3', {'Extras': {'AirAnimationMaxSeconds': 3}}),
+                         {'Extras': {'AirAnimationMaxSeconds': 3}})
+        for cfg in ('i2', 'thin', None):
+            with self.assertRaises(pk.PackError):
+                pk.check_offers(cfg, {'Extras': {'AirAnimationMaxSeconds': 3}})
+        for bad in ({'Extras': {'AirAnimationMaxSeconds': '3'}}, {'Renderer': {'ServerRenderer': 1}}, {'Extras': {}}):
+            with self.assertRaises(pk.PackError):
+                pk.check_offers('i3', bad)
+
+
 class BuildRun(unittest.TestCase):
     def test_a_server_without_the_verb_is_refused(self):
         d = STATE['tmp'] / 'old' / 'std'
@@ -539,11 +697,26 @@ class BuildRun(unittest.TestCase):
             bi.run_options_verbs(d, STATE['tmp'] / 'old-run3')
         self.assertIn('is missing', str(cm.exception))
 
+    def test_both_server_names_are_refused(self):
+        """Ticket 5135 (D366): a staged VP64 with VP64Server.exe and server.exe is refused (the old one would ship)."""
+        d = STATE['tmp'] / 'both' / 'std'
+        (d / 'VP64').mkdir(parents=True)
+        shutil.copyfile(STATE['exe'], d / 'VP64' / 'VP64Server.exe')
+        shutil.copyfile(STATE['exe'], d / 'VP64' / 'server.exe')
+        with self.assertRaises(bi.Refused) as cm:
+            bi.run_options_verbs(d, STATE['tmp'] / 'both-run')
+        self.assertIn('holds both VP64Server.exe and server.exe', str(cm.exception))
+        self.assertFalse((STATE['tmp'] / 'both-run').exists())   # refused before anything ran
+        (d / 'VP64' / 'server.exe').unlink()
+        ini, schema, sha = bi.run_options_verbs(d, STATE['tmp'] / 'both-run2')
+        self.assertEqual(sha, STATE['sha'])
+
     def test_variants_must_agree(self):
         pay = STATE['tmp'] / 'pay'
-        for v in ('std', 'm43'):
+        # ticket 5135: the std pack has the new name, the m43 pack the old one (a pack made before the rename): both run
+        for v, name in (('std', 'VP64Server.exe'), ('m43', 'server.exe')):
             (pay / v / 'VP64').mkdir(parents=True)
-            shutil.copyfile(STATE['exe'], pay / v / 'VP64' / 'server.exe')
+            shutil.copyfile(STATE['exe'], pay / v / 'VP64' / name)
         lines, rec = bi.options_page(pay, {'std': None, 'm43': None}, STATE['tmp'] / 'out1', 'thin')
         self.assertEqual(rec['server_exe_sha256'], {'std': STATE['sha'], 'm43': STATE['sha']})
         self.assertEqual(rec['option_set'], None)

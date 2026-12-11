@@ -25,6 +25,7 @@
 #include <d3d11.h>
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <set>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1186,6 +1187,344 @@ bool CaseShadowSeam(std::string& why)
 	return true;
 }
 
+// Ticket 5226 (ForestSceneOptions::asyncCompose, research/08-performance/auto-cycle-pan-cost.md 10): with the same tap set,
+// a change of the Tree_Shadow decals is merged on a worker: composeDecals hands on the last finished set at once (no merge
+// on the caller's thread, the render thread in the product), takeDecalChanges hands on a change only once a set that holds
+// it is in (P13), the worker's set equals the caller's thread's, a new tap set still merges at once and holds every change
+// (the worker's merge then dropped), a new load drops what is in flight. Run with async=false the case FAILS at "the compose
+// merged on the caller's thread" (the behaviour before 5226: the failing-first form of this test).
+bool CaseShadowAsyncImpl(std::string& why, bool async)
+{
+	ForestSceneOptions o = Opts();
+	o.asyncCompose = async;
+	Rig r(o);
+	CHECK(r.ok, "rig: " + r.why);
+	std::vector<DecalChange> ch;
+	// the load's marks: with the option no set holds them yet, so nothing goes on (without it they go on at once)
+	const bool first = r.f->takeDecalChanges(ch);
+	if(async)
+		CHECK(!first && ch.empty(), "a change went on before any set held it");
+	std::shared_ptr<c5r::decal::DecalSet> tap = TapSet(5);
+	std::shared_ptr<const c5r::decal::DecalSet> m0 = r.f->composeDecals(tap);   // the first set: merged on this thread
+	CHECK(m0 && m0.get() != tap.get() && r.f->decalMerges == 1 && r.f->asyncStarted == 0, "the first merge");
+	if(async)
+		CHECK(r.f->takeDecalChanges(ch), "no marks' change after the first set");
+	CHECK(ch.size() == 1 && ch[0].generation == kForestDecalGenBase + 1 && !ch[0].areaTiles.empty(), "the marks' change");
+	ch.clear();
+	// a frame builds plots: the compose hands on the last set and merges the new one on the worker
+	Target scene, trees;
+	CHECK(scene.make() && trees.make(), "targets");
+	ID3D11ShaderResourceView* ovl = Texture(0);
+	ForestStageStats st;
+	c5r::Status s = Frame(*r.f, scene, trees, MainCam(), ovl, &st);
+	CHECK(s.ok() && st.builtNow > 1 && r.f->shadowCount() == st.builtNow, "frame: " + s.str() + " built " + S(st.builtNow));
+	CHECK(r.f->composeDecals(tap).get() == m0.get() && r.f->decalMerges == 1 && r.f->asyncStarted == 1,
+	      "the compose merged on the caller's thread (merges " + S(r.f->decalMerges) + ", worker starts " + S(r.f->asyncStarted) + ")");
+	// P13: a change goes on only with a set that holds it (the worker may already be done here)
+	const bool early = r.f->takeDecalChanges(ch);
+	CHECK(early ? r.f->asyncTaken == 1 : (ch.empty() && r.f->asyncHeld >= 1), "a change went on before the worker's set was taken");
+	r.f->asyncWait();
+	if(!early)
+		CHECK(r.f->takeDecalChanges(ch), "no change after the worker's set");
+	CHECK(ch.size() == 1 && ch[0].generation == kForestDecalGenBase + 2 && ch[0].rects.size() == st.builtNow,
+	      "the builds' change: " + S(ch.size()) + " / " + S(ch.empty() ? 0 : ch[0].rects.size()));
+	std::shared_ptr<const c5r::decal::DecalSet> m1 = r.f->composeDecals(tap);
+	CHECK(m1.get() != m0.get() && c5f::treeShadowCount(*m1) == r.f->shadowCount() && r.f->decalMerges == 2 && r.f->asyncTaken == 1,
+	      "the worker's set");
+	CHECK(r.f->composeDecals(tap).get() == m1.get() && r.f->asyncStarted == 1, "nothing changed but the worker started again");
+	{   // the worker's set equals the caller's thread's (the same seed, field and camera on a scene without the option)
+		Rig ref(Opts());
+		CHECK(ref.ok, "ref rig: " + ref.why);
+		ForestStageStats st2;
+		CHECK(Frame(*ref.f, scene, trees, MainCam(), ovl, &st2).ok() && st2.builtNow == st.builtNow, "ref frame");
+		std::shared_ptr<const c5r::decal::DecalSet> want = ref.f->composeDecals(tap);
+		CHECK(want && want->decals.size() == m1->decals.size() && want->vertices.size() == m1->vertices.size() &&
+		          want->textures == m1->textures && want->areaChanged == m1->areaChanged &&
+		          (m1->vertices.empty() ||
+		           memcmp(want->vertices.data(), m1->vertices.data(), m1->vertices.size() * sizeof(m1->vertices[0])) == 0),
+		      "the worker's set differs from the caller's thread's");
+	}
+	// a drop, then a new tap set before the worker is taken: the new set merges at once and holds the drop
+	r.t->rec[2] = Plot(-1);
+	SrvFeed::Batch b;
+	b.snapshotGen = r.t->gen;
+	b.width = kTabW;
+	b.height = kTabH;
+	b.changedPlots = {2};
+	b.events = {FeatureEvent(2, -1)};
+	CHECK(r.f->onBatch(b) && r.f->shadowCount() == st.builtNow - 1, "the removal did nothing");
+	CHECK(r.f->composeDecals(tap).get() == m1.get() && r.f->asyncStarted == 2, "the drop's merge not on the worker");
+	// (the worker may finish before the new tap set comes: then it is taken first and its set replaced at once)
+	const int64_t taken0 = r.f->asyncTaken;
+	std::shared_ptr<c5r::decal::DecalSet> tap6 = TapSet(6);
+	std::shared_ptr<const c5r::decal::DecalSet> m2 = r.f->composeDecals(tap6);
+	CHECK(m2 && m2->generation == 6 && c5f::treeShadowCount(*m2) == r.f->shadowCount() &&
+	          r.f->decalMerges == 3 + (r.f->asyncTaken - taken0),
+	      "a new tap set did not merge at once");
+	ch.clear();
+	CHECK(r.f->takeDecalChanges(ch) && ch.size() == 1 && ch[0].rects.size() == 1, "the drop's change did not go on with the new tap set");
+	r.f->asyncWait();
+	ch.clear();
+	CHECK(!r.f->takeDecalChanges(ch) && r.f->asyncTaken + r.f->asyncDropped == 2 && r.f->composeDecals(tap6).get() == m2.get(),
+	      "the overtaken worker merge was used (taken " + S(r.f->asyncTaken) + ", dropped " + S(r.f->asyncDropped) + ")");
+	char line[4096];
+	r.f->secondLine(line, sizeof(line));
+	CHECK(strstr(line, " | async started=2 taken=") != nullptr && strstr(line, " worker_ms_max=") != nullptr,
+	      std::string("second line: ") + line);
+	// a new load while a merge runs: nothing of it is used; the load's first set merges at once
+	Frame(*r.f, scene, trees, MainCam(), ovl, &st);   // builds plot 2's neighbours again where the drop left them out
+	r.f->composeDecals(tap6);                         // may start a worker merge
+	r.f->onField(g_grid, 2);
+	CHECK(r.f->shadowCount() == 0, "a new load kept decals");
+	const int64_t merges = r.f->decalMerges;
+	std::shared_ptr<const c5r::decal::DecalSet> m3 = r.f->composeDecals(tap6);
+	r.f->asyncWait();
+	CHECK(m3 && c5f::treeShadowCount(*m3) == 0 && r.f->decalMerges == merges + 1, "the new load's first set");
+	ch.clear();
+	CHECK(r.f->takeDecalChanges(ch) && ch.size() == 1 && ch[0].rects.empty() && SameTiles(ch[0].areaTiles, ExpectedMarks(*r.f)),
+	      "the new load's marks");
+	SafeRelease(ovl);
+	return true;
+}
+bool CaseShadowAsync(std::string& why) { return CaseShadowAsyncImpl(why, true); }
+// the negative form: the option off must fail the async case at the compose (asserts the test can tell the two apart)
+bool CaseShadowAsyncOffFails(std::string& why)
+{
+	std::string w;
+	const size_t logs = g_log.size();
+	const bool passed = CaseShadowAsyncImpl(w, false);
+	g_log.resize(logs);
+	CHECK(!passed && w.find("the compose merged on the caller's thread") != std::string::npos,
+	      "the async case passed or failed elsewhere with the option off: " + w);
+	return true;
+}
+
+// Ticket 5243 (ForestSceneOptions::shadowAhead, research/08-performance/auto-cycle-pan-cost.md 12): every record's
+// Tree_Shadow decal under the scene's cut, built as loadMarks and Placement::blocks build a plot.
+std::map<std::pair<int, int>, c5f::ShadowDecal> DecalsUnder(const ForestScene& f, const c5f::CutSource& cut)
+{
+	float wr[4];
+	c5f::worldRectOf(g_grid, wr);
+	std::map<std::pair<int, int>, c5f::ShadowDecal> out;
+	for(const c5f::PlotRecord& rec : f.placement().records())
+	{
+		c5f::PlotBlocks b;
+		c5f::ShadowDecal d;
+		if(c5f::buildPlot(g_grid, f.placement().params(), f.placement().layouts()[rec.layout], rec, cut, c5f::BuildOptions(), b).ok() &&
+		   c5f::shadowDecal(b, rec.plotX, rec.plotY, wr, d).ok() && d.quads)
+			out[std::make_pair(rec.plotX, rec.plotY)] = d;
+	}
+	return out;
+}
+// The scene's decals are exactly `want` (the same plots, the same content).
+bool SameDecals(const ForestScene& f, const std::map<std::pair<int, int>, c5f::ShadowDecal>& want, std::string& diff)
+{
+	if(f.shadowCount() != want.size())
+	{
+		diff = "decals " + S(f.shadowCount()) + " want " + S(want.size());
+		return false;
+	}
+	for(const auto& kv : want)
+	{
+		const c5f::ShadowDecal* d = f.shadowAt(kv.first.first, kv.first.second);
+		if(!d || d->hash != kv.second.hash || d->quads != kv.second.quads)
+		{
+			diff = "plot " + S(kv.first.first) + "," + S(kv.first.second) + (d ? " differs" : " has no decal");
+			return false;
+		}
+	}
+	return true;
+}
+
+// Ticket 5243: with the option every record's decal is made at the table's apply, so the load's change holds them all and a
+// plot's first build in a view (a narrow camera, then the main one: a pan) changes no decal: no change for the residency,
+// no merge, the same set; the decals equal those a scene without the option builds in the same frames; a record's add makes
+// its decal at once; the span state lists every decal and a restored scene holds the same; a new load makes them again. Run
+// with the option off the case FAILS at "a plot's first build in a view changed the decals" (the behaviour before 5243:
+// the failing-first form of this test).
+bool CaseShadowAheadImpl(std::string& why, bool ahead)
+{
+	ForestSceneOptions o = Opts();
+	o.shadowAhead = ahead;
+	Rig r(o);
+	CHECK(r.ok, "rig: " + r.why);
+	c5f::EmptyCut none;
+	const std::map<std::pair<int, int>, c5f::ShadowDecal> all = DecalsUnder(*r.f, none);
+	CHECK(all.size() > 8, "records with drawn trees: " + S(all.size()));
+	std::string diff;
+	if(ahead)
+		CHECK(SameDecals(*r.f, all, diff) && r.f->aheadMade == (int64_t)all.size(), "the decals made at the load: " + diff);
+	std::vector<DecalChange> ch;
+	CHECK(r.f->takeDecalChanges(ch) && ch.size() == 1 && SameTiles(r.f->marks(), ExpectedMarks(*r.f)), "the load's change");
+	CHECK(ch[0].rects.size() == (ahead ? all.size() : 0), "the load's change holds " + S(ch[0].rects.size()) + " rectangles");
+	ch.clear();
+	std::shared_ptr<c5r::decal::DecalSet> tap = TapSet(5);
+	std::shared_ptr<const c5r::decal::DecalSet> m0 = r.f->composeDecals(tap);
+	CHECK(m0 && r.f->decalMerges == 1 && c5f::treeShadowCount(*m0) == r.f->shadowCount(), "the first merge");
+	// a narrow camera, then the same one a plot further east (a pan; the main camera sees every plot of this table): plots
+	// built in a view for the first time, some plots never
+	Target scene, trees;
+	CHECK(scene.make() && trees.make(), "targets");
+	ID3D11ShaderResourceView* ovl = Texture(0);
+	const VPShellCamera narrow = MakeCam(0, -150, 260, 0, -60, 15, 20.0f);
+	const VPShellCamera panned = MakeCam(64, -150, 260, 64, -60, 15, 20.0f);
+	ForestStageStats st1, st2;
+	CHECK(Frame(*r.f, scene, trees, narrow, ovl, &st1).ok() && st1.builtNow > 0, "the narrow frame built " + S(st1.builtNow));
+	CHECK(Frame(*r.f, scene, trees, panned, ovl, &st2).ok() && st2.builtNow > 0, "the panned frame built " + S(st2.builtNow));
+	const size_t built = st1.builtNow + st2.builtNow;
+	CHECK(built < r.f->placement().recordCount(), "the cameras built every plot: none left to make ahead");
+	const bool changed = r.f->takeDecalChanges(ch);
+	std::shared_ptr<const c5r::decal::DecalSet> m1 = r.f->composeDecals(tap);
+	CHECK(!changed && m1.get() == m0.get() && r.f->decalMerges == 1,
+	      "a plot's first build in a view changed the decals (changes " + S(ch.size()) + ", merges " + S(r.f->decalMerges) + ")");
+	CHECK(r.f->aheadSeenKept == (int64_t)built && r.f->aheadSeenChanged == 0,
+	      "first builds kept " + S(r.f->aheadSeenKept) + " changed " + S(r.f->aheadSeenChanged) + " of " + S(built));
+	{   // the built plots' decals equal a scene's without the option after the same frames; the others are the load's
+		Rig ref(Opts());
+		CHECK(ref.ok, "ref rig: " + ref.why);
+		ForestStageStats a, b;
+		CHECK(Frame(*ref.f, scene, trees, narrow, ovl, &a).ok() && Frame(*ref.f, scene, trees, panned, ovl, &b).ok() &&
+		          a.builtNow + b.builtNow == built && ref.f->shadowCount() < r.f->shadowCount(),
+		      "ref frames: built " + S(a.builtNow + b.builtNow) + ", decals " + S(ref.f->shadowCount()));
+		for(const auto& kv : all)
+		{
+			const c5f::ShadowDecal* want = ref.f->shadowAt(kv.first.first, kv.first.second);
+			const c5f::ShadowDecal* got = r.f->shadowAt(kv.first.first, kv.first.second);
+			if(!want)
+				want = &kv.second;
+			CHECK(got && got->hash == want->hash && got->quads == want->quads,
+			      "plot " + S(kv.first.first) + "," + S(kv.first.second) + ": the decal differs from the scene without the option");
+		}
+	}
+	// a record's add (a plot becomes forest, not built in any view): its decal at once, one change with its rectangle
+	const int ax = 3, ay = 5;
+	CHECK(!r.f->placement().record(ax, ay), "plot 3,5 has a record already");
+	r.t->rec[ay * kTabW + ax] = Plot(kForestId);
+	SrvFeed::Batch b;
+	b.snapshotGen = r.t->gen;
+	b.width = kTabW;
+	b.height = kTabH;
+	b.changedPlots = {ay * kTabW + ax};
+	b.events = {FeatureEvent(ay * kTabW + ax, kForestId)};
+	CHECK(r.f->onBatch(b) && r.f->placement().record(ax, ay), "the add did nothing");
+	ch.clear();
+	CHECK(r.f->shadowAt(ax, ay) && r.f->takeDecalChanges(ch) && ch.size() == 1 && ch[0].rects.size() == 1,
+	      "the added record's decal is not made at once");
+	// the span state lists every decal (the decals' order first); a scene restored from it holds the same ones
+	ForestSpanState span;
+	std::string w;
+	CHECK(r.f->spanState(span, w) && span.built.size() >= r.f->shadowCount(), "span state: " + w);
+	{
+		Rig rr(o);
+		CHECK(rr.ok, "restore rig: " + rr.why);
+		CHECK(rr.f->restoreSpanState(span, w), "restore: " + w);
+		std::map<std::pair<int, int>, c5f::ShadowDecal> have;
+		for(const auto& kv : all)
+			have[kv.first] = *r.f->shadowAt(kv.first.first, kv.first.second);
+		have[std::make_pair(ax, ay)] = *r.f->shadowAt(ax, ay);
+		CHECK(SameDecals(*rr.f, have, diff), "the restored scene's decals: " + diff);
+	}
+	char line[4096];
+	r.f->secondLine(line, sizeof(line));
+	CHECK(strstr(line, " | ahead made=") != nullptr, std::string("second line: ") + line);
+	// a new load: the decals of the new layouts, made again
+	const int64_t made = r.f->aheadMade;
+	r.f->onField(g_grid, 2);
+	CHECK(SameDecals(*r.f, DecalsUnder(*r.f, none), diff) && r.f->aheadMade > made, "a new load's decals: " + diff);
+	SafeRelease(ovl);
+	return true;
+}
+bool CaseShadowAhead(std::string& why) { return CaseShadowAheadImpl(why, true); }
+
+// Ticket 5243 (an indication, not a timing claim: whatever machine runs the suite): what the decals made ahead add to one
+// merge (composeDecals on a new tap set, on the render thread): mergeShadows of a tap set of the mid and huge saves' sizes
+// (9,080 decals and 17,700 decals of 45 vertices, the huge tap's 0.79 M vertices: terrain-decals.md 6.2) with the shadows a
+// session builds in a view (mid 29, huge 64: 5226's and 0917's logs) against every record's (mid 228, huge 584), each
+// shadow this field's plot decal (about 700 vertices). The median of 7 merges of each is printed; the case checks only that
+// every merge holds every decal.
+bool CaseShadowAheadMergeCost(std::string& why)
+{
+	Rig r(Opts());
+	CHECK(r.ok, "rig: " + r.why);
+	c5f::EmptyCut none;
+	const std::map<std::pair<int, int>, c5f::ShadowDecal> all = DecalsUnder(*r.f, none);
+	CHECK(!all.empty(), "no plot decal");
+	std::vector<c5f::ShadowDecal> pool;
+	for(const auto& kv : all)
+		pool.push_back(kv.second);
+	struct Size
+	{
+		const char* save;
+		uint32_t tapDecals, seen, every;
+	};
+	const Size sizes[] = {{"mid", 9080, 29, 228}, {"huge", 17700, 64, 584}};
+	for(const Size& z : sizes)
+	{
+		c5r::decal::DecalSet tap;
+		tap.generation = 7;
+		tap.loadSeq = 1;
+		c5f::worldRectOf(g_grid, tap.worldRect);
+		tap.textures.push_back("Detail_Road.dds");
+		tap.decals.resize(z.tapDecals);
+		tap.vertices.resize((size_t)z.tapDecals * 45);
+		for(uint32_t i = 0; i < z.tapDecals; i++)
+		{
+			c5r::decal::Decal& d = tap.decals[i];
+			d.rect[0] = tap.worldRect[0] + (float)(i % 400);
+			d.rect[1] = tap.worldRect[1] + (float)((i / 400) % 400);
+			d.rect[2] = d.rect[0] + 4;
+			d.rect[3] = d.rect[1] + 4;
+			d.priority = 0.5f;
+			d.texture[0] = 0;
+			d.firstVertex = i * 45;
+			d.vertexCount = 45;
+			d.listOrder = i;
+			d.hash = i + 1;
+		}
+		double ms[2] = {0, 0};
+		size_t verts[2] = {0, 0};
+		for(int k = 0; k < 2; k++)
+		{
+			const uint32_t n = k ? z.every : z.seen;
+			std::vector<c5f::ShadowDecal> sh;
+			for(uint32_t i = 0; i < n; i++)
+			{
+				sh.push_back(pool[i % pool.size()]);
+				verts[k] += sh.back().vertices.size();
+			}
+			std::vector<const c5f::ShadowDecal*> ptrs;
+			for(const c5f::ShadowDecal& d : sh)
+				ptrs.push_back(&d);
+			std::vector<double> t;
+			for(int rep = 0; rep < 7; rep++)
+			{
+				c5r::decal::DecalSet out;
+				const int64_t q0 = Qpc();
+				const c5r::Status st = c5f::mergeShadows(tap, ptrs.data(), ptrs.size(), nullptr, out, nullptr);
+				t.push_back(QpcToMs(Qpc() - q0));
+				CHECK(st.ok() && out.decals.size() == tap.decals.size() + n, std::string(z.save) + " merge: " + st.str());
+			}
+			std::sort(t.begin(), t.end());
+			ms[k] = t[3];
+		}
+		printf("    info: merge cost (%s sizes, tap %u decals / %zu vertices): %u shadows (%zu vertices) %.2f ms; every record's "
+		       "%u (%zu vertices) %.2f ms; +%.2f ms a merge\n",
+		       z.save, z.tapDecals, tap.vertices.size(), z.seen, verts[0], ms[0], z.every, verts[1], ms[1], ms[1] - ms[0]);
+	}
+	return true;
+}
+// the negative form: the option off must fail the case at the first builds in a view (the test can tell the two apart)
+bool CaseShadowAheadOffFails(std::string& why)
+{
+	std::string w;
+	const size_t logs = g_log.size();
+	const bool passed = CaseShadowAheadImpl(w, false);
+	g_log.resize(logs);
+	CHECK(!passed && w.find("a plot's first build in a view changed the decals") != std::string::npos,
+	      "the ahead case passed or failed elsewhere with the option off: " + w);
+	return true;
+}
+
 // Epic 0465, ticket 4904 (MC #6736): a live window on the same load (expectWindows, then onField) builds again only the
 // built plots whose trees read the window, drops and re-pends only their Tree_Shadow decals (no whole-map drop: the hook
 // never sees x = -1), leaves the other plots' blocks built, and puts the touched trees on the new ground; the same onField
@@ -1414,6 +1753,14 @@ bool CaseHostConfig(std::string& why)
 	CHECK(parse("render_test_forest_seed", "77", w) && !parse("render_test_forest_seed", "x", w), "render_test_forest_seed");
 	CHECK(parse("render_test_cut_fail", "1", w) && !parse("render_test_cut_fail", "yes", w), "render_test_cut_fail");
 	CHECK(parse("render_test_cut_wait_ms", "0", w) && !parse("render_test_cut_wait_ms", "-1", w), "render_test_cut_wait_ms");
+	// ticket 5226
+	CHECK(parse("render_forest_decal_async", "0", w) && parse("render_forest_decal_async", "1", w), "render_forest_decal_async 0 / 1 refused: " + w);
+	CHECK(!parse("render_forest_decal_async", "on", w) && w.find("render_forest_decal_async") != std::string::npos,
+	      "render_forest_decal_async=on accepted");
+	// ticket 5243
+	CHECK(parse("render_forest_shadow_ahead", "0", w) && parse("render_forest_shadow_ahead", "1", w), "render_forest_shadow_ahead 0 / 1 refused: " + w);
+	CHECK(!parse("render_forest_shadow_ahead", "2", w) && w.find("render_forest_shadow_ahead") != std::string::npos,
+	      "render_forest_shadow_ahead=2 accepted");
 	return true;
 }
 
@@ -1618,6 +1965,81 @@ bool CaseCutTapRebuild(std::string& why)
 	return true;
 }
 
+// Ticket 5243: the decals made ahead follow the cut. A new cut source and each cut change start a refresh pass over the plots
+// not built in a view, kShadowAheadPerPoll plots a poll, whose changes go on as one change at its end (the built plots keep
+// the cut rebuild's rule); after the pass every decal equals the plot built under the cut in force. A cut change during a
+// pass hands on what the pass built so far and starts again, and the decals still end at the newest cut.
+int PollUntilAheadDone(ForestScene& f, int bound)
+{
+	int n = 0;
+	do
+	{
+		f.poll();
+		n++;
+	} while(f.aheadPending() && n < bound);
+	return n;
+}
+bool CaseShadowAheadCut(std::string& why)
+{
+	CutProducer p(L"ahead");
+	CHECK(p.blk != nullptr, "the fake control section");
+	CHECK(p.good(1, 0x00), "image 1");
+	ForestSceneOptions o = CutOpts(p);
+	o.shadowAhead = true;
+	Rig r(o);
+	CHECK(r.ok, "rig: " + r.why);
+	c5f::EmptyCut none;
+	const std::map<std::pair<int, int>, c5f::ShadowDecal> open = DecalsUnder(*r.f, none);
+	std::string diff;
+	CHECK(SameDecals(*r.f, open, diff), "the load's decals: " + diff);
+	// the reader for the pid: a new cut source (every decal dropped), then its grid (nothing cut): one pass makes them again
+	r.f->setExePid(p.pid);
+	const int polls1 = PollUntilAheadDone(*r.f, 100);
+	CHECK(r.f->cutReader() && r.f->cutReader()->hasGrid() && !r.f->aheadPending(), "the reader took no grid / the pass did not end");
+	CHECK(SameDecals(*r.f, open, diff) && r.f->aheadPasses >= 1, "after the reader's first grid: " + diff);
+	std::vector<DecalChange> ch;
+	r.f->takeDecalChanges(ch);
+	// plots built in a view: kept as made ahead
+	Target scene, trees;
+	CHECK(scene.make() && trees.make(), "targets");
+	ID3D11ShaderResourceView* ovl = Texture(0);
+	ForestStageStats st;
+	CHECK(Frame(*r.f, scene, trees, MakeCam(0, -150, 260, 0, -60, 15, 20.0f), ovl, &st).ok() && st.builtNow > 0, "frame");
+	ch.clear();
+	CHECK(!r.f->takeDecalChanges(ch) && r.f->aheadSeenChanged == 0, "a first build in a view changed a decal");
+	const size_t unbuilt = r.f->placement().recordCount() - st.builtNow;
+	CHECK(unbuilt > kShadowAheadPerPoll, "plots not built in a view: " + S(unbuilt));
+	// every cell cut: the built plots rebuilt at once, the others over ceil(unbuilt / per poll) polls, then one change
+	CHECK(p.good(2, 0x07), "image 2");
+	r.f->poll();
+	CHECK(r.f->cutReader()->imageGeneration() == 2 && r.f->aheadPending(), "the cut change's pass ran in one poll");
+	const int64_t passes0 = r.f->aheadPasses;
+	const int polls2 = 1 + PollUntilAheadDone(*r.f, 100);
+	CHECK(!r.f->aheadPending() && r.f->aheadPasses == passes0 + 1 && polls2 == (int)((unbuilt + kShadowAheadPerPoll - 1) / kShadowAheadPerPoll),
+	      "the pass took " + S(polls2) + " polls for " + S(unbuilt) + " plots");
+	c5f::DenseCut full;
+	CHECK(full.set(256, 320, std::vector<uint8_t>(256 * 320, 0x07), g_grid.ox, g_grid.oy).ok(), "DenseCut");
+	const std::map<std::pair<int, int>, c5f::ShadowDecal> cut = DecalsUnder(*r.f, full);
+	CHECK(cut.size() < open.size() && SameDecals(*r.f, cut, diff), "after the full cut: " + diff);
+	ch.clear();
+	CHECK(r.f->takeDecalChanges(ch) && ch.size() == 1 && ch[0].rects.size() >= open.size() - cut.size(), "the full cut's change");
+	// two changes closer together than a pass: the first pass hands on what it built, the decals end at the newest cut
+	CHECK(p.good(3, 0x00), "image 3");
+	r.f->poll();
+	CHECK(r.f->aheadPending(), "image 3's pass ran in one poll");
+	CHECK(p.good(4, 0x08), "image 4");   // bit 3: not a tree bit, the same trees as nothing cut
+	PollUntilAheadDone(*r.f, 100);
+	CHECK(!r.f->aheadPending() && r.f->cutReader()->imageGeneration() == 4 && SameDecals(*r.f, open, diff), "after images 3 and 4: " + diff);
+	CHECK(CountLog("a pass cut short by a new one") >= 1, "the cut-short pass was not logged");
+	printf("    info: ahead: %u decals, %u plots not built in a view; the first grid's pass %d polls, the full cut's %d polls; "
+	       "passes %lld, decals changed by passes %lld\n",
+	       (unsigned)open.size(), (unsigned)unbuilt, polls1, polls2, (long long)r.f->aheadPasses, (long long)r.f->aheadPassChanged);
+	SafeRelease(ovl);
+	std::string w;
+	CHECK(!r.f->failed(w), "failed: " + w);
+	return true;
+}
+
 bool CaseCutTapFailures(std::string& why)
 {
 	{   // the producer FAILED: the install failure, fatal(5) once
@@ -1751,12 +2173,18 @@ c5r::Status IdsStage(ForestScene& f, Target& t, ID3D11ShaderResourceView* ovl)
 }
 
 // One wait (cut or ids) with a 200-ms bound and a progress source for 1.5 s:
-//   kReads: this process reads 3.2 MB/s (the scene's "EXE"); kOwn: the wait's own source moves (the cut tap's producer
+//   kReads: this process reads 256 KiB a step (the scene's "EXE"; a mark at every sampled step after the first, the base);
+//   kOwn: the wait's own source moves (the cut tap's producer
 //   state NONE <-> NO_GRID, or the published forest id) every 150 ms, reads not counted; kNoReads: the same reads with
 //   C5_RENDER_LOAD_PROGRESS_PID=0 (must not hold the wait: it ends within 1 s, as before 0961).
 // While progress comes the wait holds (one "the wait goes on" note); once it stops the wait ends no earlier than one hold
 // (1 s) after the last mark (the bound's rest: 200 ms less what counted before the first mark), fatal once, the text
 // naming the time without progress and ticket 0961.
+// Ticket 5279: the product ends the wait once its counted time is > 200 ms and prints it with %.0f, so a legal end prints
+// 200 or more (a crossing step past the bound by under 0.5 ms prints 200), and at most 200 + the crossing step's counted
+// part, which lies inside the longest span from one step()'s start to the next one's end (measured here: under load a
+// step can pass 80 ms). And 128 KiB a step made a mark only every second step: under a CPU load the first mark came after
+// the 200 ms had counted (257 ms, 0 marks), so the case reads 256 KiB a step.
 enum ProgressKind { kReads, kOwn, kNoReads };
 bool WaitProgressCase(bool ids, ProgressKind kind, std::string& why)
 {
@@ -1795,10 +2223,16 @@ bool WaitProgressCase(bool ids, ProgressKind kind, std::string& why)
 	r.f->setExePid(GetCurrentProcessId());
 	const char* want = ids ? "were not published within 200 ms of the first plot table" : "no cut-mask grid from the cut tap within 200 ms";
 	std::string w;
+	double prevStepMs = -1, maxStepMs = 0;   // ticket 5279: every clock step of the wait lies inside one such span
 	auto step = [&]() {
+		const double s = QpcToMs(Qpc());
 		r.f->poll();
 		if(ids && !r.f->failed(w))
 			IdsStage(*r.f, t, ovl);
+		const double e = QpcToMs(Qpc());
+		if(prevStepMs >= 0 && e - prevStepMs > maxStepMs)
+			maxStepMs = e - prevStepMs;
+		prevStepMs = s;
 		return r.f->failed(w);
 	};
 	const ULONGLONG t0 = GetTickCount64();
@@ -1807,7 +2241,10 @@ bool WaitProgressCase(bool ids, ProgressKind kind, std::string& why)
 	while(GetTickCount64() - t0 < 1500)
 	{
 		if(kind != kOwn)
+		{
 			rd.read();
+			rd.read();   // ticket 5279: 256 KiB, a mark per step
+		}
 		else if(GetTickCount64() - lastOwn >= 150)
 		{
 			lastOwn = GetTickCount64();
@@ -1838,23 +2275,26 @@ bool WaitProgressCase(bool ids, ProgressKind kind, std::string& why)
 	const ULONGLONG quiet = GetTickCount64() - progEnd;
 	// the last mark came at most one step (40 ms, plus the 20-ms sampling and a 150-ms own period) before progEnd
 	CHECK(r.f->failed(w) && quiet + 200 >= (ULONGLONG)kLoadProgressHoldMs && w.find(want) != std::string::npos &&
-	          w.find("ms of it without load progress") != std::string::npos && w.find("ticket 0961") != std::string::npos,
+	          w.find("ms of it without load progress") != std::string::npos && w.find("ticket 0961") == std::string::npos /* ticket 0859 */,
 	      "after the progress stopped (" + S((long long)quiet) + " ms): '" + w + "'");
-	{   // the numbers: counted just past the bound (one step), held at least the 1.5 s of progress
-		const size_t at = w.find("ms of it without load progress, ");
-		const size_t c0 = w.rfind(", ", at);
-		const double counted = c0 == std::string::npos ? -1 : strtod(w.c_str() + c0 + 2, nullptr);
-		const double held = strtod(w.c_str() + at + strlen("ms of it without load progress, "), nullptr);
-		CHECK(counted > 200 && counted < 280 && held >= 1200, "counted " + S((long long)counted) + " held " + S((long long)held) + ": " + w);
-	}
+	// the numbers: counted just past the bound (at least 200 as printed, at most one step past it), held at least the 1.5 s
+	// of progress (ticket 5279: was counted > 200 && counted < 280)
+	const size_t at = w.find("ms of it without load progress, ");
+	const size_t c0 = w.rfind(", ", at);
+	const double counted = c0 == std::string::npos ? -1 : strtod(w.c_str() + c0 + 2, nullptr);
+	const double held = strtod(w.c_str() + at + strlen("ms of it without load progress, "), nullptr);
+	CHECK(counted >= 200 && counted <= 200 + maxStepMs + 1 && held >= 1200,
+	      "counted " + S((long long)counted) + " held " + S((long long)held) + " longest step " + S((long long)maxStepMs) + ": " + w);
 	Fatal::Reset();
 	bool done = false;
 	ForestFatalStep(r.f.get(), &Fatal::Fn, done);
 	ForestFatalStep(r.f.get(), &Fatal::Fn, done);
 	CHECK(Fatal::calls == 1 && Fatal::code == kForestFatalExitCode && Fatal::why == w, "fatal " + S(Fatal::calls));
 	ForestFeatureIdsReset();
-	printf("    info: %s wait, %s: held %llu ms of progress, ended %llu ms after it stopped\n", ids ? "ids" : "cut",
-	       kind == kReads ? "reads" : "own source", (unsigned long long)(progEnd - t0), (unsigned long long)quiet);
+	printf("    info: %s wait, %s: held %llu ms of progress, ended %llu ms after it stopped; counted %.0f held %.0f, longest step "
+	       "%.0f ms\n",
+	       ids ? "ids" : "cut", kind == kReads ? "reads" : "own source", (unsigned long long)(progEnd - t0), (unsigned long long)quiet,
+	       counted, held, maxStepMs);
 	return true;
 }
 
@@ -1941,7 +2381,7 @@ bool WaitBoxCase(bool ids, std::string& why)
 		Sleep(20);
 	const ULONGLONG after = GetTickCount64() - closed;
 	CHECK(r.f->failed(w) && after >= 150 && after < 900 && w.find(want) != std::string::npos &&
-	          w.find("box(es) of the EXE not counted (ticket 5109)") != std::string::npos,
+	          w.find("box(es) of the EXE not counted") != std::string::npos,
 	      "after the box closed (" + S((long long)after) + " ms): '" + w + "'");
 	CHECK(CountLog("forest: the EXE showed a box for ") == 1 && CountLog(ids ? "not counted in the feature-ids wait" : "not counted in the cut-tap wait") == 1,
 	      "the box's end note");
@@ -2016,7 +2456,7 @@ bool CaseWaitServerStall(std::string& why)
 		}
 		SafeRelease(ovl);
 		CHECK(!early, "ids: a server stall of 1.6 s ended a 1.2-s wait: " + w);
-		CHECK(r.f->failed(w) && w.find("feature ids") != std::string::npos && w.find("ticket 0961") != std::string::npos,
+		CHECK(r.f->failed(w) && w.find("feature ids") != std::string::npos && w.find("ticket 0961") == std::string::npos /* ticket 0859 */,
 		      "ids: after the stall: " + w);
 	}
 	return true;
@@ -2052,6 +2492,12 @@ const Case kCases[] = {
 	{"in_play_faults", CaseInPlayFaults},
 	{"field_reload", CaseFieldReload},
 	{"shadow_seam", CaseShadowSeam},
+	{"shadow_async", CaseShadowAsync},                    // ticket 5226
+	{"shadow_async_off_fails", CaseShadowAsyncOffFails},  // ticket 5226: the failing-first form
+	{"shadow_ahead", CaseShadowAhead},                    // ticket 5243: the decals made ahead
+	{"shadow_ahead_off_fails", CaseShadowAheadOffFails},  // ticket 5243: the failing-first form
+	{"shadow_ahead_cut", CaseShadowAheadCut},             // ticket 5243: the refresh after a cut change
+	{"shadow_ahead_merge_cost", CaseShadowAheadMergeCost},   // ticket 5243: an indication of the merge's added cost
 	{"live_window", CaseLiveWindow},   // epic 0465, ticket 4904
 	{"residency_generation", CaseResidencyGeneration},
 	{"scene_wiring", CaseSceneWiring},

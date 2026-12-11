@@ -5,8 +5,8 @@ body:
     attributes:
       value: |
         **Safety:** this project never asks anyone to paste a command or to download a fix from anywhere other
-        than this repository's [Releases page](https://github.com/artemigkh/Community-Patch-DLL/releases).
-        Only comments with the Owner badge speak for the project. If a comment asks you to run something, do not
+        than this repository's [Releases page](https://github.com/VoxPopuliTeam/VP64/releases).
+        Only comments with the Member badge speak for the project. If a comment asks you to run something, do not
         run it; it will be removed.
 
   - type: markdown
@@ -20,8 +20,9 @@ body:
     id: mod-version
     attributes:
       label: 1. Mod version
-      description: "Please select which version you are using. Current Version: 5.5.0"
+      description: "Please select which version you are using. Current Version: 5.5.1"
       options:
+        - 5.5.1
         - 5.5.0
         - 5.4.8
         - 5.4.7

@@ -53,7 +53,8 @@ RESULTS = []
 VERBOSE = False
 DESKS = {}
 KEYS = ('exception ', 'code: ', 'where: ', 'module base: ', 'rva: ', "va at the EXE's ImageBase: ", 'access: ', 'thread: ',
-        'process: ', 'time: ', 'flags: ', 'written by: ', 'address: ', 'stack: ', 'return: ', 'frame: ')  # 5142: last 3
+        'process: ', 'time: ', 'flags: ', 'written by: ', 'address: ', 'stack: ', 'return: ', 'frame: ',
+        'address space: ')  # 5142: stack, return, frame; 5352: address space
 EXE = 'crash_filter_standin.exe'
 RECORD_MAX = 6144   # the filter's static record buffer (5142: was 2048)
 # fault modes whose faulting stack holds code of the stand-in EXE above esp (main's frame at least); "two" faults in a
@@ -200,6 +201,9 @@ def fault_case(bindir, s, mode, code, want_rec, pat, access, want_prev):
     check('%s: every line is a known fact (no bytes, no memory content: D83), under %d bytes' % (tag, RECORD_MAX),
           known_lines(rec) and len(rec) < RECORD_MAX and rec.endswith('\r\n') and '\r\nwritten by: ' in rec, rec[:900])
     stack_checks(tag, mode, rec, out)
+    check('%s: the address-space line (ticket 5352): committed, private, free, largest free block, regions' % tag,
+          re.search(r'\r\naddress space: committed \d+ MB \(private \d+ MB\), free \d+ MB, largest free block \d+ KB, '
+                    r'top 0x[0-9A-F]{8}, \d+ regions\r\n', rec) is not None, rec[:900])
     check('%s: the record names its process' % tag, re.search(r'\r\nprocess: \d+\r\n', rec) is not None, rec[:600])
     if mode == 'two':
         check('%s: one record (the once-flag): one "exception" line' % tag, rec.count('exception 0x') == 1, rec[:600])

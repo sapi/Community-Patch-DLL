@@ -185,6 +185,9 @@ step never sees the graph. A figure with one `sample` is exactly 0041's `FigureI
   could change a not-equal test of the current value, is not read]. Civilians' `fortify 0` now writes 1000, which an
   idle civilian already holds.)* Timeline file
   refusals are file-level (2). No status substitutes a default clip or a partial pose (D118, D125, R6/D132).
+  *(One exception since 2026-12-04, ticket 5215, D377: a clip whose file is shipped but cannot be read, decoded or bound
+  is dropped by the units module's pose step, which samples the member's default clip in its place; the controller's
+  graph still runs the state for the dropped clip's duration. `unit-server-scene.md` 22.)*
 - **Pre-check** (DoD F): 0041's `precheck` is extended, through the controller, to bind every state machine, graph and
   trigger file every reachable art row uses and to run the static checks above (unknown types, unbound ec, bad
   sockets, states without progress) without a timeline, one status per unit type, for U6 to call at game start.
@@ -3414,3 +3417,590 @@ fow, overlay, shadow-ice, water and forest scenes PASS; `build_server.py` releas
 - The live pair against stock on one save (one and several tiles, by order and by automation) was not run.
 - That the EXE holds the work record behind the move record is [I] (20.1).
 - Garrison and visibility posted with a move (20.2).
+
+## 21. Route To: the worker idles on the later plots while the dust plays (ticket 5222, fork #51, 2026-12-04)
+
+impl-5222 (account B), from 2026-12-04 20:20 EST. A player's report on the fork (VP 5.5.0 with EUI, no other mods; the
+logs name the release of 0.1b6h2, server `repo bffaf9bd4`, DLL pin 691d75577, ServerUnits on, mode exe): "animation for
+route road does not happen. Just dirt in the air when workers stand idle." Marks as in this file; `[C DLL]` read in the
+fork at the x64 pin d351d20b3 (and the same lines at 691d75577), `[C files]` read from an install's packs at run time
+(c5h-55-a, read only; nothing committed, D83).
+
+### 21.1 Offline root cause (2026-12-04 20:20-20:35 EST)
+
+- **The DLL posts the route's work once [C DLL].** `CvUnitMission::StartMission` posts `GameplayUnitWork(unit, 0)` for
+  `MISSION_ROUTE_TO` before its first step (`CvUnitMission.cpp` 1513-1516). Every later step runs in `ContinueMission` ->
+  `CvUnit::UnitRoadTo` (`CvUnit.cpp` 30991): on a plot that needs the road it calls `UnitBuild` -> `build()` with no
+  `GameplayUnitWork`, otherwise `UnitMove` (kind 12). The mission keeps `ACTIVITY_MISSION` across turns, so
+  `StartMission` (and its kind 18) does not run again; the stop (-1) comes when the mission ends. Build index 0 is
+  `BUILD_ROAD` on VP 5.5 (`Builds` ID 0, `ENTITY_EVENT_SHOVEL`, Release-5.5 test database [C]), so the one request is the
+  shovel 1910 (14.1). `MISSION_BUILD` (an order or the builder AI) posts its build at every start (1839), so it is not
+  this case.
+- **The worker machine needs a new 19xx to dig again [C files, `worker_state.fsmxml`].** A 19xx on path 4 enters work
+  (state 26 `ENTER_WORK`, which consumes the request, `S4=0`, and writes the tool's index to path 2), then 6 `WORK`
+  (action 1900). `WORK` leaves on `P4` 1400 (to 2 `EXIT_WORK`, then the run 1), 1000 (to idle), 1500, 1195, 1200, 1280;
+  no socket brings an idle or stopped-run worker back into work without a new 19xx.
+- **The server [C code, `srv_units_anim.cpp` 1276-1296, `bridge.cpp` 133 / 174-191].** Kind 18 becomes one `action work`
+  request (the tool by `workTool`); the move asks 1400 and the arrive 1000. So with the route's single kind 18, the
+  server's worker digs only on the first plot (when the route starts there) and stands idle on every later plot.
+- **The dust is the EXE's own worker in its shovel clip [C files; I for the EXE's side].** The worker's trigger file
+  (`fx_triggers_worker_euro.ftsxml`) puts `ART_DEF_VEFFECT_SHOVELING_DIRT_01/_02` on ec 1910 only (the rake 1920 has
+  `RAKING_DIRT`, the pickaxe 1940 `MINING_SPARK`, the axe `AXE_HIT`, the hammer `HAMMER_HIT`), and effects outside a fight
+  stay the EXE's (`effects-formats.md` 15.1, last row). So the EXE's hidden worker is in its shovel clip while the
+  server's figure idles: **the EXE puts the worker back into work after a move by a rule the server does not have.**
+  Where that rule lives is not read [I]. Two leads were checked: (1) the EXE asks the DLL for the unit's head mission
+  (`ICvUnit1::GetHeadMissionData` and `ICvMissionData1::GetMissionType`, engine->dll, 196 calls each in the player's
+  last session `20261204-183811`, `proxy-calls.tsv`). **Not the work rule as far as the call sites show** [C for the
+  sites: `proxy/model/exe-call-verdicts.tsv` and `tools/ifcat/evidence/5302/call-sites.tsv`, build 4390913]: the head
+  mission is read at two sites only, in the EXE's `GameplayUnitMissionEnd` handler (slot 168, 0x633860; the DLL calls it
+  when a unit's mission timer drops to 0, `CvUnit::SetMissionTimer`, 196 calls in the same session, one per head-mission
+  read) and in the paradrop handler 0x58C1D0. The mission-end handler compares the type with two
+  `GetInfoTypeForString` results and then reads the flag's inputs (colours, flag icon, damage, moves, facing, selection,
+  `ICvPlot1::UpdateCenterUnit`); it calls no build getter. That the two strings are the paradrop and rebase missions
+  (the two DLL sites that post a mission end for them, `CvUnitMission.cpp` 1556-1582) is [I]. (2) The EXE's work message
+  carries the tool and `IDLE` in two different fields (14.1), and what the second field does is not read: the remaining
+  lead, for the live check of 21.2.
+- **Counts in the player's logs [C, the three long sessions' `units totals` and `proxy-calls.tsv`]:** `GameplayUnitWork`
+  1,300 / 5,802 / 743 calls; `work_stops` 721 / 3,221 / 416; `work_unknown` 0; `AnimFailed` 0 / 2 / 0 (the two are fight
+  limits, 4774). In the last session `ICvGameContext1::GetBuildInfo` and `ICvBuildInfo1::GetType` are called 327 times
+  each, equal to the 743 - 416 work calls with a build: the EXE's work handler reads the build's Type once per call
+  (14.1) [C count; I that no other caller adds to it].
+
+### 21.2 The plan (accepted by the MC, #30576, 2026-12-04) and the fix's design [I until the live check]
+
+Correction 2026-12-05: the design below marks kind 12 only; live, with Quick Movement (the player's setting too), every
+route step is a kind 13 teleport, and this form did not show (21.4). The current rule marks kinds 12 and 13 and gives
+the work after a marked walk's arrive or a marked teleport's Place (21.5), confirmed live on the first plot.
+
+- **First the EXE's rule, live** (after the current take ends, with MC-B's GO for a game copy): a worker on Route To over
+  three plots without a road, stock VP 5.5 against the patch; per plot whether the EXE's worker digs after its arrive.
+  Until then the rule below is [I]. Whether a headless static read of the EXE is run is MC-B's call (D83: behaviour
+  only into research).
+- **The fix's design (server only, no EXE write, D228; a fault fix, no player option, D255):** the feed marks a kind 12
+  whose unit's head mission at the push is `MISSION_ROUTE_TO` (a new `EventFlagBits` bit, read with the two pure getters
+  `ICvUnit1::GetHeadMissionData` and `ICvMissionData1::GetMissionType`). `AnimFeed` keeps per unit the build of its last
+  kind 18 with a build (cleared by the stop -1, a fortify, a removal, a creation, a load); at the arrive of a marked
+  walk with such a build it gives `action work <build>` after the arrive, in the same frame (the worker machine ends its
+  run, idles one transition and enters work on the level-held 19xx). An unmarked kind 12 (a plain move, or a route
+  cancelled on a road plot, where the DLL posts no stop) clears it. The route's last step posts the stop before its
+  kind 12, so the worker is idle at the route's end. Recordings made before 5222 carry no mark and replay as recorded
+  (rule A without a key). Counted `route_work=` on the units totals line.
+- **Tests, written first** (`server/tests/units/test_scene_units_routework.inc`, 2026-12-04): `routework_feed` (mode
+  exe: the work again after each route arrive, none after the stop, after a cancelled route's plain move, after a route
+  move with no work known, after a fortify, after a remove + create; an unmarked recording; mode own) and
+  `routework_host` (the product path with the install's worker files: the shovel after both walks of a marked route, idle
+  after both unmarked). Not built yet: no builds before MC-B's RESUME, and 5222 merges after ticket 5219 (lead-0042
+  #30578; 5219 has `srv_units_anim` and `srv_units_core` mid-change).
+- **As written (2026-12-04 20:41, not built):** `srv_feed.h` `kEventHeadRoute` (bit 1); `srv_remote_feed.cpp`
+  `HeadMissionIsRoute` in `OnUnitMoved` (the getters audited in the file's header, server-only, the proxy's
+  `pure-methods.tsv` unchanged, as 5062 did); `srv_units_anim.{h,cpp}`: `Op::flags`, `m_routeBuild`,
+  `routeWorkAfterArrive` after both arrive paths of mode exe (5165's no-facing one included) and after mode own's arrive,
+  `workArgument` shared with the kind 18 mapping, `AnimCounters::routeWorkAgain`; `srv_units_scene.cpp` ` route_work=` on
+  the units totals line (always printed); the two cases registered in `test_scene_units.cpp`; the feed producer's test
+  `server/tests/feed/test_remote_feed.cpp` models the new getters (its stand-in unit reports any unmodelled DLL call) and
+  checks the mark (`kind-12-route-mark`: set for the route, not for another mission, no mission or no context; the
+  wrapper released).
+- **First results [C, 2026-12-04 22:58-23:04, workstation, branch @5ae4bc868 with main 11bc927aa]:**
+  `build_units_tests.py --out C:/c5-64bit-work/5222/units` (no LTO, no ASan, through `quietlock.py run`) OK: the changed
+  `srv_units_anim`, `srv_units_scene` and the new include compile. `test_scene_units.exe routework_feed afterwalk_feed`:
+  2 of 2 PASS. Not run yet (MC-B's hold while the owner plays): `routework_host` and the rest of the units suite (WARP
+  device and the install), `run_remote_feed_test.py`, `build_server.py`, the other builders of the changed files, and
+  the build without the arrive hook that shows the feed case failing first.
+
+### 21.3 The suites, a correction of the rule, failing-first (2026-12-04 23:25 onward, successor impl-5222)
+
+Workstation, branch `task-5222-road-work-clip` with main cc7518ef0 merged (5219 not yet merged), every step through
+`quietlock.py run`, `C5R_GAME_DIR` = the `render_game_dir` copy of `deps/local-settings.ini` (read only), no game launched.
+
+- **`routework_host` [C, 23:42, the 21.2 build]:** PASS. Marked route: the shovel in 39 of the 75 frames after walk 1
+  and after walk 2, the last frame `worker_euro_shovel.gr2`, `route_work=2`; unmarked: 0 and 0, the last frame
+  `worker_euro_idlea.gr2` (the fork #51 picture). `routework_feed`, `afterwalk_feed`: PASS.
+- **The whole units suite found a fault of the 21.2 rule [C, 23:43-23:47]:** 142 of 143 cases; `afterwalk_worker_host`
+  (5065) FAILED at its off arm (`test_scene_units_afterwalk.inc` line 292: shovel in 25 of 30 walk frames, and the shovel
+  still in the last of the 75 frames after the arrive, where the rule before 5065 is idle). Cause: 21.2 kept the build of
+  any kind 18 and gave it again at the next arrive; an order after a plain move (an unmarked kind 12, then a kind 18 with a
+  build in the same batch, with the after-walk hold off) left the build kept with no route walk. **Corrected rule
+  (2026-12-04 23:5x):** `AnimFeed` also keeps `m_routeWalk`, the units whose last kind 12 carried `kEventHeadRoute`
+  (erased by an unmarked kind 12, a fortify, a removal, a creation); the arrive gives the work again only when the build is
+  kept AND the walk was marked. New `routework_feed` block: the order after a plain move, hold off: `move,action` then
+  `arrive` alone, `route_work=0`. (Replaced: 21.2's "at the arrive of a marked walk with such a build" was written as the
+  design but built as "with such a build" only.) The pytest wrapper `test_units_runner.py` failed only on that case
+  (1 failed, 6 passed, 291 s).
+- **Feed producer test [C, 23:50]:** the first run failed to compile: `gen_standins.py` generates no `ICvMissionData1`,
+  so the test's `Mission : Stand_ICvMissionData1` was undefined. The stand-in is now written by hand in
+  `test_remote_feed.cpp` (the five getters and `ICvUnknown`'s two; all but `GetMissionType` and `Destroy` report through
+  `StandHit`). `run_remote_feed_test.py --out <dir>`: 391 checks passed, the inject negative PASS, exit 0 (385 before 5222).
+- **After the correction [C, 2026-12-04 23:55-2026-12-05 00:0x, branch @d118a9c9d]:** `build_units_tests.py` OK; the
+  whole `test_scene_units.exe`: 143 of 143 (`afterwalk_worker_host` off arm: shovel 26 of 30 walk frames, idle after the
+  arrive; `routework_host` as above).
+- **Failing-first [C, 2026-12-05 00:0x]:** a copy of the branch's tree (`git archive` of d118a9c9d, the whole tree: the
+  units builder reaches `tools/x64-dll`, `proxy/include` and `exebuild/include`) with `routeWorkAfterArrive` returning at
+  once, built by the copy's own `build_units_tests.py` (`--c5render` the branch build's): `routework_feed` FAIL line 51
+  (`arrive:1001` alone where the route's work must follow), `routework_host` FAIL line 246 (marked: shovel 0 of 75 after
+  both walks, the last frame `worker_euro_idlea.gr2`, `route_work=0`): the fork #51 picture. `afterwalk_feed` and
+  `afterwalk_worker_host` PASS in the copy, so the hook alone makes the difference.
+- **Server build [C, 2026-12-05 00:0x]:** `build_server.py --src <5087's d351d20b3 source copy> --deps <5087's
+  release-pgo deps of the same pin> --config release --offline --no-proxy --out <dir>`: server OK in 299 s (no LTO link
+  of its own).
+- **The other builders [C, 2026-12-05 00:0x-00:25, `--c5render` = the units build's render folder]:**
+  `build_units_extras_tests.py` OK and `test_units_extras.exe` 14 of 14; `run_units_queue_test.py --out <dir> --units
+  <units build> --c5render <its render>` OK (0 failing, the inject negative PASS; `--out` is required, unlike the
+  runbook's 2.5 form with `--units` alone); `build_unitfeed.py`, `build_sceneshot.py --smoke`,
+  `build_scenebundle_tests.py` (build only) and `build_trigger_scene.py` (`srv_trigger_tap.h` includes
+  `srv_units_anim.h`) OK.
+- **TRAP (2026-12-05 00:3x) [C]:** after a merge of main that changes `render/src/units/`, `build_units_tests.py --out
+  <dir> --c5render <dir>/c5render` links the new server objects against the OLD `c5render.lib` without a word: the
+  units suite ran 86 cases and then died in `fight_city_flight` (exit 139, no output; 127 through `quietlock.py run`).
+  Leave `--c5render` out after such a merge (the builder then rebuilds `<dir>/c5render` itself) or rebuild that folder
+  first. A second trap on the way: a render build folder keeps the worktree it was configured from (CMake's cache);
+  a successor in another worktree gets `render/build.py: FAILED: configure` ("does not match the source ... used to
+  generate cache") and must use a new `--out` folder.
+- **With main 5b2daf8f2 merged [C, 2026-12-05 00:5x, branch @426bc28cd, 5219 not yet merged]:** a fresh
+  `build_units_tests.py --out <new dir>` (its own render build) OK; `test_scene_units.exe` 143 of 143;
+  `run_remote_feed_test.py` OK (0 failing). Still open: the live check of 21.2 (stock and product, by MC-B's GO), the
+  units suite again after 5219's merge, and (b) as above.
+- **(b) the "connect road" prompt [I].** The first worker read it from the issue's screenshot (2026-12-04, before
+  MC-B's hold on the attachment, #30716) as Vox Populi's worker advisor ("I recommend you Construct a Road here!", the
+  builder AI's directive for the selected worker, `Player:GetRecommendedWorkerPlots()`, shown by `InGame.lua` with the
+  base game's generic road text); `server/evidence/5222/reply-draft.md` says so. The owner kept the attachment for 5222
+  (MC #30958, relayed 2026-12-05 02:5x: read only, never committed, copies deleted after the merge), and this successor
+  read the screenshot then [C, the picture]: a selected Worker stack on a tile beside an existing road between cities,
+  with the tooltip "I recommend you Construct a Road here! It will allow units to move more quickly across the terrain,
+  and connecting other cities to your Capital will produce additional Gold!", the base game's generic road
+  recommendation text. So the reading stands. The patch runs the DLL's builder logic unchanged (the x64 port) and does
+  not change VP's Lua UI, so stock VP is the owner [I: a check of the same state on the pin without the patch is not
+  done, and no save from that turn exists here].
+
+### 21.4 The live check (2026-12-05, account A successor impl-5222, MC #31060)
+
+- **Set-up.** c5h-55-a (F:, Goldberg VP 5.5 mods form + EUI, EXE 26577625), hidden, the harness's dialog watcher per
+  launch, autosave folders snapshotted and restored by SHA-256 around each game, config/graphics/user ini, VP64Options.ini
+  and the CP DLL backed up first. Drivers `server/evidence/5222/run5222.sh stock|product|cleanup` over
+  `live5222.sh`'s phases and `live_5222.py pick|route`. **The stock arm needs a Lua channel:** the instance's own DLL is
+  VP 5.5's release DLL (fd2fc01f), which has none, so the stock arm swaps in VP 5.5's instance-aware 32-bit DLL
+  (`C:/c5-64bit-work/keep/vp-release/dlls/vp55-ia`, 63e997c1, `provision.py set-dll`, as 5107's patch-off arm) and puts
+  the release DLL back by hash (`set-dll --original`) after it. The stock arm founds the capital in a new Tiny game
+  (Continents, 1 AI, Quick) and saves that state as `C5H-0615-4912-5222S00`; the product arm (beta 7's REAL installer
+  132c61b1 with this branch's server.exe 27474069 swapped in, built at pin 35ed84e90: its server source equals the
+  branch's, `git diff f89fc0202 HEAD -- server/src` empty) loads that save, so both arms route over the same plots. A
+  worker is given to the active player on the capital, the road's tech granted, `MISSION_ROUTE_TO` pushed to the third
+  plot of the first free hex direction (`PushMission(MISSION_ROUTE_TO, x, y, 0, 0, 1)`, NO_MISSIONAI, as the
+  interface's order); turns are ended one by one with 3 pictures after each, and the product run's server.log units
+  totals give `route_work=`.
+- **Run 1 (06:00-06:06) failed on the stimulus [C DLL, L]:** the third plot of the first direction (19,23) was not
+  revealed at turn 0, and the DLL's route path refuses unrevealed plots (`BuildRouteValid`: `isRevealed` of the team,
+  `CvAStar.cpp`), so `UnitRoadTo` cancelled the Route To at once (no path, "Route To cancelled" notification) and the
+  worker stood awake on the capital for 4 turn ends. `pick` now takes only revealed plots that are no other player's
+  (three, else two); the save S00 (capital founded, turn 0) was kept and both later arms load it.
+- **The route order itself [L, run 2, 06:12]:** with the two revealed plots 18,21 and 19,22, the order moves the worker
+  at once from the capital (18,20, a city plot with its road: `StartMission`'s one `GameplayUnitWork(unit, 0)` is posted
+  there) onto 18,21, where it stands in `ACTIVITY_MISSION` with build 0 (BUILD_ROAD) and 0 moves left. So the first
+  route plot is already a plot reached by a move after the route's only work event: the 21.2 case.
+- **Stock look [L, run 2, 06:12-06:17, stock arm, pictures `5222_stock_t0_f0..f2` and `t1..t5`, Visual Checks issue
+  5222]:** on 18,21 after the arrive (t0) and after each later turn end the EXE's worker figures hold their shovels in
+  changing poses from frame to frame with grey dust puffs beside them: the shovel clip with its SHOVELING_DIRT trigger.
+  **So the stock EXE puts a worker that has moved on a Route To back into its work clip without a new work event** (the
+  rule's location in the EXE stays unread [I]; its effect is now [L]). This is the look the fix must give.
+- **Trap for drivers [L, both arms]:** over 5 turn ends by `turns.py end` (which ends the turn with
+  `CONTROL_FORCEENDTURN`) the worker's road made no progress (`Plot:GetBuildProgress(0)` = 0 at turn 4 and 6; the
+  tooltip "3 turns to Construct a Road" unchanged) and it never left 18,21; `Game.DoControl(CONTROL_AUTOMOVES)` from the
+  Lua channel did not move it either. The human player's queued missions (the DLL's `AutoMission` in
+  `CvGame::updateMoves`, run when the human's end turn sets the auto-moves flag) did not run under this harness's turn
+  end; why is not read [I]. A live check that needs a route's later plots therefore cannot use `turns.py end`; this one
+  rests on the first plot, which the order itself reaches.
+- **Product look, the fix as built does NOT show [L, runs 3 and 4, 06:21-06:48]:** beta 7 with this branch's server.exe
+  27474069 (`render_units_positions=exe`, ServerUnits on), the same save and order: on 18,21 after the arrive and after
+  each turn end the server's worker figures stand upright with the shovel held still, the same frame to frame, and no
+  dust: idle, the fork #51 picture. Run 3 created and ordered the worker in one Lua chunk; run 4 created it 10 s before
+  the order (the server drew it standing at the capital first): the same. No LOUD line of a create not formed (4739).
+  The units totals line (`route_work=`) is written only when the render thread ends in order (`srv_render_host.cpp`), and
+  the harness stop ends the EXE, the server then ends on PeerDied without it: no counter from these runs.
+- **Run 5 (06:50-06:57), a render recorder bundle (TEST ONLY `server_cfg_extra`):** no use: the recorder's span ends at
+  the first redraw ("frame 197 drawn after frame 197 ... the span ends there", LOUD, bundle INCOMPLETE), which came in the
+  front end long before the order (`render_test_record_after=300`). A span over minutes of play is not practical.
+- **Run 6 (07:07-07:12), a diagnostic server.exe** (the branch plus log lines in `HeadMissionIsRoute`, the kind 18
+  handler and AnimFeed's op loop and arrive; built from a scratch copy, d24e0c17, never committed): the worker's kind 18
+  (build 0) reached the feed and AnimFeed (held), and **no kind 12 came at all, for any unit, in the whole run** (no
+  `HeadMissionIsRoute` call), across the order and a turn end.
+
+### 21.5 Quick Movement: the route's steps are teleports (2026-12-05, root cause of 21.4's product result)
+
+- **[C DLL]** `CvUnit::move` (`CvUnit.cpp` 21164-21183 at 35ed84e90): with `CvPreGame::quickMovement()` the move is not
+  queued for the engine (`QueueMoveForVisualization`, published later as `GameplayUnitMoved`, kind 12) but shown at once
+  by `SetPosition` -> `GameplayUnitTeleported` (kind 13). The live copies run with Quick Movement on (run 6: no kind 12 in
+  a whole run with AI turns and the worker's move) [L].
+- **[C, the player's logs, `proxy-calls.tsv`]:** fork #51's three long sessions have `GameplayUnitTeleported` 10,433 /
+  14,793 / 7,133 calls against `GameplayUnitMoved` 346 / 937 / 491: the player plays with Quick Movement too, so the
+  player's route steps were kind 13 as well, and the 21.2 fix (marks on kind 12 only) did not reach the reported case.
+- **[C code]** AnimFeed turns a kind 13 into `EventKind::Place`, and the controller's Place makes the unit again with
+  every figure in the default state (`render/src/unitanim/controller.cpp` 684-694): idle, whatever work it had. The
+  stock EXE's worker keeps its work clip over the same teleport (21.4, stock [L]).
+- **The fix, extended (2026-12-05 07:2x):** `srv_remote_feed.cpp` `OnUnitPlot` marks a kind 13 whose unit's head
+  mission is the route (`kEventHeadRoute`, the same pure getters; a rebase is never asked); AnimFeed treats a kind 13 as a
+  kind 12 for the route's keeping (an unmarked one ends it) and gives the route's build again right after a marked
+  teleport's Place (`routeWorkAfterArrive`, counted in `route_work=`). Tests: `routework_feed`'s new block (start work +
+  marked teleport -> `action,place,action`; a marked teleport alone -> `place,action`; the stop before the last one ->
+  `action,place`; an unmarked one -> `place` and nothing kept) and `test_remote_feed.cpp` `kind-13-route-mark`.
+- **Failing-first and suites [C, 2026-12-05 07:16-07:25]:** a copy of the pre-extension commit with the new tests:
+  `routework_feed` FAIL line 166 (idle after the route's teleport), `run_remote_feed_test` 2 failing
+  (`kind-13-route-mark`). With the extension (cf7835928): `test_scene_units` 143 of 143, `run_remote_feed_test` 396
+  checks OK. Server release build of cf7835928 from 5083r's pin copies (35ed84e90, `--no-proxy`, 98 s, no LTO):
+  server.exe 4f12c10e57cc...a365.
+- **Live, the extension [L, run 7, 2026-12-05 07:29-07:32, c5h-55-a, beta 7 with server.exe 4f12c10e, the same save
+  and order]:** on 18,21 right after the order and after the turn end the server's worker figures change their shovel
+  poses frame to frame (raised, bent, lowered): the work clip, as the stock EXE shows it (run 2), where runs 3-4 showed
+  them idle. Pictures (Visual Checks issue 5222): run 7 `vc-20261205-073050-workstation-56f8` (pass), run 4
+  `vc-20261205-064334-workstation-4dc3` (fail, the fork #51 picture), stock `vc-20261205-061313-workstation-7a71`.
+  Not seen live: the route's later plots (the harness's turn end runs no queued mission, 21.4) and dust beside the
+  server's figures (the dust is the EXE's effect on its own hidden worker; at half scale it is not told apart). The
+  `route_work=` counter is not read live (no orderly end). Instance after the runs: patch removed by its installer, CP
+  DLL back to fd2fc01f, config/graphics/user ini and VP64Options.ini equal to the backup by SHA-256, My Games and
+  Assets/DLC identical outside the run outputs, this check's saves moved out. `provision.py verify --quick` reports an
+  error that was there before the check: config.ini `[DisableSystems]` holds the patch's session keys with no proxy
+  layout (config.ini is byte-equal to the 05:58 backup, ee057b9d...).
+
+## 22. The first drawn frame after a load: per-unit first-time work moved off the render thread (ticket 5298, 2026-12-07)
+
+**The symptom** (auto-cycle-pan-cost.md 13.9, 5243's twelve oldpc launches `[L]`): every launch's units controller has a
+first drawn frame 17.8-23.3 s after kLoadBegin that takes 354-621 ms on the server's render thread ("units: slow frame
+... (drawn frame 1)", 980 units held), 288-479 ms of it in the controller with only 5-45 units drawn, prepare 11-129 ms,
+18 clip files read on the render thread. Under D242's lockstep the EXE waits for that pass; a camera pan made in those
+seconds holds a 0.35-0.6 s interval.
+
+### 22.1 What the first frame does per unit (step 1, offline) `[C: code read; measured offline]`
+
+The first frame after a load is the frame that applies the table's creates (every unit held, 853 in the bench timeline,
+980 in the live save). Per create, `Controller::create` runs: (1) `ArtSource::resolve`, a copy of the resolver's cached
+`UnitArt` (members, strings: about 7 us a unit, 6.6 ms for 853); (2) per member of the art `member()`: on the member's
+first sight the `LogicCache` parse of its `.fsmxml` machine, `.ftsxml` triggers and the `.dge` graphs (parse_fsmxml,
+triggers: the largest part once binds are gone); (3) per figure `enterState` into the default state and onwards, each
+entry a `GraphFactory::bind` (`ClipGraphFactory::bind`: the EC map copied, `bindShared`: validation, `makeShape`,
+`GraphShare` interning by shape key). 853 creates made **3,962 graph binds** on the first frame although only 44
+(member, state) pairs occur: the shape is shared (19.7) but each figure's instance was built by a whole bind. Then
+prepare's pose step for the drawn figures binds each clip the pose model needs on first use (`ClipCache`: 32 clip binds,
+about 0.8 ms each, about 25 ms, the 18 file reads seen live).
+
+Offline bench (`render/tests/unitanim/bench_frame.cpp --first R`, GAP 1 on the workstation 2026-12-07, ended 09:01, busy
+machine; the 0470 timeline `F:/c5-64bit-work/0470/workstation/bench/timeline.c5anim`, c5h-55-c install, VP 5.5 mods,
+`keep/release-5.5-db`; 153 of the 853 units fail for that database, as in every bench run): first frame median 174 ms
+(133-227), 3,962 binds. Profile (perf/sampler, RelWithDebInfo; `F:/c5-64bit-work/5298/ws/bench/prof-*/report.txt`): apply
+50.4 %, of it `ClipGraphFactory::bind` 21.6 %, `member` 25.3 %.
+
+### 22.2 The fix
+
+1. **Fresh instances** (`ControllerOptions::fresh_instances`, default true; `GraphInstance::fresh()`, implemented by
+   `Graph`): the first bind of a (member, state) keeps a prototype; every later entry of that pair takes
+   `prototype->fresh()` (a new instance on the same shared shape, restarted) instead of a bind. 3,962 binds -> 44 binds
+   + 3,918 fresh instances on the bench's first frame. `fresh()` gives the state a bind gives (tests below).
+2. **Shared art** (`ArtSource::resolveShared`, `ResolverArtSource` hands out `ArtResolver::resolve_shared`'s cached
+   entry): the controller keeps a `shared_ptr<const UnitArt>` per unit instead of a copy. The art's `unit_type` is "" in
+   the shared entry; the controller does not read it.
+3. **Warm on the 0704 worker** (`server/src/units/srv_units_scene.cpp` OpenRun): after the drawing renderer's upload of
+   the warm-list rows and before the controller's first frame, for each loaded row `Controller::warmMembers(art)` (every
+   member parsed, every state with a graph bound once into the prototype) and the pose module at each member's default
+   clip (`ModulePose::rows` with no clip). Only while the controller has not started (`AnimFeed::started()` false,
+   `ControllerPose::watchFrozen(nullptr)` first); a new database resets (joins) the run before the runner goes, and
+   `~UnitsHost` joins it. Both memos are pure (5250's frozen caches), so what is drawn does not change. TEST ENV
+   `C5_RENDER_UNITS_POSE_WARM=0` (LOUD line) leaves both cold. The server's lines: "units: the controller warmed on the
+   worker (ticket 5298): ..." and the first-frame line's "graph binds N, fresh instances M".
+
+Lockstep stays exact (D242): nothing is skipped or deferred, the work runs earlier on another thread.
+
+### 22.3 Tests and offline result
+
+Tests (all pass plain and under ASan, 2026-12-07, GAP 2): `render/tests/unitanim/test_controller_drawn.cpp`
+`first_frame_binds_once_per_member_state` (300 units of one art: one bind per pair; the old path made 900),
+`fresh_instances_byte_equal` (fresh off vs on over the 160-frame schedule: programs, instances, triggers, statuses
+byte-equal; binds + fresh = the old binds), `warmed_controller_byte_equal` (warmMembers then the same schedule: 0
+binds on the first frame, byte-equal); `render/tests/units/test_pose.cpp` `warmed_module_answers_as_cold`. The 0470
+census test `shared_shapes_controller_byte_equal` runs with `fresh_instances = false` (it counts unshared shapes).
+
+Bench, GAP 2 (workstation, 2026-12-07 09:16-09:21, three arms of one Release binary, three processes an arm in turned
+order, three fresh controllers a process, n = 9 an arm; logs `F:/c5-64bit-work/5298/ws/bench/b2-*.txt`, GAP 3 b3-*.txt; build and test logs `F:/c5-64bit-work/5298/ws/log-*.txt`):
+
+| first frame (853 creates, 32 drawn) | no fresh (before) | fresh + shared art | + worker warm |
+|---|---|---|---|
+| controller apply, median ms (min-max) | 148.3 (129.7-190.7) | 79.8 (73.1-94.5) | 3.75 (3.40-5.69) |
+| graph binds / fresh instances | 3,962 / 0 | 44 / 3,918 | 0 / 3,962 |
+| pose step, ms (clip binds) | 26.7-45.8 (32) | 26.6-42.0 (32) | 13.0-22.2 (16) |
+| outputs hash | b4568e86860c1dcc | the same | the same |
+
+The outputs hash is equal in all 27 runs (and GAP 1's). Why it moved: the 3,918 binds the fresh path removes were
+21.6 % of the profile; the art copy and the members' first parse are what the warm takes off the frame. The pose step
+keeps 16 clip binds: clips other than the default one, first needed by a drawn figure's state (not warmed: warming every
+clip of every row would read far more than the frame needs).
+
+### 22.4 Live on the quiet oldpc, and the controller's cold art resolver (2026-12-07 09:40-11:03) `[L]`
+
+Six headed quiet jobs on oldpc (MC grant #34918; RTSS checked not running before each, `F:/c5-64bit-work/5298/early/rtss.log`),
+tb1-55 (VP 5.5 mods, EXE 26577625), save C5243-LARGE-T200 (a copy of `keep/vp55-saves/HI-KIT-MEDIEVAL-LARGE-55-T200`),
+5243's `job5243p.py --cycles 16 --csv --pass-long-ms 8 --settle-load 0 --settle 0`, orders `mb bm mb bm mb bm`, two
+launches a job (jobs 20261207-094228-6f58 ... 20261207-105049-f623, fetched to `F:/c5-64bit-work/5298/early`). shipA =
+the merge base 1fa8e79ff (VP64Server.exe 17ea600e...), shipB = the branch at ecaf74fd7 (fresh instances, shared art, the
+worker's warm; a5537606...); both with the x64 DLL b040f6b4... (5277's release-pgo build of pin b2690b0e1, copied read
+only from `F:/c5-64bit-work/5277/pgo/rel`; source copy of 5277's `src-b2690b0e`, fingerprint a5c13156..., no LTO
+link: the route of 5243's 13.7 with this pin's inputs), composite fdd572ad.... Every arm in game, restored by hash,
+provision verify 0 after each. Quiet: alone, `undisturbed=False` with foreign cores 0.12-0.23 a job (as 5243's series).
+A first submit (093956-b9a7) failed in 1 s: job5243p's ship check knew only `bin/server.exe` (fixed: it takes either
+name through `product_path.shipped_rel`, 62ed06a52).
+
+Reader `perf/evidence/5298/firstlive5298.py` (`perf/evidence/5298/firstlive5298-oldpc.tsv`): per launch the first-frame
+line and the next "units 1s" line's `frame_ms_max` (the first drawn frame's units pass: beginFrame + the scene pass).
+
+| first drawn frame after the load, n = 6 + 6 | main | branch | branch - main, Welch 95 % |
+|---|---|---|---|
+| units frame, ms (mean; min-max) | 463.7 (346.3-620.0) | 92.4 (88.1-98.1) | **-371.2 [-500.7, -241.8]** |
+| the controller, ms | 388.1 (281.4-526.0) | 49.0 (46.1-53.2) | -339.1 [-457.4, -220.7] |
+| graph binds / fresh instances | (not counted) | 2 / 5,864 | |
+
+The worker's warm took 433-461 ms (662 members, 2,119 graph prototypes, 1,147 pose requests, 104 clips), off the
+render thread. Main's frame is over 250 ms in every launch (the "slow frame" line), the branch's in none. 5243's pan
+reader on the same jobs (`server/evidence/5243/early5243.py`, `perf/evidence/5298/early5243-5298-oldpc.tsv`): early pans'
+p95 -0.48 [-1.98, 1.01], max -0.72 [-5.94, 4.50] ms, PASS; no measured pan met the units' first frame in this series (it
+came 6.9 s before to 1.1 s after the load-screen dismiss, the first pan 3.4-4.5 s after it), so the pans show no change;
+the frame itself is the measure.
+
+**Why the controller still took 49 ms** `[C: code read; L by 22.5's run]`: the controller's art source resolves
+through the host's own `ArtResolver` (`UnitsHost::m_resolver`), which is a different object from the drawing renderer's
+resolver that the worker loads. At the first frame it is cold, so every art row's first create runs
+`resolve_uncached` on the render thread: the members' `.fxsxml` found, read and parsed (`resolve_fxsxml`), file
+lookups included (the GAP 1 profile's `ZwQueryFullAttributesFile`). The offline bench hid it: its untimed read-ahead
+resolved every create through the same resolver its runs then used. The count "clip files read on the render thread
+18" in the first-frame line is `ClipGraphFactory::lazyReads()` since the open: on the branch those 18 reads happen in
+the worker's `warmMembers`, not on the render thread (the line's wording predates the warm).
+
+**The fix (759cda227):** `ArtResolver::adopt(row, status, art)` takes another resolver's entry for a row it does not
+hold. The worker keeps each loaded row's `resolve_shared` result from its own resolver (Ok rows only). At the take
+(render thread, same database path and generation, controller not started), `m_resolver` adopts them. The server says
+"units: the controller's art resolver took N of the worker's M art rows (ticket 5298)". Test
+`render/tests/units/test_art_cache.cpp` `adopted_rows_equal`: every catalogue row, adopted or not, answers as the rule
+(`resolve_uncached`), field for field; no `.fxsxml` is parsed for an adopted row; a held row is kept. The bench's `--first`
+runs now use a cold resolver per run, as the server's is after a load, and `--warm` adopts.
+
+### 22.5 Live with 22.4: the second oldpc series (2026-12-07 12:05-13:29) `[L]`
+
+The same six-job layout as 22.4 (MC grant #34999; RTSS not running before each job; jobs 20261207-120505-f5d7 ...
+20261207-131445-ee4c, `F:/c5-64bit-work/5298/early2`). shipA was again the merge base. shipB2 was the branch at
+f9d4c9885 (VP64Server.exe 0ea0fa04..., proxy ce3d5fd1..., the same x64 DLL and composite). Every arm was in game,
+restored by hash, provision verify 0. From 22.5's builds on, the server logs "units: first frame N (drawn frame 1): ..."
+with the frame's parts at any length; before, the line came only above 250 ms. Reader: `perf/evidence/5298/firstlive5298-oldpc2.tsv`.
+
+| first drawn frame after the load, n = 6 + 6 | main | branch (22.4) | branch - main, Welch 95 % |
+|---|---|---|---|
+| units frame, ms (mean; min-max) | 393.3 (348.8-441.2) | **73.1 (69.1-77.8)** | **-320.2 [-358.0, -282.4]** |
+| the controller, ms | 320.4 (283.9-364.5) | 30.1 (27.3-33.7) | -290.3 [-323.0, -257.6] |
+| prepare, ms | 65.8 (59.2-77.6) | 37.2 (36.1-38.7) | |
+| build and fog / the scene pass, ms | about 1 / 1 | about 1 / 1 | |
+| art rows adopted / graph binds / fresh instances | | 59 of 59 / 2 / 5,864 | |
+
+Against the first series' branch (22.4, ecaf74fd7; different jobs, so the comparison across series is indicative
+only), the adopt step took the controller from 49.0 to 30.1 ms and the frame from 92.4 to 73.1 ms. Main's own mean
+moved 464 -> 393 ms between the two series, which is the launch-to-launch spread seen in 13.9. 5243's pan reader
+passes again (`perf/evidence/5298/early5243-5298-oldpc2.tsv`: p95 -0.34 [-2.68, 2.01], max +2.79 [-3.05, 8.63] ms).
+
+**What is left of the frame, and why it is not under 33 ms** (the acceptance asks for that, or for the reason with
+the cost per unit):
+
+- **prepare, about 37 ms** `[L: the line's counters]`. The drawn figures' pose step binds the clips of their current
+  states on first use. The worker warmed each member's default clip (104 clips); at the first frame, 28 more clips are
+  bound (132 bound in all, 175-204 ms over the launch), about 1.3-1.5 ms a clip on oldpc (read, Oodle decode, bind).
+  The worker cannot know these clips: they depend on the states the controller's first apply puts each figure in. A
+  next step would warm the clips of the states a held unit can be created in (idle, fortified, embarked and so on) on
+  the worker. Its cost is more pose-cache memory and worker time; warming every clip of every row was not tried (the
+  bench's 32 drawn figures needed 16 non-default clips; every clip of the 662 members is a far larger set). The cost
+  per drawn figure is about 1.2 ms (37 ms / 30 drawn).
+- **the controller, about 30 ms** `[I: not profiled on oldpc]`. Per held unit about 31 us (980 units, 5,864 fresh
+  instances; the bench's warm arm does 853 units and 3,962 instances in 3.7 ms on the workstation). The 2 graph binds
+  left are (member, state) pairs the worker's rows did not cover. The rest is per-create work: the unit's record, a
+  fresh instance per figure, the first state entry and the first apply over all 980 units. A profile on oldpc would
+  split it; spreading the creates over several frames would break D242's exact lockstep, because every create applies
+  in the frame its event belongs to. (Corrected 2026-12-08, ticket 5347, section 23.3: profiled on oldpc, the per-create
+  work is about 10 ms of it; about 18 ms went with the 2 graph binds, the embarked rows' members, which the worker had not
+  warmed; with them warmed the controller is 9.9 ms. Replaces "the rest is per-create work" as the main part.)
+
+**Result:** the stall a camera pan could meet in the first seconds after a load fell from 346-620 ms (main, 12 launches over both series) to 69-78 ms on
+oldpc (about 5.4 times shorter). It is still one pass over 33 ms. That is two frames of a 60 Hz pan instead of 21-37.
+
+### 22.6 Commands
+
+```
+# offline (GAP; the worktree root): the bench build, then R fresh controllers on frame 1 of the 0470 timeline
+bash perf/evidence/5298/first5298.sh build new Release
+bash perf/evidence/5298/first5298.sh run new Release 1 <label> [--no-fresh | --warm]   # --first 3 inside; logs bench/<label>-1.txt
+bash perf/evidence/5298/first5298.sh prof new <label> [args]                           # perf/sampler report (RelWithDebInfo)
+bash perf/evidence/5298/gap2_5298.sh tests|asan|ship|bench|again|all <merge base>    # the GAPs of 2026-12-07
+# oldpc A/B (an OLDPC QUIET grant; RTSS not running), one job at a time, then the readers
+TB_GRANT=<grant> HOST=oldpc ORDERS="mb bm mb bm mb bm" OUT=<root> SAVE=C5243-LARGE-T200 SAVEFILE=<copy of the save> \
+  SHIPA=<merge base ship> SHIPB=<branch ship> JOBARGS="--cycles 16 --csv --pass-long-ms 8 --settle-load 0 --settle 0" \
+  bash perf/evidence/5298/series5298.sh
+python -X utf8 perf/evidence/5298/firstlive5298.py <root>/2026120*-* --tsv <out.tsv>
+python -X utf8 server/evidence/5243/early5243.py <root>/2026120*-* --tsv <out.tsv>
+python -I server/evidence/5243/loadwin5243.py <root>/2026120*-*
+# test-only arm: C5_RENDER_UNITS_POSE_WARM=0 (LOUD line) leaves the worker's warms off (the controller, its pose
+# module and its art resolver cold, as before 5298); ControllerOptions::fresh_instances = false gives one bind per entry
+```
+
+
+## 23. The first drawn frame's last 73 ms: the start states' clips and the controller's parts (ticket 5347, 2026-12-07/08)
+
+**The starting point** (22.5, `[L]` on quiet oldpc, 980 creates, 30 drawn): the units' first drawn frame after a load
+69-78 ms (mean 73.1): prepare about 37 ms (28 pose clips bound on first use, about 1.4 ms each) and the controller about
+30 ms (not profiled). The goal is 5298's acceptance (2): no first-frame pass over 33 ms, lockstep exact (D242).
+
+### 23.1 What the controller's 30 ms is made of: the parts logged (step 1)
+
+The "controller" of the frame line (`units: first frame N (drawn frame 1): ... + the controller C ...`) is everything
+between the build and prepare: `AnimRunner::setGrid`, the feed's close (the table's 980 creates as events), the drawn set,
+`AnimRunner::apply` and the figure lines. The first-frame controller line's "the controller X ms" (5298's reader's
+`controller_ms`) is the drawn set, `AnimRunner::apply` and the takeLines; the feed's close is reported beside it.
+From 5347's builds that line also gives the parts `[C: code]`:
+`parts (ticket 5347): runner before P, controller apply A [events E: N creates C = art R + members M + first states S;
+units U; collect L], runner after Q, the drawn set and lines D, figures and walk turns F ms`. `Controller::FrameTimes`
+(controller.h; steady clock, reset by every `apply`) and `AnimRunner::ApplyTimes` (srv_units_anim.h) carry them; the
+bench prints the same parts (`bench_frame --first`). Test: `test_controller_drawn.cpp` `frame_times_count_the_creates`.
+
+### 23.2 The start states' clips, warmed on the 0704 worker (step 2)
+
+Why prepare bound 28 clips at the first frame `[C: code read]`: 5298's warm binds each loaded member's **default clip**
+only (`ModulePose::rows` with no clip, for a unit without flags: the idle A). The first frame's programs come from the
+graphs of the states each drawn figure holds after its create, its settle and one step: a graph samples one or more
+sources (a selection by a path option between idle A and B, a fidget blend, the fortify idle for a fortified unit), so
+most of those clips are not the default one. Embarked units were not in the warm list at all (0704: their embarked row
+is loaded by prepare at the first frame; 5298's second series: 59 art rows cached after the worker, 60 after the first
+frame, and 2 graph binds left on the render thread).
+
+The change (controller.h, pose.h, srv_units_scene.cpp):
+
+1. **`Controller::startClips(art, out)`**: per member, the clips the graphs of its **start states** name. The start
+   states are found from the bound machine as `create()`, `settle()` and one `step()` move a figure: from the default
+   state with path 4 at 1000 and at 1500 (fortified); through the choosers at state time 0 (settle); for an air member
+   whose machine reads 1000 (create's `start_p4` rule), the start request's chain at time 0; then from each settled state
+   one update at a state time of at most `ClockParams::max_dt` (0.2 s; a time test passes when its seconds fit in it)
+   and the choosers after it, or no transition. Path tests are evaluated on the walked path options; a roll and an
+   ECComplete are followed both ways; a random path option takes every value it can draw; the first group that holds
+   for sure ends the state's walk (as `updateMachine` takes it); 5102's dead-entry repair is applied on each transition
+   when the controller's option is on. A graph's clips are its sources' ec bound by the member's `.fxsxml` (the first
+   entry naming the ec, as `EcMap::find`), only clips the art step found. Kept per member. It reads only the bound member:
+   no unit, no random draw, no clip instance, no bind counter changes.
+2. **`ModulePose::warmClip(req, clip)`**: binds the clip for the request's mesh exactly as a program's Sample of it
+   would (the model, the mesh's skeleton, the clip map and the clip cache through `clipFor`); computes no row and counts
+   no sample and no dropped request.
+3. **The worker** (OpenRun, after 5298's `warmMembers` and the default clip of each member and mesh) asks
+   `startClips` for each loaded row's art and binds every named clip per mesh that prepare poses. TEST ENV
+   `C5_RENDER_UNITS_START_CLIPS=0` (LOUD line) leaves them to their first use (5298's state). The server's line:
+   `units: the start states' clips warmed on the worker (ticket 5347): N clips named over the rows' members, R bind
+   requests (F failed), B clips bound, T ms`.
+4. **Embarked rows in the warm list**: `UnitsHost::startOpen` puts an embarked unit in the warm list by its embarked
+   row (`UnitsCore::embarkedRowOf`, the row the build and the controller's input give it; a unit whose row the feed
+   cannot decide is left out, as the build leaves it out). The open line says how many: `... units loaded first (N of
+   them embarked rows, ticket 5347)`. The row is then loaded, its members warmed, its clips bound and its art adopted
+   by the controller's resolver (22.4) as for a land row.
+
+Lockstep stays exact: nothing is deferred or skipped; the work runs earlier, on the worker, into caches whose contents are
+pure functions of the files (5250's frozen caches).
+
+Tests (`render/tests/unitanim/test_controller_drawn.cpp`, `render/tests/units/test_pose.cpp`):
+`start_clips_of_the_idle_machine` (the exact sets of the idle machine, a clip not found left out, a member without a
+machine, the air start chain against the same machine on a land member), `start_clips_cover_the_first_frame` (40 creates
+of both types, fortified or not, rolls 0 / 0.05 / 1, first-frame dt 0 / 1/30 / 0.2: every Sample node of every program is
+in its member's start clips), `start_clips_change_no_output` (the 160-frame drawn-set timeline, every unit drawn and the
+schedule: programs with clip instances, triggers, statuses byte-equal, the same binds and fresh instances),
+`warmed_clips_answer_as_cold` (rows and the resolve half byte-equal, no clip read during the frame's programs, the same
+samples and dropped-request counts; the refusals).
+
+### 23.3 Results
+
+**Offline bench, workstation, 2026-12-08 08:59 (an indication, not a result: COMMON 23).** `bench_frame --first 3 --drawn
+32` on 0470's recorded timeline (853 creates, 32 drawn, VP 5.5 release DB), Release, merge 565742674 + this branch, 3
+processes an arm in turned order:
+
+| arm | first frame (controller) ms, the 3 processes' means (n 3 each) | first frame pose ms, the same | clips not named by startClips |
+|---|---|---|---|
+| `--warm` (5298's worker warm) | 4.21 / 5.25 / 4.84 | 16.51 / 16.23 / 15.55 | - |
+| `--warm --start-clips` (5347) | 3.98 / 4.64 / 5.29 | 0.72 / 0.55 / 0.90 | 0 (no "not named" line in 9 runs) |
+
+`[C: bench]` startClips names 217 clips over the timeline's art rows' members; warmClip binds 151 of them (the rest were
+already the 5298 warm's default clips), 0 failed, 148-195 ms on the worker (off the render thread), the module's cache
+then 188 entries, 3.0 MB. The first frame's pose step falls from about 16 ms to under 1 ms; every Sample of the first
+frame's programs was among the start clips. The controller's own parts on the bench (853 creates): events 2.1-2.4 ms
+(creates 2.1-2.4 = art 0.65-0.76 + members 0.36-0.42 + first states 0.58-0.76), units 1.2-2.1, collect 0.23-0.37 ms: about
+4 ms in all, so the live controller's 30 ms on oldpc is not the controller's apply on this timeline; the live parts are
+in the series below.
+
+**The live A/B on quiet oldpc (2026-12-08 10:56-12:18, `[L]`).** Six quiet headed jobs on the testbed, one at a time,
+orders `mb bm mb bm mb bm` (6 launches an arm, interleaved), 5243's `job5243p.py` with JOBARGS `--cycles 16 --csv
+--pass-long-ms 8 --settle-load 0 --settle 0` on instance tb1-55, save `C5347-LARGE-T200` (a copy of the VP 5.5 kit's
+HI-KIT-MEDIEVAL-LARGE-55-T200: 980 units held at the load, 30 drawn). Whole product sets on the pin's x64 DLL (5277's
+release-pgo of b2690b0e1, sha256 b040f6b4...): A = main 565742674 (VP64Server f10f3db0...), B = this branch (VP64Server
+7352fa06..., built at 94e74d4ee). Jobs 20261208-105545-966e, -110907-7416, -112250-cd27, -113629-0fa8, -115017-26c1,
+-120413-6e79, all rc 0, `alone=True`, `undisturbed=False` (foreign cores 0.20-0.22, the same as 5298's series). Rows:
+`perf/evidence/5347/firstlive5347-oldpc.tsv`, `perf/evidence/5347/early5243-5347-oldpc.tsv`; fetched folders in
+`C:/c5-64bit-work/5347/oldpc/`.
+
+| per launch, ms | main (n 6) mean / min-max | branch (n 6) mean / min-max | branch - main, Welch 95 % |
+|---|---|---|---|
+| the units' first drawn frame (the "units 1s" frame_ms_max) | 72.0 / 68.5-76.2 | **16.7 / 15.6-17.8** | **-55.3 [-58.4, -52.1]** |
+| the frame line's prepare | 37.6 / 35.9-40.2 | 1.5 / 1.3-1.9 | -36.1 [-37.8, -34.5] |
+| the controller line's "the controller" | 28.4 / 26.6-30.6 | 9.9 / 9.3-11.2 | -18.5 [-20.0, -17.0] |
+| the 0704 worker's open (taken after its start) | 2119 / 1909-2287 | 2966 / 2853-3032 | +848 [+707, +988] |
+| the first frame's lead over the load-screen dismiss, s | 5.8 / 2.2-7.2 | 5.3 / 3.9-7.1 | -0.6 [-2.7, +1.5] |
+
+**The goal of 5298's acceptance (2) is met**: no first frame over 33 ms (the largest of 6 is 17.8 ms). The scene pass
+(0.6-1.4 ms) and build and fog (about 1.1 ms) are unchanged.
+
+**The controller's parts on oldpc (step 1, branch builds, n 6, `[L]`).** The controller line's 9.9 ms = runner before
+0.8 (players, walk facings, the fights' sets and flags, motions) + **controller apply 7.6** + runner after 1.5 (the trigger
+tap, programs to the pose source, statuses) + the drawn set and lines 0.0. The apply: the frame's events 4.3 (all of it
+the 980 creates: art resolve 1.0 + member look-up 1.0 + first state entries 1.3, the rest the event dispatch), the units'
+settle, clocks and steps 2.4, collect 0.6. Figures and walk turns after the line 0.2. The frame line's "the controller"
+(12.3-14.4) adds the feed's close (2.7 ms, the table's 980 creates as events). That is about 4.3 us a create and about
+2.4 us a held unit's frame, all of it on the render thread and none of it a file read or a bind.
+
+**Where main's 30 ms went** `[L for the counters, I for the split]`: main's controller line says "graph binds 2" at the
+first frame and the branch's says 0; main's worker warmed no embarked row (`[C]`: before 23.2 item 4 the warm list keyed
+an embarked unit by its land type; the branch's open line says 2 of its keys are embarked rows), so main's first frame resolved those rows' art and bound their members' graphs on the
+render thread. The branch's controller is 18.5 ms faster with only that work moved; main builds carry no parts, so the
+split of main's 28.4 ms (about 10 ms as on the branch plus about 18 ms for the embarked rows' art and graph binds) is
+inferred from the counters, not timed.
+
+**The prepare's 37 ms** `[L]`: main binds 28 clips at the first frame (the pose module's clips 104 after the worker, 132
+after the frame); the branch's worker binds 486 start-state clips more (592 after the worker, 592 after the frame: **no
+clip bound on the render thread at the first frame**), and prepare falls to 1.5 ms.
+
+**The cost moved to the worker** `[L]`: `units: the start states' clips warmed on the worker (ticket 5347): 3605 clips
+named over the rows' members, 6424 bind requests (0 failed), 486 clips bound, 773-848 ms`. The worker's open is 0.85 s
+longer. In every launch of both arms it still ended before the harness dismissed the load screen (the branch's first
+frame 3.9-7.1 s before the dismiss), so on this save and machine the player sees no later units. A load whose screen
+goes away sooner than the worker ends would see its units 0.85 s later than on main (0704's behaviour: frames are drawn
+without units until the open is taken) `[I]`. The named set is wider than one launch's first frame needs (every roll
+both ways, 23.2): binding only the clips this table's units can reach, or binding in a second worker pass after the
+take, would shorten the open; not needed for this ticket's goal.
+
+**early5243.py** (the early pans within 30 s of the dismiss, #34505's check): **PASS**: p95_int 17.50 -> 17.44 ms
+(-0.06 [-1.44, +1.32], mdd 1.93), max_int 50.81 -> 49.15 ms (-1.65 [-7.24, +3.94], mdd 7.72): not worse.
+
+**What is left**: nothing of this ticket's goal. The first frame's remaining 16.7 ms are the controller's 10 ms of
+per-create and per-unit work (above), the feed's close 2.7 ms, prepare 1.5, the scene pass about 1, build and fog about
+1.1. A further cut would be the creates' 4.3 ms (art resolve and member look-up per create: a per-art-row cache of the
+resolved members would serve the 980 creates from 61 rows) and the runner's 2.3 ms; neither is needed for 33 ms.
+
+### 23.4 Commands
+
+```
+# workstation (a plain GAP on desk 0136), from the worktree root; MB = the merge base
+bash perf/evidence/5347/gap_5347.sh prep MB      # own copies: the pin's source (fingerprint), deps (5277's release-pgo DLL), the save
+bash perf/evidence/5347/gap_5347.sh tests MB     # render ctest unitanim|units plain + ASan, unit scene tests plain + ASan exe
+bash perf/evidence/5347/gap_5347.sh bench MB     # bench_frame --first 3, arms --warm and --warm --start-clips, turned order
+bash perf/evidence/5347/gap_5347.sh ship MB      # natives, composite, srvA (MB, from base-src-<MB>) and srvB (branch); shipA / shipB
+bash perf/evidence/5347/gap_5347.sh shipb MB     # srvB alone and both ship folders (after a fix in the branch's server code)
+bash perf/evidence/5347/gap_5347.sh rtasan MB    # the render ctest under MSVC ASan alone
+# never edit gap_5347.sh while a step of it runs: bash reads a script as it goes (run an edited copy from outside instead)
+# oldpc A/B: 5298's series script as series5347.sh (job name 5347p) with this ticket's ship sets and save copy, then the reader
+TB_GRANT=<grant> HOST=oldpc ORDERS="mb bm mb bm mb bm" OUT=<root> SAVE=C5347-LARGE-T200 \
+  SAVEFILE=C:/c5-64bit-work/5347/saves/C5347-LARGE-T200.Civ5Save SHIPA=C:/c5-64bit-work/5347/shipA \
+  SHIPB=C:/c5-64bit-work/5347/shipB JOBARGS="--cycles 16 --csv --pass-long-ms 8 --settle-load 0 --settle 0" \
+  bash perf/evidence/5347/series5347.sh
+python -X utf8 perf/evidence/5347/firstlive5347.py <root>/2026120*-* --tsv <out.tsv>
+python -X utf8 server/evidence/5243/early5243.py <root>/2026120*-* --tsv <out.tsv>
+# test-only arm: C5_RENDER_UNITS_START_CLIPS=0 (LOUD line) leaves the start states' clips to their first use
+```

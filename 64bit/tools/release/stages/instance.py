@@ -92,14 +92,31 @@ TINY_SAVES_BY_VP = {
             'roots': ('C:/c5-64bit-work/keep/vp55-saves', 'F:/c5-64bit-work/keep/vp55-saves'),
             'checklist_skip': ('leader_screen',)},
 }
-VP_OF_TAG_RE = re.compile(r'^Release-(\d+\.\d+)(?:\.0)?(?![\d.])')
+# Ticket 5381 (D396, 2026-12-08): beta 8 is for VP 5.5.1 only. A Release-5.5.1 take plays the 5.5 saves: no DLL commit of
+# Release-5.5..5.5.1 changes what a save writes or reads (lead-5381 #36764, [C] by reading), and impl-5384's testbed
+# loads of the 5.5 saves on 5.5.1 are the live check; if they fail, 5.5.1 gets saves of its own here.
+#: SAVES_OF_VP: the VP release whose saves a take of this release plays (a release not named plays its own).
+SAVES_OF_VP = {'5.5.1': '5.5'}
+TINY_SAVES_BY_VP['5.5.1'] = TINY_SAVES_BY_VP['5.5']
+# 'Release-X.Y', 'Release-X.Y.0' -> 'X.Y'; 'Release-X.Y.N' (N > 0) -> 'X.Y.N'; any suffix after '-' is ignored. Before
+# 5381 the pattern was r'^Release-(\d+\.\d+)(?:\.0)?(?![\d.])', which gave None for 'Release-5.5.1' (impl-5384 #36770).
+VP_OF_TAG_RE = re.compile(r'^Release-(\d+\.\d+)(?:\.0|\.([1-9]\d*))?(?![\d.])')
 
 
 def vp_of_tag(tag) -> str | None:
-    """'5.5' for 'Release-5.5', 'Release-5.5.0' and 'Release-5.5-beta5'; None for 5.4.x tags and other names (their
-    own Tiny save is TINY_SAVE)."""
+    """'5.5' for 'Release-5.5', 'Release-5.5.0' and 'Release-5.5-beta5'; '5.5.1' for 'Release-5.5.1' and
+    'Release-5.5.1-beta2'; None for 5.4.x tags, releases without their own Tiny save row and other names (their own
+    Tiny save is TINY_SAVE)."""
     m = VP_OF_TAG_RE.match(str(tag or ''))
-    return m.group(1) if m and m.group(1) in TINY_SAVES_BY_VP else None
+    if not m:
+        return None
+    vp = m.group(1) + ('.' + m.group(2) if m.group(2) else '')
+    return vp if vp in TINY_SAVES_BY_VP else None
+
+
+def saves_release(vp) -> str | None:
+    """The VP release whose saves a take of release `vp` plays (SAVES_OF_VP; `vp` itself otherwise; None stays None)."""
+    return SAVES_OF_VP.get(vp, vp) if vp else vp
 
 
 def tiny_save(ctx, env=None) -> tuple[Path, str]:

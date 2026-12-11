@@ -2,6 +2,7 @@
 #include "c5r/landmarks/inputs.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,27 @@ void ownAndSwap(gamefs::DdsImage& img) {
         img.format = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
     img.src = nullptr;
+}
+
+// The identity of a cube map candidate (envCubeCandidate's names) as the EXE uploads it; 0 for any other file.
+uint64_t cubeIdentity(const gamefs::GameFiles& files, const std::string& name) {
+    if (!envCubeCandidate(c5m::basename_lower(name))) return 0;
+    std::vector<uint8_t> b;
+    gamefs::DdsImage img;
+    if (!files.read(name, b).ok() || !gamefs::parseDds(b.data(), b.size(), img).ok() || !img.cube) return 0;
+    ownAndSwap(img);
+    std::vector<TextureLevel> mips;
+    for (uint32_t m = 0; m < img.mipLevels && m < img.subresources.size(); ++m) {
+        const gamefs::DdsSubresource& sr = img.subresources[m];
+        mips.push_back(TextureLevel{img.bytes.data() + sr.offset, sr.size, sr.rowPitch});
+    }
+    return textureIdentity(img.format, img.width, img.height, img.mipLevels, mips);
+}
+
+// Ticket 5341: an origin (GameFiles::origin) in a Resource/DX9_Low pack.
+bool fromDx9Low(std::string origin) {
+    for (char& ch : origin) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return origin.find("dx9_low/") != std::string::npos || origin.find("dx9_low\\") != std::string::npos;
 }
 
 std::vector<uint8_t> identityVolume() {
@@ -121,12 +143,14 @@ bool envCubeCandidate(const std::string& n) {
     return false;
 }
 
-Status InstallInputs::open(const gamefs::GameFiles& files) {
+Status InstallInputs::open(const gamefs::GameFiles& files, const gamefs::GameFiles* lowFiles) {
     const auto t0 = std::chrono::steady_clock::now();
     opened_ = false;
     files_ = &files;
+    lowFiles_ = lowFiles;
     counts_ = Counts();
     cubes_.clear();
+    low_.clear();
     unknown_.clear();
     // t5: fogramp.dds as the EXE uploads it
     {
@@ -149,22 +173,23 @@ Status InstallInputs::open(const gamefs::GameFiles& files) {
     C5R_TRY(volumeOf(files, "TerrainFOW_Generic_ColorKey.tga", lut9Bytes_, counts_.fowFromFile));
     // t2-t4: the install's cube maps by identity
     for (const std::string& name : files.names()) {
-        const std::string n = c5m::basename_lower(name);
-        if (!envCubeCandidate(n)) continue;
+        if (!envCubeCandidate(c5m::basename_lower(name))) continue;
         ++counts_.candidates;
-        std::vector<uint8_t> b;
-        gamefs::DdsImage img;
-        if (!files.read(name, b).ok() || !gamefs::parseDds(b.data(), b.size(), img).ok() || !img.cube) continue;
-        ownAndSwap(img);
-        std::vector<TextureLevel> mips;
-        for (uint32_t m = 0; m < img.mipLevels && m < img.subresources.size(); ++m) {
-            const gamefs::DdsSubresource& sr = img.subresources[m];
-            mips.push_back(TextureLevel{img.bytes.data() + sr.offset, sr.size, sr.rowPitch});
-        }
-        const uint64_t id = textureIdentity(img.format, img.width, img.height, img.mipLevels, mips);
+        const uint64_t id = cubeIdentity(files, name);
         if (!id) continue;
         ++counts_.cubes;
         if (cubes_.emplace(id, name).second) ++counts_.identities;
+    }
+    // ticket 5341: at Texture Quality Low the EXE mounts the Resource/DX9_Low packs above the base ones and uploads their
+    // smaller copies (Uluru's sunlight_europe_terrain.dds: 64 x 64 there, 128 x 128 in TerrainTextures.fpk); their
+    // identities are indexed too, read from lowFiles
+    if (lowFiles) {
+        for (const std::string& name : lowFiles->names()) {
+            if (!fromDx9Low(lowFiles->origin(name))) continue;
+            const uint64_t id = cubeIdentity(*lowFiles, name);
+            if (!id || cubes_.count(id)) continue;
+            if (low_.emplace(id, name).second) ++counts_.lowIdentities;
+        }
     }
     opened_ = true;
     counts_.openMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -217,15 +242,26 @@ ID3D11ShaderResourceView* InstallInputs::env(uint64_t id) {
     if (!id || !dev_) return nullptr;
     auto m = made_.find(id);
     if (m != made_.end()) return m->second;
+    const std::string* name = nullptr;
+    const gamefs::GameFiles* from = files_;
     auto c = cubes_.find(id);
-    if (c == cubes_.end()) {
+    if (c != cubes_.end()) {
+        name = &c->second;
+    } else {
+        auto l = low_.find(id);   // ticket 5341: a Texture Quality Low copy
+        if (l != low_.end()) {
+            name = &l->second;
+            from = lowFiles_;
+        }
+    }
+    if (!name) {
         if (unknown_.emplace(id, true).second) ++counts_.unknown;
         return nullptr;
     }
     ID3D11ShaderResourceView* srv = nullptr;
     std::vector<uint8_t> b;
     gamefs::DdsImage img;
-    if (files_ && files_->read(c->second, b).ok() && gamefs::parseDds(b.data(), b.size(), img).ok()) {
+    if (from && from->read(*name, b).ok() && gamefs::parseDds(b.data(), b.size(), img).ok()) {
         ownAndSwap(img);
         img.format = srgbForm(img.format);   // t2-t4 are sampled through sRGB views (the captures' views [C])
         ID3D11Resource* res = nullptr;
@@ -236,17 +272,21 @@ ID3D11ShaderResourceView* InstallInputs::env(uint64_t id) {
             rel(srv);
         }
     }
-    if (srv)
+    if (srv) {
         ++counts_.made;
-    else
+        if (from != files_) ++counts_.lowMade;
+    } else {
         ++counts_.failed;
+    }
     made_[id] = srv;   // a failure is not retried
     return srv;
 }
 
 std::string InstallInputs::envName(uint64_t id) const {
     auto c = cubes_.find(id);
-    return c == cubes_.end() ? std::string() : c->second;
+    if (c != cubes_.end()) return c->second;
+    auto l = low_.find(id);   // ticket 5341
+    return l == low_.end() ? std::string() : l->second;
 }
 
 void InstallInputs::fill(const ModelScene& s, uint32_t target, EnvInput& in) {

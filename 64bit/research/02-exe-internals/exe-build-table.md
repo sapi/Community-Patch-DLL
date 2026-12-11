@@ -156,6 +156,12 @@ How it works now:
 `.gitignore` covers `table-*.json`, and `table.tracked_forbidden()` reports any such tracked file. Tests:
 `test_two_catalogues_share_one_folder_and_each_emitter_picks_its_own` and
 `test_only_another_catalogues_table_is_refused_with_the_commands`.
+One exception (ticket 5340, 2026-12-07) [C]: epic 5300's `tools/ifcat/static/hand-review.tsv` is a hand-reviewed list
+of interface call sites with EXE 4390913 addresses (D363 allows them), not a build table, and is tracked with `git add
+-f` past the `.gitignore` name rule. `tracked_forbidden()` passes it only at that exact path (`table.IFCAT_HAND_REVIEW`)
+and only while its header in the index starts `interface`, `method`, `x86_slot`, has `site_va_4390913` and names no
+other build (`table.is_ifcat_call_site_list`); any other forbidden name under `tools/ifcat`, gen_table's hand answers
+at that path, or a column of 26577625 is still reported (`test_only_the_ifcat_call_site_list_is_exempt`).
 
 `gen_table.py` exits 0 (written, complete), 4 (written, incomplete: answer `review.tsv` in `hand-review.tsv` and run
 again), 1 (refused: a BAD pattern not named by `--allow-bad NAME`; nothing written but `review.tsv`), 2 (input,

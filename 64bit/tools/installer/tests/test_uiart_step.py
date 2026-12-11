@@ -225,7 +225,7 @@ class StagingTests(unittest.TestCase):
             notices.licence_texts = saved
         text = text.decode('utf-8') if isinstance(text, bytes) else text
         licence = text[text.index('Licence: the patch'):].split('is free', 1)[0]
-        for name in ('vp64fonts.exe', 'vp64uiart.exe', 'server.exe'):
+        for name in ('vp64fonts.exe', 'vp64uiart.exe', 'VP64Server.exe'):
             self.assertIn(name, licence)
 
 

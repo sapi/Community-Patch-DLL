@@ -89,6 +89,10 @@ bool g_testRecordAheadEndOnly = false;   // ticket 0753 (TEST): render_test_reco
 // with render_test_cpu_wait_slow_ms = MS (default 2500): that wait's GPU counts as busy for MS ms (a slow GPU; the wait's
 // own limit decides). 0 = off. RingSink::testCpuWait; fail_at wins when both name a wait. Last parse wins.
 int g_testCpuWaitFailAt = 0, g_testCpuWaitSlowAt = 0, g_testCpuWaitSlowMs = 2500;
+// ticket 5235 (K60, fork #53), TEST ONLY, ring sink with CPU sync: render_test_cpu_wait_lost_at = N: at the first device's
+// N-th CPU-sync wait the device counts as removed (DXGI_ERROR_DEVICE_RESET; its GPU never finishes), as DXVK's device after
+// its 5 s submission timeout; a rebuilt device is a working one. 0 = off. RingSink::testCpuWaitLost. Last parse wins.
+int g_testCpuWaitLostAt = 0;
 // issue 0140, tests only: render_test_bake_cpu_ms = the stand-in baker's busy wait per bake (StandinFaults::cpuMs)
 double g_testBakeCpuMs = 0;
 // issue 0417: render_bake_warm (0 default: first uses inside the bakes, as before 0417) | 1 (the pipeline baker's warm-up at
@@ -207,6 +211,15 @@ int g_roadClearance = 0;
 // default 20000, 0: no bound) and render_test_cut_fail=1 (the cut reader's install failure on purpose: exit 5, the report).
 double g_forestCutWaitMs = 20000;
 int g_forestCutFail = 0;
+// ticket 5226 (research/08-performance/auto-cycle-pan-cost.md 10): render_forest_decal_async (1, the default: a change of the
+// forest's Tree_Shadow decals is merged into the decal set on a worker, not on the render thread in front of the camera's
+// frame | 0: merged on the render thread at every change, the behaviour before 5226). Parsed beside render_forest.
+int g_forestDecalAsync = 1;
+// ticket 5243 (research/08-performance/auto-cycle-pan-cost.md 12): render_forest_shadow_ahead (1, the default: every forest /
+// jungle plot's Tree_Shadow decal is made ahead, at the load and at a record's change, so a plot's first build in a view
+// changes no decal and its shadow is baked when its trees are first drawn | 0: a plot's decal is made at its first build in
+// a view and its tiles are re-baked after it, the behaviour before 5243). Parsed beside render_forest; the bundle records it.
+int g_forestShadowAhead = 1;
 int g_unitPasses = 0;
 std::wstring g_unitsDump;
 int g_unitsDumpMax = 1000;
@@ -360,6 +373,16 @@ int g_unitsCityVolley = 1;
 // the shell drops the EXE's copy); unit-server-scene.md 19.16. Until D316 (ticket 0896) 1 also needed VP64Options.ini
 // [Renderer] HideTreadEffect = 1; that key is gone and the tread filter is always on. Into every bundle's render_config; no server pixel depends on it (the shell draws the props).
 int g_unitsProps = 0;
+// ticket 4791 (route S stage B, E6; effects-formats.md 17): render_model_effects (0 default, D255; turning it on is the
+// owner's call | 1: the model-only VisEffects of the trigger stream (models only, no particles, no children: the tread is
+// one) are drawn by the server after the units with the EXE's FX programs, and their records do not reach the shell).
+// Written into a bundle's render_config only when 1, so that off is main byte for byte; absent = 0 in the player.
+int g_renderModelEffects = 0;
+// ticket 4790 stage 2 (route S stage B, E5; effects-server.md 5.13.1): render_particles (0 default, D255; turning it on is
+// the owner's call | 1: the particle-only VisEffects of the trigger stream (particles only: no model, no child, no sound,
+// D211) are simulated and drawn by the server after the units with the EXE's Fork programs, and their records do not
+// reach the shell). Written into a bundle's render_config only when 1, so that off is main byte for byte; absent = 0.
+int g_renderParticles = 0;
 // ticket 5058 (rule A): render_units_trigger_city_era (1 default: a Sound $(WEAPON) that a city strikes takes the city's
 // weapon by its owner's era, stock's CITY_EARLY / _MID / _LATE selector, TriggerStreamConfig::cityEra, with the striker
 // weapon on | 0: the rule before 5058, the unit's own); unit-combat-server.md 18.34. Into every bundle's render_config;
@@ -539,6 +562,9 @@ struct Host
 	int64_t camHits = 0;         // camera passes that went straight to decide (tapPresent equal to the prepared number)
 	int64_t camPolls = 0;        // camera passes that drained and polled first (no prepare, or a tap written since)
 	int64_t holdRepolls = 0;     // frames about to be held for EXE inputs that polled once more first (0691's rule)
+	// ticket 5226: this pass's time in PollScene (the scene's steps, Scene::pollSplit, and the fatal steps) and in the
+	// minimap's meshes and tick, both inside the polls or prepare stage (PassRoll's "polls split:" line)
+	double pollSceneMs = 0, pollMinimapMs = 0;
 	int64_t camDrains = 0;       // ticket 0970: camera hits whose drain once more took records posted after the prepare
 	int64_t camDrainEvents = 0;  // ... and the events they took
 	// ticket 0970: the EXE bridge's unit positions (feed kUiMirror, record kind 6) and frame marks (kind 7, a[0] = the
@@ -743,8 +769,8 @@ void Fail(Host& h, uint32_t reason, const std::string& text)
 	h.failedInPlay = h.initDone;
 	RNote("LOUD: renderer FAILED (%s): %s; %s", kFailNames[reason < 7 ? reason : 0], text.c_str(),
 	      !h.cfg.fatal ? "no fatal hook (a test host): the process goes on"
-	      : h.initDone ? "in play: the world has no terrain from here, the server ends (D118, D125, D213: report and popup)"
-	                   : "at init: the 64-bit path cannot draw the world, the server ends (D118, D125: report and popup)");
+	      : h.initDone ? "in play: the world has no terrain from here, the server ends (report and popup)"   // D118, D125, D213
+	                   : "at init: the 64-bit path cannot draw the world, the server ends (report and popup)");   // D118, D125
 	SetState(h, VPFS_FAILED, reason);
 }
 
@@ -763,7 +789,7 @@ void FailFatalStep(Host& h)
 	            "exceptions %lld",
 	            h.failedInPlay ? "in play" : "at init", kFailNames[r < 7 ? r : 0], h.failText.c_str(), (long long)h.draws,
 	            (long long)h.published, (long long)h.lost, (long long)h.rebuilds, (long long)h.exceptions);
-	RNote("LOUD: D125 route: %s", b);
+	RNote("LOUD: the game is ended: %s", b);   // the D125 route
 	h.cfg.fatal(kRenderInitFatalExitCode, b);
 }
 
@@ -899,6 +925,7 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.models.install = c.bakeInstall;
 	o.frameJobs = c.frameJobs;              // ticket 0711 (J1)
 	o.frameJobsJitter = c.frameJobsJitter;
+	o.frameJobsHelp = c.frameJobsHelp;      // ticket 5250
 	o.recordAhead = c.recordAhead;          // ticket 0753 (J3)
 	o.recordAheadAlways = g_testRecordAheadAlways;   // ticket 0753 (TEST ONLY)
 	o.recordAheadEndOnly = g_testRecordAheadEndOnly;
@@ -907,6 +934,8 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.forestSeed = g_forestSeed;
 	o.forestCutWaitMs = g_forestCutWaitMs;
 	o.forestCutFail = g_forestCutFail != 0;
+	o.forestDecalAsync = g_forestDecalAsync != 0;   // ticket 5226
+	o.forestShadowAhead = g_forestShadowAhead != 0;   // ticket 5243
 	o.farmfields = g_farmfields;   // epic 0528, ticket 4852
 	o.farmKeepTap = g_farmKeepTap != 0;
 	o.farmIdsWaitMs = g_farmIdsWaitMs;
@@ -949,6 +978,8 @@ SceneOptions SceneOpts(const HostConfig& c)
 	o.unitsOpt.triggerProjectileEndOne = g_unitsProjectileEndOne != 0;   // ticket 5106 (rule A)
 	o.unitsOpt.triggerCityVolley = g_unitsCityVolley != 0;               // ticket 0742 (rule A)
 	o.unitsOpt.props = g_unitsProps != 0;   // ticket 0795 (internal, default 0); the tread filter is always on since D316
+	o.unitsOpt.modelEffects = g_renderModelEffects != 0;   // ticket 4791 (default 0)
+	o.unitsOpt.particles = g_renderParticles != 0;         // ticket 4790 (default 0)
 	o.unitsOpt.triggerStrikerMelee = g_unitsTriggerStrikerMelee != 0;     // ticket 5055 (rule A)
 	o.unitsOpt.triggerCityEra = g_unitsTriggerCityEra != 0;               // ticket 5058 (rule A)
 	o.unitsOpt.fightAfterWalk = g_unitsFightAfterWalk != 0;               // ticket 5066 (rule A)
@@ -1088,6 +1119,10 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	m["render_units_projectile_end_one"] = std::to_string(g_unitsProjectileEndOne);   // ticket 5106 (rule A): default 1; absent = 0 in the player (the children are the EXE's effects)
 	m["render_units_city_volley"] = std::to_string(g_unitsCityVolley);   // ticket 0742 (rule A): default 1; absent = 0 in the player (the projectiles are the EXE's effects)
 	m["render_units_props"] = std::to_string(g_unitsProps);   // ticket 0795: default 0 (internal); absent = 0 in the player (the props are the EXE's effects)
+	if(g_renderModelEffects)   // ticket 4791: only when on (off = main byte for byte); absent = 0 in the player
+		m["render_model_effects"] = "1";
+	if(g_renderParticles)   // ticket 4790: only when on (off = main byte for byte); absent = 0 in the player
+		m["render_particles"] = "1";
 	m["render_units_trigger_striker_melee"] = std::to_string(g_unitsTriggerStrikerMelee);   // ticket 5055 (rule A): default 1 (MC #11607); absent = 0 in the player (no pixel depends on it)
 	m["render_units_trigger_city_era"] = std::to_string(g_unitsTriggerCityEra);   // ticket 5058 (rule A): default 1; absent = 0 in the player
 	m["render_units_fight_after_walk"] = std::to_string(g_unitsFightAfterWalk);   // ticket 5066 (rule A): default 1; absent = 0 in the player (a bundle before 5066)
@@ -1121,6 +1156,9 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	if(g_models.cities)
 		m["render_models_geom_keep_mb"] = std::to_string(g_models.geomKeepMb);
 	m["render_forest"] = std::to_string(g_forest);   // ticket 0495 (format version 8); the recorder sets it again at the span
+	// ticket 5243: the decals made ahead, so that the player makes a record's decal when it changes as the live side did
+	// (absent = 0 in the player: the bundles recorded before 5243)
+	m["render_forest_shadow_ahead"] = std::to_string(g_forestShadowAhead);
 	// ticket 4852: the farm producer (the recorder sets it again at the span, with render_farmfields_state); keep_tap only
 	// when not the default, so a bundle without farm fields carries one key
 	m["render_farmfields"] = std::to_string(g_farmfields);
@@ -1155,6 +1193,9 @@ std::map<std::string, std::string> RecorderRenderConfig(const HostConfig& c)
 	// them with 0. Not a renderer input: the picture is byte-equal with any value (R8, rule A with 0, 1 and 1 + jitter)
 	m["render_frame_jobs"] = std::to_string(c.frameJobs);
 	m["render_test_frame_jobs_jitter"] = c.frameJobsJitter ? "1" : "0";
+	// ticket 5250: who helped the units' evaluation range (resolved, never "auto"); a bundle without it replays with 0. Not a
+	// renderer input either (R5 as amended: the same bytes whichever thread ran an item; rule A with 0, join, all, all + jitter)
+	m["render_frame_jobs_help"] = FrameJobsHelpName(c.frameJobsHelp);
 	// ticket 0753 (J3): record ahead as keyed (auto | 0 | 1; the player resolves auto on its own device). Not a renderer
 	// input either: the same calls in the same order (rule A with off, on and on + jitter)
 	m["render_record_ahead"] = c.recordAhead < 0 ? "auto" : c.recordAhead ? "1" : "0";
@@ -1526,6 +1567,12 @@ uint32_t CreateDevice(Host& h, std::string& why)
 			      fail ? g_testCpuWaitFailAt : g_testCpuWaitSlowAt, fail ? "" : (" slow_ms=" + std::to_string(g_testCpuWaitSlowMs)).c_str(),
 			      fail ? g_testCpuWaitFailAt : g_testCpuWaitSlowAt, fail ? "reports its timeout at once" : "waits for a GPU busy that long");
 		}
+		if(g_testCpuWaitLostAt && h.lost == 0)   // ticket 5235 (TEST ONLY): the first device only
+		{
+			r->testCpuWaitLost(g_testCpuWaitLostAt);
+			RNote("LOUD: TEST SWITCH render_test_cpu_wait_lost_at=%d: at the ring sink's CPU-sync wait %d the device counts as removed "
+			      "(ticket 5235)", g_testCpuWaitLostAt, g_testCpuWaitLostAt);
+		}
 		h.sink.reset(r);
 		h.ring = r;
 	}
@@ -1609,11 +1656,18 @@ bool Rebuild(Host& h, const char* why)
 	h.lostAt.push_back(now);
 	while(!h.lostAt.empty() && QpcToMs(now - h.lostAt.front()) > kRebuildWindowMs)
 		h.lostAt.pop_front();
-	RNote("LOUD: device lost (%s): %d in the last 5 minutes", why, (int)h.lostAt.size());
+	// ticket 5235 (K60): the removed reason in the line and in the REBUILDS text (DXVK under Proton answers
+	// DXGI_ERROR_DEVICE_RESET after its 5 s submission timeout); the ring sink's own read carries its TEST switch
+	const HRESULT rr = h.ring ? h.ring->removedReason() : (h.dev ? h.dev->GetDeviceRemovedReason() : S_OK);
+	const bool wine = vpframe::ring::UnderWine();
+	char removed[200];
+	_snprintf_s(removed, sizeof(removed), _TRUNCATE, "removed reason 0x%08lX%s", (unsigned long)rr,
+	            wine && rr != S_OK ? "; under Wine, DXVK removes a device when one GPU submission runs over 5 s" : "");
+	RNote("LOUD: device lost (%s; %s): %d in the last 5 minutes", why, removed, (int)h.lostAt.size());
 	ReleaseDevice(h);
 	if((int)h.lostAt.size() >= kMaxRebuildsInWindow)
 	{
-		Fail(h, VPFSF_REBUILDS, std::to_string(h.lostAt.size()) + " lost devices in 5 minutes");
+		Fail(h, VPFSF_REBUILDS, std::to_string(h.lostAt.size()) + " lost devices in 5 minutes (the last: " + removed + ")");
 		return false;
 	}
 	SetState(h, VPFS_REBUILDING);
@@ -1683,12 +1737,33 @@ void PassRoll(Host& h, int64_t now)
 				RLog("pass long: busy_ms=%.1f top=%s top_ms=%.1f frame=%lld wake_ms=%.2f qpc0=%lld qpc1=%lld |%s", QpcToMs(busy),
 				     vppacing::kStageNames[top], QpcToMs(h.pass.t[top]), (long long)h.passFrameId, h.passWakeMs, (long long)h.pass.start,
 				     (long long)(h.pass.start + busy), parts);
+				// ticket 5226: where a long polls or prepare stage went (the scene's steps, the fatal steps, the minimap)
+				const double pollsMs = QpcToMs(h.pass.t[vppacing::kStPolls] + h.pass.t[vppacing::kStPrepare]);
+				if(pollsMs >= 4.0)
+				{
+					char split[640];
+					int n = 0;
+					split[0] = 0;
+					double scene = 0;
+					const double* ps = h.scene.pollSplit();
+					for(int i = 0; i < Scene::kPpCount; ++i)
+					{
+						scene += ps[i];
+						if(ps[i] >= 0.05)
+							n += _snprintf_s(split + n, sizeof(split) - n, _TRUNCATE, " %s=%.2f", Scene::pollPartName(i), ps[i]);
+					}
+					RLog("polls split: frame=%lld polls_ms=%.2f qpc0=%lld | scene=%.2f fatal_steps=%.2f minimap=%.2f |%s",
+					     (long long)h.passFrameId, pollsMs, (long long)h.pass.start, scene, (std::max)(0.0, h.pollSceneMs - scene),
+					     h.pollMinimapMs, split);
+				}
 			}
 			else
 				h.passSec.longUnlogged++;
 		}
 	}
 	h.pass.begin(now);
+	h.scene.resetPollSplit();   // ticket 5226
+	h.pollSceneMs = h.pollMinimapMs = 0;
 	h.passFrameId = 0;
 	h.passWakeMs = h.wakeNextMs;   // the wait that ended this moment (PassWoken)
 	h.wakeNextMs = -1.0;
@@ -1915,6 +1990,17 @@ bool DrawFrame(Host& h, const SceneFrame& fr, int64_t wakeQpc)
 		h.camerasSkipped += fr.frameId - h.lastDrawnFrameId - 1;
 		if(VPFrameServer* s = FrameServer(h))
 			s->camerasSkipped = h.camerasSkipped;
+	}
+	// ticket 5235 (K60, fork #53): a device removed since the last frame (DXVK's 5 s submission timeout under Proton lands in
+	// a bake's Flush, not in a frame) is rebuilt before a frame is drawn on it, not found at that frame's GPU wait
+	{
+		const HRESULT rr = h.ring ? h.ring->removedReason() : h.dev->GetDeviceRemovedReason();
+		if(rr != S_OK)
+		{
+			RNote("host: the device is removed (0x%08lX) before frame %lld's draw (ticket 5235)", (unsigned long)rr,
+			      (long long)fr.frameId);
+			return false;
+		}
 	}
 	vpframe::FrameTargets t;
 	PassTo(h, vppacing::kStSlot);   // ticket 0688
@@ -2313,13 +2399,17 @@ void TakeInputs(Host& h, SrvFeed::Batch& batch, bool prepare, int site)
 	PassTo(h, prepare ? vppacing::kStPrepare : vppacing::kStFeed);   // ticket 0688
 	DrainFeed(h, batch, site);
 	PassTo(h, prepare ? vppacing::kStPrepare : vppacing::kStPolls);   // ticket 0688
+	const int64_t q0 = Qpc();   // ticket 5226: the polls split (PassRoll's "polls split:" line)
 	PollScene(h);
+	const int64_t q1 = Qpc();
 	if(h.minimap.on())   // ticket 5207: the ice tap's mesh and the water tap's River mesh for layers 5 and 6
 	{
 		const WaterTapReader* wr = h.scene.water().reader();
 		h.minimap.meshes(h.scene.iceMesh(), h.scene.iceGeneration(), wr ? &wr->records() : nullptr, wr ? wr->accepted : 0);
 	}
 	h.minimap.tick(h.dev, h.ctx, h.scene.header());   // ticket 5203: inputs, draw on change, publish (one test when off)
+	h.pollSceneMs += QpcToMs(q1 - q0);
+	h.pollMinimapMs += QpcToMs(Qpc() - q1);
 }
 
 void PrepareSecondLine(Host& h)
@@ -2445,8 +2535,8 @@ void Loop(Host& h)
 		                          : (g_cameraDrain ? "render_camera_drain=1" : "render_camera_drain=0");
 		if(h.tapEv)
 			RNote(g_cameraDrain ? "camera drain: a camera hit drains the feed once more before decide; the polls stay in the prepare "
-			                      "(%s, ticket 0970)"
-			                    : "camera drain: off: a camera hit goes to decide without a drain (%s, ticket 0970)", from);
+			                      "(%s)"   // ticket 0970
+			                    : "camera drain: off: a camera hit goes to decide without a drain (%s)", from);
 	}
 	int64_t posSeen = 0;   // ticket 0970: the positions line's last total
 	HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -2856,7 +2946,8 @@ DWORD WINAPI ThreadProc(void* pv)
 		posAny += h.posRecords[site] + h.posMarks[site];
 	if(posAny)
 		RNote("positions totals: %s (ticket 0970)", PositionsText(h).c_str());
-	char tot[2048];
+	char tot[4096];   // ticket 5273: 2048 -> 4096, as the 1 s line's and the render log's line body (the terrain totals line
+	                  // was cut at the old 1,535-byte body)
 	h.scene.totalsLine(tot, sizeof(tot));
 	RNote("%s", tot);
 	if(g_testD3dDebug)   // ticket 0753 (TEST ONLY): the debug layer's messages of the whole run (the suite's check reads it)
@@ -2937,11 +3028,13 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 	// ticket 5167 (TEST ONLY): g_testCpuWaitFailAt's comment
 	g_testCpuWaitFailAt = g_testCpuWaitSlowAt = 0;
 	g_testCpuWaitSlowMs = 2500;
+	g_testCpuWaitLostAt = 0;   // ticket 5235 (TEST ONLY)
 	{
 		const struct { const char* key; long long lo, hi; int* dst; } keys[] = {
 			{"render_test_cpu_wait_fail_at", 0, 100000000, &g_testCpuWaitFailAt},
 			{"render_test_cpu_wait_slow_at", 0, 100000000, &g_testCpuWaitSlowAt},
-			{"render_test_cpu_wait_slow_ms", 1, 600000, &g_testCpuWaitSlowMs}};
+			{"render_test_cpu_wait_slow_ms", 1, 600000, &g_testCpuWaitSlowMs},
+			{"render_test_cpu_wait_lost_at", 0, 100000000, &g_testCpuWaitLostAt}};
 		for(const auto& k : keys)
 			if(!(v = get(k.key)).empty())
 			{
@@ -3219,6 +3312,16 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 			return bad("render_models_geom_keep_mb", v, "0..4096");
 		g_models.geomKeepMb = (uint32_t)n;
 	}
+	// ticket 5234 (fork #52): the skinned draws' palette route, own (default: a buffer of its own, never renamed, views
+	// kept) or rows (TEST ONLY: a view per draw call on the frame's DYNAMIC row block, the build before 5234). Not a
+	// renderer input of a scene bundle (rule A): both routes give the GPU the same rows (render/tests landmarks
+	// skinned_palette_routes_same_pixels), as render_prevent_driver_threading changes how, not what, is drawn.
+	if(!(v = get("render_models_palette_buffer")).empty())
+	{
+		if(v != "own" && v != "rows")
+			return bad("render_models_palette_buffer", v, "own or rows");
+		g_models.paletteOwn = v == "own";
+	}
 	if(g_models.any() && !srvmodels::MakeModelsScene())
 		return bad(g_models.cities ? "render_cities" : "render_landmarks", "1",
 		           "this program does not link the model module (server/src/render/landmarks/)");
@@ -3353,6 +3456,22 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		if(!ParseInt(v, 0, 2147483647, n))
 			return bad("render_test_forest_seed", v, "0..2147483647 (0: random per session)");
 		g_forestSeed = (uint32_t)n;
+	}
+	g_forestDecalAsync = 1;   // ticket 5226
+	if(!(v = get("render_forest_decal_async")).empty())
+	{
+		if(v == "1" || v == "0")
+			g_forestDecalAsync = v == "1" ? 1 : 0;
+		else
+			return bad("render_forest_decal_async", v, "0 or 1");
+	}
+	g_forestShadowAhead = 1;   // ticket 5243
+	if(!(v = get("render_forest_shadow_ahead")).empty())
+	{
+		if(v == "1" || v == "0")
+			g_forestShadowAhead = v == "1" ? 1 : 0;
+		else
+			return bad("render_forest_shadow_ahead", v, "0 or 1");
 	}
 	g_forestCutWaitMs = 20000;
 	g_forestCutFail = 0;
@@ -3633,6 +3752,18 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 		if(v != "1" && v != "0")
 			return bad("render_units_props", v, "0 or 1");
 		g_unitsProps = v == "1" ? 1 : 0;
+	}
+	if(!(v = get("render_model_effects")).empty())   // ticket 4791 (D255, default 0)
+	{
+		if(v != "1" && v != "0")
+			return bad("render_model_effects", v, "0 or 1");
+		g_renderModelEffects = v == "1" ? 1 : 0;
+	}
+	if(!(v = get("render_particles")).empty())   // ticket 4790 (D255, default 0)
+	{
+		if(v != "1" && v != "0")
+			return bad("render_particles", v, "0 or 1");
+		g_renderParticles = v == "1" ? 1 : 0;
 	}
 	if(!(v = get("render_units_trigger_striker_melee")).empty())   // ticket 5055 (rule A)
 	{
@@ -3972,6 +4103,10 @@ bool ParseHostConfig(const std::function<std::string(const char*)>& get, const s
 				return bad("render_test_frame_jobs_jitter", v, "0 or 1");
 			c.frameJobsJitter = v == "1";
 		}
+		// ticket 5250 (U2 step 2): who helps the units' evaluation range (absent = auto: physical cores)
+		v = get("render_frame_jobs_help");
+		if(!ParseFrameJobsHelpKey(v.empty() ? std::string("auto") : v, FrameJobsPhysicalCores(), c.frameJobsHelp, jwhy))
+			return bad("render_frame_jobs_help", v, jwhy.c_str());
 	}
 	// ticket 0753 (J3): record ahead (absent = auto)
 	if(!(v = get("render_record_ahead")).empty())
@@ -4019,7 +4154,7 @@ bool StartRefused(const HostConfig& cfg, const std::string& why)
 	if(cfg.fatal)
 	{
 		const std::string t = "the server's renderer could not start: " + why;
-		RNote("LOUD: D125 route: %s", t.c_str());
+		RNote("LOUD: the game is ended: %s", t.c_str());   // the D125 route
 		cfg.fatal(kRenderInitFatalExitCode, t.c_str());
 	}
 	return false;

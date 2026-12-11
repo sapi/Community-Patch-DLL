@@ -217,7 +217,7 @@ tracks between them, instead of the game. With `1` the game's own farm-field lay
 | Value | Meaning |
 |---|---|
 | `0` | Off (the default). The game lays out the farm fields itself, as without this option. |
-| `1` | On, together with `ServerRenderer = 1`. The server draws the fields and tracks, the same ones on every load of a save, and the game's own farm-field layout is no longer run. Trees under a field are cut as in the game. The game still makes each farm's buildings (barns and silos) itself; they stand at the centre of the farm's tile, among the server's fields, where the unpatched game puts them on the edge of a field (ticket 0655, 2026-11-21; before it no farm building was drawn with this option on). |
+| `1` | On, together with `ServerRenderer = 1`. The server draws the fields and tracks, the same ones on every load of a save, and the game's own farm-field layout is no longer run. Trees under a field are cut as in the game. The game still makes each farm's buildings (barns and silos) itself; they stand at the centre of the farm's tile, among the server's fields, where the unpatched game puts them on the edge of a field (since 2026-11-21; before it no farm building was drawn with this option on). |
 
 It works only together with `ServerRenderer = 1`. With `ServerRenderer = 0`, or when the patch cannot use its
 compositor (see `ServerRenderer`), this option does nothing: the game lays out the fields, and the patch's log
@@ -228,7 +228,7 @@ Default line, as the patch writes it: `ServerFarmFields = 0`.
 ### [Renderer] ServerMinimap
 
 Whether the patch's 64-bit server draws the minimap (the small map in the lower right corner) instead of the game.
-Experimental: leave it at `0` unless you are testing the renderer (option id 51, ticket 5203).
+Experimental: leave it at `0` unless you are testing the renderer (option id 51).
 
 | Value | Meaning |
 |---|---|
@@ -344,7 +344,7 @@ event of that player has been handed to the map; only then does it ask for the n
 | `1` | On, only while the AI players move: the next AI player starts at once. The AI turns go by faster; the AI's moves are shown further behind the game, and some may still be shown when your turn starts. |
 | `2` | Experimental prototype. On as `1`, except after an AI player that left many moves to show (more than 100 of the game's queued map events): there the game waits, as it does without the patch, until they have been shown before the next AI player starts. The map stays close to the game during the AI turns, without the long catch-up at their end. Best together with `AiDrainUnordered = 1`, which shows each such player's moves in one frame; without it, the patch writes one line in `vpproxy.log` that value 2 gains little. |
 
-**Only with Quick Combat and Quick Movement on** (ticket 0718). With `1` or `2` the option acts only while both Quick
+**Only with Quick Combat and Quick Movement on**. With `1` or `2` the option acts only while both Quick
 Combat and Quick Movement are ticked in the game's options. With either of them off the AI's moves and fights are
 animated, and the next AI player starting at once would let several AI players' animations play at the same time; so
 then the game waits after each AI player exactly as it does without the patch. The patch checks the two settings
@@ -381,7 +381,7 @@ frames at its end. This option hands that whole remainder over in one frame inst
 | `0` | As the game does it (the default). The patch changes nothing. |
 | `1` | On, only at the end of the AI turns (with `AiSkipVisualDrain = 2` also after each AI player the game waits for), and only while Quick Combat and Quick Movement are on and nothing on the map is still being animated: the AI's last moves appear together and the AI turns end sooner. |
 
-Like `AiSkipVisualDrain`, it follows Quick Combat and Quick Movement during the game (ticket 0718): the patch checks
+Like `AiSkipVisualDrain`, it follows Quick Combat and Quick Movement during the game: the patch checks
 them when the AI turns' last moves start to be shown, and with either off the game shows them in its own order.
 
 Your own turn is never changed. The game's results do not change, only how fast the end of the AI turns goes by. With
@@ -503,6 +503,68 @@ start and, while a limit is in force, counts its waits once a second in `frame c
 
 Default line, as the patch writes it: `MaxFrameRate = 0`.
 
+### [Performance] PlotYieldsOneCrossing
+
+With the game option "Yield icons" on, the interface asks the game for every yield of each map tile that scrolls into
+view, one yield at a time, ten times a second while the map moves. With the patch each of those questions goes to the
+patch's 64-bit server and back. With this option the patch asks the server for all of a tile's yields at once and
+answers the interface's next questions about that tile itself, as long as nothing in the game has changed in between.
+The answers are the same; only the number of round trips changes.
+
+| Value | Meaning |
+|---|---|
+| `1` | On: one request for all of a tile's yields, which takes less processor time. A smoother scroll was not measured. |
+| `0` | Off (the default): every yield is asked from the server on its own, as in earlier versions of the patch. |
+
+The patch's log (`vpproxy.log`) counts the requests and the answers it gave itself in its line `local: Lua sweeps`.
+
+Default line, as the patch writes it: `PlotYieldsOneCrossing = 0`.
+### [Performance] SaveStreamReadAhead
+
+With the patch, the game's data in a save reach the 64-bit part piece by piece: the game hands over one small value at
+a time (a number, a yes or no), and each one crosses between the two programs on its own. A huge save has about 14
+million of them, which adds seconds to every load. With this option the patch reads the save in large blocks
+instead. It finds the save file that is being loaded among your saves (by its first bytes), and uses the file only to
+know where the save ends and to check each block: the game's data still come from the game, byte for byte, so a load
+gives the same game either way. If a block differs from the file (for example a save you overwrote while the game
+loaded it), the patch goes on in small pieces for the rest of that load.
+
+| Value | Meaning |
+|---|---|
+| `1` | On (the default): the save is read in blocks of up to 240 KB. |
+| `0` | Off: one value at a time, as before. |
+
+The server's report (`server-report.txt` in the patch's run folder) has one line per load, `save stream: ...`, with the
+save's name, the number of reads, how many of them were blocks, and whether the blocks were checked to the end. The
+search for the save file runs beside the load and reads your `Saves` and `ModdedSaves` folders only.
+
+The idea comes from YANYVDU's 64-bit build of their own DLL (fork issue #47). (Ticket 5252, 2026-12-05; the default 1 is the owner's decision D385.)
+
+Default line, as the patch writes it: `SaveStreamReadAhead = 1`.
+
+### [Memory] FreeTerrainReserve
+
+When the game starts, it sets memory aside for the terrain of the largest map size it supports (178 MB), and it keeps
+all of it for the whole session, whatever the size of the map you play. With this option the patch hands that memory
+back to the game before each new game and each load; the game then takes only what the map needs when it builds the map
+(about 26 MB for a Tiny map, 53 MB for a Standard one, 126 MB for a Huge one). The game's 32-bit process keeps that much
+more room for the rest of a long game. The map and the game are the same either way. The patch does this with the
+game's own memory functions; on a game version it does not know, it leaves the memory as it is.
+
+| Value | Meaning |
+|---|---|
+| `1` | On: the memory is handed back before each new game and load. |
+| `0` | Off (the default): the game keeps the memory it set aside, as before. |
+
+The patch's log (`vpproxy.log`) has a line `terrainpool: freed before ...` with the amount at each game start, and a line
+`terrainpool: usage: ...` with what the map then took.
+
+The idea comes from upstream Vox Populi pull request #13810 by JohnsterID, which does the same from the 32-bit DLL; with
+the 64-bit patch only the patch's part inside the game can do it. (Ticket 5297, 2026-12-07; the default is the owner's
+decision.)
+
+Default line, as the patch writes it: `FreeTerrainReserve = 0`.
+
 ### [Proxy] GuardsWhenOff
 
 When the patch is on, it guards the game against some of the game's own crashes. This option decides whether the
@@ -603,12 +665,39 @@ is ever deleted: not your saves, not this file, not the error reports (`VP64\rep
 `shell_composite.log` what it removed (`log: older logs: ...`).
 
 Always on, without an option: the frame-pacing lines of the compositor, the server's render-pass statistics and the
-proxy's call counters. They are the patch's base cost (decision D255): the first two under 0.01 % of a frame's
+proxy's call counters. They are the patch's base cost: the first two under 0.01 % of a frame's
 processor time, the counters under about 0.02 % of a turn, and together about 5.3 MB an hour of the logs above. The error report and the patch's developers need them to find
 the cause of a stutter or a crash; switching them off would save no measurable time.
 
 Default line, as the patch writes it: `KeepRuns = 10`.
 
+### [Compatibility] ProtonDescriptorHeapOff
+
+On Linux with Proton, turns off a DXVK feature that crashes the server's drawing on some NVIDIA systems. DXVK, the
+part of Proton that runs the game's graphics on Linux, has a newer way to hand the graphics card its resources, the
+descriptor heap. On GeForce RTX 50 cards with NVIDIA's current Linux drivers and a recent Proton (Experimental,
+bleeding-edge, GE), the card stops in the server's first drawing work with it, and the game ends with the patch's error
+message before the map is drawn. This is a fault of the NVIDIA driver, known to DXVK's developers and seen in other games
+too. With this option on, the patch starts its server with `dxvk.enableDescriptorHeap = False` in its `DXVK_CONFIG`, the
+same setting players use by hand; the server then draws the older way, as on Proton 11.0. The game itself keeps your
+settings. If your own `DXVK_CONFIG` already sets `dxvk.enableDescriptorHeap`, your value is used and the patch adds
+nothing. On Windows the option does nothing (there is no DXVK there).
+
+| Value | Meaning |
+|---|---|
+| `0` | Off: the server uses DXVK's own choice, as the game does. |
+| `1` | On (the default): under Proton the server gets `dxvk.enableDescriptorHeap = False`, unless you set that option yourself. |
+| `2` | Only with an NVIDIA graphics card: as `1` when the patch finds an NVIDIA card in your computer, else as `0`. |
+
+With `2`, AMD and Intel cards keep the descriptor heap, since the fault is NVIDIA's alone. The patch asks Vulkan which
+graphics cards the computer has, because Proton usually tells games that an NVIDIA card is an AMD one. If one of the cards is
+NVIDIA, or the patch cannot find out, the server gets the setting as with `1`.
+
+`vpproxy.log` names at every start under Proton what the server was given (`boot: under Wine: ... DXVK_CONFIG ...`) and,
+with `2`, the cards it found and how long that took.
+(Ticket 5260, 2026-12-05; value 2: ticket 5270, 2026-12-07; the cause: research notes, known crash causes, K60.)
+
+Default line, as the patch writes it: `ProtonDescriptorHeapOff = 1`.
 ### [Interface] UIScaling
 
 On a high-resolution screen (1440p, 4K) the game draws its interface at the same pixel size as on a small screen, so
@@ -837,22 +926,23 @@ Default: `GarrisonVisible = 0` (not written into the file; add the line to set i
 A visual addition: ships in a city are drawn moored on the city's water side. The game draws no figure of a ship that
 is in a city (only its flag beside the city's banner); with this addition the patch's server draws each such ship at
 the edge of the city's tile where the water begins, several ships in a row along the shore. The value chooses how they
-lie (the maintainer's choice of 2026-11-24, D250): `1` is look (d), the bow to the city and drawn a little smaller, several
-ships side by side; `2` is look (b), alongside the shore, several ships end to end (where a row of them does not fit, each
+lie (the maintainer's choice of 2026-11-24, value 1 changed on 2026-12-05): `1` is look (a), the bow to the city at the
+ship's own size (the size of its unit art, a mod's scale change included; before 2026-12-05 it was look (d), a little
+smaller), several ships side by side; `2` is look (b), alongside the shore, several ships end to end (where a row of them does not fit, each
 ship lies on its own at the nearest water). A ship on a fort, citadel or feitoria used as a canal is drawn the same way
 (the game draws it on land inside the walls). A foreign city's ships are drawn only where you see that city now. While a
-ship is in a fight it is left as the game shows it; while it sails in or out it is drawn on its way and moors when it
-arrives. A ship with no water near its tile (none within about one and a half tiles) is left as the game shows it.
+ship is in a fight it is left as the game shows it. A ship leaving the city sails off from where it lies moored, and a
+ship coming in sails to its mooring, with no jump to the city's centre. A ship with no water near its tile (none within about one and a half tiles) is left as the game shows it.
 
 Needs `ServerUnits = 1` (the server draws the units); while that is `0` this line does nothing, and the server's log
 says so in one line (`units extra ShipsMoored: off: ServerUnits = 0`). When it is in effect the log names the look once
-(`units extra ShipsMoored: look (d) BowToLandSmall (ShipsMoored = 1)`). The game draws no shadow under a moored ship,
+(`units extra ShipsMoored: look (a) BowToLand (ShipsMoored = 1)`). The game draws no shadow under a moored ship,
 and the ship's flag stays at its tile.
 
 | Value | Meaning |
 |---|---|
-| `0` | Off (the default, D207): no ship figure in a city, as in the game. |
-| `1` | Look (d): bow to the city, drawn at 0.8 of the game's size, several ships side by side; when `EnableVisualAdditions = 1` as well. |
+| `0` | Off (the default): no ship figure in a city, as in the game. |
+| `1` | Look (a): bow to the city, at the game's size, several ships side by side; when `EnableVisualAdditions = 1` as well. |
 | `2` | Look (b): alongside the shore, at the game's size, several ships end to end; when `EnableVisualAdditions = 1` as well. |
 
 Default line, as the patch writes it: `ShipsMoored = 0`.
@@ -1002,26 +1092,29 @@ Default line, as the patch writes it: `FixFieldsOverRoads = 1`.
 
 A visual addition: your and your team's aircraft on intercept duty are drawn flying a slow holding ring round their base
 (city or carrier), with an arc for taking off when the order is given and one for landing when it ends; the game draws
-them standing at their base. Another team's aircraft are never moved (the game shows no enemy orders). The ring's radius
-is half the aircraft's intercept range from the game's unit table (`Units.AirInterceptRange`); a promotion that changes
+them standing at their base. Another team's aircraft are never moved (the game shows no enemy orders). The value chooses
+the ring (the looks offered to the maintainer, ticket 4986; the default stays `0` until one is picked). The ring's radius
+comes from the aircraft's intercept range in the game's unit table (`Units.AirInterceptRange`); a promotion that changes
 the range is not counted, so with a mod that adds one the ring shows the base range only, and the server's log names the
 mod's promotions in one line (`units extra AirInterceptPatrol: N promotion(s) change the intercept range ...`; Vox
-Populi has none). The aircraft fly at the height the game uses for an air strike, in their standing pose (no flying
-animation yet). Their unit flag, selection ring and shadow stay at the base, where the game has them. Display only: the
-game's rules and saves are not touched.
+Populi has none). The aircraft fly with their flight animation from the take-off to the landing, and stand parked again once landed. Their unit flag, selection ring and shadow stay at the base, where the game has them. Display only: the game's rules and saves are not touched.
 
 Needs `ServerUnits = 1` (the server draws the units); while that is `0` this line does nothing, and the server's log
-says so in one line (`units extra AirInterceptPatrol: off: ServerUnits = 0`).
+says so in one line (`units extra AirInterceptPatrol: off: ServerUnits = 0`). When it is in effect the log names the
+look once (`units extra AirInterceptPatrol: look (d) 1.5-plot ring at z 90 (AirInterceptPatrol = 4)`).
 
-Needs a game DLL that sends the patch's unit messages (built with `VP64_RENDER_EVENTS`): which aircraft are on intercept
-reaches the server only through them. The DLL of this version does not send them yet (they come with the next DLL
-update), so for now the line changes nothing, and the server's log says so once per session (`units extra
-AirInterceptPatrol: no unit activity message (feed kind 1000) since the load: the DLL sends no render messages ...`).
+Needs a game DLL that sends the patch's unit messages (built with `VP64_RENDER_EVENTS`; the DLL this patch installs
+does): which aircraft are on intercept reaches the server only through them. With a DLL built without them the line
+changes nothing, and the server's log says so once per session (`units extra AirInterceptPatrol: no unit activity
+message (feed kind 1000) since the load: the DLL sends no render messages ...`).
 
 | Value | Meaning |
 |---|---|
 | `0` | Off (the default). |
-| `1` | On, when `EnableVisualAdditions = 1` as well. |
+| `1` | Look (a): a ring at half the intercept range, at the height the game uses for an air strike; when `EnableVisualAdditions = 1` as well. |
+| `2` | Look (b): a ring at the full intercept range, at the height of an air strike; when `EnableVisualAdditions = 1` as well. |
+| `3` | Look (c): a ring at half the intercept range, flown low (40 units above the base's ground); when `EnableVisualAdditions = 1` as well. |
+| `4` | Look (d): a small ring of one and a half tiles round the base, at the height of an air strike; when `EnableVisualAdditions = 1` as well. |
 
 Default line, as the patch writes it: `AirInterceptPatrol = 0`.
 
@@ -1033,8 +1126,7 @@ straight at the speed of a fighter's strike flight, and comes down in an arc at 
 such flight: the aircraft is at its new base at once (or, until `FixAirBases` draws it, not shown there at all). Another
 team's aircraft are never moved. The game tells about a rebase only for fighters and bombers (not missiles), only when
 one of the two bases is in view and Quick Movement is off; with Quick Movement on, for a missile, or for a route across
-the map's east-west wrap, the aircraft stands at its new base at once, as without this line. The aircraft fly in their standing pose (no flying
-animation yet); their unit flag, selection ring and shadow stay where the game has them. Display only: the game's rules
+the map's east-west wrap, the aircraft stands at its new base at once, as without this line. The aircraft fly with their flight animation and stand parked again at the new base; their unit flag, selection ring and shadow stay where the game has them. Display only: the game's rules
 and saves are not touched.
 
 Needs `ServerUnits = 1` (the server draws the units); while that is `0` this line does nothing, and the server's log
@@ -1152,7 +1244,7 @@ crosses the same river edge, along the road, at the game's own height, and leave
 draws no road across that edge. This needs `ServerCities = 1` (the server draws the bridges); with `ServerCities = 0`
 the game draws its bridges where it put them. A crossing where the game drew no bridge in this session (it lays its
 roads out anew each session) has none with the patch's layout either. With `0` the bridges join the game's roads as in
-the game. (Ticket 0808, 2026-11-26; until then, ticket 0806's note said bridges kept the game's placement with `1` and `2`.)
+the game. (Since 2026-11-26; until then this page said bridges kept the game's placement with `1` and `2`.)
 
 The layout stays as the game's by default for now (the maintainer's decision of 2026-11-20); switch it on with
 `EnableVisualAdditions = 1` and `RoadLayout = 1` or `2`. Until 2026-11-23 value `1` counted as a fix (under
@@ -1293,6 +1385,26 @@ whenever the game redraws a road tile.
 
 Default line, as the patch writes it: `RoadConnectionAnyOwner = 0`.
 
+### [Extras] ExperimentBriefMovement
+
+A visual addition, an experiment: units you can see walk to their new tile quickly, in at most half a second, however
+far they go. The game times every walk from a table of movement speeds: a step of one tile takes half a second to about
+a second, a long move two to three seconds. While the AI players move, the game waits for each of their visible walks, so
+with the game's Quick Movement off an AI turn spends much of its time on them. With this option the patch hands the game
+a faster pace for every walk of a land or sea unit: the walk follows the same path with the same easing, only at most
+half a second long; the unit's feet may slide on a long move, since the walking animation keeps its own step. Aircraft
+keep the game's pace. Where a unit ends up, and every rule of the game, is the same either way: the pace is used only for
+the picture. The game's own Quick Movement, when on, still skips the walks altogether.
+
+| Value | Meaning |
+|---|---|
+| `0` | Off (the default): every walk at the game's pace. |
+| `1` | On (needs `EnableVisualAdditions = 1`): every walk of a land or sea unit at most half a second. |
+
+(Ticket 5213, 2026-12-04; where a walk's length comes from: research notes, extras for units 4991 and 5213.)
+
+Default line, as the patch writes it: `ExperimentBriefMovement = 0`.
+
 ### [Extras] DeferAIDiplomacy
 
 A gameplay change, "AI diplomacy waits for your turn", for long games with long AI turns. Lets the AI players play their
@@ -1367,7 +1479,7 @@ This was the option `[Renderer] UiDrawListGrowth` until 2026-11-22; a line for i
 and ignored.
 
 The log is `vpproxy.log` in the newest folder under `Logs\VP64\run\` in the game's user folder (`Documents\My Games\Sid
-Meier's Civilization 5`; before issue 0148 it was `VP64\run\` next to the patch's DLL). Each start lists every option
+Meier's Civilization 5`; in the first betas it was `VP64\run\` next to the patch's DLL). Each start lists every option
 with its value and whether it came from the file or is the default.
 
 ## For testers

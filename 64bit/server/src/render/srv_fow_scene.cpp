@@ -885,6 +885,15 @@ bool FowScene::onBatch(const SrvFeed::Batch& b)
 				      (long long)exeWholeRecords);
 		}
 	}
+	for(const SrvFeed::PlayerRecord& p : b.players)   // ticket 5369: for the no-revealed line at the install's wait end
+	{
+		if(p.player < 0 || p.player > 63)
+			continue;
+		m_rowSet[p.player] = 1;
+		m_rowTeam[p.player] = p.team;
+		m_rowAlive[p.player] = p.alive;
+		m_rowActiveTeam = p.activeTeam;
+	}
 	if(b.dropped != m_lastDropped)
 	{
 		m_lastDropped = b.dropped;
@@ -922,12 +931,37 @@ void FowScene::overrideOff(const char* why)
 	std::fill(m_over.begin(), m_over.end(), (uint8_t)0);
 }
 
+// ticket 5369: the active team and its players as the feed's newest player rows give them
+std::string FowScene::activeTeamText() const
+{
+	if(m_rowActiveTeam == -2)
+		return "the player rows are not known (the feed sends them with [Renderer] ServerUnits = 1)";
+	if(m_rowActiveTeam < 0)
+		return "no active team (" + std::to_string(m_rowActiveTeam) + ") in the feed's player rows";
+	int rows = 0, alive = 0;
+	for(int i = 0; i < 64; ++i)
+		if(m_rowSet[i] && m_rowTeam[i] == m_rowActiveTeam)
+		{
+			rows++;
+			alive += m_rowAlive[i] ? 1 : 0;
+		}
+	char b[160];
+	if(rows == 0)   // the feed sends rows of ever-alive players only: a team whose players never got a unit (fork #69, live)
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "active team %d (no player row of it: none of its players was ever alive)",
+		            (int)m_rowActiveTeam);
+	else if(alive == 0)
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "active team %d (%d player row(s) of it, none alive)", (int)m_rowActiveTeam, rows);
+	else
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "active team %d (%d player row(s) of it, %d alive)", (int)m_rowActiveTeam, rows, alive);
+	return b;
+}
+
 void FowScene::fail(const std::string& why)
 {
 	if(m_state == kFailed || m_state == kWithout)
 		return;
 	m_state = kFailed;
-	m_failWhy = "fog of war: " + why + "; unrevealed plots cannot be hidden, no frame is drawn (design 5.5, D118, D125)";
+	m_failWhy = "fog of war: " + why + "; unrevealed plots cannot be hidden, no frame is drawn";   // design 5.5, D118, D125
 	RNote("LOUD: %s", m_failWhy.c_str());
 }
 
@@ -1138,13 +1172,13 @@ bool FowScene::admit(const VPShellCamera& cam, uint32_t mapW, uint32_t mapH, boo
 		}
 		if(!m_opt.overlay || !ovl)
 		{
-			fail("render_fow=1 needs the overlay pair (the mask shares its window), but render_overlay=0 (decision 5 (ii))");
+			fail("render_fow=1 needs the overlay pair (the mask shares its window), but render_overlay=0");   // decision 5 (ii)
 			return false;
 		}
 		if(*ovl == OverlayTapReader::State::Off)
 		{
 			fail("render_fow=1 needs the overlay pair (the mask shares its window), but the overlay tap is OFF (overlay_tap=0 or "
-			     "its kill switch; decision 5 (ii))");
+			     "its kill switch)");   // decision 5 (ii)
 			return false;
 		}
 	}
@@ -1167,8 +1201,9 @@ bool FowScene::admit(const VPShellCamera& cam, uint32_t mapW, uint32_t mapH, boo
 		       std::to_string(mapW >= mc ? mapW - mc : 0) + "x" + std::to_string(mapH >= kFieldMarginRows ? mapH - kFieldMarginRows : 0) +
 		       " (grid " + std::to_string(mapW) + "x" + std::to_string(mapH) + (mapWrapX ? ", wrapping" : ", not wrapping") + ")";
 	}
-	else if(installing && m_revealed == 0)
+	else if(installing && m_revealed == 0 && !m_noRevealedStood)
 	{
+		// ticket 5369: held for the wait (a load's late fog bits), then drawn unexplored at its end (below), never fatal
 		wait = "no revealed plot in the table (no fog bits: the active team below 0?)";
 		holdBits = kHoldNoRevealed;
 	}
@@ -1277,6 +1312,21 @@ bool FowScene::admit(const VPShellCamera& cam, uint32_t mapW, uint32_t mapH, boo
 				m_failWhy = NoInsertionText(published, m_comp, wait + "; " + waited);
 				RNote("LOUD: %s", m_failWhy.c_str());
 				return false;
+			}
+			if(holdBits == kHoldNoRevealed && !m_noRevealedStood)
+			{
+				// Ticket 5369 (fork #69): the table is the DLL's (GetActiveFogOfWarMode of every plot for the active team, read by
+				// the feed at the load's snapshot and at each turn change) and in it the active team has revealed nothing: a
+				// human defeated at the start (a map script stopped with a Lua error before the starting units were placed), a
+				// team without units or cities, no active team. Stock's FluidFOW grid gets the same nothing from the DLL and
+				// draws every plot unexplored while the game goes on (its defeat screen stands); so does the fog from here. A
+				// plot revealed later is drawn as it comes. Never fatal (was: render-fog, exit 5, from 0.1b1 to 0.1b7).
+				m_noRevealedStood = true;
+				RNote("LOUD: fog: no revealed plot in the table after %s; %s: the game itself has revealed no plot to the active "
+				      "team (a player defeated at the start, as after a map script that stopped with a Lua error, or one without "
+				      "units or cities): every plot is drawn unexplored, as stock draws it, and the game goes on (ticket 5369)",
+				      waited.c_str(), activeTeamText().c_str());
+				return admit(cam, mapW, mapH, mapWrapX, ovl, pair, nowMs);   // once (the flag): the other inputs as before
 			}
 			fail(wait + " " + waited);
 			return false;

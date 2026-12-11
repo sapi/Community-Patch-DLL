@@ -20,7 +20,10 @@ from pathlib import Path
 
 CASES = ["snapshot", "feature_change", "overflow", "ids_by_name", "ids_never_published", "visibility",
          "stage_overlay_before_trees", "render_forest_off", "install_failures", "frame_failures", "in_play_faults",
-         "field_reload", "shadow_seam", "live_window", "residency_generation", "scene_wiring", "host_config", "cut_tap_rebuild", "cut_tap_failures",
+         "field_reload", "shadow_seam",
+         "shadow_async", "shadow_async_off_fails",   # ticket 5226: decal sets built off the render thread
+         "shadow_ahead", "shadow_ahead_off_fails", "shadow_ahead_cut", "shadow_ahead_merge_cost",   # ticket 5243
+         "live_window", "residency_generation", "scene_wiring", "host_config", "cut_tap_rebuild", "cut_tap_failures",
          # ticket 0961: the cut-tap and feature-ids waits count only time without load progress
          "cut_wait_reads", "cut_wait_tap_moves", "cut_wait_no_reads", "ids_wait_reads", "ids_wait_ids_move", "ids_wait_no_reads",
          "cut_wait_box", "ids_wait_box",   # ticket 5109

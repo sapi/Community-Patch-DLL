@@ -517,9 +517,9 @@ void OnDllLog(const char* szLogName, const char* szText)
 		const std::string why = "save-mod-mismatch: the game's DLL reports a deserialization error in the save's read (" +
 		                        where + (armed ? ", after the game data mismatch" : "") +
 		                        "): its read is out of step with the save, so the server ends before the misread can "
-		                        "damage its memory (ticket 0744, K31)";
+		                        "damage its memory";   // ticket 0744, K31
 		SrvLog("save mods: LOUD: the server ends at the DLL's first deserialization error of the load (exit %d, code "
-		       "save-mod-mismatch; ticket 0744)",
+		       "save-mod-mismatch)",   // ticket 0744
 		       kMismatchExitCode);
 		end(kMismatchExitCode, why.c_str());
 		return;   // only when the hook returned (it must not)
@@ -688,7 +688,7 @@ bool OverrideFatal(std::string* pToken, std::string* pSummary, std::string* pRea
 		*pSummary = PlayerSummary();
 	if(pReason)
 		*pReason = "save-mod-mismatch: " + d + "; deserialization errors " + std::to_string(n) +
-		           (ending && was == "engine-exception" ? std::string("; the server ended at the DLL's first deserialization error (ticket 0744): ")
+		           (ending && was == "engine-exception" ? std::string("; the server ended at the DLL's first deserialization error: ")   /* ticket 0744 */
 		                   : "; what ended the server (code " + was + "): ") +
 		           *pReason;
 	return true;
@@ -726,5 +726,24 @@ bool Armed(std::string* pDetail)
 		*pDetail = s_strDetail;
 	ReleaseSRWLockShared(&s_lock);
 	return armed;
+}
+
+bool FindSaveBody(const std::string& prefix, std::string& file, std::string& body, std::string& why)
+{
+	body.clear();
+	std::wstring path;
+	if(!FindSaveByBody(prefix, path, why))
+		return false;
+	file = Utf8(path.substr(path.find_last_of(L"\\/") + 1));
+	std::string data, w;
+	Civ5SaveParts parts;
+	if(!Civ5ReadFile(Utf8(path).c_str(), data) || !Civ5Split(data, parts, w))
+		return why = "the save '" + file + "' could not be read again (" + (w.empty() ? "read failed" : w) + ")", false;
+	if(!Civ5Inflate(data, parts, body, w))
+	{
+		body.clear();
+		return why = "the save '" + file + "' does not inflate whole (" + w + ")", false;
+	}
+	return true;
 }
 }  // namespace SrvSaveMods

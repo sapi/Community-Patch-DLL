@@ -197,6 +197,7 @@ static void StackUnit()
 	{
 		const char* keys[] = {"exception ", "code: ", "where: ", "module base: ", "rva: ", "va at the EXE's ImageBase: ",
 		                      "access: ", "thread: ", "process: ", "time: ", "flags: ", "stack: ", "return: ", "frame: ",
+		                      "address space: ",
 		                      "written by: "};
 		bool ok = true;
 		for (const char* p = buf; *p;)
@@ -362,7 +363,8 @@ static int Unit()
 	// every line is one of the known facts (nothing else can slip in)
 	{
 		const char* keys[] = {"exception ", "code: ", "where: ", "module base: ", "rva: ", "va at the EXE's ImageBase: ",
-		                      "access: ", "thread: ", "process: ", "time: ", "flags: ", "stack: ", "written by: "};
+		                      "access: ", "thread: ", "process: ", "time: ", "flags: ", "stack: ", "address space: ",
+		                      "written by: "};  // 5352: address space
 		bool ok = true;
 		for (const char* p = buf; *p;)
 		{

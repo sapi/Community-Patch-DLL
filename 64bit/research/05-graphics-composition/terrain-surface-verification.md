@@ -475,6 +475,101 @@ itself ran only offline (sheet `vc-20261116-040304-workstation-8a51`). UI-less c
 **Not verified:** a screen capture of a visible window (all runs on the hidden desktop); the Tiny save (0383's Tiny end
 shot was normal; 3702 saw 1 flat of 13 on Tiny); the stock route's share at this camera.
 
+### 13.1 City attacks: PrintWindow frames without the interface, paired with every presented frame (ticket 5224, 2026-12-04)
+
+**Question.** Beta 7's live check (5083, 2026-12-04, c5h-55-d, 0.1b7 installed, the Large T200 save, a Knight's and a
+Swordsman's city attack on Melbourne; record in `C:/c5-64bit-work/5083/live/acceptance-live.txt`, outside git) had 3
+PrintWindow frames 1.4-2.4 s after the order with no or part of the EXE's interface (Visual Checks
+`vc-20261204-210531-workstation-e108`, `-214527-...-7107`, `-214530-...-9abf`), 0 in about 25 frames of other fights; 5 of
+5 back-buffer dumps of a second city attack held the interface. Capture artefact (section 13) or a frame the player sees?
+
+**Why 5083's pair could not settle it [C, `shell_composite.cpp`].** The `shell_composite.shot` trigger is polled by the
+composite's tick thread every 500 ms (plus its 50 ms config read), so the dump is a later present than the one
+PrintWindow read (0401: 0.07-0.58 s later). A dump also stalls its Present (a full-frame `Map` and a 14 MB write).
+
+**What a UI-less capture looks like [L, 5083's pictures, looked at 2026-12-04].** The 1.4 s frame of the retake has the
+city banners, the tile yields, the notifications and the minimap, but no top bar, no left lists and no unit panel; the
+2.0 s frame has none of the interface; the world under both is the same picture as the whole frames'. The EXE draws its
+interface in layers (world-anchored banners and yields first, then the screen panels) [I]; a read part-way through that
+pass gives exactly these two kinds.
+
+**Method (2026-12-04, code on branch `task-5224-city-attack-capture`).**
+- *The probe [C].* `shell_composite.uiprobe` (TEST ONLY trigger file beside the composite; no file, no effect):
+  `[uiprobe] frames=N rects=x,y,w,h;... step=S`. For each of the next N Presents, inside the Present hook before the
+  original Present (where the `.shot` dump reads the frame as presented), the rectangles are copied side by side into one
+  small staging texture of a 4-deep ring and read back 2-3 Presents later (`D3D11_MAP_FLAG_DO_NOT_WAIT`; no stall). One
+  log line per frame: `uiprobe f=<frame index> qpc=<QPC at the Present> r<i>=<mean R>,<mean G>,<mean B>/<luma sd x10>/<FNV-1a 64>`
+  over every S-th pixel; `uiprobe: start ... qpc_freq=...`, `uiprobe: done, <n> frames logged`. MSAA back buffers are
+  refused (the test instances run MSAA 1). Stand-in test `shell/tests/test_uiprobe.py`.
+- *The pairing [C].* `server/evidence/5224/pair5224.py` (run_4779's Lua set-ups, as 5083's `fight5083.py`): arm the probe,
+  wait for its start line, 1.5 s of reference frames, the order, then PrintWindow back to back for 5 s, each call
+  bracketed by `QueryPerformanceCounter` (the same system-wide clock). Each capture's same rectangles are measured with
+  the probe's arithmetic (`rects5224.py`). `ana5224.py` takes per fight the reference from the frames before the order,
+  classes each present and capture "whole", "partial" or "none" (top bar, unit panel and left list all absent), pairs each
+  capture with the presents in its bracket plus the next one (the frame being drawn while PrintWindow read), and looks for
+  a present whose hashes equal the capture's (its exact source). Offline tests `server/evidence/5224/test_ana5224.py`
+  (6). Rectangles for the 2554 x 1411 client: `0,0,-1,22` (top bar), `0,-360,520,360` (unit panel), `0,300,56,800` (left
+  list), `-340,-230,340,230` (minimap), `-200,225,200,670` (right list). On 5083's six city-attack captures they class the
+  4 whole ones "whole" and both UI-less ones "none" (the 1.4 s frame keeps the minimap and the right list).
+- *Series.* 10 city attacks (`cy_knight`, `cy_sword` alternating) and 10 other fights (`melee`, `ranged`,
+  `wh_knight`, `city_bombard`, `kill`, each twice), interleaved one city attack and one other fight, on a copy of
+  HI-KIT-MEDIEVAL-LARGE-55-T200, 0.1b7 installed with its composite swapped for the probe build (backup and restore by
+  hash).
+- *Classifier, changed after the first fight (2026-12-05, impl-5224-a) [L].* The strict "whole" class above calls a
+  frame partial when any rectangle's mean moves by more than 20 levels. On the first fight 116 of 157 presents were
+  "partial" that way, every one with the unit panel, the left list and the minimap holding and the top bar's spread
+  kept (sd10 755-880 against the reference's 761): the top bar is translucent and the world under it moves with the
+  camera on the fight, and the right list's content changes. The decision therefore uses "lost the interface"
+  (`ana5224.ui_lost`): the unit panel or the left list does not hold, or the top bar's spread is below half the
+  reference's. The UI-less captures are far from that line (top bar sd10 156-279, unit panel 147-287 against 760, left
+  list 136-241 against 724). The strict classes stay in the output. Failing-first:
+  `server/evidence/5224/failing-first.txt`; tests 9 of 9.
+
+**Result (2026-12-05 07:09-07:50 EST, c5h-55-c, impl-5224-a) [L].** Setup: c5h-55-c (VP 5.5 mods + EUI, EXE
+26577625, C:, hidden, one dialog watcher), the real 0.1b7 installer (132c61b1, exit 0) with the release's options file
+(ServerUnits 1, ServerCombat 1, ...), its composite f4871cd3 swapped for the probe build 9015e5bb (branch
+`task-5224-city-attack-capture` at 319358d75; it also carries 5221's unit-filter fix, which 0.1b7's composite lacks),
+save copy C5H-5224-MEDIEVAL (699e9bde), turn 200, Quick Combat and Quick Movement off, window 2554 x 1411 at the 30 fps
+cap, MSAA 1. Machine load: other agents' render suites and an ASan unit test ran throughout (CPU 99 % at 07:15, 56 % at
+07:51); this game was the only one running. Per fight: probe armed for 300 frames, 1.5 s of reference, the order, then
+PrintWindow back to back for 5 s (median call 84 ms, 10-90 % 64-114 ms). Every fight's probe covered every Present of
+its window with no gap (151-153 consecutive frame indices, 33.3 ms apart, first one 7-29 ms after the order).
+
+| | fights | presents probed | presents without the interface | 95 % upper bound per frame | PrintWindow captures | captures without the interface | share (Wilson 95 %) |
+|---|---|---|---|---|---|---|---|
+| city attacks | 10 | 1,573 | **0** | 0.23 % | 575 | 70 (in 10 of 10 fights) | 12.2 % (9.8-15.1 %) |
+| other fights | 10 | 1,571 | **0** | 0.23 % | 567 | 50 (in 8 of 10 fights) | 8.8 % (6.8-11.4 %) |
+| all | 20 | 3,144 | **0** | 0.12 % | 1,142 | 120 | 10.5 % |
+
+- **Verdict: capture artefact, not a product fault.** No presented frame lacked the interface (0 of 3,144; Clopper-Pearson
+  95 % upper bound 0.12 % per frame). PrintWindow captures without it came in every kind of fight, not only city
+  attacks (city 12.2 % against other 8.8 %, Fisher's exact p = 0.067), spread over the whole 5 s (by second after the
+  order: 21, 27, 23, 18, 31), with call times like the others' (median 84 ms). 5083's "0 of about 25 frames of other
+  fights" was a small sample: it is about 9 %, as for city attacks. *(Corrects the reading in the ticket's record that
+  the effect belongs to city attacks.)*
+- **PrintWindow reads the back buffer mid-frame [L, by hash].** Of the 1,022 captures with the interface, 1,015 equal a
+  presented frame bit for bit in all five rectangles (FNV-1a over every second pixel), 7 (all in city attacks) equal a
+  candidate present in four rectangles and differ only in the top bar, and none of the 120 captures without the
+  interface equals any presented frame. So a capture is either a finished frame or one caught before the EXE's
+  interface pass ended; the top bar is among the last layers drawn. This confirms section 13's [I] reading with the
+  same present compared. The UI-less frames also lack the god-ray light shafts the whole frames have (seen in
+  `pw-cy_knight-1-13.png` against `-12.png`).
+- **Rule.** ACCEPTANCE pictures (D112) of any fight come from the composite's back-buffer dump (`shell_composite.shot`)
+  or are checked against the probe; a PrintWindow picture during a fight is a diagnostic and is retaken when its top
+  bar, unit panel or left list is missing (`06-tooling-and-workflows/run-and-drive-the-game.md`, "PrintWindow on the
+  product path").
+- Evidence (outside git): `C:/c5-64bit-work/5224/live/c5h-55-c/series/` (case JSONs and 1,142 PNGs),
+  `C:/c5-64bit-work/5224/ana/` (composite log copy `clog-final.log`, `ana5224.txt` / `.json`, `gaps.txt`,
+  `noexact.txt`), run logs `live/c5h-55-c/run-logs/`. Visual Checks (DIAGNOSTIC): `vc-20261205-075258-workstation-b7bb`
+  (the 1.40 s capture of the first Knight attack, without the interface), `vc-20261205-075300-workstation-5ad9` (the
+  capture before it, with it).
+- Side observation, not this ticket's: 4 LOUD lines of the known R3 class ("the reflection/scene pass's store drew N
+  instance(s) the drawn tap should have held at a still camera", `unit-server-scene.md`) at 07:08:29, 07:30:28 and
+  07:48:18, and 2 `held_skip` lines at the load (07:08:15).
+
+**Not verified:** a screen capture of a visible window (all on the hidden desktop); the stock route's PrintWindow share;
+whether the share depends on machine load (one load level).
+
 ## 14. What the player sees after the load screen on the huge product path: no terrain for 6-12 s, then unbaked tiles (ticket 0404, 2026-11-16)
 
 **Question (D85).** 0401 (section 13, side observation) counted 8-16 composited frames with unbaked land tiles in the

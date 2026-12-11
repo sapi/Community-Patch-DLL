@@ -284,6 +284,32 @@ class TestPackShellConfig(unittest.TestCase):
         self.assertEqual(rc, 1, txt)
         self.assertIn('missing.json', txt)
 
+    def test_i3_option_offers(self):   # ticket 5388 (D392)
+        lay = Layout(self.tmp / 'l', ('proxy', 'bin'))
+        opts, offers = {'Extras': {'AirAnimationMaxSeconds': 0}}, {'Extras': {'AirAnimationMaxSeconds': 3}}
+        rc, txt = self.run_pack(REL / 'pack.py', lay.args(self.tmp / 'o', '--shell-config', 'i3', '--options',
+                                                          self.write_options(opts), '--option-offers',
+                                                          self.write_options(offers, 'offers.json')))
+        self.assertEqual(rc, 0, txt)
+        m = self.manifest(self.tmp / 'o')
+        self.assertEqual((m['options'], m['option_offers']), (opts, offers))
+        lay2 = Layout(self.tmp / 'l2', ('proxy', 'bin'))   # without the flag: no key (the manifest of before)
+        rc, txt = self.run_pack(REL / 'pack.py', lay2.args(self.tmp / 'o2', '--shell-config', 'i3', '--options',
+                                                           self.write_options(opts)))
+        self.assertEqual(rc, 0, txt)
+        self.assertNotIn('option_offers', self.manifest(self.tmp / 'o2'))
+        lay3 = Layout(self.tmp / 'l3', ('proxy', 'bin'))   # only with i3
+        rc, txt = self.run_pack(REL / 'pack.py', lay3.args(self.tmp / 'o3', '--shell-config', 'i2', '--option-offers',
+                                                           self.write_options(offers, 'offers3.json')))
+        self.assertEqual(rc, 2, txt)
+        self.assertIn('--option-offers needs --shell-config i3', txt)
+        lay4 = Layout(self.tmp / 'l4', ('proxy', 'bin'))   # a bad value: nothing written
+        rc, txt = self.run_pack(REL / 'pack.py', lay4.args(self.tmp / 'o4', '--shell-config', 'i3', '--option-offers',
+                                                           self.write_options({'Extras': {'X': '3'}}, 'offers4.json')))
+        self.assertEqual(rc, 1, txt)
+        self.assertIn('integer', txt)
+        self.assertFalse((self.tmp / 'o4').exists())
+
 
 class TestPackStage(StageFixture):
     def test_descriptor_without_shell_config_calls_pack_as_before(self):

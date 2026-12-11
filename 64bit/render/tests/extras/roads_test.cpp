@@ -2617,7 +2617,8 @@ int checkBranchRule(const MapIn& m, const Network& n, const LayoutOptions& o, co
             int nx, ny;
             neighbour(m, x, y, d, nx, ny);
             const PlotIn& q = m.plots[static_cast<size_t>(ny) * m.width + nx];
-            if (q.band == kBandRoadTrade || q.band == kBandRailTrade || q.city) ce = static_cast<uint8_t>(ce | (1u << d));
+            // ticket 5192: a city ends a connection, a fort or citadel (a hub too) does not
+            if (q.band == kBandRoadTrade || q.band == kBandRailTrade || q.city == kHubCity) ce = static_cast<uint8_t>(ce | (1u << d));
             const Pt2 mid = edgeMiddle(m, x, y, d);
             const size_t e = p.size() - 2;
             if ((std::fabs(p[0] - mid.x) < 0.5f && std::fabs(p[1] - mid.y) < 0.5f) ||
@@ -2645,7 +2646,7 @@ int checkBranchRule(const MapIn& m, const Network& n, const LayoutOptions& o, co
             if (!(n.edges[i] & (1u << d))) continue;
             neighbour(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), d, nx, ny);
             const PlotIn& q = m.plots[static_cast<size_t>(ny) * m.width + nx];
-            nce += (q.band == kBandRoadTrade || q.band == kBandRailTrade || q.city) ? 1 : 0;
+            nce += (q.band == kBandRoadTrade || q.band == kBandRailTrade || q.city == kHubCity) ? 1 : 0;
         }
         if (nce >= 2 && !joined[i]) {
             ++*bad;
@@ -3037,6 +3038,1328 @@ C5R_TEST(city_neighbours_join_the_city)
         std::snprintf(what, sizeof(what), "random map %u", seed);
         citySpokeFailures(m, n, what);
     }
+}
+
+// ---- ticket 5236 (fork #54): RoadClearance's bent roads meet their neighbours on the hex seams ----
+namespace {
+
+// One end of a drawn piece on a hex edge: the point, the direction into its own plot over the strip's first subStep (as
+// strip() cuts the strip's end square to it), the plot.
+struct SeamEnd {
+    float x, y, dx, dy;
+    uint32_t plot;
+};
+
+void seamEnds(const MapIn& m, const RoadDecals& r, float subStep, std::vector<SeamEnd>& out)
+{
+    out.clear();
+    for (size_t k = 0; k + 1 < r.lineStart.size(); ++k) {
+        std::vector<std::pair<float, float>> pts;
+        auto flush = [&]() {
+            if (pts.size() >= 2) {
+                float cx, cy;
+                isoCentreOf(static_cast<int>(r.owner[k] % m.width), static_cast<int>(r.owner[k] / m.width), cx, cy);
+                for (int side = 0; side < 2; ++side) {
+                    std::vector<std::pair<float, float>> q = pts;
+                    if (side) std::reverse(q.begin(), q.end());
+                    if (std::hypot(q[0].first - cx, q[0].second - cy) <= 23.0f) continue;   // a pass point or a stub's end
+                    float left = subStep, px = q.back().first, py = q.back().second;
+                    for (size_t i = 1; i < q.size(); ++i) {
+                        const float l = std::hypot(q[i].first - q[i - 1].first, q[i].second - q[i - 1].second);
+                        if (l >= left && l > 0) {
+                            px = q[i - 1].first + (q[i].first - q[i - 1].first) * (left / l);
+                            py = q[i - 1].second + (q[i].second - q[i - 1].second) * (left / l);
+                            break;
+                        }
+                        left -= l;
+                    }
+                    const float l = std::hypot(px - q[0].first, py - q[0].second);
+                    out.push_back(SeamEnd{q[0].first, q[0].second, (px - q[0].first) / l, (py - q[0].second) / l, r.owner[k]});
+                }
+            }
+            pts.clear();
+        };
+        for (uint32_t j = r.lineStart[k]; j < r.lineStart[k + 1]; ++j) {
+            if (std::isnan(r.lines[2 * j])) flush();
+            else pts.push_back(std::make_pair(r.lines[2 * j], r.lines[2 * j + 1]));
+        }
+        flush();
+    }
+}
+
+struct SeamCheck {
+    uint32_t seams = 0, movedSeams = 0, unmet = 0;
+    float worstDeg = 0, worstLane = 0, worstEdge = 0;   // over the seams with a moved side
+};
+
+// Every seam (two ends of different plots within 0.5) with a moved plot on one side: the angle between the two ends'
+// directions, and the jump of the strips' outer edges and of the two lanes' centres there (hw: the drawn half width).
+SeamCheck checkSeams(const MapIn& m, const RoadDecals& r, float subStep, float hw)
+{
+    std::vector<SeamEnd> e;
+    seamEnds(m, r, subStep, e);
+    SeamCheck sc;
+    std::vector<bool> used(e.size(), false);
+    for (size_t i = 0; i < e.size(); ++i) {
+        if (used[i]) continue;
+        size_t j = e.size();
+        for (size_t k = i + 1; k < e.size() && j == e.size(); ++k)
+            if (!used[k] && e[k].plot != e[i].plot && std::hypot(e[k].x - e[i].x, e[k].y - e[i].y) <= 0.5f) j = k;
+        if (j == e.size()) continue;
+        used[i] = used[j] = true;
+        ++sc.seams;
+        const bool moved = std::binary_search(r.movedPlots.begin(), r.movedPlots.end(), e[i].plot) ||
+                           std::binary_search(r.movedPlots.begin(), r.movedPlots.end(), e[j].plot);
+        if (!moved) continue;
+        ++sc.movedSeams;
+        const float dot = -(e[i].dx * e[j].dx + e[i].dy * e[j].dy);
+        const float deg = std::acos((std::max)(-1.0f, (std::min)(1.0f, dot))) * 57.29578f;
+        // the strips' end rows: the end point +- the normal x (half width, lane centre); i's left meets j's right
+        const float s = 2.0f * std::sin(deg / 2 / 57.29578f);
+        sc.worstDeg = (std::max)(sc.worstDeg, deg);
+        sc.worstEdge = (std::max)(sc.worstEdge, s * hw);
+        sc.worstLane = (std::max)(sc.worstLane, s * kLaneCentre * hw);
+        if (deg > 0.5f) ++sc.unmet;
+    }
+    return sc;
+}
+
+}  // namespace
+
+C5R_TEST(clearance_bent_roads_meet_on_the_seams)
+{
+    // fork #54 (2026-12-05, RoadClearance with the two-lane connection look): a road the rule bends around a model kept its
+    // edge middles, but its straight legs left them at the new angle, while the neighbours' legs kept the old one; the strips
+    // are cut square to each leg, so at the seam the two ends turned against each other (the lanes jumped sideways). Now
+    // every end of a moved plot leaves its edge's middle along the line its neighbour arrives on. Maps: a straight
+    // connection and one with a 60 degree turn at the model's plot; road and railroad connections; one strip and two lanes
+    // at 1.75x; tidy and all connections. Each: the plot moved, both seams of it met (within 0.5 degree), the other plots'
+    // decals byte for byte as without the rule.
+    const Band kinds[2] = {kBandRoadTrade, kBandRailTrade};
+    for (int bent = 0; bent < 2; ++bent)
+        for (int k = 0; k < 2; ++k)
+            for (int lanes = 0; lanes < 2; ++lanes)
+                for (int conn = 0; conn < 2; ++conn) {
+                    MapIn m = blank(14, 10);
+                    int x = 1, y = 4;
+                    setBand(m, x, y, kinds[k]);
+                    walkBand(m, x, y, 0, 4, kinds[k]);   // to (5, 4), the model's plot
+                    walkBand(m, x, y, bent ? 1 : 0, 4, kinds[k]);
+                    LayoutOptions o = productStyle();
+                    if (conn) o.connect = Connect::All;
+                    o.connectionWidth[0] = o.connectionWidth[1] = 1.75f;
+                    o.connectionLanes[0] = o.connectionLanes[1] = lanes != 0;
+                    Network n;
+                    RoadDecals before, after;
+                    CHECK_OK(produce(m, o, n, before));
+                    o.clearance = tableOf(m, {boxAt(m, 5, 4, -3.0f, 2.0f, 5.0f, 4.0f)});
+                    CHECK_OK(layOut(m, n, o, after));
+                    CHECK(after.movedPlots == std::vector<uint32_t>(1, 4 * 14 + 5));
+                    CHECK(sameExcept(before, after, {4 * 14 + 5}));
+                    const float hw = drawnHalfWidth(kinds[k], o);
+                    const SeamCheck sb = checkSeams(m, before, o.subStep, hw);
+                    const SeamCheck sc = checkSeams(m, after, o.subStep, hw);
+                    std::printf("  %s %s %s %s: seams %u, at the moved plot %u, unmet %u, worst %.2f deg (outer edge %.2f, lane "
+                                "centre %.2f iso samples)\n", bent ? "bent" : "straight", k ? "railroad" : "road",
+                                lanes ? "two lanes" : "one strip", conn ? "all" : "tidy", sc.seams, sc.movedSeams, sc.unmet,
+                                sc.worstDeg, sc.worstEdge, sc.worstLane);
+                    CHECK_EQ(sb.movedSeams, 0u);
+                    CHECK_EQ(sc.movedSeams, 2u);
+                    CHECK_EQ(sc.unmet, 0u);
+                    CHECK(sc.worstLane < 0.1f);
+                    const LineCheck lc = checkLines(m, after, 1.0f, &n);
+                    CHECK_EQ(lc.crossings, 0u);
+                    CHECK_EQ(lc.overshoots, 0u);
+                }
+    // random maps (as clearance_random_maps_clean_local_deterministic, jitter 0, so an edge's line joins the plots'
+    // centres): every end of a moved plot's piece on an edge leaves along that line (within 0.5 degree). On main this found
+    // 6,104 of 6,261 such ends off the line; with the leads alone 227 were left, all branches merging into a through-line
+    // whose moved hub lay so near an edge that the merge ran off the line's end onto the seam (now capped at half the way)
+    uint32_t ends = 0, off = 0;
+    float worst = 0;
+    for (uint32_t seed = 1; seed <= 8; ++seed)
+        for (int conn = 0; conn < 2; ++conn) {
+            MapIn m = randomMap(50, 34, seed * 31u, 24, 36);
+            if (seed & 1) m.wrapX = true;
+            LayoutOptions o = productStyle();
+            if (conn) o.connect = Connect::All;
+            uint32_t s = seed * 7919u;
+            auto rnd = [&]() {
+                s = s * 1664525u + 1013904223u;
+                return (s >> 8) & 0xFFFFu;
+            };
+            std::vector<FootprintIn> fps;
+            for (uint32_t i = 0; i < m.plots.size(); ++i) {
+                if (m.plots[i].band == kBandNone || rnd() % 3) continue;
+                const float dx = (rnd() % 400) / 10.0f - 20.0f, dy = (rnd() % 400) / 10.0f - 20.0f;
+                fps.push_back(boxAt(m, static_cast<int>(i % m.width), static_cast<int>(i / m.width), dx, dy, 1.0f + (rnd() % 50) / 10.0f,
+                                    1.0f + (rnd() % 50) / 10.0f));
+            }
+            Network n;
+            CHECK_OK(buildNetwork(m, n, o.connect));
+            o.clearance = tableOf(m, fps);
+            RoadDecals r;
+            CHECK_OK(layOut(m, n, o, r));
+            std::vector<SeamEnd> e;
+            seamEnds(m, r, o.subStep, e);
+            // a seam end has another plot's end within 0.5 (a branch's end merging into its own plot's through-line far
+            // from the centre is no seam end); across a wrapped map's seam a period away
+            std::vector<size_t> byX(e.size());
+            for (size_t i = 0; i < e.size(); ++i) byX[i] = i;
+            std::sort(byX.begin(), byX.end(), [&](size_t a, size_t b) { return e[a].x < e[b].x; });
+            auto partnered = [&](size_t i) {
+                const float period = 64.0f * static_cast<float>(m.width);
+                for (int w = m.wrapX ? -1 : 0; w <= (m.wrapX ? 1 : 0); ++w) {
+                    const float qx = e[i].x + w * period;
+                    auto lo = std::lower_bound(byX.begin(), byX.end(), qx - 0.5f, [&](size_t a, float v) { return e[a].x < v; });
+                    for (auto it = lo; it != byX.end() && e[*it].x <= qx + 0.5f; ++it)
+                        if (e[*it].plot != e[i].plot && std::hypot(e[*it].x - qx, e[*it].y - e[i].y) <= 0.5f) return true;
+                }
+                return false;
+            };
+            for (size_t i = 0; i < e.size(); ++i) {
+                const SeamEnd& se = e[i];
+                if (!std::binary_search(r.movedPlots.begin(), r.movedPlots.end(), se.plot) || !partnered(i)) continue;
+                float cx, cy;
+                isoCentreOf(static_cast<int>(se.plot % m.width), static_cast<int>(se.plot / m.width), cx, cy);
+                // the edge's line runs from its middle through the plot's centre (jitter 0)
+                const float lx = cx - se.x, ly = cy - se.y, l = std::hypot(lx, ly);
+                const float deg = std::acos((std::max)(-1.0f, (std::min)(1.0f, (se.dx * lx + se.dy * ly) / l))) * 57.29578f;
+                ++ends;
+                worst = (std::max)(worst, deg);
+                if (deg > 0.5f) {
+                    if (off < 5)
+                        std::printf("  seed %u %s: plot (%u,%u) leaves an edge %.2f deg off its line\n", seed, conn ? "all" : "tidy",
+                                    se.plot % m.width, se.plot / m.width, deg);
+                    ++off;
+                }
+            }
+        }
+    std::printf("  random maps: %u seam ends of moved plots, %u leave off their edge's line, worst %.2f deg\n", ends, off, worst);
+    CHECK(ends > 100);
+    CHECK_EQ(off, 0u);
+}
+
+C5R_TEST(fort_and_citadel_neighbours_join_it)
+{
+    // Ticket 5192 (fork #44, the player's "Yes, probably" of 2026-12-04): a fort or citadel on a road (PlotIn::city =
+    // kHubFort, set by RoadMapFromTable from the revealed improvement) is a hub as a city is: every road plot next to it is
+    // drawn joined to it. (1) The seven maps of 5173 with the hub a fort: the same spokes, the same network and the same
+    // decals as with a city at the defaults (no cityStop, no connection look, no footprints).
+    for (int k = 0; k < 7; ++k) {
+        const MapIn city = cityMap(k);
+        MapIn fort = city;
+        fort.plots[8 * 18 + 8].city = kHubFort;
+        char what[64];
+        std::snprintf(what, sizeof(what), "tidy fort %s", kCityMapNames[k]);
+        Network n, nCity;
+        const Status st = buildNetwork(fort, n);
+        if (!st.ok()) std::printf("  %s: buildNetwork refused the fort mark: %s\n", what, st.str().c_str());
+        CHECK_OK(st);
+        if (!st.ok()) continue;
+        CHECK_OK(buildNetwork(city, nCity));
+        citySpokeFailures(fort, n, what);
+        uint8_t want = 0;
+        for (int d = 0; d < 6; ++d) {
+            int qx, qy;
+            if (neighbour(fort, 8, 8, d, qx, qy) && fort.plots[static_cast<size_t>(qy) * 18 + qx].band != kBandNone)
+                want = static_cast<uint8_t>(want | (1u << d));
+        }
+        if (n.edges[8 * 18 + 8] != want)
+            std::printf("  %s: fort edges 0x%02X, want 0x%02X\n", what, n.edges[8 * 18 + 8], want);
+        CHECK_EQ(n.edges[8 * 18 + 8], want);
+        CHECK(n.edges == nCity.edges);
+        Network all;
+        CHECK_OK(buildNetwork(fort, all, Connect::All));
+        CHECK_EQ(all.edges[8 * 18 + 8], want);
+        for (const Style s : kStyles) {
+            LayoutOptions o;
+            o.style = s;
+            RoadDecals a, b;
+            CHECK_OK(layOut(fort, n, o, a));
+            CHECK_OK(layOut(city, nCity, o, b));
+            CHECK(!a.decals.empty());
+            CHECK(sameDecals(a, b));
+        }
+    }
+    // (2) the random maps with six forts each: every neighbour of a fort joined, no empty face, nothing split
+    for (uint32_t seed = 1; seed <= 12; ++seed) {
+        MapIn m = randomMap(60, 40, seed * 7919u, 30, 40);
+        m.wrapX = (seed & 1) != 0;
+        for (PlotIn& p : m.plots)
+            if (p.city) p.city = kHubFort;
+        Network n;
+        const Status st = buildNetwork(m, n);
+        CHECK_OK(st);
+        if (!st.ok()) continue;   // (against a generator that refuses the mark: no network to check)
+        char what[64];
+        std::snprintf(what, sizeof(what), "random map %u, forts", seed);
+        citySpokeFailures(m, n, what);
+    }
+    // (3) not a connection end (ticket 5169's rule is for cities only): map B of connection_branch_drawn_plain with the
+    // plain road east of the turn replaced by one hub plot. A connection from the west turning south-east at (5,4), a hub
+    // on a plain road at (6,4), next to both (5,4) and the connection's next plot. Under Tidy the hub's edges rank first
+    // and the ring rule drops the connection's edge between those two, so the connection runs through the hub (as a road
+    // along a city's side does since 5173), with either mark. Under all connections every edge is kept: with a city the
+    // city is along the connection (5169), the through-lines go into it and nothing is plain; with a fort the through-lines
+    // follow the connection and the two spokes into the fort are drawn plain (branches off the connection).
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade, plain = kind ? kBandRail : kBandRoad;
+        MapIn m = blank(14, 12);
+        for (int x = 2; x <= 5; ++x) setBand(m, x, 4, trade);
+        int x = 5, y = 4;
+        walkBand(m, x, y, 5, 3, trade);
+        setBand(m, 6, 4, plain);
+        for (int hub = kHubCity; hub <= kHubFort; ++hub) {
+            m.plots[4 * 14 + 6].city = static_cast<uint8_t>(hub);
+            for (int all = 0; all < 2; ++all) {
+                Network n;
+                const Status st = buildNetwork(m, n, all ? Connect::All : Connect::Tidy);
+                CHECK_OK(st);
+                if (!st.ok()) continue;
+                CHECK((n.edges[4 * 14 + 5] & 1u) != 0);   // the spoke from (5,4) east into the hub
+                for (int v = 1; v <= 6; ++v) {
+                    LayoutOptions o = variantE();
+                    lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                    RoadDecals r;
+                    CHECK_OK(layOut(m, n, o, r));
+                    char what[64];
+                    std::snprintf(what, sizeof(what), "kind %d %s %s look %d", kind, hub == kHubFort ? "fort" : "city",
+                                  all ? "all" : "tidy", v);
+                    int bad = 0;
+                    const int plainPieces = checkBranchRule(m, n, o, r, &bad, what);
+                    CHECK_EQ(bad, 0);
+                    const int wantPlain = (all && hub == kHubFort) ? 2 : 0;
+                    if (plainPieces != wantPlain) std::printf("  %s: %d plain pieces, want %d\n", what, plainPieces, wantPlain);
+                    CHECK_EQ(plainPieces, wantPlain);
+                }
+            }
+        }
+    }
+    // (4) a fort on the connection itself (its plot in the connection band, as the DLL's set holds it): a hub on the line,
+    // every piece in the look, the line joined through it
+    {
+        MapIn m = blank(14, 12);
+        for (int x = 2; x <= 9; ++x) setBand(m, x, 4, kBandRoadTrade);
+        m.plots[4 * 14 + 5].city = kHubFort;
+        Network n;
+        const Status st = buildNetwork(m, n);
+        CHECK_OK(st);
+        if (st.ok()) {
+            CHECK_EQ(n.edges[4 * 14 + 5], 0x09);   // east and west
+            LayoutOptions o = variantE();
+            lookOf(5, o.connectionWidth[0], o.connectionLanes[0]);
+            RoadDecals r;
+            CHECK_OK(layOut(m, n, o, r));
+            int bad = 0;
+            CHECK_EQ(checkBranchRule(m, n, o, r, &bad, "fort on the connection"), 0);
+            CHECK_EQ(bad, 0);
+        }
+    }
+    // (5) cityStop rings a city's blocks only: with cityStop the fort's spokes reach its centre, the city's stop short
+    {
+        MapIn fort = cityMap(0), city = cityMap(0);
+        fort.plots[8 * 18 + 8].city = kHubFort;
+        Network nf, nc;
+        const Status st = buildNetwork(fort, nf);
+        CHECK_OK(st);
+        CHECK_OK(buildNetwork(city, nc));
+        if (st.ok()) {
+            LayoutOptions o = productStyle(), stop = productStyle();
+            stop.cityStop = 10.0f;
+            RoadDecals f0, f1, c0, c1;
+            CHECK_OK(layOut(fort, nf, o, f0));
+            CHECK_OK(layOut(fort, nf, stop, f1));
+            CHECK_OK(layOut(city, nc, o, c0));
+            CHECK_OK(layOut(city, nc, stop, c1));
+            CHECK(sameDecals(f0, f1));
+            CHECK(!sameDecals(c0, c1));
+        }
+    }
+    // (6) the clearance rule: a model on a city plot is left alone (its blocks), on a fort's plot it is counted as any
+    // improvement (the fort's or citadel's own model is kept clear of as before 5192)
+    {
+        MapIn m = blank(12, 8);
+        for (int x = 2; x <= 9; ++x) setBand(m, x, 3, kBandRoad);
+        const FootprintIn model = boxAt(m, 5, 3, 0.0f, 0.0f, 4.0f, 3.0f);
+        for (int hub = kHubCity; hub <= kHubFort; ++hub) {
+            m.plots[3 * 12 + 5].city = static_cast<uint8_t>(hub);
+            LayoutOptions o = productStyle();
+            o.clearance = tableOf(m, {model});
+            Network n;
+            RoadDecals r;
+            const Status st = buildNetwork(m, n);
+            CHECK_OK(st);
+            if (!st.ok()) continue;
+            CHECK_OK(layOut(m, n, o, r));
+            std::printf("  clearance on a %s: plots %u, skipped as a city %u\n", hub == kHubFort ? "fort" : "city", r.clearance.plots,
+                        r.clearance.skippedCity);
+            CHECK_EQ(r.clearance.skippedCity, hub == kHubCity ? 1u : 0u);
+        }
+    }
+    // (7) a mark above kHubFort is refused (E6: the caller keeps the roads in force)
+    {
+        MapIn m = cityMap(0);
+        m.plots[8 * 18 + 8].city = 3;
+        Network n;
+        CHECK_ERR(buildNetwork(m, n), Err::BadLayout);
+    }
+}
+
+// ---- river crossings (ticket 5241, fork #57) ----
+
+namespace {
+
+struct BedCheck {
+    int inBed = 0;           // vertices within the river bed (closer to the crossing's middle than riverGap, along it)
+    int nearSides = 0;       // sides of the crossing (0 .. 2) whose strip reaches the bank (a vertex within 3 of the cut)
+    int wideAtBank = 0;      // vertices at the bank (within kLaneMergeHold of the cut) farther out than the deck's half
+    float maxBankOff = 0;    // the farthest of those from the crossing's line
+    float maxOpenOff = 0;    // the farthest vertex off the line well away from the crossing (the lanes open again)
+};
+
+// the vertices of every decal against the crossing at middle (mx, my) (iso) with unit axis (ux, uy) (from plot A to B)
+BedCheck bedCheck(const RoadDecals& r, float mx, float my, float ux, float uy, float gap, float deckHalf)
+{
+    BedCheck b;
+    bool side[2] = {false, false};
+    for (size_t k = 0; k < r.decals.size(); ++k) {
+        const decal::Decal& d = r.decals[k];
+        for (uint32_t v = d.firstVertex; v < d.firstVertex + d.vertexCount; ++v) {
+            const float x = d.rect[0] + halfPos(r.vertices[v].px) * (d.rect[2] - d.rect[0]);
+            const float y = (d.rect[1] + halfPos(r.vertices[v].py) * (d.rect[3] - d.rect[1])) * kIsoY;
+            const float along = (x - mx) * ux + (y - my) * uy, off = std::fabs(-(x - mx) * uy + (y - my) * ux);
+            if (off > 20.0f) continue;   // another stretch of the route
+            const float a = std::fabs(along);
+            if (gap > 0 && a < gap - 0.15f) ++b.inBed;
+            if (a < gap + 3.0f && a >= gap - 0.15f) side[along > 0 ? 1 : 0] = true;
+            if (a < gap + kLaneMergeHold - 0.2f && a >= gap - 0.15f) {
+                b.maxBankOff = (std::max)(b.maxBankOff, off);
+                if (off > deckHalf + 0.15f) ++b.wideAtBank;
+            }
+            if (a > gap + kLaneMergeHold + kLaneMergeLength + 2.0f && a < 24.0f) b.maxOpenOff = (std::max)(b.maxOpenOff, off);
+        }
+    }
+    b.nearSides = (side[0] ? 1 : 0) + (side[1] ? 1 : 0);
+    return b;
+}
+
+}  // namespace
+
+C5R_TEST(river_crossing_leaves_the_bed_clear)
+{
+    // A route of eight plots: three steps in direction d, a crossing over a river edge, then on in d (straight) or turned
+    // by 60 degrees after the crossing (bent); roads and railroads, as city connections in the looks 0 (stock's connection
+    // band), 3 (1.75x), 4 (two lanes) and 6 (two lanes at 1.75x), and as plain routes. The product's style. Stock lays its
+    // curve through the river bed (extras.md X4c); ours stops riverGap short of the middle on both banks, two lanes close
+    // into one track no wider than the bridge's deck there, the bridge still lands on the same crossing, nothing else
+    // changes, and without a river (or with riverGap 0) the layout is byte for byte as before.
+    int maps = 0;
+    for (int d = 0; d < 3; ++d)
+        for (int bent = 0; bent < 2; ++bent)
+            for (int kind = 0; kind < 2; ++kind)
+                for (int look : {-1, 0, 3, 4, 6}) {
+                    const Band band = look < 0 ? (kind ? kBandRail : kBandRoad) : (kind ? kBandRailTrade : kBandRoadTrade);
+                    MapIn m = blank(20, 16);
+                    const int ax = 6, ay = 6;   // plot A of the crossing; B its neighbour in direction d
+                    int x = ax, y = ay;
+                    setBand(m, x, y, band);
+                    walkBand(m, x, y, (d + 3) % 6, 3, band);   // three plots back from A
+                    x = ax;
+                    y = ay;
+                    walkBand(m, x, y, d, 1, band);
+                    const int bx = x, by = y;
+                    walkBand(m, x, y, bent ? (d + 1) % 6 : d, 3, band);
+                    LayoutOptions o = productStyle();
+                    float w = 1.0f;
+                    bool lanes = false;
+                    if (look >= 0) lookOf(look, w, lanes);
+                    o.connectionWidth[kind] = w;
+                    o.connectionLanes[kind] = lanes;
+                    Network n;
+                    CHECK_OK(buildNetwork(m, n));
+                    CHECK(n.edges[static_cast<size_t>(ay) * m.width + ax] & (1u << d));
+                    RoadDecals plain, plainGap0, river, riverGap0;
+                    CHECK_OK(layOut(m, n, o, plain));
+                    MapIn mr = m;
+                    // the bit on one plot only (either side may carry it; riverOn reads both)
+                    if (bent) mr.plots[static_cast<size_t>(by) * m.width + bx].river = static_cast<uint8_t>(1u << ((d + 3) % 6));
+                    else mr.plots[static_cast<size_t>(ay) * m.width + ax].river = static_cast<uint8_t>(1u << d);
+                    CHECK(riverOn(mr, ax, ay, d) && riverOn(mr, bx, by, (d + 3) % 6) && !riverOn(m, ax, ay, d));
+                    CHECK_OK(layOut(mr, n, o, river));
+                    LayoutOptions o0 = o;
+                    o0.riverGap = 0.0f;
+                    CHECK_OK(layOut(mr, n, o0, riverGap0));
+                    CHECK_OK(layOut(m, n, o0, plainGap0));
+                    char what[96];
+                    std::snprintf(what, sizeof what, "dir %d %s %s look %d", d, bent ? "bent" : "straight", kind ? "railroad" : "road", look);
+                    // (a) no river, or riverGap 0: as before, byte for byte
+                    CHECK(sameDecals(plain, plainGap0) && sameDecals(plain, riverGap0));
+                    // (b) only the crossing's two plots change, and they do
+                    const uint32_t ia = static_cast<uint32_t>(ay) * m.width + ax, ib = static_cast<uint32_t>(by) * m.width + bx;
+                    CHECK(sameExcept(plain, river, {ia, ib}));
+                    if (sameDecals(plain, river)) std::printf("  %s: the river changed nothing\n", what);
+                    CHECK(!sameDecals(plain, river));
+                    // (c) the bed is clear, both banks are reached, two lanes are one track at the bank
+                    float cax, cay, cbx, cby;
+                    isoCentreOf(ax, ay, cax, cay);
+                    isoCentreOf(bx, by, cbx, cby);
+                    const float L = std::sqrt((cbx - cax) * (cbx - cax) + (cby - cay) * (cby - cay));
+                    const float ux = (cbx - cax) / L, uy = (cby - cay) / L, mx = (cax + cbx) / 2, my = (cay + cby) / 2;
+                    const float k = drawnHalfWidth(band, o) / bandLook(band).halfWidth;
+                    const float deckHalf = 1.85f * k;   // the EXE's deck (+-1.85 across) scaled by placeBridge's deckScale
+                    const BedCheck before = bedCheck(plain, mx, my, ux, uy, o.riverGap, deckHalf);
+                    const BedCheck after = bedCheck(river, mx, my, ux, uy, o.riverGap, deckHalf);
+                    if (after.inBed || after.nearSides != 2 || (lanes && after.wideAtBank))
+                        std::printf("  %s: in the bed %d (without the river %d), banks reached %d, at the bank %d wider than the "
+                                    "deck's %.2f (farthest %.2f)\n",
+                                    what, after.inBed, before.inBed, after.nearSides, after.wideAtBank, deckHalf, after.maxBankOff);
+                    CHECK(before.inBed > 0);   // a real crossing: without the river the strips run through the bed
+                    CHECK_EQ(after.inBed, 0);
+                    CHECK_EQ(after.nearSides, 2);
+                    if (lanes) {
+                        CHECK_EQ(after.wideAtBank, 0);
+                        // and the lanes open again away from the crossing: the outer edge where the one strip's is
+                        CHECK(after.maxOpenOff > 0.9f * drawnHalfWidth(band, o));
+                    }
+                    // (d) the line check: no new overshoot, the two bank ends counted as such
+                    const LineCheck lcb = checkLines(m, plain, 1.0f, &n), lca = checkLines(mr, river, 1.0f, &n);
+                    CHECK_EQ(lca.overshoots, lcb.overshoots);
+                    CHECK_EQ(lca.riverEnds, 2u);
+                    CHECK_EQ(lca.crossings, lcb.crossings);
+                    // (e) the bridge: the same crossing and heading as without the river
+                    float X0, Y0, dx0, dy0, X1, Y1, dx1, dy1;
+                    CHECK(edgeCrossing(m, n, o, ax, ay, cax, cay, d, X0, Y0, dx0, dy0));
+                    CHECK(edgeCrossing(mr, n, o, ax, ay, cax, cay, d, X1, Y1, dx1, dy1));
+                    CHECK(X0 == X1 && Y0 == Y1 && dx0 == dx1 && dy0 == dy1);
+                    ++maps;
+                }
+    std::printf("  %d crossings\n", maps);
+    CHECK_EQ(maps, 60);
+    // a river on an edge the network does not join: nothing changes; riverGap out of range and a seventh bit are refused
+    {
+        MapIn m = blank(12, 8);
+        for (int x = 2; x <= 8; ++x) setBand(m, x, 3, kBandRoad);
+        Network n;
+        CHECK_OK(buildNetwork(m, n));
+        const LayoutOptions o = productStyle();
+        RoadDecals a, b;
+        CHECK_OK(layOut(m, n, o, a));
+        MapIn mr = m;
+        mr.plots[3 * 12 + 5].river = static_cast<uint8_t>((1u << 1) | (1u << 5));   // NE and SE: no road there
+        CHECK_OK(layOut(mr, n, o, b));
+        CHECK(sameDecals(a, b));
+        LayoutOptions bad = o;
+        bad.riverGap = 16.5f;
+        CHECK_ERR(layOut(m, n, bad, b), Err::BadLayout);
+        bad.riverGap = -1.0f;
+        CHECK_ERR(layOut(m, n, bad, b), Err::BadLayout);
+        mr.plots[3 * 12 + 5].river = 0x40;
+        CHECK_ERR(layOut(mr, n, o, b), Err::BadLayout);
+    }
+    // random maps with a river on about a third of the drawn edges, every route a connection in two lanes at 1.75x:
+    // deterministic, no new crossing or overshoot, the river ends counted
+    {
+        int ends = 0;
+        for (uint32_t seed = 1; seed <= 8; ++seed) {
+            MapIn m = randomMap(40, 30, seed, 12, 30);
+            for (PlotIn& p : m.plots)
+                if (p.band == kBandRoad) p.band = kBandRoadTrade;
+                else if (p.band == kBandRail) p.band = kBandRailTrade;
+            Network n;
+            CHECK_OK(buildNetwork(m, n));
+            for (uint32_t i = 0; i < m.plots.size(); ++i)
+                for (int d = 0; d < 3; ++d)
+                    if ((n.edges[i] & (1u << d)) && (i * 7 + static_cast<uint32_t>(d) * 3 + seed) % 3 == 0)
+                        m.plots[i].river = static_cast<uint8_t>(m.plots[i].river | (1u << d));
+            LayoutOptions o = productStyle();
+            o.connectionLanes[0] = o.connectionLanes[1] = true;
+            o.connectionWidth[0] = o.connectionWidth[1] = 1.75f;
+            RoadDecals a, b, plain;
+            CHECK_OK(layOut(m, n, o, a));
+            CHECK_OK(layOut(m, n, o, b));
+            CHECK(sameDecals(a, b));
+            MapIn m0 = m;
+            for (PlotIn& p : m0.plots) p.river = 0;
+            CHECK_OK(layOut(m0, n, o, plain));
+            const LineCheck l0 = checkLines(m0, plain, 1.0f, &n), l1 = checkLines(m, a, 1.0f, &n);
+            CHECK(l1.crossings <= l0.crossings);
+            CHECK(l1.overshoots <= l0.overshoots);
+            ends += static_cast<int>(l1.riverEnds);
+        }
+        std::printf("  random maps: %d river ends\n", ends);
+        CHECK(ends > 100);
+    }
+}
+
+// ---- ticket 5244 (fork #58): two-lane junctions, rungs between parallel connections, spurs on the seams ----
+
+namespace {
+
+// decal k's vertices (iso)
+std::vector<Pt2> vertsOf(const RoadDecals& r, size_t k)
+{
+    std::vector<Pt2> out;
+    const decal::Decal& d = r.decals[k];
+    for (uint32_t v = d.firstVertex; v < d.firstVertex + d.vertexCount; ++v)
+        out.push_back(Pt2{d.rect[0] + halfPos(r.vertices[v].px) * (d.rect[2] - d.rect[0]),
+                          (d.rect[1] + halfPos(r.vertices[v].py) * (d.rect[3] - d.rect[1])) * kIsoY});
+    return out;
+}
+
+// the signed distance (iso) of q from the polyline p (flat x, y): + left of its direction, - right
+float signedDistTo(const std::vector<float>& p, Pt2 q)
+{
+    float best = 1e9f, sgn = 1.0f;
+    for (size_t i = 0; i + 3 < p.size(); i += 2) {
+        const float ax = p[i], ay = p[i + 1], ex = p[i + 2] - ax, ey = p[i + 3] - ay, l2 = ex * ex + ey * ey;
+        if (l2 < 1e-10f) continue;
+        const float t = (std::max)(0.0f, (std::min)(1.0f, ((q.x - ax) * ex + (q.y - ay) * ey) / l2));
+        const float dist = std::hypot(q.x - (ax + ex * t), q.y - (ay + ey * t));
+        if (dist < best) {
+            best = dist;
+            sgn = (ex * (q.y - ay) - ey * (q.x - ax)) >= 0 ? 1.0f : -1.0f;
+        }
+    }
+    return sgn * best;
+}
+
+// The pairs of decal ends of two plots that meet on a seam (within 0.5 iso). An end is 2 k (decal k's line's first point)
+// or 2 k + 1 (its last point); found by a sweep over the ends sorted by x.
+std::vector<std::pair<uint32_t, uint32_t>> seamPairs(const RoadDecals& r)
+{
+    const size_t nd = r.decals.size();
+    std::vector<Pt2> pt(2 * nd);
+    for (size_t k = 0; k < nd; ++k) {
+        const std::vector<float> p = lineOf(r, k);
+        pt[2 * k] = Pt2{p[0], p[1]};
+        pt[2 * k + 1] = Pt2{p[p.size() - 2], p[p.size() - 1]};
+    }
+    std::vector<uint32_t> byX(pt.size());
+    for (uint32_t j = 0; j < byX.size(); ++j) byX[j] = j;
+    std::sort(byX.begin(), byX.end(), [&](uint32_t a, uint32_t b) { return pt[a].x < pt[b].x; });
+    std::vector<std::pair<uint32_t, uint32_t>> out;
+    for (size_t a = 0; a < byX.size(); ++a)
+        for (size_t b = a + 1; b < byX.size() && pt[byX[b]].x - pt[byX[a]].x < 0.5f; ++b) {
+            const uint32_t ea = byX[a], eb = byX[b];
+            if (r.owner[ea / 2] == r.owner[eb / 2]) continue;
+            if (std::hypot(pt[ea].x - pt[eb].x, pt[ea].y - pt[eb].y) < 0.5f) out.push_back({ea, eb});
+        }
+    return out;
+}
+
+// per decal: bit 0 when its line's first point, bit 1 when its last point, lies on an end of another plot's decal (within
+// 0.5 iso: the two meet on a seam)
+std::vector<uint8_t> seamEnds(const RoadDecals& r)
+{
+    std::vector<uint8_t> out(r.decals.size(), 0);
+    for (const auto& pr : seamPairs(r)) {
+        out[pr.first / 2] = static_cast<uint8_t>(out[pr.first / 2] | (1u << (pr.first & 1)));
+        out[pr.second / 2] = static_cast<uint8_t>(out[pr.second / 2] | (1u << (pr.second & 1)));
+    }
+    return out;
+}
+
+// whether decal k is drawn with two lanes (a connection plot's piece in the look, the look with lanes)
+bool inLanes(const MapIn& m, const LayoutOptions& o, const RoadDecals& r, size_t k)
+{
+    const Band band = static_cast<Band>(m.plots[r.owner[k]].band);
+    return (band == kBandRoadTrade || band == kBandRailTrade) && drawnLanes(band, o) && inConnectionLook(r, k, band, o);
+}
+
+// Ticket 5244's junction rule on one layout: on every plot whose through piece (its decal with both ends on seams) is drawn
+// with two lanes, each other piece of the plot ending on a seam (a spur: a branch, a rung, a crossing road) stays on its own
+// side of the through-line and out of the gap between the lanes (no vertex nearer the through's centre line than the gap's
+// edge, (kLaneCentre - kLaneHalf) x the half width, none on the far side) and reaches the near lane (its junction end no
+// farther out than the through's outer edge). Returns the spurs checked; *bad those against the rule (the first printed).
+int checkSpurEnds(const MapIn& m, const LayoutOptions& o, const RoadDecals& r, int* bad, const char* what)
+{
+    *bad = 0;
+    const std::vector<uint8_t> se = seamEnds(r);
+    int checked = 0, printed = 0;
+    for (size_t k0 = 0, k1 = 0; k0 < r.decals.size(); k0 = k1) {
+        k1 = k0;
+        while (k1 < r.decals.size() && r.owner[k1] == r.owner[k0]) ++k1;   // layOut emits a plot's decals together
+        long through = -1;
+        for (size_t k = k0; k < k1 && through < 0; ++k)
+            if (se[k] == 3) through = static_cast<long>(k);
+        if (through < 0 || !inLanes(m, o, r, static_cast<size_t>(through))) continue;
+        const uint32_t i = r.owner[k0];
+        const float hw = drawnHalfWidth(static_cast<Band>(m.plots[i].band), o);
+        const float gapEdge = (kLaneCentre - kLaneHalf) * hw;
+        const std::vector<float> tl = lineOf(r, static_cast<size_t>(through));
+        for (size_t k = k0; k < k1; ++k) {
+            if (static_cast<long>(k) == through || (se[k] != 1 && se[k] != 2)) continue;
+            ++checked;
+            const std::vector<float> sl = lineOf(r, k);
+            const size_t e = sl.size() - 2;
+            const Pt2 seam = se[k] == 1 ? Pt2{sl[0], sl[1]} : Pt2{sl[e], sl[e + 1]};
+            const Pt2 tip = se[k] == 1 ? Pt2{sl[e], sl[e + 1]} : Pt2{sl[0], sl[1]};
+            const float side = signedDistTo(tl, seam) >= 0 ? 1.0f : -1.0f;
+            float lo = 1e9f;
+            for (const Pt2& v : vertsOf(r, k)) lo = (std::min)(lo, side * signedDistTo(tl, v));
+            const float tipD = side * signedDistTo(tl, tip);
+            if (lo < gapEdge - 0.1f || tipD > hw + 0.1f) {
+                ++*bad;
+                if (printed++ < 6)
+                    std::printf("  %s: plot (%u,%u) spur %zu: nearest vertex %.2f from the through's centre (gap edge %.2f), "
+                                "junction end %.2f (outer edge %.2f)\n",
+                                what, i % m.width, i / m.width, k, lo, gapEdge, tipD, hw);
+            }
+        }
+    }
+    return checked;
+}
+
+// the direction (unit, iso) of polyline p leaving its end `back` (false: its first point), over `ahead` along it
+Pt2 leaving(const std::vector<float>& p, bool back, float ahead)
+{
+    const size_t n = p.size() / 2;
+    auto at = [&](size_t j) { return back ? Pt2{p[2 * (n - 1 - j)], p[2 * (n - 1 - j) + 1]} : Pt2{p[2 * j], p[2 * j + 1]}; };
+    const Pt2 s = at(0);
+    float left = ahead;
+    Pt2 q = at(n - 1);
+    for (size_t j = 1; j < n; ++j) {
+        const Pt2 a = at(j - 1), b = at(j);
+        const float l = std::hypot(b.x - a.x, b.y - a.y);
+        if (l >= left && l > 1e-6f) {
+            q = Pt2{a.x + (b.x - a.x) * (left / l), a.y + (b.y - a.y) * (left / l)};
+            break;
+        }
+        left -= l;
+    }
+    const float l = std::hypot(q.x - s.x, q.y - s.y);
+    return l > 1e-6f ? Pt2{(q.x - s.x) / l, (q.y - s.y) / l} : Pt2{0, 0};
+}
+
+// every seam where both pieces are drawn with two lanes: the two pieces' directions there (over 2.5 iso samples, the
+// strip's subStep) turned by at most maxDeg, so the lanes run on across it. Returns the seams checked.
+int checkLaneSeams(const MapIn& m, const LayoutOptions& o, const RoadDecals& r, float maxDeg, int* bad, float* worst,
+                   const char* what)
+{
+    *bad = 0;
+    *worst = 0;
+    int checked = 0, printed = 0;
+    const size_t nd = r.decals.size();
+    std::vector<std::vector<float>> lines(nd);
+    std::vector<char> lanes(nd);
+    for (size_t k = 0; k < nd; ++k) {
+        lines[k] = lineOf(r, k);
+        lanes[k] = inLanes(m, o, r, k) ? 1 : 0;
+    }
+    for (const auto& pr : seamPairs(r)) {
+        const size_t k = pr.first / 2, j = pr.second / 2;
+        if (!lanes[k] || !lanes[j]) continue;
+        ++checked;
+        const Pt2 u = leaving(lines[k], (pr.first & 1) != 0, 2.5f), v = leaving(lines[j], (pr.second & 1) != 0, 2.5f);
+        // leaving the seam the two run opposite ways: the turn is the angle between u and -v
+        const float dot = (std::max)(-1.0f, (std::min)(1.0f, -(u.x * v.x + u.y * v.y)));
+        const float deg = std::acos(dot) * 57.29578f;
+        *worst = (std::max)(*worst, deg);
+        if (deg > maxDeg) {
+            ++*bad;
+            if (printed++ < 6)
+                std::printf("  %s: seam of plots (%u,%u) and (%u,%u): the lanes turn %.2f deg\n", what, r.owner[k] % m.width,
+                            r.owner[k] / m.width, r.owner[j] % m.width, r.owner[j] / m.width, deg);
+        }
+    }
+    return checked;
+}
+
+// the look of plot (x, y)'s piece ending on the middle of its edge d (no jitter): 1 in the connection look, 0 plain, -1
+// none ends there
+int halfLook(const MapIn& m, const LayoutOptions& o, const RoadDecals& r, int x, int y, int d)
+{
+    const uint32_t i = static_cast<uint32_t>(y) * m.width + static_cast<uint32_t>(x);
+    const Pt2 mid = edgeMiddle(m, x, y, d);
+    int out = -1;
+    for (size_t k = 0; k < r.decals.size(); ++k) {
+        if (r.owner[k] != i) continue;
+        const std::vector<float> p = lineOf(r, k);
+        const size_t e = p.size() - 2;
+        if (std::hypot(p[0] - mid.x, p[1] - mid.y) < 0.5f || std::hypot(p[e] - mid.x, p[e + 1] - mid.y) < 0.5f) {
+            const int look = inConnectionLook(r, k, static_cast<Band>(m.plots[i].band), o) ? 1 : 0;
+            out = (std::max)(out, look);
+        }
+    }
+    return out;
+}
+
+// the direction from (x0, y0) to its neighbour (x1, y1), -1 if they are not neighbours
+int dirTo(const MapIn& m, int x0, int y0, int x1, int y1)
+{
+    for (int d = 0; d < kDirs; ++d) {
+        int nx, ny;
+        if (neighbour(m, x0, y0, d, nx, ny) && nx == x1 && ny == y1) return d;
+    }
+    return -1;
+}
+
+// The junction maps (16 x 12), one kind's connection band `trade` and plain band `plain`:
+//   0: a connection on row 4 (1..14) with a connection branch north-east off (6,4), a plain branch south-east off (10,4)
+//      (alone on its side: it merges in style Line) and a plain road crossing at (3,4) (north-west and south-east);
+//   1: a connection plot (6,4) where three connections meet at 120 degrees (west, north-east, south-east): its through-line
+//      bends, the third a two-lane spur whose hub lies on the through's arc.
+MapIn junctionMap(int which, Band trade, Band plain)
+{
+    MapIn m = blank(16, 12);
+    if (which == 0) {
+        for (int x = 1; x <= 14; ++x) setBand(m, x, 4, trade);
+        int x = 6, y = 4;
+        walkBand(m, x, y, 1, 3, trade);
+        x = 10;
+        y = 4;
+        walkBand(m, x, y, 5, 3, plain);
+        x = 3;
+        y = 4;
+        walkBand(m, x, y, 2, 2, plain);
+        x = 3;
+        y = 4;
+        walkBand(m, x, y, 5, 2, plain);
+    } else {
+        setBand(m, 6, 4, trade);
+        const int dirs[3] = {3, 1, 5};
+        for (int d : dirs) {
+            int x = 6, y = 4;
+            walkBand(m, x, y, d, 4, trade);
+        }
+    }
+    return m;
+}
+
+}  // namespace
+
+C5R_TEST(two_lane_spur_ends_in_the_near_lane)
+{
+    // fork #58 (2026-12-05, All Connections + Through, and on Tidy too): with the two-lane connection look, a branch meeting
+    // a two-lane through-line ended on its centre line (in the gap between its lanes) or merged into it with its lanes
+    // crossing the near lane: "they draw over each other and end too late so they stick out". Each spur now ends in the
+    // near lane, on its own side, with nothing in the gap: per kind, both junction maps, tidy and all connections
+    // (junction Through), the looks with lanes (4: 1x, 5: 1.5x, 6: 1.75x), lineJitter 0 and 3.
+    int total = 0;
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade, plain = kind ? kBandRail : kBandRoad;
+        for (int which = 0; which < 2; ++which) {
+            const MapIn m = junctionMap(which, trade, plain);
+            for (int conn = 0; conn < 2; ++conn) {
+                Network n;
+                CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+                for (int v = 4; v <= 6; ++v)
+                    for (int jit = 0; jit <= 3; jit += 3) {
+                        LayoutOptions o = productStyle();
+                        o.lineJitter = static_cast<float>(jit);
+                        lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                        RoadDecals r;
+                        CHECK_OK(layOut(m, n, o, r));
+                        char what[96];
+                        std::snprintf(what, sizeof(what), "kind %d map %d %s look %d jitter %d", kind, which,
+                                      conn ? "all" : "tidy", v, jit);
+                        int bad = 0;
+                        const int checked = checkSpurEnds(m, o, r, &bad, what);
+                        CHECK(checked > 0);
+                        CHECK_EQ(bad, 0);
+                        total += checked;
+                        // the line check still finds every end joined (an end in the near lane is within reach of its
+                        // plot's pass point)
+                        const LineCheck lc = checkLines(m, r, 1.0f, &n);
+                        CHECK_EQ(lc.overshoots, 0u);
+                    }
+            }
+        }
+    }
+    std::printf("  spurs checked: %d\n", total);
+}
+
+C5R_TEST(connection_rungs_drawn_plain)
+{
+    // fork #58: "incorrect two lane connections between the upper and lower roads". Two connections on neighbouring rows
+    // are joined by every rung under all connections (and by some under tidy); a rung was drawn in the connection look
+    // because both its plots are connection plots. Now an edge between two connection plots is along the connection only
+    // where it continues one of them (its through pair, or a plot with two or fewer such edges) or ends on a city.
+    //   H: a hairpin: row 4 (1..10) and row 5 (3..10) joined at the east end (10,4)-(10,5): one connection; the rungs
+    //      between the rows' inner plots plain, the turn and the rows in the look;
+    //   P: two connections, row 4 from the city (1,4) to the city (12,4) and row 5 from the city (3,5) to the city (10,5):
+    //      the rungs between their inner plots plain, the rows in the look.
+    // And map 0 of the junction maps: the connection branch off (6,4) stays in the look.
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade;
+        for (int which = 0; which < 2; ++which) {
+            MapIn m = blank(16, 10);
+            int x4a, x4b, x5a, x5b;   // the rows' inner plots (no city or row end next to them)
+            if (which == 0) {
+                for (int x = 1; x <= 10; ++x) setBand(m, x, 4, trade);
+                for (int x = 3; x <= 10; ++x) setBand(m, x, 5, trade);
+                x4a = 4, x4b = 9, x5a = 4, x5b = 9;
+            } else {
+                for (int x = 1; x <= 12; ++x) setBand(m, x, 4, x == 1 || x == 12 ? kBandRoad : trade);
+                for (int x = 3; x <= 10; ++x) setBand(m, x, 5, x == 3 || x == 10 ? kBandRoad : trade);
+                m.plots[4 * 16 + 1].city = m.plots[4 * 16 + 12].city = kHubCity;
+                m.plots[5 * 16 + 3].city = m.plots[5 * 16 + 10].city = kHubCity;
+                x4a = 5, x4b = 9, x5a = 5, x5b = 8;
+            }
+            for (int conn = 0; conn < 2; ++conn) {
+                Network n;
+                CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+                for (int v = 1; v <= 6; ++v) {
+                    LayoutOptions o = productStyle();
+                    lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                    RoadDecals r;
+                    CHECK_OK(layOut(m, n, o, r));
+                    char what[96];
+                    std::snprintf(what, sizeof(what), "kind %d map %c %s look %d", kind, which ? 'P' : 'H', conn ? "all" : "tidy", v);
+                    int rungs = 0, badRungs = 0, rowHalves = 0, badRows = 0;
+                    for (int y = 4; y <= 5; ++y)
+                        for (int x = 0; x < 16; ++x) {
+                            const uint32_t i = static_cast<uint32_t>(y) * 16 + x;
+                            if (m.plots[i].band != trade) continue;
+                            for (int d = 0; d < kDirs; ++d) {
+                                if (!(n.edges[i] & (1u << d))) continue;
+                                int nx, ny;
+                                neighbour(m, x, y, d, nx, ny);
+                                const PlotIn& q = m.plots[static_cast<size_t>(ny) * 16 + nx];
+                                const int look = halfLook(m, o, r, x, y, d);
+                                if (ny == y || q.city) {   // along a row, or into a city: the look
+                                    ++rowHalves;
+                                    if (look != 1) {
+                                        ++badRows;
+                                        std::printf("  %s: (%d,%d) edge %d along the connection drawn %d\n", what, x, y, d, look);
+                                    }
+                                    continue;
+                                }
+                                const int xl = y == 4 ? x : nx, xu = y == 4 ? nx : x;
+                                if (xl >= x4a && xl <= x4b && xu >= x5a && xu <= x5b && q.band == trade) {
+                                    ++rungs;
+                                    if (look != 0) {
+                                        ++badRungs;
+                                        std::printf("  %s: rung (%d,%d)-(%d,%d) half on (%d,%d) drawn %s\n", what, x, y, nx, ny, x,
+                                                    y, look == 1 ? "in the look" : "nowhere");
+                                    }
+                                }
+                            }
+                        }
+                    if (conn) CHECK(rungs > 0);
+                    CHECK_EQ(badRungs, 0);
+                    CHECK(rowHalves > 0);
+                    CHECK_EQ(badRows, 0);
+                    // the hairpin's turn stays in the look on both halves
+                    if (which == 0 && (n.edges[4 * 16 + 10] & (1u << dirTo(m, 10, 4, 10, 5)))) {
+                        CHECK_EQ(halfLook(m, o, r, 10, 4, dirTo(m, 10, 4, 10, 5)), 1);
+                        CHECK_EQ(halfLook(m, o, r, 10, 5, dirTo(m, 10, 5, 10, 4)), 1);
+                    }
+                    // the plain rungs end in the rows' near lanes like any spur
+                    int bad = 0;
+                    checkSpurEnds(m, o, r, &bad, what);
+                    CHECK_EQ(bad, 0);
+                }
+            }
+        }
+        // a connection branch keeps the look (map 0: off (6,4) north-east, all three of its edges along it)
+        const MapIn m = junctionMap(0, trade, kind ? kBandRail : kBandRoad);
+        for (int conn = 0; conn < 2; ++conn) {
+            Network n;
+            CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+            LayoutOptions o = productStyle();
+            lookOf(6, o.connectionWidth[kind], o.connectionLanes[kind]);
+            RoadDecals r;
+            CHECK_OK(layOut(m, n, o, r));
+            const int d = dirTo(m, 6, 4, 6, 5);
+            CHECK_EQ(halfLook(m, o, r, 6, 4, d), 1);
+            CHECK_EQ(halfLook(m, o, r, 6, 5, (d + 3) % 6), 1);
+        }
+    }
+}
+
+C5R_TEST(two_lane_spurs_meet_on_the_seams)
+{
+    // ticket 5236's note (extras.md X4b.3): a spur of a plot whose through-line bends runs from its edge's middle to the
+    // hub on the through's arc, not along the edge's line. A guard, not a failing-first case: on main every seam between
+    // two two-lane pieces already turns by at most 0.5 degree here (a plot with three edges and none opposite has its spur
+    // on the bend's bisector, where the hub moves along the spur; lineJitter's bends are small), and the 5244 cut of a
+    // spur's junction end must not change that: at most 1 degree. Junction map 1 (a bent through-line by construction),
+    // map 0 with lineJitter 3 (every through-line bends a little), tidy and all, looks 4-6.
+    float worstAll = 0;
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade, plain = kind ? kBandRail : kBandRoad;
+        for (int which = 0; which < 2; ++which) {
+            const MapIn m = junctionMap(which, trade, plain);
+            for (int conn = 0; conn < 2; ++conn) {
+                Network n;
+                CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+                for (int v = 4; v <= 6; ++v) {
+                    LayoutOptions o = productStyle();
+                    o.lineJitter = which == 0 ? 3.0f : 0.0f;
+                    lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                    RoadDecals r;
+                    CHECK_OK(layOut(m, n, o, r));
+                    char what[96];
+                    std::snprintf(what, sizeof(what), "kind %d map %d %s look %d", kind, which, conn ? "all" : "tidy", v);
+                    int bad = 0;
+                    float worst = 0;
+                    CHECK(checkLaneSeams(m, o, r, 1.0f, &bad, &worst, what) > 0);
+                    CHECK_EQ(bad, 0);
+                    worstAll = (std::max)(worstAll, worst);
+                }
+            }
+        }
+    }
+    std::printf("  worst turn on a two-lane seam: %.2f deg\n", worstAll);
+}
+
+C5R_TEST(two_lane_junctions_on_random_maps)
+{
+    // the junction and seam rules on random networks: random walks with every road plot a road connection and every
+    // railroad a railroad connection on the odd seeds (on the even ones about a third of the plots, by a hash, so plain
+    // and connection plots meet), tidy and all, looks 4 and 6 for both kinds, lineJitter 0 and 3; every end still joined
+    int spurs = 0, seams = 0;
+    uint32_t crossings = 0;
+    float worstAll = 0;
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        MapIn m = randomMap(24, 18, seed * 7919u, 7, 18);
+        for (size_t i = 0; i < m.plots.size(); ++i) {
+            if (m.plots[i].city) continue;
+            if ((seed & 1) == 0 && (i * 2654435761u >> 7) % 3 != 0) continue;
+            if (m.plots[i].band == kBandRoad) m.plots[i].band = kBandRoadTrade;
+            else if (m.plots[i].band == kBandRail) m.plots[i].band = kBandRailTrade;
+        }
+        for (int conn = 0; conn < 2; ++conn) {
+            Network n;
+            CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+            for (int v = 4; v <= 6; v += 2)
+                for (int jit = 0; jit <= 3; jit += 3) {
+                    LayoutOptions o = productStyle();
+                    o.lineJitter = static_cast<float>(jit);
+                    lookOf(v, o.connectionWidth[0], o.connectionLanes[0]);
+                    lookOf(v, o.connectionWidth[1], o.connectionLanes[1]);
+                    RoadDecals r;
+                    CHECK_OK(layOut(m, n, o, r));
+                    char what[96];
+                    std::snprintf(what, sizeof(what), "seed %u %s look %d jitter %d", seed, conn ? "all" : "tidy", v, jit);
+                    int bad = 0;
+                    spurs += checkSpurEnds(m, o, r, &bad, what);
+                    CHECK_EQ(bad, 0);
+                    float worst = 0;
+                    seams += checkLaneSeams(m, o, r, 1.0f, &bad, &worst, what);
+                    CHECK_EQ(bad, 0);
+                    worstAll = (std::max)(worstAll, worst);
+                    const LineCheck lc = checkLines(m, r, 1.0f, &n);
+                    CHECK_EQ(lc.overshoots, 0u);
+                    crossings += lc.crossings;   // reported, not judged: jitter and all connections have their own (4f)
+                }
+        }
+    }
+    std::printf("  random maps: %d spurs, %d two-lane seams checked, worst turn %.2f deg, centre-line crossings %u\n", spurs,
+                seams, worstAll, crossings);
+    CHECK(spurs > 100);
+    CHECK(seams > 100);
+}
+
+C5R_TEST(connection_road_runs_on_to_the_river)
+{
+    // fork #58's follow-up (2026-12-05 11:24): "the city connection road ending in the middle of nowhere ... city
+    // connections that go from road to river could have the road go up to the river itself and then stop". A connection
+    // that goes on by river has its last route plot a dead end next to the river; the road stopped at that plot's centre.
+    // Now, under a connection look, the dead end of a connection plot with no other route neighbour and a river on one of
+    // its edges runs on to the river edge most nearly ahead and stops riverGap short of that edge's middle (on the bank,
+    // as 5241's crossings do). Map: a road (or railroad) connection from a city at (1,4) along row 4 to (6,4); river
+    // edges of (6,4): case 0 east (straight ahead), case 1 north-east only (a 60-degree turn), case 2 east and north-east
+    // (east wins), case 3 none (the end as before). Each at looks 1-6 (the rule) and 0 (as before, byte for byte), tidy
+    // and all; and a plain road (no connection) with the same river edges ends as before.
+    const int wantTo[4] = {0, 1, 0, -1};
+    const uint8_t rivers[4] = {1u << 0, 1u << 1, (1u << 0) | (1u << 1), 0};
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade, plain = kind ? kBandRail : kBandRoad;
+        for (int cs = 0; cs < 4; ++cs)
+            for (int conn = 0; conn < 2; ++conn)
+                for (int plainRoad = 0; plainRoad < 2; ++plainRoad) {
+                    MapIn m = blank(12, 9);
+                    for (int x = 1; x <= 6; ++x) setBand(m, x, 4, plainRoad ? plain : trade);
+                    setBand(m, 1, 4, plain);
+                    m.plots[4 * 12 + 1].city = kHubCity;
+                    m.plots[4 * 12 + 6].river = rivers[cs];
+                    MapIn dry = m;
+                    dry.plots[4 * 12 + 6].river = 0;
+                    Network n;
+                    CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+                    for (int v = 0; v <= 6; ++v) {
+                        LayoutOptions o = productStyle();
+                        lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                        RoadDecals r, r0;
+                        CHECK_OK(layOut(m, n, o, r));
+                        CHECK_OK(layOut(dry, n, o, r0));
+                        const int to = (v == 0 || plainRoad) ? -1 : wantTo[cs];
+                        char what[96];
+                        std::snprintf(what, sizeof(what), "kind %d case %d %s %s look %d", kind, cs, conn ? "all" : "tidy",
+                                      plainRoad ? "plain" : "connection", v);
+                        if (to < 0) {   // as without the river
+                            if (!sameDecals(r, r0)) std::printf("  %s: the layout changed\n", what);
+                            CHECK(sameDecals(r, r0));
+                            continue;
+                        }
+                        // the dead end's piece: its free end riverGap short of the middle of edge `to`
+                        const Pt2 mid = edgeMiddle(m, 6, 4, to);
+                        const Pt2 back = edgeMiddle(m, 6, 4, 3);
+                        float best = 1e9f;
+                        int pieces = 0;
+                        for (size_t k = 0; k < r.decals.size(); ++k) {
+                            if (r.owner[k] != 4 * 12 + 6) continue;
+                            ++pieces;
+                            const std::vector<float> p = lineOf(r, k);
+                            const size_t e = p.size() - 2;
+                            for (size_t at : {static_cast<size_t>(0), e})
+                                if (std::hypot(p[at] - back.x, p[at + 1] - back.y) > 0.5f)
+                                    best = (std::min)(best, std::hypot(p[at] - mid.x, p[at + 1] - mid.y));
+                        }
+                        if (std::fabs(best - o.riverGap) > 0.1f)
+                            std::printf("  %s: the free end %.2f from the river edge's middle (want riverGap %.2f)\n", what,
+                                        best, o.riverGap);
+                        CHECK_EQ(pieces, 1);
+                        CHECK(std::fabs(best - o.riverGap) <= 0.1f);
+                        // every end joined or on a bank (5241's line check)
+                        const LineCheck lc = checkLines(m, r, 1.0f, &n);
+                        CHECK_EQ(lc.overshoots, 0u);
+                        // and the rest of the layout as without the river
+                        size_t same = 0;
+                        for (size_t k = 0; k < r.decals.size() && k < r0.decals.size(); ++k)
+                            same += (r.owner[k] != 4 * 12 + 6 && r.decals[k].hash == r0.decals[k].hash) ? 1 : 0;
+                        CHECK_EQ(same + 1, r0.decals.size());
+                    }
+                }
+    }
+}
+
+// ---- ticket 5354 (fork #58's follow-up of 2026-12-07): the roads on a city's own plot ----
+namespace {
+
+// The connection band of the kind of plot band b (a road city's spokes are roads, a railroad city's railroads), or
+// kBandNone for a band without one.
+Band tradeOfKind(Band b)
+{
+    return b == kBandRoad ? kBandRoadTrade : b == kBandRail ? kBandRailTrade : kBandNone;
+}
+
+// The decal of plot (x, y) with an end within `tol` of the middle of its edge d (the centres' midpoint; lineJitter moves
+// the drawn middle by at most its amount), or -1.
+long endingNear(const MapIn& m, const RoadDecals& r, int x, int y, int d, float tol)
+{
+    const uint32_t i = static_cast<uint32_t>(y) * m.width + static_cast<uint32_t>(x);
+    const Pt2 mid = edgeMiddle(m, x, y, d);
+    for (size_t k = 0; k < r.decals.size(); ++k) {
+        if (r.owner[k] != i) continue;
+        const std::vector<float> p = lineOf(r, k);
+        const size_t e = p.size() - 2;
+        if (std::hypot(p[0] - mid.x, p[1] - mid.y) < tol || std::hypot(p[e] - mid.x, p[e + 1] - mid.y) < tol)
+            return static_cast<long>(k);
+    }
+    return -1;
+}
+
+// The city plot (x, y)'s pieces, one per drawn edge (the hub's spokes; cityStop 0): per edge d the decal ending on its
+// middle (within tol; -1 none), and the decal's other end's distance from the plot's centre.
+void citySpokes(const MapIn& m, const RoadDecals& r, int x, int y, float tol, long spoke[6], float inner[6])
+{
+    const uint32_t i = static_cast<uint32_t>(y) * m.width + static_cast<uint32_t>(x);
+    float cx, cy;
+    plotCentre(x, y, cx, cy);
+    cy *= kIsoY;
+    for (int d = 0; d < kDirs; ++d) {
+        spoke[d] = -1;
+        inner[d] = 1e9f;
+    }
+    for (size_t k = 0; k < r.decals.size(); ++k) {
+        if (r.owner[k] != i) continue;
+        const std::vector<float> p = lineOf(r, k);
+        const size_t e = p.size() - 2;
+        for (int d = 0; d < kDirs; ++d) {
+            int nx, ny;
+            if (!neighbour(m, x, y, d, nx, ny)) continue;
+            const Pt2 mid = edgeMiddle(m, x, y, d);
+            if (std::hypot(p[0] - mid.x, p[1] - mid.y) < tol) {
+                spoke[d] = static_cast<long>(k);
+                inner[d] = std::hypot(p[e] - cx, p[e + 1] - cy);
+            } else if (std::hypot(p[e] - mid.x, p[e + 1] - mid.y) < tol) {
+                spoke[d] = static_cast<long>(k);
+                inner[d] = std::hypot(p[0] - cx, p[1] - cy);
+            }
+        }
+    }
+}
+
+// Ticket 5354's rule on every city plot of m under o (its band a plain road or railroad, the hub mark kHubCity): each
+// drawn edge has one spoke from its middle to the centre (within `reach` of it); a spoke to a connection plot whose look is
+// on and whose own piece on that edge is drawn in it is drawn in the connection look of the city's kind, wherever that look
+// is on; every other spoke is plain and byte for byte the spoke of look 0 (`r0`, the same map and network at looks 0).
+// Ends are matched to an edge's middle within 0.5 + lineJitter.
+// Returns the spokes checked; *inLook those drawn in the look; *bad those against the rule (the first printed).
+int checkCitySpokes(const MapIn& m, const Network& n, const LayoutOptions& o, const RoadDecals& r, const RoadDecals& r0,
+                    float reach, int* inLook, int* bad, const char* what)
+{
+    *bad = 0;
+    *inLook = 0;
+    int checked = 0, printed = 0;
+    for (int y = 0; y < static_cast<int>(m.height); ++y)
+        for (int x = 0; x < static_cast<int>(m.width); ++x) {
+            const uint32_t i = static_cast<uint32_t>(y) * m.width + static_cast<uint32_t>(x);
+            const Band trade = tradeOfKind(static_cast<Band>(m.plots[i].band));
+            if (m.plots[i].city != kHubCity || trade == kBandNone || !n.edges[i]) continue;
+            long spoke[6], spoke0[6];
+            float inner[6], inner0[6];
+            const float tol = 0.5f + o.lineJitter;
+            citySpokes(m, r, x, y, tol, spoke, inner);
+            citySpokes(m, r0, x, y, tol, spoke0, inner0);
+            const bool lookOn = trade == kBandRoadTrade ? (o.connectionWidth[0] != 1.0f || o.connectionLanes[0])
+                                                        : (o.connectionWidth[1] != 1.0f || o.connectionLanes[1]);
+            for (int d = 0; d < kDirs; ++d) {
+                if (!(n.edges[i] & (1u << d))) continue;
+                ++checked;
+                int nx, ny;
+                neighbour(m, x, y, d, nx, ny);
+                const Band nb = static_cast<Band>(m.plots[static_cast<size_t>(ny) * m.width + nx].band);
+                const bool nTrade = nb == kBandRoadTrade || nb == kBandRailTrade;
+                const bool nLookOn = nb == kBandRoadTrade ? (o.connectionWidth[0] != 1.0f || o.connectionLanes[0])
+                                                          : (o.connectionWidth[1] != 1.0f || o.connectionLanes[1]);
+                const long kq = nTrade ? endingNear(m, r, nx, ny, (d + 3) % 6, tol) : -1;
+                const bool want = lookOn && nTrade && nLookOn && kq >= 0 && inConnectionLook(r, static_cast<size_t>(kq), nb, o);
+                bool got = false, ok = spoke[d] >= 0 && inner[d] <= reach;
+                if (spoke[d] >= 0) {
+                    got = inConnectionLook(r, static_cast<size_t>(spoke[d]), trade, o);
+                    // a plain spoke is the spoke of looks 0, byte for byte
+                    if (!got && (spoke0[d] < 0 || r.decals[spoke[d]].hash != r0.decals[spoke0[d]].hash)) ok = false;
+                }
+                if (got) ++*inLook;
+                if (!ok || got != want) {
+                    ++*bad;
+                    if (printed++ < 6)
+                        std::printf("  %s: city (%d,%d) spoke %d to (%d,%d) (band %d): %s, inner end %.2f from the centre, "
+                                    "drawn %s, want %s\n",
+                                    what, x, y, d, nx, ny, static_cast<int>(nb), spoke[d] < 0 ? "missing" : "found", inner[d],
+                                    got ? "in the look" : "plain", want ? "in the look" : "plain");
+                }
+            }
+        }
+    return checked;
+}
+
+// The city maps of 5354 (16 x 12, a city at (7,5) whose own plot carries the plain band of the kind):
+//   0: one connection from the west (4 plots);  1: two, west and east;  2: four, east, north-west, west and south-east;
+//   3: a connection from the west and a plain road from the north-west beside it (both neighbours of the city and of each
+//   other).
+MapIn cityConnMap(int which, Band trade, Band plain)
+{
+    MapIn m = blank(16, 12);
+    setBand(m, 7, 5, plain);
+    m.plots[5 * 16 + 7].city = kHubCity;
+    const int dirs[4][4] = {{3, -1, -1, -1}, {3, 0, -1, -1}, {0, 2, 3, 5}, {3, -1, -1, -1}};
+    for (int k = 0; k < 4; ++k) {
+        if (dirs[which][k] < 0) continue;
+        int x = 7, y = 5;
+        walkBand(m, x, y, dirs[which][k], 4, trade);
+    }
+    if (which == 3) {
+        int x = 7, y = 5;
+        walkBand(m, x, y, 2, 4, plain);
+    }
+    return m;
+}
+
+}  // namespace
+
+C5R_TEST(city_tile_spokes_continue_the_connection_look)
+{
+    // fork #58's follow-up (2026-12-07 15:42, after 5244): with the two-lane connection look the road pieces on a city's
+    // own plot were still drawn single lane, and some could be seen under or beside the city. The DLL's connection set
+    // holds no city plot (CvCityConnections.cpp 586-600) and its route state is the plain one (CvPlot::updateLayout), so
+    // every spoke of a city was drawn in the plain band: as stock does, where the plain band is as wide as the connection's
+    // and its spoke runs on under the city's blocks to the centre. Now a spoke to a connection plot whose piece on that
+    // edge is in the look runs on in the look of the city's kind up to the centre; a plain road beside it stays plain.
+    // Per kind, the four city maps, tidy and all, looks 0-6, lineJitter 0 and 3.
+    int checked = 0, inLook = 0;
+    for (int kind = 0; kind < 2; ++kind) {
+        const Band trade = kind ? kBandRailTrade : kBandRoadTrade, plain = kind ? kBandRail : kBandRoad;
+        for (int which = 0; which < 4; ++which) {
+            const MapIn m = cityConnMap(which, trade, plain);
+            for (int conn = 0; conn < 2; ++conn) {
+                Network n;
+                CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+                for (int jit = 0; jit <= 3; jit += 3) {
+                    LayoutOptions o0 = productStyle();
+                    o0.lineJitter = static_cast<float>(jit);
+                    RoadDecals r0;
+                    CHECK_OK(layOut(m, n, o0, r0));
+                    for (int v = 0; v <= 6; ++v) {
+                        LayoutOptions o = o0;
+                        lookOf(v, o.connectionWidth[kind], o.connectionLanes[kind]);
+                        RoadDecals r;
+                        CHECK_OK(layOut(m, n, o, r));
+                        char what[96];
+                        std::snprintf(what, sizeof(what), "kind %d map %d %s jitter %d look %d", kind, which,
+                                      conn ? "all" : "tidy", jit, v);
+                        int bad = 0, look = 0;
+                        const int c = checkCitySpokes(m, n, o, r, r0, 0.5f + o.lineJitter, &look, &bad, what);
+                        CHECK(c > 0);
+                        CHECK_EQ(bad, 0);
+                        // every connection reaching the city is in the look at looks 1-6: one spoke per connection
+                        const int conns[4] = {1, 2, 4, 1};
+                        if (v > 0) CHECK_EQ(look, conns[which]);
+                        else CHECK_EQ(look, 0);
+                        if (v == 0) CHECK(sameDecals(r, r0));
+                        checked += c;
+                        inLook += look;
+                        // every end still joined
+                        const LineCheck lc = checkLines(m, r, 1.0f, &n);
+                        CHECK_EQ(lc.overshoots, 0u);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("  city spokes checked: %d, in the look: %d\n", checked, inLook);
+}
+
+C5R_TEST(city_tile_spokes_on_random_maps)
+{
+    // the same rule on random networks with six cities each: every road a road connection and every railroad a railroad
+    // connection on the odd seeds, about a third of them on the even ones (by a hash), so a city meets connections and
+    // plain roads of both kinds; tidy and all, both looks at 1, 3, 4 and 6 (and one kind's look alone), jitter 0 and 3
+    int checked = 0, inLook = 0;
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        MapIn m = randomMap(24, 18, seed * 7919u, 7, 18);
+        for (size_t i = 0; i < m.plots.size(); ++i) {
+            if (m.plots[i].city) continue;
+            if ((seed & 1) == 0 && (i * 2654435761u >> 7) % 3 != 0) continue;
+            if (m.plots[i].band == kBandRoad) m.plots[i].band = kBandRoadTrade;
+            else if (m.plots[i].band == kBandRail) m.plots[i].band = kBandRailTrade;
+        }
+        for (int conn = 0; conn < 2; ++conn) {
+            Network n;
+            CHECK_OK(buildNetwork(m, n, conn ? Connect::All : Connect::Tidy));
+            for (int jit = 0; jit <= 3; jit += 3) {
+                LayoutOptions o0 = productStyle();
+                o0.lineJitter = static_cast<float>(jit);
+                RoadDecals r0;
+                CHECK_OK(layOut(m, n, o0, r0));
+                const int looks[6][2] = {{1, 1}, {3, 3}, {4, 4}, {6, 6}, {6, 0}, {0, 6}};
+                for (const auto& lk : looks) {
+                    LayoutOptions o = o0;
+                    lookOf(lk[0], o.connectionWidth[0], o.connectionLanes[0]);
+                    lookOf(lk[1], o.connectionWidth[1], o.connectionLanes[1]);
+                    RoadDecals r;
+                    CHECK_OK(layOut(m, n, o, r));
+                    char what[96];
+                    std::snprintf(what, sizeof(what), "seed %u %s jitter %d looks %d/%d", seed, conn ? "all" : "tidy", jit,
+                                  lk[0], lk[1]);
+                    int bad = 0, look = 0;
+                    checked += checkCitySpokes(m, n, o, r, r0, 0.5f + o.lineJitter, &look, &bad, what);
+                    CHECK_EQ(bad, 0);
+                    inLook += look;
+                    const LineCheck lc = checkLines(m, r, 1.0f, &n);
+                    CHECK_EQ(lc.overshoots, 0u);
+                }
+            }
+        }
+    }
+    std::printf("  random maps: %d city spokes checked, %d in the look\n", checked, inLook);
+    CHECK(checked > 100);
+    CHECK(inLook > 20);
 }
 
 C5R_TEST_MAIN

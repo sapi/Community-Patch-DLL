@@ -1347,3 +1347,329 @@ the fix faulted, 0 of 2 with it.
   `Query( ... )()` found only this line [C, 2026-12-03]; `GameInfo.X{...}()` single-row reads go through the
   ResultsCache and were not studied.
 - An upstream pull request for the UI_bc1 line: not sent (D95, D346: nothing upstream unless asked).
+
+## 18. The interface at the start of network and hot-seat games: #13803 (vaderkos); the % of projected yield modifiers: #13805 (azum4roll), with #13672 and #13735 (ticket 5287, D358, 2026-12-07)
+
+Upstream pull requests #13803 (vaderkos, opened 2026-12-06 22:17 UTC, "Fixes #13802, #13777") and #13805 (azum4roll,
+opened 2026-12-07 02:50 UTC, titled "more 5.5 fixes", one commit when taken), both open when taken, both by trusted
+authors (D358, D386). Fetched read only into the ticket's own `--shared` clone `C:/c5-64bit-work/5287/cpd`
+(`server/evidence/5287/clone_5287.sh`, from VoxPopuliTeam/Vox-Populi, D378; `fork_identity.py set` on it; the owner's
+clone read only), 2026-12-07 07:1x EST: upstream master `525c91ea3`; `pr/13803` = `e1297faf3f4ca4301be167341e8d7dd2a325a43d`,
+`pr/13805` = `5aa50b6f689d8ca86590fbb184402caf8de5423a`, one commit each on `525c91ea3` (GitHub: 1 commit each, files 2 and 1).
+Nothing was sent upstream.
+
+### 18.1 #13803, read line by line [C: `git show e1297faf3`; the DLL lines at Release-5.5]
+
+Both `LoadScreen.lua` files ((2) Vox Populi `LUA/`, the non-EUI form; (3a) VP - EUI Compatibility Files `LUA/`, the EUI
+form), +14/-4, the same change in each, in the handler of `Events.SequenceGameInitComplete`:
+
+| Before (Release-5.5) | After (#13803) |
+|---|---|
+| single player: `Game.SetPausePlayer(active)`; every game: `WhenDeferredLayoutDone(CompleteGameInit)` | network or hot seat: `CompleteGameInit()` at once and return; single player: as before |
+
+`WhenDeferredLayoutDone(fn)` calls `fn` at once when `Game.ContinueDeferredLayout()` answers false; otherwise it shows
+"Preparing map: N%" and calls `Game.ContinueDeferredLayout()` from `ContextPtr:SetUpdate` every frame until it answers
+false, then `fn`. `CompleteGameInit` in a network or hot-seat game calls `OnActivateButtonClicked()`
+(`Events.LoadScreenClose()`): the interface shows only after it. The pull request's text: in network games the wait
+sometimes never ended ("likely SetUpdate is hidden which prevents the event"), leaving a player with no interface
+(#13802: the second player of a network game had none). `ContinueDeferredLayout` (`CvMap.cpp` 319) answers true while a
+deferred layout is pending, the game core is executing or the last batch is not dispatched, and false after 600 s
+(`MAX_LOAD_SCREEN_WAIT_MS`); with #13803 the deferred plots are laid out in game instead, through the EXE's own layout
+call (`IsMapLayoutHeld`, which also sets `g_bInGameUiLoaded`) and `UpdateDeferredLayout` at the top of `CvGame::update`
+(it sets the plot-data dirty bit while a layout is deferred) [C for the code; I that this finishes the layout in the
+first frames, as the pull request says].
+
+**The wait came with #13633** (`d1022016b`, vaderkos, 2026-10-03, "Lay out map graphics in budgeted batches so the
+engine's event stream cannot overflow", merged 2026-11-23): it is in Release-5.5 and not in Release-5.4.8 [C: `git
+merge-base --is-ancestor`]. 5.4.8's two files call `OnActivateButtonClicked()` straight from the handler in network and
+hot-seat games [C], so 5.4.8 has no wait to remove.
+
+### 18.2 #13805, and the two merged commits before it [C: `git show` of each; 5.5's database read for every key]
+
+`(1) Community Patch/Core Files/Overrides/Includes/InfoTooltipInclude.lua`, `GetHelpTextForBuilding`, the "projected
+yield modifiers when built" line (`TXT_KEY_PRODUCTION_BUILDING_PROJECTED_YIELD_MODIFIER`, shown in a city's building
+tooltip when the city's modifier for a building differs from the building's own, for example through a policy's
+`Policy_BuildingClassYieldModifiers`): `AddTooltipSimpleYieldBoostTable` (a yield amount, no `%`) ->
+`AddTooltipSimpleYieldModifierTable` (the same with `bModifier`, which formats each yield as a modifier with `%`), and a
+`;` after `local tProjectedLines = {}`. Release-5.5 and 5.4.8 both have the wrong call (5.5 line 4135, 5.4.8 line 4118).
+
+Its parent file `6c8fbdde1` is not 5.5's (`33bc87d53`): upstream merged two commits on this file after Release-5.5, each
+touching only this file:
+- `b057c941145438d263bb6869e59a0a7e2454e840` (#13672, Hokath, merged 2026-11-30, "Fix EraUnitPromotions tooltip"): the
+  unit tooltip's `TXT_KEY_PRODUCTION_UNIT_PROMOTION_FROM_ERA` gets its second argument, the era (5.5's text has
+  `{2_Era:textkey}`, so 5.5 showed the line without its era).
+- `e61b7008ae4428eb1d6ba8d096c9d1a347fbc94a` (#13735, azum4roll, merged 2026-12-05, "5.5 fixes"): the inquisitor's partial
+  spread line reads `100 - INQUISITOR_CONVERSION_REDUCTION_FACTOR` (was `INQUISITION_EFFECTIVENESS`); the "buildings
+  required to purchase/invest" lines only for a unit that can be bought (`HurryCostModifier ~= -1`) and with the unit
+  option `MOD_BALANCE_UNIT_INVESTMENTS` (was the building option).
+Every define, option and text key the three commits use is in Release-5.5's database (`INQUISITOR_CONVERSION_REDUCTION_FACTOR`
+in `CoreDefineChanges.sql` line 62, the option locals in the file itself, the text key with `{2_Era}`) [C, `git grep`
+at Release-5.5]. MC #34815 (2026-12-07 07:3x): take all three as an exact chain (option A; options B, a 3-way of #13805
+alone, and C, a `left` row, not taken).
+
+### 18.3 The route: four FIXES rows, no generator change [C: code; L: hermetic tests, 18.5]
+
+| Pull request | Release-5.5 | Release-5.4.8 | Rule |
+|---|---|---|---|
+| #13803 `e1297faf3` | `(2) Vox Populi` `LUA/LoadScreen.lua` installed `f0e7272c...` -> fixed `3c6af670dfaf12d5f5ee187f802563e433b355dce2a013264990c2195a4ad9e9` (7,558 B); `(3a)` `LUA/LoadScreen.lua` `846b2520...` -> `69cb02aa3d0289a098fdd60b55c81e03f58dc1433aa8f14f802fec2897fdbdcd` (6,176 B) | no row and no `left` row: `INTRODUCED_BY[13803]` = (`d1022016b...`, 13633) | plain: the parent's files are 5.5's (`6c82c996a`, `1ef386571`) |
+| #13672, #13735, #13805 | `(1) Community Patch` `Core Files/Overrides/Includes/InfoTooltipInclude.lua` installed `be7c49d2...` -> fixed `e6b47bf1c469111cb109d9229c3a0da6b49de4c33a322c325f69548da0db0c94` (243,370 B), commits `b057c9411,e61b7008a,5aa50b6f6`, pull requests `13672,13735,13805` | the existing `left` row (#13467's 14d16fa3d is not on 5.4.8's file), its text unchanged | plain, an exact chain: the fixed file is upstream's blob at `5aa50b6f6` byte for byte |
+
+`tools/installer/vp_lua_fixes.py`: four `FIXES` rows; `INTRODUCED_BY[13803]`; `OPEN_PRS[13803]` and `[13805]` pin the heads
+(#13672 and #13735 are merged, no pin); `PR_WORDS` "the missing interface at the start of network and hot-seat games"
+(#13803) and "errors in unit and building tooltips" (the three, said once); `PR_AUTHORS` vaderkos, Hokath, azum4roll,
+azum4roll (the notice names each by `notices.py`'s existing code: no change there). Regenerated with
+`server/evidence/5287/gen_5287.sh`: **35 files** (was 32), every other row unchanged. A build clone needs `pr/13803`,
+`pr/13805` and upstream master at or past `e61b7008a` (runbook 1.13, `tools/installer/README.md`), else exit 4 (the pins)
+or 2 (a missing commit). In the mods form with EUI the copy has no `(2) Vox Populi/LUA/` folder at all (VP's installer
+leaves it out with EUI) [L, c5h-55-d listing]: that row counts "not installed", as (3a)'s does without EUI. The game
+folder's `UI_bc1/GameSetup/LoadScreen.lua` and `VPUI/GameSetup/LoadScreen.lua` and `UI_bc1/ToolTips/InfoTooltipInclude.lua`
+are older copies the mod files override (no `WhenDeferredLayoutDone` in them) [C]; no row.
+
+### 18.4 For 5295 (#13809, `VPUI/FrontEnd/LoadMenu.lua`) and later takes
+
+The mechanism needed nothing new here: a `FIXES` row per commit in chain order, `OPEN_PRS` for an open head,
+`PR_WORDS` and `PR_AUTHORS` per pull request, `INTRODUCED_BY` when an older release lacks the fixed code, regenerate,
+`--check`, the four installer suites. Two things to check first for any new row: (1) the parent file against each
+release's (`server/evidence/5287/inspect_5287.sh` is the template: blobs per release, the commits on the file since the
+release); where upstream merged other commits on the file since the release, read them, check their keys against the
+release's database and ask the MC whether to take them as a chain (this ticket's option A) rather than a `left` row; (2)
+the file's path: `split()` handles only the four mod folders, `own_split()` the one game-folder file of
+`vp_own_fixes.GAME_FILES`. **#13809's `VPUI/FrontEnd/LoadMenu.lua` is outside both** (the repository's `VPUI/` folder,
+which VP's installer puts in the game folder under `Assets/DLC/VPUI`). **Done by 5295 (2026-12-07, MC #34915): the
+`GAME_ADDED` rule and an added-file row, section 19.** (Was, at 5287: "today the generator refuses it (exit 4); 5295
+needs a generator change or a `LEFT_OUT` entry, and the MC's ruling on writing that game-folder file".) The live driver `server/evidence/5287/drv_5287.sh` (a released installer laid, the table's files
+swapped by SHA-256 between the release's and the fixed bytes, checked against `vp_lua_fixes.tsv`; no TEST installer
+build) is reusable for any row of the mods form: change its `FILES` list.
+
+### 18.5 Hermetic test results [L, 2026-12-07 08:12-08:32, workstation, through testrun + `quietlock.py run`]
+
+`server/evidence/5287/suites_5287.sh` (C5_VP_CLONE = the ticket's own clone): `test_vpfix_build.py` 26 OK (the new
+rows, pins, authors, words, the unchanged 5.4.8 `left` row), `test_vp55.py` 11 OK (the checks page names #13672 ...
+#13805, "up to 13 Lua files"; the switch off keeps the eleven upstream files), `test_vpfix.py` 37, `test_vpui.py` 13,
+`test_install_removal.py` 74, `test_vp_own_fixes*.py` 7 + 7 + 6, `tools/harness/tests/test_installer.py` +
+`test_safety_static.py` 122 passed, `negative_control.py` PASS, `vp_lua_fixes.py --check` up to date (35 files); no
+skips (`server/evidence/5287/live/suites.txt`). Tests changed: `test_vpfix_build.py` (counts 32 -> 35, the 5.5 row
+list, a block per pull request) and `test_vp55.py` (the PR list, the row lists, the two word sentences);
+`install_stub.iss` needed nothing.
+
+### 18.6 Live on a Goldberg copy [L, 2026-12-07 08:12-09:00, c5h-55-d, VP 5.5 mods form with EUI, EXE 26577625]
+
+MC's placement #34841 (plain GAP). `server/evidence/5287/drv_5287.sh`: 0.1b7h1's own installer (`b28b9ef0...a380`)
+laid (`run_installer.py`, exit 0; its own 8 of 10 VP Lua rows placed) and removed at the end; the three files of this
+ticket swapped by SHA-256: arm A = Release-5.5's (what the copy and 0.1b7h1 have), arm P = the table's fixed files. In
+this form the copy has no `(2) Vox Populi/LUA/` folder: the EUI file `(3a) .../LUA/LoadScreen.lua` is the one in effect.
+Four new games, Tiny Continents, quick, Prince, two AIs, no city states, front-end Lua (5093/5116 assets plus
+`hotseat.lua` for `hotseat=2`: game type `GAME_HOTSEAT_MULTIPLAYER`, slots 0 and 1 human seats, started by
+`Events.SerialEventStartGame` without the staging room; `PreGame.IsHotSeatGame()` true in game). The load screen was
+polled every 2 s through `frontend.py ingame` and never clicked in hot seat; `hud.lua` read the state; results in
+`server/evidence/5287/live/`.
+
+| Arm | Load screen | After it | `Game.GetDeferredLayoutProgress()` |
+|---|---|---|---|
+| A-SP (5.5's files) | Continue shown at +98 s, paused by player 0 | click -> in game, unpaused | 0/0 |
+| A-HS | closed by itself at +94 s | the hand-over screen ("Next Player's Turn!", Seat 1); Continue -> unpaused, InGame, TopPanel, WorldView, UnitPanel, MiniMapPanel not hidden | 0/0 |
+| P-HS (#13803) | closed by itself at +94 s | the same | 0/0 |
+| P-SP | Continue shown at +92 s, paused by player 0 | click -> in game, unpaused | 0/0 |
+
+- **#13803:** a hot-seat game shows its interface at the start in both arms; single player is unchanged (it still waits
+  for the Continue click). **No difference between the arms on this route [L]:** with the patch on, nothing is deferred
+  at the load (0/0 in every arm), so 5.5's `WhenDeferredLayoutDone` calls `CompleteGameInit` at once and the two files
+  take the same path. The case the pull request fixes (a pending deferred layout in a network or hot-seat game whose
+  load screen's `SetUpdate` never fires, #13802) was not reached; that the fix removes it is [C] from 18.1, not seen
+  live. Hot seat on the patch had never been run before (`../06-tooling-and-workflows/idea-0400-hot-seat-hi.md`):
+  two hot-seat starts on 0.1b7h1, server drawing (`render.log` terrain HIDDEN -> OK), 0 Lua errors, no box.
+- **TRAP [L]:** `cli.py shot` pictures of this run show the world without any interface, in single player after the
+  click too: they are not evidence of a missing HUD; the Lua state is.
+- **#13805** (single-player arms; `tooltip.lua`: POLICY_MEDIA_CULTURE granted, the capital's BUILDING_STADIUM, its own
+  culture modifier 0, the city's 20; `GetHelpTextForBuilding(..., bShowProjectedYields)` read in the WonderPopup and
+  CityView Lua states): A "Projected yield modifiers when built: +20 [ICON_CULTURE]", P "... +20% [ICON_CULTURE]". The
+  first pick was POLICY_WORKERS_FACULTIES in the ProductionPopup state, then MEDIA_CULTURE in the others: the
+  `GameInfo` table's iteration order differed between Lua states of one game [L], so the script now takes the smallest
+  key (both arms used the same pick).
+- 0 Lua runtime errors in all four games. Restored: installer removed (exit 0), DLL `fd2fc01f`, config.ini,
+  VP64Options.ini and vpproxy.ini absent as at rest, the three Lua files at rest by hash, 62 autosaves restored and
+  verified (2 new autosaves moved to the work folder), `provision.py verify --quick` ok, claim released.
+
+### 18.7 Not verified
+
+- #13803's own case live on our side: a network or hot-seat game with a pending deferred layout (larger maps, or the stock 32-bit
+  route, where `IsMapLayoutHeld` defers; not on this patched Tiny route). Not tried by us: a stock arm, a network game, a
+  second human's view. (2026-12-08: upstream's tester covered the network case on stock, see 18.8.)
+- Hot seat started through the staging room (`Matchmaking.HostHotSeatGame`), the hand-over to the second seat, and a
+  hot-seat load: not run (this run started by front-end Lua and stopped at seat 1's first turn).
+- The 5.5 non-EUI form's `(2) Vox Populi/LUA/LoadScreen.lua` live (absent in the EUI copy); the modpack form; the rows
+  laid by a built installer of this branch (the hermetic suites build and lay them).
+- The two merged commits #13672 and #13735 live (their tooltip lines); read [C] only.
+
+
+### 18.8 Upstream's own test of the merged #13803 (2026-12-08)
+
+Upstream merged #13803 on 2026-12-08 01:38 UTC with head `e1297faf3`, the head our rows pin; merge commit `fd36a340b`
+[C: GitHub API, 2026-12-08 04:2x EST]. The upstream tester JohnsterID reported on the issue thread (relayed by the fork
+watcher, 2026-12-08 03:49 EST) [L, theirs, stock 32-bit game, not ours]:
+- With both changed LoadScreen.lua files and EUI: the interface appears at once for both players after a resync and
+  after loading a saved network game; no desyncs; hot seat fine.
+- Without the change, loading a saved network game alone reproduces the missing interface for the joining player (#13802).
+- Correction to "laid out at once": on a dense map the deferred layout is not finished in the first frames. A Small map
+  with farms and roads on nearly every plot ran at about 2 fps for a bit over a minute after the interface appeared;
+  the event stream stayed at or below 12 %. So #13803 moves the wait into the game; it does not shorten it.
+- #13777's crash one turn after a rejoin was not reproduced and is not explained by #13803; the tester suggests it stays
+  open or gets its own issue.
+
+For us: nothing changes in the rows (same head). A VP64 player on a dense map may see the same low-fps minute after a
+network load; not measured on the 64-bit route, where the layout is not held (18.7).
+
+## 19. The load menu refuses a save whose mods are not active: #13809 (JohnsterID), a file ADDED to the game folder (ticket 5295, D358, MC #34915, 2026-12-07)
+
+Upstream pull request #13809 (JohnsterID, trusted, opened 2026-12-07 10:48 UTC, "Don't load a save whose mods are not
+active", open when taken). Fetched read only into the ticket's own `--shared` clone `C:/c5-64bit-work/5295/cpd`
+(`server/evidence/5295/clone_5295.sh`, from VoxPopuliTeam/Vox-Populi, D378; `fork_identity.py set` on it; the owner's
+clone read only), 2026-12-07 09:4x EST: upstream master `525c91ea3`; `pr/13809` = `5b596238ae2ae6370b9526dabec5ed8c849f7d46`
+(the newest head at the take; GitHub: 2 commits, 1 file, +784). Nothing was sent upstream.
+
+### 19.1 The two commits [C: `git show`; the game's file compared by git blob hash]
+
+- `c629229e82fce4f59f08226f00247f65e16752f1` "Add the game's load menu to VPUI, unchanged": adds `VPUI/FrontEnd/LoadMenu.lua`,
+  git blob `0951d26e`, the same blob as the game's own `Assets/UI/FrontEnd/LoadMenu.lua` (c5h-55-d's install copy,
+  `git hash-object`). No Release (5.4.8, 5.5) and not upstream master has the file; neither `UI_bc1` nor `VPUI` has any
+  `LoadMenu` at 5.5 [C, `git ls-tree`; the c5h-55-d listing].
+- `5b596238a` "Don't load a save whose mods are not active" (+55/-1): a global `GetInactiveModsTooltip(savedMods)`:
+  counts the mods of the save the game would look up (all of them when an active mod that affects saves is missing from
+  the save or older than its `MinCompatibleSaveVersion`; else the save's mods less the active ones it has); under 2
+  look-ups it answers nil (the game's own activation handles one mod: scenarios, CP-only saves, saves without mods);
+  else a tooltip `TXT_KEY_MODDING_ERROR_SAVE_INCOMPATIBLE_MODS` (only with another active mod) +
+  `TXT_KEY_LOAD_MENU_REQUIRED_MODS` + up to 10 `[ICON_BULLET] title (v. N)` lines. `SetSelected` uses it, for single
+  player and hot seat only, when the game's own `CanLoadSaveResult` has no error, and `StartButton:SetDisabled(tooltip ~=
+  nil or ...)`. `OnStartButton` calls `collectgarbage()` first, in single player and hot seat: "closes the queries left
+  open by SetSelected, or the game can't change the database when it switches mods" (the database queries' Lua objects
+  are finalised, which ends their statements; the same class as 17's K53 and 0184) [C for the code; the finaliser
+  behaviour I]. Both text keys are base game's (`CIV5GameTextInfos_FrontEndScreens.xml`) [C], so the front end with no
+  mod active has them.
+- It answers our K52 (`../06-tooling-and-workflows/known-crash-causes.md`): a VP save loaded from the plain main menu's
+  LOAD GAME activates only (1) Community Patch and crashes (stock) or ends the server (patch on). With #13809 that
+  save's Load Game is greyed out. Not covered (the pull request says so): quick load, replays, CP-only installs (no
+  VPUI), another mod's own `LoadMenu.lua`.
+
+### 19.2 Where the file goes, and the MC's ruling [C: VPSetupData.iss at Release-5.5; MC #34915]
+
+VP 5.5's installer copies `VPUI\*` to `<game folder>\Assets\DLC\VPUI` for every VP component (not CP-only) and its
+`[InstallDelete]` wipes `Assets\DLC\VPUI` (and `UI_bc1`) on every VP install or uninstall. `VPUI_0/1/2.Civ5Pkg` list
+`<Directory>FrontEnd</Directory>` in their skins, so a `LoadMenu.lua` there replaces the game's own by name before any
+mod is active, in both forms (mods and modpack). Before 5295 the VP64 installer wrote into the game folder only in the
+modpack form (the pack under `Assets\DLC`) and, in both forms, the one file of 17 (`UI_bc1\GameSetup\PopulateUniques.lua`,
+MC #28561); it never created a file there. MC #34915 (09:5x): option (a), narrow: exactly one ADDED file, Release-5.5
+only (no 5.4.8 row), placed only when the VP DLL is a table one, the VPUI folder exists and the target is absent; our
+hash = already done, any other file left with one line; removed only on our hash; the VPUI page names the second
+game-folder file. Options not taken: a `LEFT_OUT` row (K52 stays reachable until VP's next release), a mod-folder copy
+(does not run: the target case has no mod active), a change of the game's own `Assets\UI\FrontEnd\LoadMenu.lua` (a
+Steam file).
+
+### 19.3 As built [C: code; L: hermetic tests 19.4]
+
+- `vp_lua_fixes.py`: `GAME_ADDED = {'VPUI/FrontEnd/LoadMenu.lua': ('Release-5.5',)}`; `added_row()`: for a release it
+  names, a `file` row with installed hash `-` (`ABSENT`), only when the release has no such file, the chain starts from
+  no file (the first commit's parent has none) and each later commit's parent is the file so far (the plain rule from
+  nothing; `APPLY_ON_TOP` refused); the fixed file = upstream's blob at the last commit, CRLF form. Any other release: a
+  `left` row ("MC #34915: added to the game folder for Release-5.5 only"). Two `FIXES` rows, `OPEN_PRS[13809]` pins
+  `5b596238a`, `PR_WORDS[13809]` "the crash of a save loaded while its mods are not active", `PR_AUTHORS[13809]`
+  JohnsterID (the notice names him by `notices.py`'s existing code). Regenerated (`server/evidence/5295/gen_5295.sh`):
+  **36 files** (was 35): `file Release-5.5 VPUI FrontEnd/LoadMenu.lua - cb4ee6287133ad1b10a6850580734a92f536029c3f0cdf5f0868dcce682d0319
+  27718 c629229e8...,5b596238a... 13809 -` and `left Release-5.4.8 VPUI FrontEnd/LoadMenu.lua`. A build clone needs
+  `pr/13809` (runbook 1.13; `tools/installer/README.md`).
+- `build_installer.py` `stage_vpfix`: a row with installed hash `-` must be a `GAME_ADDED` path and not an own fix, and the
+  release must have no such file (else refused, exit 4); the fixed file is checked by hash as any row.
+- `install.iss` `P64PlaceVpFixes`: a `VPUI\` row: only `VPUI\FrontEnd\LoadMenu.lua` with `-` (any other VPUI row is left
+  and named "a file of the game folder that the installer does not change"; `-` on any other row is "a line not
+  understood"); no game folder or no `Assets\DLC\VPUI\FrontEnd` folder: "not installed"; target absent: placed
+  (`P64PlaceFile`, checked by hash) and recorded as a `vpfix` step with H1 `-`; our hash there: "already fixed"; any other
+  file: left with one `vpfix left (a file the installer did not put there: another mod's or a newer Vox Populi's)` line in
+  the log and `vpproxy.ini`. The summary adds "(N of them added: Vox Populi has no such file)". `P64Revert`: a `vpfix`
+  step with H1 empty is deleted only when its hash is still ours AND the proxy holds VP's place (as a replaced file:
+  after a VP update a file of that name is the new VP's); absent = "already gone" (VP's reinstall wipes VPUI); any other
+  hash left. The removal's backup pre-check skips it (no backup). The record format is unchanged.
+- `patch64.iss` (the VPUI page and the checks line): "This installer does not change that folder, except that its Lua
+  fixes may add one file to it, VPUI\FrontEnd\LoadMenu.lua (Vox Populi's fix of the load menu), where there is none. The
+  only other file of the game folder it may change is EUI's ... PopulateUniques.lua, ...".
+
+### 19.4 Hermetic test results [L, 2026-12-07 09:48-10:2x, workstation, through testrun + `quietlock.py run`]
+
+`server/evidence/5295/suites_5295.sh` (C5_VP_CLONE = the ticket's clone): `test_vpfix.py` 61 OK (24 new,
+`VpGameFolderAdd` in both forms: added and deleted by hash, already fixed kept, another file left, no VPUI folder, no
+game folder, another VPUI row never written, changed after the install left, VP changed over the patch leaves it, VP's
+reinstall removed it, a fault at every step rolled back, update keeps it, update with the box off takes it away);
+`test_vpfix_build.py` 31 OK (the committed rows, pins, words, author; `GameAddedTest`: the added row, the `left` row,
+refused when the release has the file, refused when the chain does not start from no file, refused without the rule);
+`test_vp55.py` 11 OK (the real build stages the added file from the clone; the checks page: "... and the crash of a save
+loaded while its mods are not active (pull requests ... #13805 and #13809) ...: up to 14 Lua files of Vox Populi 5.5");
+`test_vpui.py` 13 OK (after its text expectation was updated: TRAP, the VPUI page's sentence is asserted in two places
+there); `test_install_removal.py` 74, `test_vp_own_fixes*.py` 7 + 7 + 6, `tools/harness/tests/test_installer.py` +
+`test_safety_static.py` 122 passed, `negative_control.py` PASS, `vp_lua_fixes.py --check` up to date (36 files).
+
+### 19.5 Live: not run [L for what happened, 2026-12-07 11:13-11:22, c5h-55-d, VP 5.5 mods form with EUI, EXE 26577625]
+
+Plan (`server/evidence/5295/drv_5295.sh`, dry OK; MC GAP #34923, desk gate clear 11:13): a CP-only Tiny new game on VP's
+own DLL to make a CP-only save, then 0.1b7h1's installer, the added file swapped by SHA-256 (arm A absent, arm P the
+table's file), the plain main menu's LOAD GAME with a REL55-TINY_0008 copy (Load Game enabled in A, greyed with the mods
+tooltip in P) and the CP-only copy (loads in P), and MODS > NEXT > LOAD in P. What happened: rest and the 62-autosave
+snapshot taken; the CP-only start (`prep_new.py ... "cp"`, the patch off) raised the EXE's **`Texture Load Error`
+`Unable to load texture [DC45_WorkerPlanner.dds]` [OK]** box at 11:17:45, before the game started. It is the runbook's
+known trap (runbook, the leader-screen paragraph: on an EUI instance a load without the EUI compatibility mod (3a) shows
+it every time, because only (3a) carries the texture CP 5.5's `WorkerPlanner.lua` asks for); a stock VP 5.5 box, not the
+patch's and not #13809's (MC #34954). The plain `cli.py dismiss --button OK --requested-by MC` refused it (exit 2: "the
+settled-save check needs a human-turn check"; no game had started), the coordinator-override path was not taken (MC
+#34959), and the plain `cli.py stop` refused too (exit 2: a dialog is open). The instance was left running on the box
+under the claim for the MC (#34962). **TRAP for the next live run of a CP-only save on an EUI instance:** the box comes
+before the game starts, where only a coordinator's override can press it; make the CP-only save on an instance without
+EUI, or plan the override with the MC before launching. No arm of #13809 itself ran: its behaviour is [C] from 19.1
+and the installer route [L] only in the hermetic suites (19.4).
+
+### 19.6 Not verified
+
+- Both behaviours live: the greyed Load Game with its tooltip for a VP save in the plain main menu, and a CP-only save
+  loading from the plain main menu (the `collectgarbage()` change). Re-run: `drv_5295.sh` on an instance without the
+  box's cause (a non-EUI copy for the CP-only save), or with the MC's override planned; the VP-save arms need no CP-only
+  save.
+- The added file laid by a built installer of this branch on a real game folder (the hermetic suites lay and remove it
+  in fixture trees with the real `install.iss`).
+- That the `collectgarbage()` call closes every query `SetSelected` leaves open (the finaliser path) [I]; the modpack
+  form (no `Modding` activation; the function answers nil there [I]); hot seat's load list; 5.4.8 (not taken, MC #34915).
+
+### 19.7 Vox Populi 5.5.1: #13827, the re-submission (ticket 5381, D223, MC #37589, 2026-12-09)
+
+Upstream merged #13809 after the 5.5.1 tag (`ba471a65e`, 2026-12-08 20:28 UTC) and reverted it a minute later (#13821),
+so 5384 left it out of 5.5.1 (`DROPPED`, MC #36791). JohnsterID re-submitted it as #13827 (head `7151a94eb`, three
+commits on upstream master `30c62b947`); the revert was for luacheck warnings only. The installer takes #13827 for
+Release-5.5.1 (`RELEASES_OF`), and 5.5 keeps #13809. What the three commits are, and the check that the change from
+`5b596238a` is lint only: `../06-tooling-and-workflows/installer-notes.md` 27.
+
+## 20. Database XML through the same route? #13818's three XML files: no rows (ticket 5372, D358, MC #36156, 2026-12-08)
+
+Upstream #13818 (espionage duration texts) changes one DLL line and three of VP's database XML files; its DLL half and
+the dependence between the halves are in [upstream-dll-takes.md](upstream-dll-takes.md) section 17. Evidence
+`server/evidence/5372/` (`xmlform.log`, `md5check.log`, `inspect.log`). The MC chose route (a) (#36156): **no installer
+rows for XML**; the DLL line waits for the VP release that carries the XML. Recorded here for the next take that
+changes VP's database files.
+
+- **The generator lays `.lua` only today** [C: `tools/installer/vp_lua_fixes.py` 375-376, 437-438, 478-479: "only .lua
+  files are handled (their installed form is CRLF)", exit 4].
+- **The installed form of a database XML file is the same rule as Lua's** [C, `md5check.log`]: Release-5.5's
+  `.gitattributes` has `*.xml eol=crlf` (and `*.sql`); the three blobs are LF only (0 CR bytes), and the MD5 of each blob
+  with every LF turned into CRLF equals the md5 its `.modinfo` lists (`NewEventTables.xml` `641EE123...` in CP v152,
+  `NewCityEvents.xml` `277F26C4...` and `Events/NewEventText.xml` `EBE63ADA...` in VP v17); the raw blob's MD5 does not.
+  So allowing `.xml` in the four mod folders is a small generator change (the CRLF rule and the refusal of a blob holding
+  a CR carry over). (A trap met here: Git Bash's `grep -c $'\r$'` counted every line of these LF-only blobs as CRLF;
+  count CR bytes in Python.)
+- **It would reach the mods form only** [C for the files; I for the import]: the files are loaded by `<UpdateDatabase>`
+  actions of the `.modinfo` (CP v152 line 840; VP v17 lines 1452 and 1615). In the modpack form the game's database is
+  the Modpack Maker's snapshot (`Override\CIV5Units.xml`, the whole database; `Override\CIV5Units_Mongol.xml`, the text
+  tables; `../06-tooling-and-workflows/installer-notes.md` 14.1); the copies under the pack's `Mods\` are not imported, as
+  the package file has no `UpdateDatabase` actions [I]. A replaced XML file there changes nothing, so a modpack player
+  would get a DLL line without the text it needs. Whether the game re-imports a replaced XML file in the mods form at the
+  next mod activation (no stale cache) was not checked live.
+- **Other weights against XML rows** [I]: a database row that changes a game rule (`Expires` on Arson Docks) through the
+  installer makes the patched mods form's rules differ from an unpatched VP of the same version (multiplayer with an
+  unpatched player, and the modpack form); a text-only file does not.
+- **When a later take needs XML rows** (smallest route, not built): allow `.xml` (and `.sql`) in the four mod folders
+  with the Lua CRLF rule; text-only files first; name the modpack form as not served on the finished page; one live check
+  in the mods form that the changed text shows after the install (a fresh mod activation), and one that removal restores
+  it.

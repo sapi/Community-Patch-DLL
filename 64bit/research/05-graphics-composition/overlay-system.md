@@ -609,6 +609,11 @@ the camera publish, and from the OMSetRenderTargets hook for the verify mode); r
 contract, offsets kept; 3703 added `missedTotal` at +60, `faultsTotal` at +64, the slot's `texEpoch` at +304 and the
 reader-only reason `VPOVLF_VERSION` = 8, all in reserved bytes). Tests: `shell/tests/test_overlay_tap.py` (stand-in),
 `server/tests/render/overlay/test_reader_overlay.py` with `test_reader_tool.cpp` / `test_reader_build.py`.
+(Ticket 5291, 2026-12-07 `[L]`): `test_reader_tool.exe` writes stdout unbuffered; before, its last `result:` line could be
+lost at exit under load (rc right, line missing) when a DLL's process detach met a lock held by a thread ExitProcess had
+killed, before ucrtbase's flush. Its tests name a missing expected line; the tests-only flag `--end-hard`
+(TerminateProcess after the clean-up) checks that the line survives an end without detach calls. Cause, probe and runs:
+[test-health-on-main.md](../06-tooling-and-workflows/test-health-on-main.md) section 9.
 
 - **EXE checks before the first read** [C, llvm-objdump of the Ghidra input copy, SHA-256 b2ce96ae...; checked against
   the installed EXE by `test_overlay_signatures_match_exe_on_disk`]: eight byte patterns, each a description of what the

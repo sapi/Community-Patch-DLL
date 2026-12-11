@@ -9,14 +9,17 @@
 namespace c5r { namespace unitanim {
 
 void ControllerPose::setProgram(int32_t player, int32_t id, uint32_t figure, const PoseProgram& program) {
+    mayChange("ControllerPose::setProgram");   // 5250: the frozen check (units.h FrozenCaches)
     Entry& e = programs_[std::make_tuple(player, id, figure)];
     if (e.gen != gen_) ++count_;
     e.gen = gen_;
     e.program = program;   // 0441: assigned into the entry's storage (no new node, vectors and strings reused)
     e.rfile = nullptr;
+    e.nsplit = 0;          // 5240
 }
 
 void ControllerPose::clearPrograms() {
+    mayChange("ControllerPose::clearPrograms");   // 5250
     // 0441: entries of figures not set in this frame stay for reuse while they are not more than the frame's own
     if (programs_.size() > 2 * count_ + 64)
         for (auto it = programs_.begin(); it != programs_.end();)
@@ -31,6 +34,7 @@ const PoseProgram* ControllerPose::program(int32_t player, int32_t id, uint32_t 
 }
 
 units::UnitStatus ControllerPose::rows(const units::PoseRequest& req, units::Float4 out[units::kPaletteBones * 3]) {
+    mayChange("ControllerPose::rows");   // 5250
     for (uint32_t i = 0; i < units::kPaletteBones * 3; ++i) {
         out[i] = units::Float4();
         if (i % 3 == 0) out[i].x = 1;
@@ -66,6 +70,42 @@ units::UnitStatus ControllerPose::rows(const units::PoseRequest& req, units::Flo
         e.rskel = skel;
     }
     return module_.rowsProgram(req, e.resolved, out);
+}
+
+// 5240: rows()'s look-ups, failures and messages in its order; the program handed on is one that stays put for the
+// frame (controller_pose.h).
+units::UnitStatus ControllerPose::resolve(const units::PoseRequest& req, units::PoseResolve& ctx) {
+    mayChange("ControllerPose::resolve");   // 5250
+    if (!req.unit)
+        return units::UnitStatus::fail(units::UnitCode::BadInput, "controller pose request without a unit");
+    auto it = programs_.find(std::make_tuple(req.unit->player, req.unit->id, req.figure));
+    if (it == programs_.end() || it->second.gen != gen_)
+        return units::UnitStatus::fail(units::UnitCode::BadInput,
+                                       "no pose program for unit (" + std::to_string(req.unit->player) + ", " +
+                                           std::to_string(req.unit->id) + ") figure " + std::to_string(req.figure));
+    Entry& e = it->second;
+    const PoseProgram* p = &e.program;
+    bool unresolved = false;
+    for (const TrackMaskWeights& m : p->masks)
+        if (!m.binding.empty() && m.bones.empty()) unresolved = true;
+    if (!unresolved) return module_.resolveProgram(req, *p, ctx);
+    if (!req.model || !req.model->file || !req.mesh)
+        return units::UnitStatus::fail(units::UnitCode::BadInput, "pose request without model file or mesh");
+    const int32_t skel = meshSkeleton(*req.model->file, req.mesh->index);
+    const c5m::FileInfo* file = req.model->file.get();
+    for (size_t k = 0; k < e.nsplit; ++k)
+        if (e.split[k]->file == file && e.split[k]->skel == skel) return module_.resolveProgram(req, e.split[k]->program, ctx);
+    if (e.nsplit == e.split.size()) e.split.emplace_back(new Resolved());
+    Resolved& r = *e.split[e.nsplit];
+    r.program = *p;
+    const AnimStatus ms = resolveTrackMasks(*file, skel, r.program);
+    if (!ms.ok())   // as rows(): not kept, asked again by the next mesh
+        return units::UnitStatus::fail(units::UnitCode::BadModel, std::string(name(ms.code)) + ": " + req.model->gr2 +
+                                                                      " mesh " + req.mesh->name + ": " + ms.text);
+    r.file = file;
+    r.skel = skel;
+    ++e.nsplit;
+    return module_.resolveProgram(req, r.program, ctx);
 }
 
 int32_t meshSkeleton(const c5m::FileInfo& model, uint32_t mesh) {

@@ -288,6 +288,7 @@ class Fields(unittest.TestCase):
             'options': [[], 'ServerUnits=1', 5],             # ticket 0574 (also refused without shell_config i3)
             'purity_allowed_drops': [[], 'x', 5],   # ticket 0574 (MC #7046); bad entries: test_purity_allowed_drops
             'pgo_commit_override': [[], 'x', 5],   # ticket 5087; bad members: test_take_release_pgo.py
+            'option_offers': [[], 'AirAnimationMaxSeconds=3', 5],   # ticket 5388; bad members: test_i3_option_offers
         }
         self.assertEqual(set(cases), set(descriptor._REQUIRED) | set(descriptor._OPTIONAL))
         for f, values in cases.items():
@@ -388,6 +389,30 @@ class Fields(unittest.TestCase):
                 ({'Renderer': {'ServerUnits': 1}, 'RENDERER': {'ServerArc': 1}}, 'options.RENDERER', 'twice')):
             with self.subTest(options=options):
                 self.assertRefused(i3(options), field, text)
+
+    def test_i3_option_offers(self):   # ticket 5388 (D392)
+        d = copy.deepcopy(GOOD)
+        d['shell_config'] = 'i3'
+        d['options'] = {'Extras': {'AirAnimationMaxSeconds': 0}}
+        self.assertIsNone(self.load(d).option_offers)                       # absent: None
+        d['option_offers'] = {'Extras': {'AirAnimationMaxSeconds': 3}}
+        self.assertEqual(self.load(d).option_offers, {'Extras': {'AirAnimationMaxSeconds': 3}})
+        self.assertEqual(self.load(d).options, {'Extras': {'AirAnimationMaxSeconds': 0}})   # the set is unchanged
+        for bad, field, text in (({'Extras': {'AirAnimationMaxSeconds': '3'}}, 'option_offers.Extras.AirAnimationMaxSeconds',
+                                  'integer'),
+                                 ({'Renderer': {'ServerRenderer': 1}}, 'option_offers.Renderer.ServerRenderer',
+                                  'vp64helper on'),
+                                 ({'Extras': {}}, 'option_offers.Extras', 'empty section')):
+            d['option_offers'] = bad
+            with self.subTest(bad=bad):
+                self.assertRefused(d, field, text)
+        for shell in ('thin', 'i2'):
+            d2 = copy.deepcopy(GOOD)
+            d2.pop('options', None)
+            d2['shell_config'] = shell
+            d2['option_offers'] = {'Extras': {'AirAnimationMaxSeconds': 3}}
+            with self.subTest(shell=shell):
+                self.assertRefused(d2, 'option_offers', 'only with shell_config i3')
 
     def test_mod_lookup(self):
         d = self.load(GOOD)

@@ -427,7 +427,7 @@ bool CaseStallSteps()
 		for(int64_t t = 49; k < 2000 && !w.failed(why); ++k, t += 33)
 			w.onFrame(false, t);
 		EXPECT(w.failed(why) && k >= 909 && k <= 911 && why.find("of frames that ran") != std::string::npos &&
-		       why.find("render_units_ready_hold_ms=30000") != std::string::npos && why.find("(D118)") != std::string::npos);
+		       why.find("render_units_ready_hold_ms=30000") != std::string::npos && why.find("the server cannot draw the units") != std::string::npos);
 	}
 	{
 		TestSection sec;
@@ -558,7 +558,7 @@ bool CaseFilterFatal()
 		EXPECT(w.failed(why) && w.phase() == ModeWriter::kFailed && w.counters().filterFatal == 1 && w.counters().fatal == 1);
 		EXPECT(why ==
 		       "units: the compositor's unit filter cannot drop the EXE's pass-0 unit draws (path 2 refused the EXE's renderer; "
-		       "filterState 0x102) while it has latched the unit bit: units drawn twice (D118)");
+		       "filterState 0x102) while it has latched the unit bit: units drawn twice");
 		EXPECT(LogCount("LOUD: " + why) == 1);
 		EXPECT(w.bit() == 0 && sec.mode()->word == 0 && sec.mode()->changes == changes + 1 && sec.mode()->readyLossTotal == 0);
 		EXPECT(w.counters().losses == 0);   // not a readiness loss
@@ -602,7 +602,7 @@ bool CaseFilterReasons()
 		char tail[64];
 		snprintf(tail, sizeof(tail), "; filterState 0x%X)", VPFILTER_WORD(VPFILTER_CANNOT_DROP, r));
 		EXPECT(why.find(std::string("(") + want[r] + tail) != std::string::npos);
-		EXPECT(why.find("units drawn twice (D118)") != std::string::npos && why.compare(0, 7, "units: ") == 0);
+		EXPECT(why.find("units drawn twice") != std::string::npos && why.compare(0, 7, "units: ") == 0);
 	}
 	return true;
 }

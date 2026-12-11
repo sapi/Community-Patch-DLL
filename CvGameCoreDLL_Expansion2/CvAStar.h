@@ -19,6 +19,16 @@
 
 #include "CvAStarNode.h"
 #include <queue>
+#if defined(VP64_SPEED_P5)
+// the P5 package (ticket 5322)
+#include "VP64SpeedP5.h"
+#endif
+#line 22
+#if defined(VP64_SPEED_P6)
+// the P6 package (ticket 5325)
+#include "VP64SpeedP6.h"
+#endif
+#line 22
 
 class CvAStar;
 typedef int(*CvAPointFunc)(int, int, const SPathFinderUserData&, const CvAStar*);
@@ -203,6 +213,58 @@ public:
 	// the enemy-reach cache (VP64SpeedDanger.h): the nodes the last search closed, read for an entry's region
 	const std::vector<CvAStarNode*>& VP64ClosedNodes() const { return m_closedNodes; }
 #endif
+#if defined(VP64_SPEED_MISSIONARY)
+	// ticket 0965 (c5-64bit-patch): the missionary target choice reads the plots its failed searches closed. True when
+	// the last search ran and ended with its open list empty (FindPathWithCurrentConfiguration's "search exhausted"):
+	// m_pBest is NULL then and the closed list holds the start node at least; a search refused before its start node
+	// (no valid destination, a refused configuration) leaves the closed list empty, a found path leaves m_pBest set.
+	bool VP64MissionaryLastSearchExhausted() const { return m_pBest == NULL && !m_closedNodes.empty(); }
+	const std::vector<CvAStarNode*>& VP64MissionaryClosedNodes() const { return m_closedNodes; }
+#endif
+#line 206
+#if defined(VP64_SPEED_P5)
+	// the P5 package (VP64SpeedP5.h, ticket 5322): this finder's per-plot memos of one search (PF9, PF14) and the
+	// destination table of GetMultiplePaths (PF15). Owned by the finder object; live only inside one search, which
+	// neither lets go of the game-core lock nor raises a hook.
+	VP64P5::FinderData& VP64P5Data() const { return m_kVP64P5; }
+	VP64P5::PlotMemo& VP64P5Memo(const CvAStarNode* node) const
+	{
+		const size_t nCells = (size_t)m_iColumns * (size_t)m_iRows;
+		if (m_kVP64P5.vMemo.size() != nCells)
+			m_kVP64P5.vMemo.assign(nCells, VP64P5::PlotMemo());
+		return m_kVP64P5.vMemo[(size_t)node->m_iX * (size_t)m_iRows + (size_t)node->m_iY];
+	}
+	// PF12: a fresh stamp for one extra-children list (0 is never a live stamp; on the wrap every memo's mark is cleared)
+	unsigned int VP64P5NextSeen() const
+	{
+		if (++m_kVP64P5.uSeenStamp == 0)
+		{
+			for (size_t i = 0; i < m_kVP64P5.vMemo.size(); i++)
+				m_kVP64P5.vMemo[i].uSeen = 0;
+			m_kVP64P5.uSeenStamp = 1;
+		}
+		return m_kVP64P5.uSeenStamp;
+	}
+	mutable VP64P5::FinderData m_kVP64P5;
+#endif
+#line 206
+#if defined(VP64_SPEED_P6)
+	// the P6 package (VP64SpeedP6.h, ticket 5325): this finder's kept unit inputs of one unit path search (PF1) and its
+	// per-plot end-turn terms (PF1). Owned by the finder object; live only inside one search, which neither lets go of
+	// the game-core lock nor raises a hook (the package's guard).
+	VP64P6::FinderData& VP64P6Data() const { return m_kVP64P6; }
+	VP64P6::PlotMemo& VP64P6Memo(int iX, int iY) const
+	{
+		const size_t nCells = (size_t)m_iColumns * (size_t)m_iRows;
+		if (m_kVP64P6.vMemo.size() != nCells)
+			m_kVP64P6.vMemo.assign(nCells, VP64P6::PlotMemo());
+		return m_kVP64P6.vMemo[(size_t)iX * (size_t)m_iRows + (size_t)iY];
+	}
+	// true when this search's kept data are filled and the package may act
+	bool VP64P6Active() const { return m_kVP64P6.bAllowed && m_kVP64P6.uKeepGen == m_iCurrentGenerationID; }
+	mutable VP64P6::FinderData m_kVP64P6;
+#endif
+#line 206
 
 	//--------------------------------------- PROTECTED FUNCTIONS -------------------------------------------
 protected:
@@ -391,6 +453,7 @@ int InfluenceCost(const CvAStarNode* parent, const CvAStarNode* node, const SPat
 
 int BuildRouteCost(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, CvAStar* finder);
 int BuildRouteValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
+void InvalidateRouteSearchMemo();
 
 int RebaseValid(const CvAStarNode* parent, const CvAStarNode* node, const SPathFinderUserData& data, const CvAStar* finder);
 int RebaseGetExtraChildren(const CvAStarNode* node, const CvAStar* finder, vector<pair<int,int>>& out);
@@ -420,6 +483,7 @@ namespace PathHelpers
 	int CountPlotsOwnedAnyoneInPath(const SPath& path, PlayerTypes eExceptPlayer);
 	CvPlot* GetPathFirstPlot(const SPath& path);
 	CvPlot* GetPathEndFirstTurnPlot(const SPath& path);
+	int GetUITurnNumber(const CvUnit* pUnit, const SPathNode& node);
 }
 
 #endif	//CVASTAR_H

@@ -3291,7 +3291,7 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 	if (bFromDLL)
 	{
 		szBaseMsg = ""
-			"The game has crashed due to a code error in the gamecore dll. Please report the issue at https://github.com/LoneGazebo/Community-Patch-DLL/issues so it can be fixed.\n"
+			"The game has crashed due to a code error in the gamecore dll. Please report the issue at https://github.com/VoxPopuliTeam/Vox-Populi/issues so it can be fixed.\n"
 			"\n"
 			"Please provide the VP version number, the list of other mods in use, the minidump if one was created, crashes.log, CvAssert.log if present, and a screenshot of this message. If possible, attach a savegame from immediately before the crash.\n"
 			"Minidumps, crashes.log and CvAssert.log are located in %s\n"
@@ -3301,7 +3301,7 @@ LONG WINAPI CustomFilter(EXCEPTION_POINTERS* ExceptionInfo)
 	else
 	{
 		szBaseMsg = ""
-			"The game has crashed for an unknown reason. If you see this popup repeatedly please create a report at https://github.com/LoneGazebo/Community-Patch-DLL/issues.\n"
+			"The game has crashed for an unknown reason. If you see this popup repeatedly please create a report at https://github.com/VoxPopuliTeam/Vox-Populi/issues.\n"
 			"\n"
 			"When creating a report, please provide the VP version number, the list of other mods in use, any minidumps created, crashes.log, CvAssert.log if present, and a screenshot of this message. If possible, attach a savegame from immediately before the crash.\n"
 			"Minidumps, crashes.log and CvAssert.log are located in %s\n"
@@ -3591,6 +3591,7 @@ void CvGlobals::uninit()
 	SAFE_DELETE(m_pAchievements);
 	SAFE_DELETE(m_pImprovements); // player uses the improvement count in deallocating.
 	SAFE_DELETE(m_pTechs);        // improvements uses tech to deallocate. arrghh!
+	Lazy2DArray::FreeZeroTables(); // every database entry is gone now
 
 	m_kGlobalDefinesLookup.Release();
 
@@ -7966,7 +7967,20 @@ int CvGlobals::getInfoTypeForString(const char* szType, bool hideAssert) const
 		return -1;
 
 
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 7970
 	InfosMap::const_iterator it = m_infosMap.find(szType);
+#else
+	// VP64 (ticket 5181): m_infosMap is a stdext::hash_map keyed by std::string, which has no lookup by const char* under
+	// C++14, so find(szType) built a temporary std::string per call: a heap block and its free for every key longer than
+	// the STL's 15-character inline buffer ("UNITCOMBAT_RECON" from CvUnit::visibilityRange on every call). The key is
+	// copied into a buffer of this thread instead, which keeps its capacity: the same key, the same find, no heap call
+	// once the buffer has grown to the longest key. Per thread, so two threads never share it; find calls nothing back.
+	static thread_local std::string s_strInfoKey;
+	s_strInfoKey.assign(szType);
+	InfosMap::const_iterator it = m_infosMap.find(s_strInfoKey);
+#endif
+#line 7971
 	if(it!=m_infosMap.end())
 	{
 		return it->second;

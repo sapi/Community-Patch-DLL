@@ -178,14 +178,92 @@
 # x64-5214-culture-bomb-no-city, author kept, no cherry-pick line). A fast-forward of x64-vp55-0.1b7. PGO: the profile
 # lines below stay those of 126d6de1a under the same override (pgo_commit_override names 35ed84e90).
 # (Replaced: 9455eae6c, Release-5.5-61-g9455eae6c0, fingerprint d9555da5...61fe 493 files.)
+# Re-pinned by ticket 0960's rebuild on the release line (D346; MC #30774, MC-B #30777), 2026-12-05: x64 bc9f5dde3 =
+# 35ed84e90 (beta 7's released pin, above) + 0960's picks, each a plain cherry-pick (authors kept, committer the public
+# handle, no cherry-pick line, D329): the revert of the old #13522 form 9a28b7cf2 + upstream's revised #13522 (= master's
+# e0be729c4, the same patch-id) + the open heads of #13720 (danger plots rebuilt only on the game core thread), #13728
+# (deal-renewal message check), #13737 (a game option's default kept on turn 0) + three x64-only speed packages behind
+# marker defines: 0964's VP64_SPEED_POLICY, 0965/0976's VP64_SPEED_MISSIONARY (with a marker header), 5181's
+# VP64_SPEED_SMALLHEAP (eight commits) + its #line fix in CvGlobals.cpp + upstream #13779 (fallout restored when a
+# nuclear blast hits an empty area, ticket 5217) + one more #line fix in CvCity.cpp (the released #13757 pick adds four
+# lines above two 5181 blocks). Left out as already on the release line by patch-id: #13725, #13732, #13733, #13778.
+# The tree equals a three-way merge of 0960's first head e52cc6540 (on d351d20b3) with 35ed84e90, plus the CvCity.cpp
+# #line fix. Local fork branch x64-0960-on-0.1b7, for the MC to push; the MC fast-forwards x64-vp55-defer-render-events
+# to it after the gates. Fingerprint (src_fingerprint.py --git <fork copy> --commit bc9f5dde3 and --dir of a plain copy).
+# deps/i0.lock moves with it (536ab00f1: the same upstream picks on 74b8a6bf1, no speed package). Evidence:
+# research/03-dll-engine-boundary/upstream-13522-address-space.md section 6.12. (0960's first head e52cc6540 on
+# d351d20b3, Release-5.5-67-ge52cc6540e, was never locked on main: it missed 13 of beta 7's 17 commits.)
+# (Replaced: 35ed84e90, Release-5.5-62-g35ed84e905, fingerprint d6a17ee6...68f9 493 files, branch x64-vp55-0.1b7.)
+# Re-pinned by ticket 5277, 2026-12-06 (epic 0562's pin batch, default on by the MC's word #33090/#33188; for beta 8,
+# not the 0.1b7h1 hotfix): x64 b2690b0e1 = bc9f5dde3 (above) + two x64-only speed packages, each one commit picked with
+# --no-commit and committed with its own message (author and committer the public handle, author dates kept, no
+# cherry-pick line, D329; patch-ids equal to the sources): ticket 5320's VP64_SPEED_TRADE with TR4, TR7, TR8
+# (perf/speed-trade-55 1ae1b885f -> acf43168a; marker header VP64SpeedTrade.h) and ticket 5323's VP64_SPEED_P4
+# (perf/speed-p4-55 ab766767e -> b2690b0e1; marker header VP64SpeedP4.h). The two touch no file in common; every
+# #line after a package block names bc9f5dde3's logical line (linecheck55.py OK, 9 files); the tree equals a three-way
+# merge of the two package commits over bc9f5dde3 (perf/evidence/0562/5277/check_5277.sh). The defines come from
+# tools/x64-dll/build.py MARKER_DEFINES (the two rows added by 5277), never PREDEFS. Local fork branch
+# x64-0562-on-0.1b7, for the MC to push; the MC fast-forwards x64-vp55-defer-render-events to it after the gates.
+# Fingerprint (src_fingerprint.py --git <fork copy> --commit b2690b0e1 and --dir of a plain copy, equal). deps/i0.lock
+# does not move (the packages are x64 only). Evidence: perf/evidence/0562/5277/, research/08-performance/
+# speedup-trade.md and speedup-second-tier-plan.md.
+# (Replaced: bc9f5dde3, Release-5.5-81-gbc9f5dde3b, fingerprint 4a7329b5...00c0 497 files, branch x64-0960-on-0.1b7.)
+# Re-pinned by ticket 5381 step 0 (impl-5381a), 2026-12-08 (beta 8, 0.1b8, D392/D395/D396): x64 077dc9808 = arm U + epic
+# 0562's seven speed packages, all default on by their marker headers (tools/x64-dll/build.py MARKER_DEFINES rows of 5381),
+# + the five H1 upstream changes for VP 5.5.1 (D396: beta 8 is for VP 5.5.1 only), see below.
+# Arm U = x64-0.1b8-u2 ef800f36b: impl-5381b's x64-0.1b8-upstream 447c99146 (b2690b0e1 + upstream master's DLL changes
+# since Release-5.5 to aca3e581e, D395, + its #line commit) + ticket 5294's five x64 picks (#13807 without its CvTreasury
+# commit, #13808, #13518, #13519; patch ids equal) + one #line commit (renum_pin_5381.py). On U, in this order: P3 (one
+# fresh commit of 1ae1b885f..4df231818; TA11 and TA17 stay behind their own defines, off), P5 (1ae1b885f..d627ef1f6), P6
+# (d627ef1f6..8c7dbbf06), P7 (0851c492b), P11 (dd834e00e), PO1 (06d0ed3aa), then one #line commit; author and committer
+# the public handle, picks keep their author dates, no cherry-pick line (D329). Two packages ADAPTED to upstream changes
+# (lead-0562 #36568 and #36574 on 0562): P3's A5 skip moved into the second loop of upstream #13674's FindUnitsForHarassing;
+# P7's two reverse-path #if lines gated by upstream #13710's reverseTarget condition. Checks
+# (tools/release/evidence/5381/check_5381.sh rc 0): linecheck55 OK 17 files, every package's added lines equal its
+# source's (P7 after its 2 recorded lines), every #line of the head agrees with the package-free text (27 files), the
+# silent #else-drift scan finds only P7's adapted pair. Then P14 (ticket 5326, merged with default ON, MC #36693): one
+# fresh commit of 8c7dbbf06..d9756e73e (perf/speed-p14; PF5 and PF7 of the path finder, files CvAStar.cpp and
+# VP64SpeedP14.h; patch id equal to its source's) and one #line commit (10 numbers); check_5381.sh over U..434786df9
+# rc 0 (P14's #else drift 0; its one function-overlap flag is a span artefact, lead-0562 #36669). Then the five H1
+# holds of upstream master, now taken for VP 5.5.1 (D396; Release-5.5.1 = 7b6fd9864 = aca3e581e + a version commit with
+# no DLL source change), each with its DLL part only (its Lua/XML/SQL part is VP 5.5.1's data), author and date kept,
+# patch id equal to its DLL part: 1797b2825 (#13668), 7c2783c0d (#13648), 14656b83c (#13702), 12efaaaac (#13818),
+# ef8ebb570 (Worker Planner text keys); then the pin packages' #line numbers of arm U-h1 (5, CvAStar.cpp) and one speed
+# #line commit. Arm U-h1 = x64-0.1b8-u2-h1 b29f41ad5 (ef800f36b + the five + its #line commit). check_5381.sh over
+# U-h1..077dc9808 rc 0 (linecheck55 OK 17 files; #else drift 0 against the five). Local fork branch x64-0.1b8-pins-h1,
+# pushed to the handle's fork on the MC's GO 2026-12-08 17:43 EST (#36997); the `branch` line names it (MC #37004,
+# 2026-12-08; it read x64-vp55-defer-render-events, which is not moved). Fingerprint
+# (src_fingerprint.py --git <fork clone> --commit 077dc9808 and --dir of a plain copy, equal).
+# (Superseded the same day before any build of them shipped: 434786df9 = the seven packages without the H1 changes,
+# Release-5.5-130, fingerprint 24d8e213...3dc0 506 files, local branch x64-0.1b8-pins-p14; 249aac2a2 = the six packages
+# without P14, Release-5.5-128, fingerprint 1598bc69...0c05 505 files, local branch x64-0.1b8-pins.) deps/i0.lock moves with it (i0-0.1b8-u2 374fda025: the same
+# upstream changes on 536ab00f1, no speed package). PGO profile: retrained for this pin by step 0 (the lines below move
+# with it). Evidence: tools/release/evidence/5381/.
+# (Replaced: b2690b0e1, Release-5.5-83-gb2690b0e1d, fingerprint a5c13156...19e1 500 files, branch x64-0562-on-0.1b7.)
+# Re-pinned by ticket 5381's second run (impl-5381d, MC GO #37206), 2026-12-08 (beta 8, D223): x64 22a12e2bc = 077dc9808
+# (above) + ticket 5386's fix of upstream issue #13822's stop: CvTeam::updateTeamStatus marks a team observer only when
+# ALL its members are observer slots (a civ put on the team of an unused major slot by a World Builder map stopped the
+# game at the first city-state quest given to it; runs on load, so such a save plays on). One commit, author and
+# committer the public handle, no cherry-pick line; its own `#line 3080` keeps the following line numbers of CvTeam.cpp
+# (checked: the base's line after the function is 3080). Arm U-h2 = x64-0.1b8-u2-h2 c105cee2b (b29f41ad5 + the same fix);
+# linecheck55 over U-h2..22a12e2bc OK (17 files). The 43-civ build is this pin with the define MOD_GLOBAL_MAX_MAJOR_CIVS=43
+# (build.py --major-civs 43; D146, no branch of its own). Local fork branch x64-0.1b8-pins-h2 (pushed only on the MC's
+# word). Fingerprint (src_fingerprint.py --git <fork clone> --commit 22a12e2bc and --dir of a checkout, equal).
+# deps/i0.lock moves with it (i0-0.1b8-u2-h2 f8326e6d8 = a30fb45b7 + the same fix). PGO: the profile lines below stay
+# those of 077dc9808, NOT retrained (MC #37206: one function added; impl-5386's rel43 link had 17 of 30,168 functions
+# unmatched against 16): the commit-check override of release-builds.md 16, taken by the release take's descriptor key
+# pgo_commit_override (tools/release/releases/Release-5.5.1.json names 22a12e2bc); publish_check's `profile` check then
+# reports the pin difference (pgo.lock is for 077dc9808), which the release record names; retrain at the next pin move.
+# Evidence: tools/release/evidence/5381/vp548/acceptance.txt (beta 8 pin move).
+# (Replaced: 077dc9808, Release-5.5-137-g077dc98088, fingerprint 52454c3f...d635 506 files, branch x64-0.1b8-pins-h1.)
 repository  = https://github.com/artemigkh/Community-Patch-DLL.git
-branch      = x64-vp55-defer-render-events
-commit      = 35ed84e905ec43aec2e0ae193f512032cb36c9cf
-describe    = Release-5.5-62-g35ed84e905
+branch      = x64-0.1b8-pins-h2
+commit      = 22a12e2bcae1d4839cc668ba287ef1f750a5a73e
+describe    = Release-5.5-138-g22a12e2bca
 base        = Release-5.5 (b0bce8c2f)
-fingerprint = v1 d6a17ee6be7c2de05eb7b3ee29366bb72a7397fcf0d2871ff294294cd8cf68f9 493 files
-source      = either: git -C <fork clone> worktree add --detach <dir> 35ed84e90
-              or:     git -C <fork clone> archive -o <tmp>\src.tar 35ed84e90  then  tar -x -f <tmp>\src.tar -C <dir>
+fingerprint = v1 3482d52e2d3b4a500f2c608dc535c5b91687ea5c0d2c14cd1b5880e1b64f7ae3 506 files
+source      = either: git -C <fork clone> worktree add --detach <dir> 22a12e2bc
+              or:     git -C <fork clone> archive -o <tmp>\src.tar 22a12e2bc  then  tar -x -f <tmp>\src.tar -C <dir>
 build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--config debug|release]
               (its steps are listed by name in <out>/build_all.json and in tools/x64-dll/README.md; not repeated here)
 # The PGO profile of the configuration release-pgo (ticket 0513, decision D184): a build input like the source.
@@ -194,7 +272,12 @@ build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--confi
 # (tools/x64-dll/pgo/train.py writes these lines into <work>/dll-lock-profile.txt). The file is never committed.
 # `profile-file` names no machine folder (ticket 0774; this lock is exported): `<pgo_dir>` is the setting pgo_dir of
 # tools/release/settings.py (deps/local-settings.ini, or the environment variable C5_PGO_DIR), resolved by build.py.
-# Retrained by ticket 0981 (2026-11-30) on this pin, x64-vp55-defer-render-events 126d6de1a, with the same windows as
+# Retrained by ticket 0960's rebuild (2026-12-05 03:30-03:32) on this pin, x64-0960-on-0.1b7 bc9f5dde3, with the same
+# windows and saves (copies in F:/c5-64bit-work/0981/saves; template bin beta 7's released bin of 35ed84e90, 5083r's cut3
+# take); archive F:/c5-64bit-work/0960/r2/profile/ and train/; upstream-13522-address-space.md 6.12. (Replaced: 0981's
+# a74ed8f7... of 126d6de1a, which 0.1b6h1, 0.1b6h2 and beta 7 shipped on later pins by the commit-check override; 0960's
+# first-branch profiles vp64-1e0c8d013 and vp64-e52cc6540 were never locked on main.)
+# Earlier: retrained by ticket 0981 (2026-11-30) on x64-vp55-defer-render-events 126d6de1a, with the same windows as
 # 0774, 0854, 0914 and 0939 (G, L of ticket 0771's VP 5.5 saves, the S game) on the Release-5.5 test database (research/
 # 08-performance/speedup-p1-pgo.md section 16.2; archive F:/c5-64bit-work/0981/profile3/). Retrain at every new pin (the
 # retrain rule, build-summary.json pgo_retrain).
@@ -203,14 +286,14 @@ build       = python tools/x64-dll/build_all.py --src <dir> --out <out> [--confi
 # 9aef3841... of a2627c8ac, kept for the 0.1b5h1 hotfix; 0513's 718d3e58... of 1b87dd185, 5.4.8, H and M saves.)
 # `release-config = release-pgo` (ticket 0774, D184): the release take builds the x64 DLL as release-pgo with this
 # profile (tools/release/stages/build.py x64_config); `release-config = release` takes a release without PGO.
-profile      = sha256 a74ed8f70896646f8baa2e798f69203ff7d64512d81bbfc8a07d25c2df0fb812 bytes 11244232 pin 126d6de1a5a19f3cd556a7045314a57be31c8ffa name vp64-126d6de1a.profdata
-             trained 2026-11-30 12:50 -0500 by tools/x64-dll/pgo/train.py on the pgo-instr build sha256 d8cf86882ec3c6da66fdbcf92bbebdcdc655b8b36e3e141fd14f01c481676c63
-             training G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 11585320 B sha256 c9c62340c0db2ef76ea8770e90171d9a51bdad81359256d58efff12874ad8fd5
-             training L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 11581784 B sha256 b782568186e85a20d60a8be383feafd87d60ee1e29a2913ec62b3c634abaf85c
-             training S: continents-standard-fixed-seed.json turns 0->50, raw 11551848 B sha256 8a476af6f70b93dee92deada10a6ae64408e9f066a70bd61620440ac7c371c20
+profile      = sha256 273a25dc02c2660d960b5e35fdb489285858a337d48209938ea38716559889c0 bytes 7433256 pin 077dc98088b2b1eb7528d157d276bb0936cdcb69 name vp64-077dc9808.profdata
+             trained 2026-12-08 16:39 -0500 by tools/release/evidence/5381/tjob5381.py (series.py runs of runs.py's windows, testbed job train-8a65) on the pgo-instr build sha256 f0d0ce5cca332ec05bb588fb6863101c3db60530295b7f7860acc2a9b2e2f7cc
+             training G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7629752 B sha256 b8ee853269ed7bd5fb843a840f14f71277c6dc7d3d9fda075e88f9f4a239f292
+             training L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7626456 B sha256 e4d2a9cf6ef6bd4936ef0e587357ecdcd2bd71af5fddb5ac21b0e1bc1c7b8b77
+             training S: continents-standard-fixed-seed.json turns 0->50, raw 7596712 B sha256 71f3d43b2e60bd617bf76a6aadc3eea8c564a2cc2f270300f7977495c9c64639
              tools: llvm-profdata LLVM version 19.1.7; clang-cl clang version 19.1.7; profile runtime clang_rt.profile-x86_64.lib sha256 d9f409687af3dd21d13b68187fa2d5430de5c5f05cf348e1e0377334463b7f92
-             Total functions: 47436; Maximum function count: 1721268829
-profile-file = <pgo_dir>/vp64-126d6de1a.profdata
+             Total functions: 30168; Maximum function count: 1211223018
+profile-file = <pgo_dir>/vp64-077dc9808.profdata
 release-config = release-pgo
 # `verified` is written by hand after a build_all.py (or build_server.py) run at this commit: the run's date and clock
 # times, config, source form, "every step in build_all.json rc 0" (the step NAMES as that file lists them, never a

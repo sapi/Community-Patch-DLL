@@ -648,3 +648,108 @@ server.exe and gen:
   0x00260000 by ASLR and the VA is the file's form.
 - `test_proxy_rt.py --build b`: **106/106** (11:52-11:53).
 - `test_crash_filter.py`: 124/124 (11:45, 10.4).
+
+## 11. The compositor's log in the report, and the native machine (ticket 5365, 2026-12-08, account A)
+
+From the gaps of fork #67 (`../06-tooling-and-workflows/windows-arm64.md` 5.5): the first report from Windows 11 on ARM
+crashed in `d3d11.dll`, and the one log that names every hooked `d3d11.dll` and `dxgi.dll` target was not in the package;
+its processor line read the emulated architecture 9 (AMD64) on an ARM64 machine.
+
+### 11.1 What changed (as built) [C: the source]
+
+1. **`shell_composite.log.tail.txt` in every report the server writes** (`server/src/remote/srv_exe_crash.cpp`
+   `WriteReport`: stage `exe-crash`, and through `ReportServerFailure` the stages that share it, `dll-fatal` and the
+   reports of `srv_defer_ai_diplomacy.cpp`, `srv_hidden_embark.cpp` and `srv_liveterrain_seed.cpp`).
+   - Which file: the new `CompositeLog()`, the rule `[system]`'s adapter line already used (ticket 0942): `VPSHELL_LOG`,
+     else `<VPSHELL_OUT_DIR>\shell_composite.log`, else `<player folder>\Logs\shell_composite.log` (the proxy's
+     `OutDirFor`). The EXE's `shell_composite.<pid>.log` of a refused rename (ticket 0385) is still not looked for. One
+     function now serves both readers, so the adapter line and the attachment come from the same file.
+   - How: the last 64 KB (`kTailBytes`), the partial first line dropped, through the proxy's scrub (the profile folder
+     as `%USERPROFILE%`, the user and computer names, SteamID64s), as the other tails. Always under the fixed name
+     `shell_composite.log.tail.txt`, whatever `VPSHELL_LOG` calls the file; its `[attachments]` line names the source:
+     `shell_composite.log.tail.txt: the last 64 KB of %USERPROFILE%\...\Logs\shell_composite.log`. It is the first tail,
+     so a run-folder `shell_composite.log` (the proxy's copy of ticket 0930, or `VPSHELL_OUT_DIR` = the run folder) is
+     not attached twice: the run folder's `*.log` scan skips that path (case-insensitive compare).
+   - No such file (the compositor not loaded, `mode=off`, another player folder): one line `(not attached: <path>
+     cannot be read, error N)` under `[attachments]`, as for `Lua.log`.
+   - The proxy's own D119 report already attached the compositor's log (ticket 0858, `proxy_report.cpp
+     ShellCompositeLog`); unchanged.
+2. **The native machine on the processor line** of the server's report, the proxy's report (`proxy/src/proxy_report.cpp`
+   `SystemText`) and the helper's (`proxy/helper/vp64helper.cpp` `SystemLines`), from one header-only helper
+   `shell/common/vp_native_machine.h` (included by path like `vp_adapters.h`; the MC approved the new file, #36383):
+   - `processors: 4 (native architecture 9; native machine ARM64 (0xAA64)); written by the 64-bit server` (the form of
+     fork #67's machine; the stub case `arm64-x64emu`), `processors: 32 (native architecture 9; native machine x64
+     (AMD64) (0x8664)), this process 32-bit on a 64-bit Windows (WOW64)` (the proxy on the workstation).
+   - "native architecture N" stays `GetNativeSystemInfo`'s number as before, so older and newer reports compare.
+   - `IsWow64Process2` (kernel32, Windows 10 1709 and later) is resolved by name at run time: VC9's headers (the proxy
+     and the helper) do not declare it, and no import is added (the helper's imports stay kernel32, user32, gdi32,
+     shell32). Where it is missing: `native machine not known (IsWow64Process2 is not available on this Windows)`; a
+     failed call: `native machine not known (IsWow64Process2 failed, error N)`; a value it does not name: `native
+     machine 0xNNNN (not a machine this report names)`. Names: x86 0x014C, x64 (AMD64) 0x8664, ARM64 0xAA64, ARM
+     (ARMNT) 0x01C4, IA64 0x0200.
+   - Under x64 emulation on ARM64 `IsWow64Process2`'s process machine is `IMAGE_FILE_MACHINE_UNKNOWN` (x64 emulation is
+     not WOW64) and its native machine ARM64 `[I: Microsoft's documentation of the function; no ARM machine here]`; only
+     the native machine is printed.
+
+### 11.2 Tests
+
+- **Failing first** (the test before the fix, the code of main 7f61ad088): see 11.3.
+- `server/tests/remote/test_exe_crash_report.py` (unit part): the `crash` case's compositor log is now about 80 KB with
+  the profile folder, the user name, a SteamID64 and a hook line of fork #67's form in its last lines; checked: the tail
+  attached once, at most 64 KB, its first line cut, its last line and the hook line kept, `%USERPROFILE%` in place of the
+  profile folder, its `[attachments]` line; and the processor line's form. New cases `composite-log` (`VPSHELL_LOG`
+  naming `composite-5365.log` elsewhere: attached under the fixed name), `composite-outdir` (`VPSHELL_OUT_DIR`) and
+  `composite-run` (`VPSHELL_OUT_DIR` = the run folder: one tail, not two), each with a decoy log in `<player>\Logs`
+  that must not be used and the adapter line read from the same file. Negative: `stackbuf` (no log in that player
+  folder): no tail, one "not attached" line. `safe_env` now removes `VPSHELL_LOG` and `VPSHELL_OUT_DIR`.
+- `server/tests/remote/test_dll_fatal_report.py`: the `check` and `msg` cases (stage `dll-fatal`) check the same tail.
+- `proxy/tests/report_processor/test_report_processor.py` (new) with `report_processor_unit.cpp`: the header with a stub
+  for `IsWow64Process2`, built in the proxy's toolchain (clang-cl -m32, VC9 headers) and the server's (clang-cl -m64,
+  /W3 /WX), and under MSVC `/fsanitize=address` (x64) with a canary; the cases of 11.1 point 2, the negatives (no
+  function: the stub not called; a failed call with error 87 and 0), the process handle handed through, and the real
+  kernel32 answer compared with the one this Python reads through ctypes; a source check that the three callers use
+  the header.
+
+### 11.3 Results [L offline, 2026-12-08 11:43-11:55 EST, workstation]
+
+One plain GAP on desk 0136 (#36385 / #36404), every step through `quietlock.py run`, started below normal; branch
+`task-5365-report-composite-log` at d3b6c4e72 with main merged; the DLL source for the proxy build a `git archive` of
+the lock b2690b0e1 (fingerprint "matches deps/dll.lock").
+- **Failing first:** `test_exe_crash_report.py` (unit part) with main's `srv_exe_crash.cpp` put back for the run: rc 1,
+  **120/131**; exactly 11 new checks failed: no `shell_composite.log.tail.txt` in the `crash`, `composite-log` and
+  `composite-outdir` reports (3 checks each: attached, the tail's contents, the `[attachments]` line), no "not attached"
+  line in `stackbuf`, and the processor line `processors: 32 (native architecture 9); written by the 64-bit server`
+  without the native machine. `composite-run` passed already: the old run-folder `*.log` scan attached that file; the
+  case guards against a second copy.
+- With the fix: `test_exe_crash_report.py --asan` rc 0, **234/234** (the unit under clang, then under MSVC
+  `/fsanitize=address` with the canary caught and no ASan report); `test_dll_fatal_report.py --asan` rc 0, **105/105**.
+- `proxy/tests/report_processor/test_report_processor.py`: rc 0, **55/55** (x86 VC9, x64, x64 ASan with the canary; the
+  real answer on the workstation `native machine x64 (AMD64) (0x8664)`, the same as ctypes' `IsWow64Process2`,
+  architecture 9). Its first two runs stopped in the test itself (no environment handed to the hidden-desktop start;
+  then the ASan unit started without vcvars' PATH, 0xC0000135): fixed in the test.
+- `proxy/build_proxy.py --src <the lock's source> --out C:/c5-64bit-work/5365/proxy`: `build_proxy: OK in 56 s`
+  (purity test cached), proxy 73f42f60..., no warning in the build log; `vp64helper.exe` built beside it.
+- `proxy/tools/test_vp64helper.py` (regression; builds the helper in the proxy's toolchain and runs its `report` case
+  with explicit paths): rc 0, **439/439**; its `report.txt` files carry `processors: 32 (native architecture 9; native
+  machine x64 (AMD64) (0x8664))` [L], the helper's real line.
+- The server's real line, from the unit's reports: `processors: 32 (native architecture 9; native machine x64 (AMD64)
+  (0x8664)); written by the 64-bit server` [L].
+
+### 11.4 Not verified
+
+- **An ARM64 machine.** No ARM machine here: the ARM64 line is the stub's (`arm64-x64emu`, `arm64-wow`); the real kernel32
+  answer was read only on the x64 workstation `[L]`. The first report from an ARM player shows it.
+- **The proxy's real report text**: `proxy_report.cpp`'s processor line is compiled (the proxy build, no warning) and
+  the header is unit-tested in the proxy's toolchain, but no proxy D119 report was written in this ticket (that needs
+  `test_proxy_session.py` with a server build). The helper's real line was read from `test_vp64helper.py`'s reports
+  (11.3).
+- **The server's e2e part** (`--build-out`, the real server.exe) was not run: it needs a server build at the lock
+  (`deps` of an LTO build), which this ticket did not make. The unit compiles `srv_exe_crash.cpp` with the server's
+  flags.
+
+### 11.5 For windows-arm64.md 5.5 (the MC adds it; that file is not in 5365's touches)
+
+> *Closed 2026-12-08 by ticket 5365 (`../03-dll-engine-boundary/error-report-exe-crash.md` 11):* the server's reports
+> attach `shell_composite.log.tail.txt` (the last 64 KB of the session's compositor log, scrubbed), and the processor
+> line of the server's, the proxy's and the helper's reports adds the native machine from `IsWow64Process2` (e.g.
+> `native machine ARM64 (0xAA64)`).

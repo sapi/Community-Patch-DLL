@@ -17,6 +17,12 @@ HostLogFn volatile s_fn = nullptr;
 // by a line naming the parts (the first 32 of the process): the bakes' log lines are written on the render thread
 LONG s_slowWrites = 0;
 constexpr double kSlowWriteMs = 50.0;
+// ticket 5273: a line's body (RLog / RNote), with its line buffers; was 1,536, which cut the terrain 1 s line (formatted
+// into 4,096 bytes) every second, the units 1 s line with its extras and mode parts, and the units and terrain totals
+// lines (unit-combat-server.md 18.96). 4,096 = the host's server.log line (SrvLog) and the scene's line buffers.
+constexpr size_t kBodyBytes = 4096;
+constexpr size_t kLineBytes = kBodyBytes + 32;   // "hh:mm:ss.mmm " or "render: " + the body + "\n"
+LONG s_bodyCuts = 0;   // bodies cut at kBodyBytes - 1 since the start (the first is said, once)
 
 double NowMs()
 {
@@ -262,7 +268,7 @@ void EmitBody(bool note, const char* body, bool timed)
 	if(s_mode != kModeSync && s_mode != kModeStopped)
 	{
 		// ticket 5054: the writer (or the crash path) writes the line; this thread does not wait on a disk
-		char line[1600];
+		char line[kLineBytes];
 		const int n = _snprintf_s(line, sizeof(line), _TRUNCATE, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond,
 		                          st.wMilliseconds, body);
 		if(n < 0)
@@ -275,7 +281,7 @@ void EmitBody(bool note, const char* body, bool timed)
 			HostLogFn fn = s_fn;
 			if(note && fn)
 			{
-				char hl[1600];
+				char hl[kLineBytes];
 				_snprintf_s(hl, sizeof(hl), _TRUNCATE, "render: %s", body);
 				fn(hl);
 			}
@@ -294,7 +300,7 @@ void EmitBody(bool note, const char* body, bool timed)
 	const double t2 = NowMs();
 	if(note && fn)
 	{
-		char line[1600];
+		char line[kLineBytes];
 		_snprintf_s(line, sizeof(line), _TRUNCATE, "render: %s", body);
 		fn(line);
 	}
@@ -312,9 +318,20 @@ void EmitBody(bool note, const char* body, bool timed)
 
 void Emit(bool note, const char* fmt, va_list ap)
 {
-	char body[1536];
-	_vsnprintf_s(body, sizeof(body), _TRUNCATE, fmt, ap);
+	char body[kBodyBytes];   // ticket 5273: was 1536
+	const int n = _vsnprintf_s(body, sizeof(body), _TRUNCATE, fmt, ap);
 	EmitBody(note, body, true);
+	// ticket 5273: a body cut at the limit is said once per run, after it (the line before is the cut one; later cuts are
+	// not said: a line that is cut once is cut every time it is written)
+	if(n < 0 && InterlockedIncrement(&s_bodyCuts) == 1)
+	{
+		char b[400];
+		_snprintf_s(b, sizeof(b), _TRUNCATE,
+		            "render log: the line before was cut at %zu bytes, its head: \"%.60s\" (ticket 5273; said once per run, later "
+		            "cuts are not said)",
+		            kBodyBytes - 1, body);
+		EmitBody(true, b, false);
+	}
 }
 }  // namespace
 

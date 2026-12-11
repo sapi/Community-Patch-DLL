@@ -53,13 +53,18 @@ bool writeFile(const std::string& path, const std::vector<uint8_t>& data) {
     return std::fclose(f) == 0 && ok;
 }
 
+// The default lives in the kept folder (COMMON's kept-folder rule; ticket 5389: the old default under ticket 0301's tree
+// went with a disk clean-up on 2026-12-08). Its README names the originals under F:/c5-64bit-work/0301/3907/exports.
+const char* const kDefaultRef = "C:/c5-64bit-work/keep/3907-exports";
+
 std::string refDir() {
     const char* e = std::getenv("C5R_FOREST_REF");
-    const std::string d = e && *e ? e : "F:/c5-64bit-work/0301/3907/exports";
+    const std::string d = e && *e ? e : kDefaultRef;
     if (GetFileAttributesW(wide(d + "/units_land/L01/draws.json").c_str()) == INVALID_FILE_ATTRIBUTES) {
         test::fail(__FILE__, __LINE__, "the 3907 catalogue exports are not at " + d +
                                            " (no units_land/L01/draws.json): set C5R_FOREST_REF to the exports folder, e.g. "
-                                           "set C5R_FOREST_REF=F:/c5-64bit-work/0301/3907/exports (D137; never skipped)");
+                                           "set C5R_FOREST_REF=F:/c5-64bit-work/0301/3907/exports, or restore " +
+                                           std::string(kDefaultRef) + " from its README (D137; never skipped)");
         return std::string();
     }
     return d;

@@ -20,6 +20,11 @@
 
 // must be included after all other headers
 #include "LintFree.h"
+#if defined(VP64_SPEED_P7)
+#include "VP64SpeedVerify.h"
+#include "VP64SpeedP7.h"
+#endif
+#line 23
 
 CvHomelandUnit::CvHomelandUnit() :
 	m_iID(0)
@@ -808,7 +813,6 @@ void CvHomelandAI::PlotGarrisonMoves()
 	// Grab units that make sense for this move type
 	FindUnitsForThisMove(AI_HOMELAND_MOVE_GARRISON);
 
-	bool bBonusFromGarrisons = m_pPlayer->GetHappinessPerGarrisonedUnit() > 0 || m_pPlayer->IsGarrisonFreeMaintenance();
 	bool bBonusFromCityStrength = m_pPlayer->GetHappinessPerCityOverStrengthThreshold() > 0;
 
 	for (unsigned int iI = 0; iI < m_TargetedCities.size(); iI++)
@@ -840,7 +844,7 @@ void CvHomelandAI::PlotGarrisonMoves()
 
 		// If the city doesn't need a garrison, we just want a unit here for maintenance/happiness bonuses
 		// If we only want a unit here for city strength bonuses, check that we are getting that bonus
-		if (pCity->HasGarrison() && (pCity->NeedsGarrison() || (bBonusFromCityStrength ? bEnoughStrength : bBonusFromGarrisons)))
+		if (pCity->HasGarrison() && (pCity->NeedsGarrison() || !bBonusFromCityStrength || bEnoughStrength))
 		{
 			//nothing to do really
 			CvUnit* pGarrison = pCity->GetGarrisonedUnit();
@@ -1320,6 +1324,9 @@ void CvHomelandAI::PlanWorkerDistribution()
 		if (!bFoundRegion)
 			aNoRegionWorkers.push_back(pLoopUnit->GetID());
 	}
+
+	if (iAvailableWorkers == 0)
+		return;
 
 	int iImprovementsPerWorker = max(iGlobalImprovementNeed / iAvailableWorkers, 1);
 
@@ -2623,22 +2630,33 @@ void CvHomelandAI::ReviewUnassignedUnits()
 					//Stuck and not at home? Scrap it.
 					if (GC.getGame().getGameTurn() - pUnit->getLastMoveTurn() > 7)
 					{
-						CvString strTemp;
-						CvUnitEntry* pkUnitInfo = GC.getUnitInfo(pUnit->getUnitType());
-						if(pkUnitInfo)
+						if (!pUnit->isHuman(ISHUMAN_AI_UNITS))
 						{
-							strTemp = pkUnitInfo->GetDescription();
-							CvString strLogString;
-							strLogString.Format("Unassigned %s %d SCRAPPED, at X: %d, Y: %d", strTemp.GetCString(), pUnit->GetID(), pUnit->getX(), pUnit->getY());
-							LogHomelandMessage(strLogString);
-						}
+							CvString strTemp;
+							CvUnitEntry* pkUnitInfo = GC.getUnitInfo(pUnit->getUnitType());
+							if(pkUnitInfo)
+							{
+								strTemp = pkUnitInfo->GetDescription();
+								CvString strLogString;
+								strLogString.Format("Unassigned %s %d SCRAPPED, at X: %d, Y: %d", strTemp.GetCString(), pUnit->GetID(), pUnit->getX(), pUnit->getY());
+								LogHomelandMessage(strLogString);
+							}
 
-						if (pUnit->canScrap())
-							pUnit->scrap();
+							if (pUnit->canScrap())
+								pUnit->scrap();
+							else
+								pUnit->kill(true);
+						}
 						else
-							pUnit->kill(true);
+						{
+							pUnit->SetAutomateType(NO_AUTOMATE);
+						}
 					}
 				}
+			}
+			else
+			{
+				pUnit->SetTurnProcessed(true);
 			}
 		}
 	}
@@ -3145,7 +3163,14 @@ bool CvHomelandAI::ExecuteOpportunisticSettlementMoves(CvUnit* pUnit)
 }
 
 // Higher weight means better directive
+#if defined(VP64_SPEED_P7)
+// GWD-REF: the directive by reference (the body only reads it)
+static int GetDirectiveWeight(const BuilderDirective& eDirective, int iBuildTurns, int iMoveTurns)
+#else
+#line 3161
 static int GetDirectiveWeight(BuilderDirective eDirective, int iBuildTurns, int iMoveTurns)
+#endif
+#line 3162
 {
 	int iScore = eDirective.m_plotBuildScore.GetRankScore();
 
@@ -3372,6 +3397,318 @@ vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> CvHomelandAI::GetWeight
 	return aWeightedDirectives;
 }
 
+#if defined(VP64_SPEED_P7)
+// P7, the GetWeightedDirectives group (GWD-REF, HL1, HL3, HL4; VP64SpeedP7.h): GetWeightedDirectives' body with its
+// list and set parameters read in place. The private members it uses reach it from the caller (a member) as pointers.
+typedef bool (CvHomelandAI::*P7AtRegionFn)(const CvUnit*, const CvPlot*) const;
+typedef CvPlot* (CvHomelandAI::*P7RegionTargetFn)(const CvUnit*) const;
+typedef int (CvHomelandAI::*P7TurnsAwayFn)(CvUnit*, BuilderDirective, const std::map<CvUnit*, ReachablePlots>&) const;
+struct P7GwdAccess
+{
+	const CvHomelandAI* pThis;
+	CvPlayer* pPlayer;
+	const set<int>* pWorkedPlots;
+	P7AtRegionFn pfnAtRegion;
+	P7RegionTargetFn pfnRegionTarget;
+	P7TurnsAwayFn pfnTurnsAway;
+};
+typedef OptionWithScore<pair<CvUnit*, BuilderDirective>> P7WeightedDirective;
+
+// HL1: IsBestDirectiveForPlot's loop body for one other directive, read in place: true where the original returns false
+static inline bool P7OtherDirectiveWins(const BuilderDirective& eDirective, const CvBuildInfo* pkBuildInfo, int iDirectiveScore, const BuilderDirective& eOtherDirective)
+{
+	if (eDirective.m_eBuild == eOtherDirective.m_eBuild)
+		return false;
+	if (eOtherDirective.m_bIsGreatPerson)
+		return false;
+	if (!eOtherDirective.m_bCanBuild)
+		return false;
+	if (eDirective.m_sX != eOtherDirective.m_sX || eDirective.m_sY != eOtherDirective.m_sY)
+		return false;
+
+	CvBuildInfo* pkOtherBuildInfo = eOtherDirective.m_eBuild != NO_BUILD ? GC.getBuildInfo(eOtherDirective.m_eBuild) : NULL;
+	RouteTypes eRoute = pkBuildInfo ? (RouteTypes)pkBuildInfo->getRoute() : NO_ROUTE;
+	RouteTypes eOtherRoute = pkOtherBuildInfo ? (RouteTypes)pkOtherBuildInfo->getRoute() : NO_ROUTE;
+	if ((eRoute != NO_ROUTE && eOtherRoute == NO_ROUTE) || (eRoute == NO_ROUTE && eOtherRoute != NO_ROUTE))
+		return false;
+
+	int iOtherDirectiveScore = eOtherDirective.m_plotBuildScore.GetMaxScore();
+	if (pkOtherBuildInfo && pkOtherBuildInfo->isFeatureRemove(FEATURE_FALLOUT) && (!pkBuildInfo || !pkBuildInfo->isFeatureRemove(FEATURE_FALLOUT)))
+		return true;
+	if (iOtherDirectiveScore > iDirectiveScore)
+		return true;
+	return false;
+}
+
+// HL1: the per-call (plot -> directives) index; a key is the plot's (y, x), the directives keep the list's order
+struct P7PlotIndex
+{
+	int iScans;                                   // linear scans made so far in this call
+	vector<pair<int, int> > aKeys;                // (plot key, directive index), sorted; empty until built
+
+	P7PlotIndex() : iScans(0) {}
+	static int Key(const BuilderDirective& d) { return ((int)d.m_sY << 16) | (int)(unsigned short)d.m_sX; }
+};
+
+static bool P7IsBestDirectiveForPlot(const BuilderDirective& eDirective, const vector<BuilderDirective>& aDirectives, P7PlotIndex& kIndex, long long& nLinear, long long& nIndexed, long long& nBuilt)
+{
+	if (eDirective.m_eBuild == NO_BUILD)
+		return false;
+
+	const CvBuildInfo* pkBuildInfo = GC.getBuildInfo(eDirective.m_eBuild);
+	const int iDirectiveScore = eDirective.m_plotBuildScore.GetMaxScore();
+
+	// a few calls scan the list (by reference); after that one sort pays for itself
+	const int P7_LINEAR_SCANS = 4;
+	if (kIndex.aKeys.empty() && kIndex.iScans < P7_LINEAR_SCANS)
+	{
+		++kIndex.iScans;
+		++nLinear;
+		for (vector<BuilderDirective>::const_iterator it = aDirectives.begin(); it != aDirectives.end(); ++it)
+			if (P7OtherDirectiveWins(eDirective, pkBuildInfo, iDirectiveScore, *it))
+				return false;
+		return true;
+	}
+
+	if (kIndex.aKeys.empty())
+	{
+		kIndex.aKeys.reserve(aDirectives.size());
+		for (size_t i = 0; i < aDirectives.size(); ++i)
+			kIndex.aKeys.push_back(make_pair(P7PlotIndex::Key(aDirectives[i]), (int)i));
+		std::sort(kIndex.aKeys.begin(), kIndex.aKeys.end());
+		++nBuilt;
+	}
+
+	++nIndexed;
+	vector<pair<int, int> >::const_iterator it = std::lower_bound(kIndex.aKeys.begin(), kIndex.aKeys.end(), make_pair(P7PlotIndex::Key(eDirective), INT_MIN));
+	for (; it != kIndex.aKeys.end() && it->first == P7PlotIndex::Key(eDirective); ++it)
+		if (P7OtherDirectiveWins(eDirective, pkBuildInfo, iDirectiveScore, aDirectives[it->second]))
+			return false;
+	return true;
+}
+
+static vector<P7WeightedDirective> P7GetWeightedDirectives(
+	const P7GwdAccess& k,
+	const vector<BuilderDirective>& aDirectives,
+	const set<BuilderDirective>& ignoredDirectives,
+	const list<int>& allWorkers,
+	const set<int>& ignoredWorkers,
+	const std::map<CvUnit*, ReachablePlots>& allWorkersReachablePlots,
+	bool bConsiderRegions)
+{
+	vector<P7WeightedDirective> aWeightedDirectives;
+	aWeightedDirectives.reserve(aDirectives.size());
+
+	CvBuilderTaskingAI* pBuilderTaskingAI = k.pPlayer->GetBuilderTaskingAI();
+
+	// HL3: the bound may run first only where the skipped calls are pure reads (no PlayerCanBuild hook, no builder log)
+	// and once the danger map has been read in this call (the first GetDanger runs in the original order)
+	const bool bMayReorder = !MOD_EVENTS_PLOT && !(GC.getLogging() && GC.getAILogging() && GC.GetBuilderAILogging());
+	bool bDangerRead = false;
+
+	// HL4: the worker table, made when the first directive reaches the worker loop
+	struct SWorker
+	{
+		CvUnit* pUnit;
+		bool bHasRegion;
+	};
+	vector<SWorker> aWorkers;
+	bool bWorkersMade = false;
+
+	P7PlotIndex kIndex;
+	long long nLinear = 0, nIndexed = 0, nBuilt = 0, nOriginalOrder = 0, nBoundFirst = 0;
+
+	int iBestWeightedScore = INT_MIN;
+	int iCurrentPlanPriority = INT_MAX;
+
+	for (vector<BuilderDirective>::const_iterator it = aDirectives.begin(); it != aDirectives.end(); ++it)
+	{
+		const BuilderDirective& eDirective = *it;
+		if (ignoredDirectives.find(eDirective) != ignoredDirectives.end())
+		{
+			aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+			continue;
+		}
+
+		const CvPlot* pDirectivePlot = GC.getMap().plot(eDirective.m_sX, eDirective.m_sY);
+		if (k.pWorkedPlots->find(pDirectivePlot->GetPlotIndex()) != k.pWorkedPlots->end())
+			continue;
+
+		if (eDirective.m_eBuild == NO_BUILD)
+		{
+			aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+			continue;
+		}
+
+		// Player settings, e.g. only build plans
+		if (!pBuilderTaskingAI->IsDirectiveAllowedBySettings(eDirective))
+		{
+			aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+			continue;
+		}
+
+		// Directives are sorted by player priority. Only consider a lower priority if no builder can do anything with a higher one.
+		if (eDirective.m_iPlanPriority < iCurrentPlanPriority)
+		{
+			if (iBestWeightedScore != INT_MIN)
+			{
+				aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+				continue;
+			}
+			iCurrentPlanPriority = eDirective.m_iPlanPriority;
+		}
+
+		// If the score is lower than the best weighted score we have found, it will never be better than the best weighted score
+		if (GetDirectiveWeight(eDirective, 0, 0) <= iBestWeightedScore)
+		{
+			aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+			continue;
+		}
+
+		if (!P7IsBestDirectiveForPlot(eDirective, aDirectives, kIndex, nLinear, nIndexed, nBuilt))
+		{
+			aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(NULL, eDirective), INT_MIN));
+			continue;
+		}
+
+		if (!bWorkersMade)
+		{
+			bWorkersMade = true;
+			aWorkers.reserve(allWorkers.size());
+			for (std::list<int>::const_iterator builderIterator = allWorkers.begin(); builderIterator != allWorkers.end(); ++builderIterator)
+			{
+				CvUnit* pUnit = k.pPlayer->getUnit(*builderIterator);
+				if (!pUnit)
+					continue;
+
+				if (ignoredWorkers.find(pUnit->GetID()) != ignoredWorkers.end())
+					continue;
+
+				SWorker kWorker = { pUnit, bConsiderRegions && (k.pThis->*k.pfnRegionTarget)(pUnit) != NULL };
+				aWorkers.push_back(kWorker);
+			}
+		}
+
+		int iBestBuilderWeightedScore = INT_MIN;
+		CvUnit* pBestBuilder = NULL;
+		CvBuildInfo* pkBuildInfo = GC.getBuildInfo(eDirective.m_eBuild);
+
+		// Loop over all workers to find the one closest to the directive plot (including build time)
+		for (vector<SWorker>::const_iterator itW = aWorkers.begin(); itW != aWorkers.end(); ++itW)
+		{
+			CvUnit* pUnit = itW->pUnit;
+
+			if (itW->bHasRegion && !(k.pThis->*k.pfnAtRegion)(pUnit, pDirectivePlot))
+				continue;
+
+			int iBuilderImprovementTime = 0;
+			if (bMayReorder && bDangerRead)
+			{
+				++nBoundFirst;
+
+				//e.g., prisoners of war need longer to build ...
+				iBuilderImprovementTime = pkBuildInfo->getRoute() == NO_ROUTE
+					? pBuilderTaskingAI->GetTurnsToBuild(pUnit, eDirective.m_eBuild, pDirectivePlot)
+					: pBuilderTaskingAI->GetTotalRouteBuildTime(pUnit, pDirectivePlot);
+				if (iBuilderImprovementTime == INT_MAX)
+					continue;
+
+				// If the weighted score is lower than the best weighted score we have found with 0 move steps, it will never be better than the best weighted score
+				if (GetDirectiveWeight(eDirective, iBuilderImprovementTime, 0) <= max(iBestBuilderWeightedScore, iBestWeightedScore))
+					continue;
+
+				if (!pBuilderTaskingAI->CanUnitPerformDirective(pUnit, eDirective, true))
+					continue;
+
+				if (pUnit->GetDanger(pDirectivePlot) > pUnit->GetCurrHitPoints())
+				{
+					CvUnit* pBestDefender = pDirectivePlot->getBestDefender(k.pPlayer->GetID());
+					if (!pBestDefender || pBestDefender->GetDanger(pDirectivePlot) > pBestDefender->GetCurrHitPoints() / 2)
+						continue;
+				}
+			}
+			else
+			{
+				++nOriginalOrder;
+
+				if (!pBuilderTaskingAI->CanUnitPerformDirective(pUnit, eDirective, true))
+					continue;
+
+				bDangerRead = true;
+				if (pUnit->GetDanger(pDirectivePlot) > pUnit->GetCurrHitPoints())
+				{
+					CvUnit* pBestDefender = pDirectivePlot->getBestDefender(k.pPlayer->GetID());
+					if (!pBestDefender || pBestDefender->GetDanger(pDirectivePlot) > pBestDefender->GetCurrHitPoints() / 2)
+						continue;
+				}
+
+				//e.g., prisoners of war need longer to build ...
+				iBuilderImprovementTime = pkBuildInfo->getRoute() == NO_ROUTE
+					? pBuilderTaskingAI->GetTurnsToBuild(pUnit, eDirective.m_eBuild, pDirectivePlot)
+					: pBuilderTaskingAI->GetTotalRouteBuildTime(pUnit, pDirectivePlot);
+				if (iBuilderImprovementTime == INT_MAX)
+					continue;
+
+				// If the weighted score is lower than the best weighted score we have found with 0 move steps, it will never be better than the best weighted score
+				if (GetDirectiveWeight(eDirective, iBuilderImprovementTime, 0) <= max(iBestBuilderWeightedScore, iBestWeightedScore))
+					continue;
+			}
+
+			int iBuilderMoveTime = (k.pThis->*k.pfnTurnsAway)(pUnit, eDirective, allWorkersReachablePlots);
+			if (iBuilderMoveTime == INT_MAX)
+				continue;
+
+			int iWeightedScore = GetDirectiveWeight(eDirective, iBuilderImprovementTime, iBuilderMoveTime);
+			if (iWeightedScore > iBestBuilderWeightedScore)
+			{
+				iBestBuilderWeightedScore = iWeightedScore;
+				pBestBuilder = pUnit;
+			}
+		}
+
+		if (iBestBuilderWeightedScore > iBestWeightedScore)
+			iBestWeightedScore = iBestBuilderWeightedScore;
+
+		aWeightedDirectives.push_back(P7WeightedDirective(pair<CvUnit*, BuilderDirective>(pBestBuilder, eDirective), iBestBuilderWeightedScore));
+	}
+
+	std::stable_sort(aWeightedDirectives.begin(), aWeightedDirectives.end());
+
+	// negative control: the first two usable directives swapped
+	if (aWeightedDirectives.size() >= 2 && aWeightedDirectives[1].score != INT_MIN && VP64P7_SPOIL_NOW())
+		std::swap(aWeightedDirectives[0], aWeightedDirectives[1]);
+
+	VP64P7::Count("P7_GWD", 1);
+	VP64P7::Count("P7_GWDL", nLinear);
+	VP64P7::Count("P7_GWDS", nIndexed);
+	VP64P7::Count("P7_GWDI", nBuilt);
+	VP64P7::Count("P7_HL4", (long long)aWorkers.size());
+	VP64P7::Count("P7_HL3O", nOriginalOrder);
+	VP64P7::Count("P7_HL3B", nBoundFirst);
+	return aWeightedDirectives;
+}
+
+#if defined(VP64_SPEED_P7_VERIFY)
+// the verify build runs the original next to the fast weighting at each call site and plays the original: the first
+// entry where the two differ, or -1
+static int P7FirstDifference(const vector<P7WeightedDirective>& a, const vector<P7WeightedDirective>& b)
+{
+	if (a.size() != b.size())
+		return (int)min(a.size(), b.size());
+	for (size_t i = 0; i < a.size(); ++i)
+	{
+		const BuilderDirective& x = a[i].option.second;
+		const BuilderDirective& y = b[i].option.second;
+		if (a[i].score != b[i].score || a[i].option.first != b[i].option.first || x < y || y < x || !(x == y) ||
+			x.m_bCanBuild != y.m_bCanBuild || x.m_iPlanPriority != y.m_iPlanPriority ||
+			x.m_plotBuildScore.m_iScore != y.m_plotBuildScore.m_iScore || x.m_plotBuildScore.m_iPotentialScore != y.m_plotBuildScore.m_iPotentialScore)
+			return (int)i;
+	}
+	return -1;
+}
+#endif
+#endif
+#line 3388
 
 bool CvHomelandAI::IsWorkerAtAllocatedRegion(const CvUnit* pUnit, const CvPlot* pTargetPlot) const
 {
@@ -3555,8 +3892,25 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 	}
 
 	// This is the important part
+#if defined(VP64_SPEED_P7)
+	// the GetWeightedDirectives group (GWD-REF, HL1, HL3, HL4; VP64SpeedP7.h)
+	const P7GwdAccess kP7Gwd = { this, m_pPlayer, &m_workedPlots, &CvHomelandAI::IsWorkerAtAllocatedRegion, &CvHomelandAI::GetWorkerRegionTargetPlot, &CvHomelandAI::GetBuilderNumTurnsAway };
+	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aDistanceWeightedDirectives =
+		P7GetWeightedDirectives(kP7Gwd, topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+#if defined(VP64_SPEED_P7_VERIFY)
+	{
+		vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aP7Orig =
+			GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+		VP64_SPEED_CHECK_K("P7", "GWD", P7FirstDifference(aDistanceWeightedDirectives, aP7Orig), -1, m_pPlayer->GetID(), aP7Orig.size(), 1, 0);
+		aDistanceWeightedDirectives.swap(aP7Orig);
+	}
+#endif
+#else
+#line 3571
 	vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aDistanceWeightedDirectives = 
 		GetWeightedDirectives(topDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+#endif
+#line 3573
 
 	// Loop through all the directives sorted by weighted score and distance (see GetDirectiveWeight)
 	while (!aDistanceWeightedDirectives.empty() && aDistanceWeightedDirectives.front().score != INT_MIN && allWorkers.size() > processedWorkers.size())
@@ -3744,7 +4098,7 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 				bool bOldAmplifiedResource = bOldConnectedResource && (pkOldImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkOldImprovementInfo->GetResourceExtractionMod(eNaturalResource));
 				bool bNewCreatesResource = eResourceFromImprovement != NO_RESOURCE;
 				bool bNewConnectsResource = eNaturalResource != NO_RESOURCE && pkImprovementInfo && pkImprovementInfo->IsConnectsResource(eNaturalResource);
-				bool bNewAmplifiesResource = bOldConnectedResource && (pkOldImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkOldImprovementInfo->GetResourceExtractionMod(eNaturalResource));
+				bool bNewAmplifiesResource = bNewConnectsResource && (pkImprovementInfo->GetResourceExtractionIncrease(eNaturalResource) != 0 || pkImprovementInfo->GetResourceExtractionMod(eNaturalResource));
 
 				ResourceTypes eRemovedResource = NO_RESOURCE;
 				ResourceTypes eCreatedResource = NO_RESOURCE;
@@ -3870,6 +4224,11 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 				bRouteStateChanged = true;
 			}
 
+#if defined(VP64_SPEED_P7)
+			// HL7 + HL8: this rescoring is one worker pass (no plot changes until the next worker move; VP64SpeedP7.h)
+			VP64P7::PassScope kP7Pass(pBuilderTaskingAI);
+#endif
+#line 3886
 			for (vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>>::iterator it = aDistanceWeightedDirectives.begin(); it != aDistanceWeightedDirectives.end(); ++it)
 			{
 				OptionWithScore<pair<CvUnit*, BuilderDirective>> eOtherDirectiveWithScore = *it;
@@ -4059,7 +4418,21 @@ void CvHomelandAI::ExecuteWorkerMoves(bool bAssignOnly)
 			for (vector<OptionWithScore<BuilderDirective>>::const_iterator it = aNewBuilderDirectives.begin(); it != aNewBuilderDirectives.end(); ++it)
 				aNewDirectives.push_back(it->option);
 
+#if defined(VP64_SPEED_P7)
+			aDistanceWeightedDirectives = P7GetWeightedDirectives(kP7Gwd, aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+#if defined(VP64_SPEED_P7_VERIFY)
+			{
+				vector<OptionWithScore<pair<CvUnit*, BuilderDirective>>> aP7Orig =
+					GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+				VP64_SPEED_CHECK_K("P7", "GWD", P7FirstDifference(aDistanceWeightedDirectives, aP7Orig), -1, m_pPlayer->GetID(), aP7Orig.size(), 2, 0);
+				aDistanceWeightedDirectives.swap(aP7Orig);
+			}
+#endif
+#else
+#line 4075
 			aDistanceWeightedDirectives = GetWeightedDirectives(aNewDirectives, ignoredDirectives, allWorkers, processedWorkers, allWorkersReachablePlots, bConsiderRegions);
+#endif
+#line 4076
 		}
 	}
 
@@ -5761,7 +6134,7 @@ void CvHomelandAI::ExecuteAircraftMoves()
 
 				//apparently we're already in the best possible base?
 				if (pUnit->plot() == it->pPlot)
-					continue;
+					break;
 
 				//see if we can rebase there directly
 				if (pUnit->canRebaseAt(it->pPlot->getX(),it->pPlot->getY()))
@@ -6377,6 +6750,7 @@ void CvHomelandAI::ExecuteTradeUnitMoves()
 void CvHomelandAI::ExecuteArchaeologistMoves()
 {
 	int iUnassignedArchaeologists = 0;
+	int iLastUnassignedID = -1;
 
 	for (CHomelandUnitArray::iterator it = m_CurrentMoveUnits.begin(); it != m_CurrentMoveUnits.end(); ++it)
 	{
@@ -6414,6 +6788,7 @@ void CvHomelandAI::ExecuteArchaeologistMoves()
 		else
 		{
 			iUnassignedArchaeologists++;
+			iLastUnassignedID = pUnit->GetID();
 			UnitProcessed(pUnit->GetID());
 		}
 	}
@@ -6425,25 +6800,19 @@ void CvHomelandAI::ExecuteArchaeologistMoves()
 
 		if (iUnassignedArchaeologists > iPossibleSites)
 		{
-			// We should only scrap a unit if we have at least one valid unit in m_CurrentMoveUnits
-			if (!m_CurrentMoveUnits.empty())
+			// Scrap the last unassigned archaeologist
+			CvUnit* pUnit = (iLastUnassignedID != -1) ? m_pPlayer->getUnit(iLastUnassignedID) : NULL;
+
+			if (pUnit && pUnit->canScrap())
 			{
-				// Scrap the last archaeologist in the list
-				CHomelandUnitArray::iterator lastUnit = m_CurrentMoveUnits.end();
-				--lastUnit; // Move back one position to point to the last element
-				CvUnit* pUnit = m_pPlayer->getUnit(lastUnit->GetID());
-
-				if (pUnit && pUnit->canScrap())
+				if (GC.getLogging() && GC.getAILogging())
 				{
-					if (GC.getLogging() && GC.getAILogging())
-					{
-						CvString strLogString;
-						strLogString.Format("Idle Archaeologist scrapped at, X: %d, Y: %d", pUnit->getX(), pUnit->getY());
-						LogHomelandMessage(strLogString);
-					}
-
-					pUnit->scrap();
+					CvString strLogString;
+					strLogString.Format("Idle Archaeologist scrapped at, X: %d, Y: %d", pUnit->getX(), pUnit->getY());
+					LogHomelandMessage(strLogString);
 				}
+
+				pUnit->scrap();
 			}
 		}
 	}

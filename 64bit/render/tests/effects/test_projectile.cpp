@@ -629,6 +629,16 @@ C5R_TEST(effect_local_transform) {
     m = effectLocal(d);
     const V3 p = transformPoint(v(1, 0, 0), m);                    // scaled by 2, turned to +y, moved
     CHECK(approxV(p, v(1, 4, 3), 1e-4f));
+    // 5361 [C, the VisEffect loader's read, effects-server.md 5.13.1 "Ticket 5361"]: Rotation goes through D3DX's
+    // yaw-pitch-roll with yaw = y, pitch = x, roll = z: about z first, then x, then y (row vectors).
+    d.scale = 1;
+    d.translation = c5m::FxVec3{0, 0, 0};
+    d.rotation_deg = c5m::FxVec3{90, 0, 90};
+    m = effectLocal(d);
+    CHECK(approxV(transformNormal(v(1, 0, 0), m), v(0, 0, 1), 1e-4f));   // x -> +y (z), -> +z (x); was (0, 1, 0)
+    d.rotation_deg = c5m::FxVec3{90, -20, -20};                          // CANNON_IGNITE's Transform
+    m = effectLocal(d);
+    CHECK(approxV(transformNormal(v(0, 1, 0), m), v(0, 0, 1), 1e-4f));   // its cone axis straight up
 }
 
 C5R_TEST(model_draws_skip_unknown_effects) {

@@ -123,6 +123,9 @@ struct UnitFilterEnv
 	// ticket 0997: the composite's last thaw (QPC; 0 = none): the main thread read no clock for over 1 s before it (a
 	// system sleep). The stale rule counts the heartbeat's age from max(heartbeat, thawQpc) (lk_hung.h AgeFrom).
 	int64_t thawQpc;
+	// ticket 4788 (effects-server.md 5): particle_tap (TEST ONLY, default 0): path 2 for the Fork programs and the particle
+	// tap (particle_tap.h); 0 = nothing of the tap runs
+	int particleTap;
 };
 
 // ---- the model tap (ticket 4874): resource identity at creation, the Unmap copy, the command lists' records ----

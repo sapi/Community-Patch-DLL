@@ -65,6 +65,13 @@ public:
 	// not done for ms milliseconds (a slow GPU), and the wait's own limit rule decides.
 	void testCpuWait(int64_t at, uint32_t ms) { m_testCpuWaitAt = at; m_testCpuWaitMs = ms; }
 	int64_t cpuWaits() const { return m_cpuWaits; }   // CPU-sync waits since open (ticket 5167)
+	// Ticket 5235 (K60, fork #53), TEST ONLY: at the sink's at-th CPU-sync wait (0 = off) the device counts as removed: its
+	// GPU never finishes and removedReason() answers DXGI_ERROR_DEVICE_RESET from then on, as DXVK's device after its 5 s
+	// submission timeout (Proton Experimental).
+	void testCpuWaitLost(int64_t at) { m_testLostAt = at; }
+	// The device's removed reason (S_OK while it works); the TEST switch above answers DXGI_ERROR_DEVICE_RESET once it fired.
+	// The host reads it for its lost-device lines (ticket 5235).
+	HRESULT removedReason() const;
 	// Ticket 0809: the generation's draw sample count (1: the host draws into the slot itself) and the GPU time of the
 	// resolve pass (mean over the frames timed since the last call; -1 when none was timed).
 	uint32_t drawSamples() const { return m_samples; }
@@ -144,6 +151,9 @@ private:
 	// ticket 5167
 	int64_t m_cpuWaits = 0, m_testCpuWaitAt = 0;
 	uint32_t m_testCpuWaitMs = 0;
+	// ticket 5235 (TEST ONLY)
+	int64_t m_testLostAt = 0;
+	bool m_testLost = false;
 };
 
 }  // namespace vpframe

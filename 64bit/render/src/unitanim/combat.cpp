@@ -83,6 +83,8 @@ struct Fig {
     bool protect = false;         // 0x4000000: the protected survivor [C 13.4]
     bool engaged = false;         // a melee figure that has made its approach (defenders strike at engaged figures) [I]
     bool combat_ready = false;    // 1600 has been requested once: the figure is (or is getting) combat ready
+    bool charge_ready = false;    // 5183 (charge_strike_leaves_ready): its charge strike (1140) leaves it combat ready,
+                                  // until its next movement request (1400, 1450, 1120)
     bool live_wait = false;       // 4782 live: the strike is requested, the controller's figure does not play it yet
     double ready_at = 0;          // when its entry into combat ready is done (5 -> 10 "when its animation is done")
     bool reserved = false;        // holds one of the opponent's open needs (a strike under way)
@@ -149,6 +151,11 @@ struct Fig {
     bool slot_leg = false;
     bool slot_rode = false;       // 5088 F4: its ride to the slot has begun (once)
     bool path_mark = false;
+    // 5190 (CombatParams::melee_stock_waves): struck while its strike clip plays, it is counted dead (state Dying, out of
+    // every chooser) but plays its clip on; its death request (1200) comes at the clip's end (dieNow)
+    bool strike_dying = false;
+    bool ready_dying = false;   // 5190 (5): the struck striker's one step of combat ready (1600) before its 1200
+    double killed_at = -1;        // 5190 (4): the step its death was decided in (a second hit in that step is spent)
 };
 
 // 5088 F4 (CombatParams::rider_line_slots, the comment there): stock's riders' line slots [L W220: 20 Knight fight records,
@@ -442,6 +449,8 @@ private:
     bool f3Rider(int pi, const Fig& f) const;                            // 0989 F3: after the gate
     int32_t lineStand(int pi, Fig& f);                                   // a rider's stop at its line (0989 F3)
     bool strikesInReach(int pi, const Fig& f) const;                     // 0989 F3
+    bool standsOutOfReach(int pi, int fi, double t);                     // 5350: no re-charge after the gate
+    bool othersEngage(int pi, int fi) const;                             // 5350's guard
     double walkStand(int pi, const Fig& f, double wx, double wy) const;  // 0989 F2
     bool waitsTurns(int pi, const Fig& f, double t) const;               // 0988: before the defenders' turn gate
     bool endShuffle(int pi, int fi, double t);                           // 5053 end_after_dying
@@ -505,7 +514,11 @@ private:
     bool slots_on_ = false;       // 5088 F4: ... and the rule applies to this fight
     std::vector<int> slot_order_; // 5088 F4: the fight's slot order (kRiderSlots entries by rider rank)
     float slot_fx_ = 0, slot_fy_ = 0, slot_lx_ = 0, slot_ly_ = 0, slot_cx_ = 0, slot_cy_ = 0;   // 5088: the attack frame
-    bool riders_held_ = false;    // 5072, 0849: the last end test held the attacker (its riders, its foot figures): they stand
+    int slot_spare_ = -1;         // 5356 S2: decideSlots' remaining planned death of the defender (-1: none)
+    bool deepest_doomed_ = false; // 5356 S1: the attacker's doomed set was re-picked (its deepest riders)
+    bool deepestDies(const std::vector<int>& riders);   // 5356 S1 (CombatParams::rider_deepest_dies)
+    void spareMakesWay(double t);                       // 5356 S2
+    bool riders_held_ = false;   // 5072, 0849: the last end test held the attacker (its riders, its foot figures): they stand
     // 5072: a rider held by type2_end_after_dying (a rush member of the attacker, not an aircraft, in a type 2 fight)
     bool heldRider(size_t pi, const Fig& f) const;
     // 0849: a foot figure held by type2_foot_end_after_dying (a member of the attacker without RushAttackFormation, not
@@ -540,6 +553,21 @@ private:
     bool advanceStay(int pi, int fi, double t);   // 5088 F5: a rider stays at a slot after a kill
     bool stay_set_ = false;                       // 5088 F5: the survivors' slots are given out (once)
     bool ship_fight_ = false;      // 0987: the attacker has a stockShip figure (set up once)
+    // 5190 (CombatParams::melee_stock_waves, the comment there)
+    bool waves_ = false;           // the rule applies to this fight (type 2, both sides placed, no rush member)
+    bool front_decided_ = false;   // (1): the attacker's phase-3 front figures are read (once, at the phase's start)
+    std::vector<char> front0_;     // (1): per attacking figure: in front at the phase-3 start
+    bool wave_cut_ = false;        // (2): the charges at the first landing are looked at (once)
+    // a figure of the attacker or the defender the rule applies to (a land member without RushAttackFormation)
+    bool wave(int pi, const Fig& f) const {
+        if (!waves_ || pi < 0 || pi > 1 || f.flyer) return false;
+        const CombatMemberArt& m = mem(pi, f);
+        return !m.rush && m.domain != "Sea" && m.domain != "Air";
+    }
+    bool waveFront(int pi, int fi);               // (1): no standing own figure in front of it
+    void waveCut(double t);                       // (2): the charges at the attacker's first landing
+    bool landDue(int pi, int fi, double t);       // the strike's hits due by t (progress; (5)'s clip after the death)
+    void dieNow(int pi, int fi, double t);        // the death request and its clip (die; (5) at the clip's end)
 };
 
 const ActionTiming& Sim::timing(int pi, const Fig& f, int32_t code) {
@@ -558,6 +586,7 @@ void Sim::step(int pi, int fi, FigState st, int32_t code, uint8_t approach) {
     f.t0 = now_;
     if (st != FigState::Charge) f.slot_leg = false;   // 5088 F4: a slot ride ends with any other state
     if (code != 0) f.last = code;
+    if (code == 1400 || code == 1450 || code == 1120) f.charge_ready = false;   // 5183: the machine leaves combat ready
     FigureStep s;
     s.time = now_;
     s.player = P.player;
@@ -763,6 +792,13 @@ CombatStatus Sim::setup(const CombatUnitFigures& a, const CombatUnitFigures& d,
     // 0987 (CombatParams::ship_stock_melee): stock's naval melee applies to this fight
     for (const Fig& f : A.figs)
         if (stockShip(0, f)) ship_fight_ = true;
+    // 5190 (CombatParams::melee_stock_waves): a type 2 fight of foot figures on both sides, both placed
+    if (p_.melee_stock_waves && type2_ && A.placed && D.placed) {
+        waves_ = true;
+        for (const Part* P : {&A, &D})
+            for (const Fig& f : P->figs)
+                if (f.flyer || P->unit->members[f.member].rush) waves_ = false;
+    }
     // The protected survivor [C 13.4]: when figures survive, one of them (a LastToDie member first).
     for (size_t pi = 0; pi < parts_.size(); ++pi) {
         Part& P = parts_[pi];
@@ -1012,7 +1048,16 @@ void Sim::startStrike(int pi, int fi, double t) {
         std::string lands;
         // 5159 (CombatParams::hitless_city_strike_lands, [Extras] FixHitlessCityStrike): off, a hitless 1160 keeps
         // stock's hold to the limit (5156 [L]); the other codes (the Scout's 1140) land either way
-        if (p_.hitless_strike_lands && f.play != 1100 && (code != 1160 || p_.hitless_city_strike_lands)) {
+        if (p_.hitless_strike_lands && p_.hitless_charge_lands_at_end && code == 1140 && f.play == 1140) {
+            // 5276 (CombatParams::hitless_charge_lands_at_end, unit-combat-server.md 18.104): a hitless charge attack
+            // lands once, at its own clip's end, as stock's (18.88 [L]); progress() lands it before its end test, in the
+            // step the strike ends. The clip has no Transfer either (f.tm.transfer stays false): no flight
+            f.tm.hits.assign(1, f.tm.duration);
+            f.tm.hit_ids.assign(1, -1);
+            std::ostringstream o;
+            o << ": lands at its clip's end " << f.tm.duration << " s";
+            lands = o.str();
+        } else if (p_.hitless_strike_lands && f.play != 1100 && (code != 1160 || p_.hitless_city_strike_lands)) {
             // 5121 (CombatParams::hitless_strike_lands): the strike lands at the member's 1100 hit moments, clamped into
             // its own clip; the clip played stays the strike's (unit-combat-server.md, "5121")
             const ActionTiming& a = timing(pi, f, 1100);
@@ -1795,6 +1840,68 @@ bool Sim::strikesInReach(int pi, const Fig& f) const {
     return std::sqrt(dx * dx + dy * dy) <= r;
 }
 
+// 5350 (CombatParams::rider_stands_out_of_reach, the comment there): an F3 rider whose look() would re-charge to a target
+// out of its reach stands instead, while another figure of the attacker can pay the open need (othersEngage); else the
+// re-charge stays (noted)
+bool Sim::standsOutOfReach(int pi, int fi, double t) {
+    const Fig& f = parts_[pi].figs[fi];
+    if (!p_.rider_stands_out_of_reach || !f3Rider(pi, f) || parts_.size() < 2 || parts_[1].figureless) return false;
+    // a rider still in its run (its last request the 1120 of its ride) keeps 5071's strike from the run: stock's riders
+    // stand at their lines before phase 4 (F1); only a rider standing there (1600) is kept from a new charge
+    if (f.last == 1120) return false;
+    if (othersEngage(pi, fi)) return true;
+    note(t, "5350 re-charge: nobody else engages");
+    return false;
+}
+
+// 5350: another figure of the attacker striking, or standing with one of the defender's figures that pickTarget would
+// give it (the doomed ones while a planned death is open, never the protected survivor unless it stands alone) within
+// its two-AttackRadius reach, and not itself one of the attacker's open planned deaths: that figure strikes in its own
+// look, so the open need is paid without this rider's re-charge. The defender's figures do not count: a figure that steps in (5061) and then waits, or one that is not
+// doomed, held rider fights to the limit, and a defender figure striking or charging made a rider wait for nothing
+// (trigger_scene's knb-kill seed 3: 1.30 s longer, then the re-charge anyway, 2026-12-07 [C])
+bool Sim::othersEngage(int pi, int fi) const {
+    if (parts_.size() < 2) return false;
+    const Part& T = parts_[1];
+    // the candidates pickTarget would take for the attacker (strikers aside)
+    const bool lastFirst = p_.deaths == DeathPick::LastFirst && T.planned > T.died;
+    std::vector<int> cand;
+    int lone = -1, standing = 0;
+    for (int pass = 0; pass < 2 && cand.empty(); ++pass) {
+        if (pass == 1 && !lastFirst) break;
+        for (size_t i = 0; i < T.figs.size(); ++i) {
+            const Fig& h = T.figs[i];
+            if (h.st == FigState::Dying || h.st == FigState::Removed || h.returning) continue;
+            if (pass == 0) ++standing;
+            if (h.protect) {
+                lone = static_cast<int>(i);
+                continue;
+            }
+            if (pass == 0 && lastFirst && !h.doomed) continue;
+            cand.push_back(static_cast<int>(i));
+        }
+    }
+    if (cand.empty() && lone >= 0 && standing == 1) cand.push_back(lone);
+    const Part& P = parts_[pi];
+    const bool attDeaths = P.planned > P.died;
+    for (size_t i = 0; i < P.figs.size(); ++i) {
+        if (static_cast<int>(i) == fi) continue;
+        const Fig& g = P.figs[i];
+        // a figure that is itself one of the attacker's open planned deaths may die before it pays (trigger_scene's
+        // knb-kill seed 3: the doomed front rider in reach, the rider out of reach waited 0.87 s and charged anyway)
+        if (attDeaths && g.doomed) continue;
+        if (g.st == FigState::Strike) return true;
+        if (g.st == FigState::Dying || g.st == FigState::Removed || g.returning || g.flyer || !g.can_attack) continue;
+        for (int c : cand) {
+            const Fig& h = T.figs[c];
+            const double dx = static_cast<double>(h.x) - g.x, dy = static_cast<double>(h.y) - g.y;
+            const double r = static_cast<double>(mem(pi, g).motion.attack_radius) + mem(1, h).motion.attack_radius;
+            if (std::sqrt(dx * dx + dy * dy) <= r) return true;
+        }
+    }
+    return false;
+}
+
 // 0989 F2: a rider's stand before its walk home: max(rider_run_stand_walk_min_s, the turn from its last move to the way
 // home (wx, wy) at the member's mid TurnRate (4735's M5 reading))
 double Sim::walkStand(int pi, const Fig& f, double wx, double wy) const {
@@ -1989,6 +2096,7 @@ void Sim::makeWay(double t) {
         if (code == 1120) step(1, static_cast<int>(i), FigState::Charge, 1120, 2);
         else step(1, static_cast<int>(i), FigState::Approach, code, 1);
     }
+    spareMakesWay(t);   // 5356 S2: a killed defender's spare figure (no 5073 run: it is doomed)
 }
 
 namespace {
@@ -2173,6 +2281,10 @@ void Sim::decideSlots(double t) {
         if (keep >= 0) D.figs[keep].protect = true;
         r_.defender.protected_figure = keep >= 0 ? static_cast<int32_t>(D.figs[keep].index) : -1;
     }
+    if (p_.rider_deepest_dies) {
+        slot_spare_ = spare;                      // 5356 S2: the spare figure may make way (spareMakesWay)
+        deepest_doomed_ = deepestDies(riders);    // 5356 S1
+    }
     // each rider's picks, in the order it passes them
     const double pass = std::max(0.0f, p_.rider_line_slots_pass);
     for (size_t k = 0; k < n; ++k) {
@@ -2199,6 +2311,100 @@ void Sim::decideSlots(double t) {
             r.picks.push_back(p);
         }
     }
+}
+
+// 5356 S1 (CombatParams::rider_deepest_dies, the comment there): in a fight decideSlots laid out, the attacker's planned
+// deaths are its deepest standing riders by their slot's forward value (ties lower index, a LastToDie rider left out);
+// the protected survivor the LastToDie figure or the first standing figure not doomed. Only when the attacker is not
+// killed, none of its figures has died yet and every planned death can be a rider (else LastFirst's set stays [I]).
+// riders: the riders by rank, as decideSlots gave them their slots. True: the set was re-picked
+bool Sim::deepestDies(const std::vector<int>& riders) {
+    Part& A = parts_[0];
+    if (A.figureless || A.planned == 0 || A.planned >= A.standing || A.died > 0) return false;
+    auto alive = [](const Fig& g) { return g.st != FigState::Dying && g.st != FigState::Removed; };
+    int lt = -1;
+    for (size_t i = 0; i < A.figs.size() && lt < 0; ++i)
+        if (alive(A.figs[i]) && A.unit->members[A.figs[i].member].last_to_die) lt = static_cast<int>(i);
+    std::vector<int> order;
+    for (int r : riders)
+        if (r != lt && A.figs[r].slot >= 0 && alive(A.figs[r])) order.push_back(r);
+    if (order.size() < A.planned) return false;
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        return kRiderSlots[A.figs[a].slot][0] > kRiderSlots[A.figs[b].slot][0] ||
+               (kRiderSlots[A.figs[a].slot][0] == kRiderSlots[A.figs[b].slot][0] && a < b);
+    });
+    for (Fig& g : A.figs)
+        if (alive(g)) g.doomed = g.protect = false;
+    for (size_t k = 0; k < A.planned; ++k) A.figs[order[k]].doomed = true;
+    int keep = lt;
+    for (size_t i = 0; i < A.figs.size() && keep < 0; ++i)
+        if (alive(A.figs[i]) && !A.figs[i].doomed) keep = static_cast<int>(i);
+    if (keep >= 0) A.figs[keep].protect = true;
+    r_.attacker.protected_figure = keep >= 0 ? static_cast<int32_t>(A.figs[keep].index) : -1;
+    return true;
+}
+
+// 5356 S2 (CombatParams::rider_deepest_dies, the comment there): at the riders' charge start (makeWay) the defender's
+// spare figure (decideSlots' remaining planned death, no rider's pick) runs to rider_kill_spare_fwd / _left on the slot
+// frame with 5073's mover (its code and speed, no cut short of the place: stock's figure ends there) and stays doomed:
+// in a kill always [L]; in a fight that is not a kill only when S1 re-picked the attacker's deaths and no rider that
+// is not doomed has its slot within the two AttackRadius values of the spare [I: stock's phase-4 death stands within
+// reach of both deep riders in the kn_kill records; route S's ride picks can leave a spare that only the doomed deep
+// rider reaches, and 5350 then re-charges]. A figure 5073 would not move (makeWayMover), one marked (1280), or one within
+// rush_defender_makes_way_min of the place stays where it stands
+void Sim::spareMakesWay(double t) {
+    if (!p_.rider_deepest_dies || !slots_on_ || slot_spare_ < 0 || parts_.size() < 2) return;
+    Part& D = parts_[1];
+    if (static_cast<size_t>(slot_spare_) >= D.figs.size()) return;
+    const int i = slot_spare_;
+    Fig& f = D.figs[static_cast<size_t>(i)];
+    if (f.path_mark || f.mw_mark || !makeWayMover(1, f)) return;
+    if (D.planned < D.standing) {   // not a kill
+        if (!deepest_doomed_ || !f.doomed) return;
+        const Part& A = parts_[0];
+        for (const Fig& g : A.figs) {
+            if (g.doomed || g.slot < 0 || g.flyer || g.st == FigState::Dying || g.st == FigState::Removed) continue;
+            const double dx = static_cast<double>(g.slot_x) - f.x, dy = static_cast<double>(g.slot_y) - f.y;
+            const double r = static_cast<double>(mem(0, g).motion.attack_radius) + mem(1, f).motion.attack_radius;
+            if (std::sqrt(dx * dx + dy * dy) <= r) return;   // a rider that does not die reaches it from its slot
+        }
+    }
+    const double bx = static_cast<double>(slot_cx_) + static_cast<double>(slot_fx_) * p_.rider_kill_spare_fwd +
+                      static_cast<double>(slot_lx_) * p_.rider_kill_spare_left;
+    const double by = static_cast<double>(slot_cy_) + static_cast<double>(slot_fy_) * p_.rider_kill_spare_fwd +
+                      static_cast<double>(slot_ly_) * p_.rider_kill_spare_left;
+    const double bd = std::sqrt((bx - f.x) * (bx - f.x) + (by - f.y) * (by - f.y));
+    if (!(bd > std::max(0.0f, p_.rush_defender_makes_way_min))) return;
+    double travel = bd;
+    if (p_.rush_defender_makes_way_max > 0 && travel > p_.rush_defender_makes_way_max)
+        travel = p_.rush_defender_makes_way_max;   // 5073's longest run [L: stock's longest 19.5]
+    const CombatMemberArt& m = mem(1, f);
+    const CombatMotion& mo = m.motion;
+    const bool charge_art = timing(1, f, 1120).found && (!has(m, "AttackCharge") || timing(1, f, 1140).found);
+    const bool charges = has(m, "RunCharge") && (m.rush || (p_.charge_any && charge_art));
+    const int32_t code = charges ? 1120 : (has(m, "Run") ? 1400 : 0);
+    const bool shuffle = bd < mo.shortRadius();
+    const double speed = static_cast<double>(shuffle ? mo.shortRate() : mo.move_rate) * kMoveRateUnits;
+    FigureMove mv;
+    mv.player = D.player;
+    mv.id = D.id;
+    mv.figure = f.index;
+    mv.code = shuffle ? 1450 : code;
+    mv.t0 = t;
+    mv.t1 = t + travel / speed;
+    mv.x0 = f.x;
+    mv.y0 = f.y;
+    f.x = static_cast<float>(f.x + (bx - f.x) / bd * travel);
+    f.y = static_cast<float>(f.y + (by - f.y) / bd * travel);
+    mv.x1 = f.x;
+    mv.y1 = f.y;
+    f.move = r_.moves.size();
+    r_.moves.push_back(mv);
+    f.p2stance = false;
+    f.ran = true;
+    f.until = mv.t1;
+    if (code == 1120) step(1, i, FigState::Charge, 1120, 2);
+    else step(1, i, FigState::Approach, code, 1);
 }
 
 // 5088 F4: a rider's first ride in phase 3 under rider_line_slots: the target look() reserved gives way to its picks and
@@ -2347,7 +2553,14 @@ void Sim::look(int pi, int fi, double t) {
         if (f.st != FigState::Wait) ready(pi, fi, t, FigState::Wait);
         return;
     }
-    const int ti = targetPart(pi);
+    int ti = targetPart(pi);
+    // 5190 (CombatParams::melee_stock_waves (1)): a wave figure strikes while its opponent's need is open (stock's melee
+    // has no reservation: several may share a target), an attacking one only when no own figure stands in front of it
+    if (wave(pi, f)) {
+        const int oi = pi == 0 ? 1 : 0;
+        ti = parts_[oi].need() > 0 ? oi : -1;
+        if (ti >= 0 && P.role == Role::Attacker && !waveFront(pi, fi)) ti = -1;
+    }
     if (ti >= 0 && (p_.max_in_flight <= 0 || parts_[ti].reserved < p_.max_in_flight) && pickTarget(pi, fi, ti)) {
         Part& T = parts_[ti];
         f.reserved = true;
@@ -2407,6 +2620,13 @@ void Sim::look(int pi, int fi, double t) {
             const bool charges = has(m, "RunCharge") && (m.rush || (p_.charge_any && charge_art));
             int32_t code = charges ? 1120 : (has(m, "Run") ? 1400 : 0);
             const bool f3 = placed && strikesInReach(pi, f);   // 0989 F3: a rider in the two-AttackRadius reach
+            // 5350 (rider_stands_out_of_reach): after the gate a rider out of reach does not re-charge (no 1120, so no
+            // 1140 from its run): it stands combat ready where it is and looks again in the next step
+            if (placed && !f3 && code == 1120 && standsOutOfReach(pi, fi, t)) {
+                release(pi, f);
+                if (f.st != FigState::Wait) ready(pi, fi, t, FigState::Wait);
+                return;
+            }
             // 5088 F4 (rider_line_slots): a rider's first ride in phase 3 goes straight to its line slot
             const int slotted = placed && !f3 && code == 1120 ? slotRide(pi, fi, t, dur) : -1;
             if (placed && (f3 || (slotted >= 0 ? slotted == 0 : !moveTo(pi, fi, t, code, dur)))) {   // within reach: no move
@@ -2596,6 +2816,96 @@ bool Sim::rankAhead(int pi, int fi, float tx, float ty) const {
     return false;
 }
 
+// 5190 (CombatParams::melee_stock_waves (1), unit-combat-server.md 18.103): only the front figures of the attacker take an
+// enemy target [L 18.92 W2: the others run on a friendly figure]. In front: no standing own figure within
+// attacker_step_hold_ahead in front of it, within attacker_step_hold_cone of its way to the nearest standing opponent
+// figure (0883's rankAhead). In phase 3 the set is read once, on the positions at the phase's start, so that a figure's
+// run (its position becomes its arrival point) does not put the figures behind it in front; from the attacker's first
+// landing on, on the current positions (a figure behind one that falls comes to the front) [I].
+bool Sim::waveFront(int pi, int fi) {
+    auto now = [this](int p, int i) {
+        const Fig& f = parts_[p].figs[i];
+        const Part& T = parts_[p == 0 ? 1 : 0];
+        int closest = -1;   // not "near": a Windows macro
+        double cd = 0;
+        for (size_t k = 0; k < T.figs.size(); ++k) {
+            const Fig& g = T.figs[k];
+            if (g.st == FigState::Dying || g.st == FigState::Removed || g.returning) continue;
+            const double dx = static_cast<double>(g.x) - f.x, dy = static_cast<double>(g.y) - f.y;
+            const double d = dx * dx + dy * dy;
+            if (closest < 0 || d < cd) {
+                closest = static_cast<int>(k);
+                cd = d;
+            }
+        }
+        return closest < 0 || !rankAhead(p, i, T.figs[closest].x, T.figs[closest].y);
+    };
+    if (pi == 0 && !att_landed_) {
+        if (!front_decided_) {
+            front_decided_ = true;
+            front0_.assign(parts_[0].figs.size(), 1);
+            for (size_t i = 0; i < parts_[0].figs.size(); ++i) front0_[i] = now(0, static_cast<int>(i)) ? 1 : 0;
+        }
+        return fi >= 0 && static_cast<size_t>(fi) < front0_.size() && front0_[fi] != 0;
+    }
+    if (!p_.melee_waves_front4) return true;   // every figure may take a target from the first landing on
+    return now(pi, fi);
+}
+
+// 5190 (CombatParams::melee_stock_waves (2), unit-combat-server.md 18.103): at the attacker's first landing (stock's end of
+// phase 3, 18.15) the attackers still charging stop and look again [L 18.92 W3: 37 of 86 within 0.3 s, 19 strike]. Read
+// in the first step after it: a charging (or approaching) attacking wave figure whose target figure is dying looks again
+// where it stands (its move cut there): a new target in reach, it arrives (its strike follows in this step as at a
+// charge's end), out of reach it runs on toward it in the same request (a new leg, no new request), none (no need open,
+// or not in front) it looks as any figure does; one whose standing target is in reach now arrives there. A figure
+// stepping without a target (5068) and one whose target stands out of reach run on.
+void Sim::waveCut(double t) {
+    wave_cut_ = true;
+    Part& A = parts_[0];
+    for (size_t i = 0; i < A.figs.size(); ++i) {
+        Fig& f = A.figs[i];
+        const int fi = static_cast<int>(i);
+        if (!wave(0, f) || f.returning || (f.st != FigState::Charge && f.st != FigState::Approach)) continue;
+        if (f.tpart != 1 || f.tfig < 0 || !(t + kEps < f.until)) continue;
+        const Fig& g = parts_[1].figs[f.tfig];
+        const bool gone = g.st == FigState::Dying || g.st == FigState::Removed;
+        float x = f.x, y = f.y;
+        position(0, fi, t, x, y);
+        bool inReach = false;
+        if (!gone) {
+            const double dx = static_cast<double>(g.x) - x, dy = static_cast<double>(g.y) - y;
+            const double r = static_cast<double>(mem(0, f).motion.attack_radius) + mem(1, g).motion.attack_radius;
+            inReach = std::sqrt(dx * dx + dy * dy) <= r;
+        }
+        if (!gone && !inReach) continue;
+        if (f.move != kNoMove && f.move < r_.moves.size() && t < r_.moves[f.move].t1) {
+            FigureMove& cut = r_.moves[f.move];   // the run ends where the figure is
+            cut.t1 = t;
+            cut.x1 = x;
+            cut.y1 = y;
+        }
+        f.x = x;
+        f.y = y;
+        f.until = t;   // it arrives now (the tick's Charge / Approach case)
+        if (!gone) continue;
+        release(0, f);
+        if (!(parts_[1].need() > 0) || !waveFront(0, fi) || !pickTarget(0, fi, 1)) {
+            f.st = FigState::Look;
+            look(0, fi, t);
+            continue;
+        }
+        f.reserved = true;
+        f.landed = false;
+        parts_[1].reserved++;
+        double dur = 0;
+        const int32_t code = f.st == FigState::Charge ? 1120 : (has(mem(0, f), "Run") ? 1400 : 0);
+        if (moveTo(0, fi, t, code, dur, true)) {
+            f.until = t + dur;   // a new leg in the same request (step code 0 keeps the run)
+            step(0, fi, f.st, 0, f.st == FigState::Charge ? 2 : 1);
+        }
+    }
+}
+
 // Ready (5) or Wait (2) with 1600 combat ready; the first request starts the entry into combat ready, which a strike
 // waits for (0321 5.3: 5 -> 10 "when its animation is done") [C for the wait, I that it is the 1600 clip's length].
 void Sim::ready(int pi, int fi, double t, FigState st) {
@@ -2605,7 +2915,7 @@ void Sim::ready(int pi, int fi, double t, FigState st) {
         step(pi, fi, st, st == FigState::Wait && has(m, "Idle") ? 1000 : 0);
         return;
     }
-    if (f.combat_ready) {
+    if (f.combat_ready || f.charge_ready) {   // 5183: charge_ready only with charge_strike_leaves_ready
         // already combat ready (the machine goes back there after a strike by itself): no new request, which would
         // overwrite an attack request the machine has not read yet (path 4 is a level; 0557 h1 / m1 offline) [I]. The
         // state's own request (0321 5.2: 1600) still counts as the figure's last action for the victory test.
@@ -2706,6 +3016,31 @@ void Sim::progress(int pi, int fi, double t) {
         f.live_wait = false;
         f.t0 = t;
     }
+    const bool spent = landDue(pi, fi, t);   // 4777: a one-shot striker's first hit
+    if (spent) {
+        // [C 4.2 slot 4]: a collision attacker (HasCollisionAttack, M6: a missile) is reported dead at its own hit
+        release(pi, f);
+        die(pi, fi, t);
+        return;
+    }
+    if (t - f.t0 + kEps >= f.tm.duration) {
+        // the strike is done [C 5.3]: a one-shot weapon's striker dies; else it looks again
+        const CombatWeapon* w = weapon(pi, f, f.tpart >= 0 && parts_[f.tpart].city);
+        release(pi, f);
+        if (w && w->one_shot) {
+            die(pi, fi, t);
+            return;
+        }
+        f.st = FigState::Look;
+        look(pi, fi, t);
+    }
+}
+
+// The hits of a figure's strike due by t (its clip's triggers from f.t0): each lands now or later (a flight); true when a
+// one-shot weapon's first hit has left (the striker is spent). 5190 (5): also for a struck striker's clip after its death.
+bool Sim::landDue(int pi, int fi, double t) {
+    Part& P = parts_[pi];
+    Fig& f = P.figs[fi];
     bool spent = false;   // 4777: a one-shot striker's first hit
     while (f.next_hit < f.tm.hits.size() && f.t0 + f.tm.hits[f.next_hit] <= t + kEps) {
         const int32_t trig = f.next_hit < f.tm.hit_ids.size() ? f.tm.hit_ids[f.next_hit] : -1;
@@ -2739,23 +3074,7 @@ void Sim::progress(int pi, int fi, double t) {
             break;
         }
     }
-    if (spent) {
-        // [C 4.2 slot 4]: a collision attacker (HasCollisionAttack, M6: a missile) is reported dead at its own hit
-        release(pi, f);
-        die(pi, fi, t);
-        return;
-    }
-    if (t - f.t0 + kEps >= f.tm.duration) {
-        // the strike is done [C 5.3]: a one-shot weapon's striker dies; else it looks again
-        const CombatWeapon* w = weapon(pi, f, f.tpart >= 0 && parts_[f.tpart].city);
-        release(pi, f);
-        if (w && w->one_shot) {
-            die(pi, fi, t);
-            return;
-        }
-        f.st = FigState::Look;
-        look(pi, fi, t);
-    }
+    return spent;
 }
 
 void Sim::land(const Landing& l) {
@@ -2807,7 +3126,11 @@ void Sim::land(const Landing& l) {
         if (l.tfig >= 0 && alive(l.tfig) && !T.figs[l.tfig].protect &&
             (p_.deaths == DeathPick::Targeted || T.figs[l.tfig].doomed))
             victim = l.tfig;
-        for (int i = static_cast<int>(T.figs.size()); victim < 0 && i-- > 0;)
+        // 5190 (melee_stock_waves (4)): the aimed wave figure died in this step (a second hit in the same frame): the first
+        // hit decided, this one kills no other figure [L 18.92 W4]
+        const bool same = victim < 0 && l.tfig >= 0 && l.tpart <= 1 && wave(l.tpart, T.figs[l.tfig]) &&
+                          !alive(l.tfig) && std::fabs(T.figs[l.tfig].killed_at - now_) < kEps;
+        for (int i = static_cast<int>(T.figs.size()); victim < 0 && !same && i-- > 0;)
             if (alive(i) && !T.figs[i].protect && (p_.deaths == DeathPick::Targeted || T.figs[i].doomed)) victim = i;
     }
     // 4733 [C 13.4]: the participant's last standing figure is spared while the other side still has planned deaths or
@@ -3033,9 +3356,35 @@ void Sim::area(const Landing& l) {
 void Sim::die(int pi, int fi, double t) {
     Part& P = parts_[pi];
     Fig& f = P.figs[fi];
+    f.killed_at = t;   // 5190 (4)
+    // 5190 (melee_stock_waves (5)): a wave figure struck while its strike clip plays is dead for every count and chooser
+    // (state Dying) but keeps its clip and its target; its hits land and its death request comes at the clip's end (the
+    // tick's Dying case) [L 18.90 E, 18.92]. Not a one-shot striker (its own hit kills it), not a strike that does not
+    // play (stuck, or live still waiting for its clip: struck standing, it dies at once)
+    if (wave(pi, f) && f.st == FigState::Strike && f.tpart >= 0 && !f.stuck && !f.live_wait &&
+        t - f.t0 + kEps < f.tm.duration) {
+        const CombatWeapon* w = weapon(pi, f, parts_[f.tpart].city);
+        if (!(w && w->one_shot)) {
+            f.strike_dying = true;
+            f.returning = false;
+            f.stand_code = 0;
+            // stock's state 8 from the hit on (the sampler's death moment, 18.92), with no request: its machine plays the
+            // strike on; the clip's clock (f.t0) stays the strike's
+            const double t0 = f.t0;
+            step(pi, fi, FigState::Dying, 0);
+            f.t0 = t0;
+            return;
+        }
+    }
     if (f.st == FigState::Strike || f.reserved) release(pi, f);
     f.returning = false;
     f.stand_code = 0;   // 5077: a held stand request dies with it
+    dieNow(pi, fi, t);
+}
+
+// The death request (1200) and the dying figure's removal time (die; 5190 (5): at a struck striker's clip end)
+void Sim::dieNow(int pi, int fi, double t) {
+    Fig& f = parts_[pi].figs[fi];
     const ActionTiming& d = timing(pi, f, 1200);
     // [C 5.3]: removed when its 1200 clip has played or 3.0 s have passed
     double len = p_.death_cap;
@@ -3274,8 +3623,9 @@ bool Sim::walkHome(int pi, int fi, double t) {
     return true;
 }
 
-// 5088 F5 (CombatParams::rider_advance_stay, the comment there): after a kill with the attacker's end home a rider of a
-// fight rider_line_slots laid out does not walk home: the riders standing take the slots of the first m entries of the
+// 5088 F5 (CombatParams::rider_advance_stay, the comment there): after a kill with the attacker's end home (5130,
+// rider_stay_without_advance: or without one, then listed in CombatResult::stays) a rider of a fight rider_line_slots
+// laid out does not walk home: the riders standing take the slots of the first m entries of the
 // slot order (once, at the first finished rider: a rider whose own slot is among them keeps it, the others the nearest
 // free one in figure order); it runs there (1400, F2's walk stand first) or, within walk_home_min_move, stands. False:
 // the rule does not apply (the walk home follows).
@@ -3283,8 +3633,9 @@ bool Sim::advanceStay(int pi, int fi, double t) {
     Part& P = parts_[pi];
     Fig& f = P.figs[fi];
     // it takes the walk home's place: with walk_home off (no walk inside the fight) the riders end where they stand
+    // 5130 (CombatParams::rider_stay_without_advance): a kill without the end home (no advance) too
     if (!p_.rider_advance_stay || !p_.walk_home || !slots_on_ || pi != 0 || f.slot < 0 || f.flyer || !P.placed ||
-        parts_.size() < 2 || !parts_[1].killed || !in_.has_attacker_end_home)
+        parts_.size() < 2 || !parts_[1].killed || !(in_.has_attacker_end_home || p_.rider_stay_without_advance))
         return false;
     if (!stay_set_) {
         stay_set_ = true;
@@ -3335,6 +3686,13 @@ bool Sim::advanceStay(int pi, int fi, double t) {
             g.slot_y = slot_cy_ + slot_fy_ * s[0] + slot_ly_ * s[1];
         }
         if (f.slot < 0) return false;
+    }
+    if (!in_.has_attacker_end_home) {   // 5130: it stays in the defender's plot; FightMotion snaps it home after the end
+        HomePlace s;
+        s.player = P.player;
+        s.id = P.id;
+        s.figure = f.index;
+        r_.stays.push_back(s);
     }
     const float hx = f.slot_x, hy = f.slot_y;
     float x = f.x, y = f.y;
@@ -3500,6 +3858,11 @@ bool Sim::tick() {
             for (size_t pi = 0; pi < parts_.size(); ++pi)
                 for (size_t i = 0; i < parts_[pi].figs.size(); ++i) {
                     Fig& f = parts_[pi].figs[i];
+                    if (f.strike_dying || f.ready_dying) {   // 5190 (5): a struck striker cut by the limit: its death request first
+                        if (f.strike_dying) release(static_cast<int>(pi), f);
+                        f.strike_dying = f.ready_dying = false;
+                        dieNow(static_cast<int>(pi), static_cast<int>(i), t);
+                    }
                     if (f.st == FigState::Dying) step(static_cast<int>(pi), static_cast<int>(i), FigState::Removed, 0);
                     else if (f.st == FigState::Done && f.returning) {
                         // 4742: a walk home cut by the limit ends where the figure is (the walk after the fight's end
@@ -3569,6 +3932,8 @@ bool Sim::tick() {
                 att_landed_at_ = t;
             }
         }
+        // 5190 (melee_stock_waves (2)): the charges still under way at the attacker's first landing look again
+        if (waves_ && att_landed_ && !wave_cut_) waveCut(t);
         for (size_t pii = 0; pii < parts_.size(); ++pii)
             for (size_t i = 0; i < parts_[pii].figs.size(); ++i) {
                 const int pi = static_cast<int>(pii);
@@ -3652,9 +4017,13 @@ bool Sim::tick() {
                             // stops in combat ready and strikes 1100 (the charge_any-off path). Before: a 1140 asked of
                             // a figure in combat ready never played and held the fight to the limit (18.13).
                             const Part& CP = parts_[pi];
-                            if (!fb_ || p_.charge_wait < 0 || fb_->accepts(CP.player, CP.id, f.index, 1140))
+                            if (!fb_ || p_.charge_wait < 0 || fb_->accepts(CP.player, CP.id, f.index, 1140)) {
                                 startStrike(pi, fi, t);
-                            else if (t + kEps >= f.until + p_.charge_wait) ready(pi, fi, t, FigState::Ready);
+                                // 5183 (CombatParams::charge_strike_leaves_ready, the comment there): after its 1140
+                                // the machine is combat ready by itself (14 -> 20 -> 12): its next 1100 takes no
+                                // stance and no 1600
+                                if (p_.charge_strike_leaves_ready && f.code == 1140) f.charge_ready = true;
+                            } else if (t + kEps >= f.until + p_.charge_wait) ready(pi, fi, t, FigState::Ready);
                         } else {
                             (void)m;
                             ready(pi, fi, t, FigState::Ready);
@@ -3692,6 +4061,23 @@ bool Sim::tick() {
                     progress(pi, fi, t);
                     break;
                 case FigState::Dying:
+                    if (f.strike_dying) {   // 5190 (5): a struck striker plays its clip on; its hits land
+                        landDue(pi, fi, t);
+                        if (t - f.t0 + kEps >= f.tm.duration) {
+                            // its machine is back in combat ready for one frame (stock's one frame of 1600 [L 18.92]),
+                            // still dead for every count; the death request comes in the next step
+                            f.strike_dying = false;
+                            release(pi, f);
+                            f.ready_dying = true;
+                            step(pi, fi, FigState::Dying, 1600);
+                        }
+                        break;
+                    }
+                    if (f.ready_dying) {   // 5190 (5): one step of 1600 played: its death request now
+                        f.ready_dying = false;
+                        dieNow(pi, fi, t);
+                        break;
+                    }
                     if (p_.death_by_variant && fb_ && !f.death_known) {
                         // 5053 R2 live: the death clip the figure's machine drew decides its length
                         const Part& DP = parts_[pi];

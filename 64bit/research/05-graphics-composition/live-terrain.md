@@ -4408,6 +4408,9 @@ Rules the code adds to 8.1 [C, tests]:
   sends a waited plot **as the producer has it** until the reload; if that plot changes again (or back), it is released
   and goes out with the next table. Limitation [I]: a clean change merged into the same job as a waiting one is held
   with it.
+  *Corrected 2026-12-04 (ticket 5227, 11.12): the rule held only for plots whose change the relevance filter sees. A plot
+  whose continent art alone changed (VP's farm art) was released at once and made every later change of the load wait;
+  such a plot now keeps the producer's art (11.12).*
 - **Errors** (`Status` from the producer) are LOUD lines; the change waits for the reload. A producer that cannot be
   made is one LOUD line per load; the picture is stock's (no degraded world, D118).
 - **Stale results** of an earlier load are dropped (counted).
@@ -6547,3 +6550,99 @@ lt_producer_run --lib <install>/Resource/Common/TerrainPiecesLibrary.fxsb --bloc
   again by ticket 0670 (2026-11-22 11:15-11:38, server.exe of main b391a7a22): both replay byte-equal at 0:0 with no
   texture from recorded texels; the old ones are in the library's `retired/` (offline-scene-harness.md 38; corrected
   2026-11-22, was: "are to be recorded again (the MC's decision, #10245)").
+
+### 11.12 Ticket 5227: one farm stops live terrain for the rest of the load (continent art outside the relevance filter) (impl-5227, 2026-12-04) [C for the cause, the code and the stub test; L by the live A/B of 2026-12-05]
+
+**The report.** The owner, after playing 0.1b7 (2026-12-04 evening): lakes and mountains made with IGE during play were
+not drawn at once. The feed is not the cause [C]: an IGE terrain change reaches the server through the plot-state path,
+the plot message (kind 1002, 0656) or the rolling refresh (11.7), all in the 0.1b7 pins (deps/dll.lock d351d20b3 carries
+0656's DLL side since 0854).
+
+**The cause [C, code read at main 98dc565a7 and the DLL at d351d20b3].**
+- The producer's pattern cells carry two inputs per plot: `patternCellFlags` (terrain, hills or mountain, a natural wonder's
+  name) and the plot's **continent art** (`render/src/liveterrain/producer.cpp`, `Impl::buildCells`: `c[...] =
+  continentArt`). `Producer::change` compares both with its own table (`nf != flags || nc != cont`): a plot whose
+  continent art changed is a changed cell, its placements are freed and its region re-matched.
+- The server's change filter `FieldRelevantChange` (`server/src/render/srv_liveterrain.cpp`) looks at terrain, plot type,
+  the natural-wonder flag and feature, and the river edges, **not** at `PlotRecord.artType` (in the table since 4305,
+  `PlotTableFromFeed`: `continent = artType <= 4 ? artType : 0`).
+- VP changes a plot's continent type during play [C, `CvPlot::setImprovementType`, CvPlot.cpp 8305-8323 at d351d20b3;
+  added upstream 2022-07-31 "New Farm Resources", e3759df358, so in VP 5.4.8 and 5.5 alike]: whenever a **farm** is
+  built, a plot of continent art 1 or 2 (America, Asia) without a resource moves to art + 2, a rice plot to 2, a maize
+  plot to 1. The feed reads the new art with the plot (ReadPlot reads `GetContinentType`; [I] the farm's yield
+  notification, the plot-state path or the rolling refresh marks it).
+- So such a plot posts no job (nothing relevant changed), but stays in every later table sent to the producer. The next
+  real change (an IGE mountain, a lake) reaches the producer with all the load's farm plots in it: the freed cells span
+  them, and the bounding box exceeds `kMaxWindowPlots * 4` cells (producer.cpp, `TooLarge`: "the freed cells span WxH
+  plots") as soon as one farm is about 32 plots away. The hook then holds the changed plots (9.2 "Held plots"), but its
+  release test `!FieldRelevantChange(producer's record, current)` is true at once for a continent-only plot, so it is
+  released in the next table and the next change waits the same way: **every terrain change of the load waits for the
+  reload** once a farm has been built on America or Asia art anywhere far from it since the load.
+- Not a code change of 0.1b7 [C]: the filter and the cells have been as they are since 4907 (2026-11-19) and 4903. The
+  earlier live checks changed terrain right after a load, before any farm (6.7, 6.11, 11.4, 0888 and 0908's IGE-like
+  runs). [I] how many farms the owner's game had built is not known here; the live run below names them.
+- **The owner's own run [L, read-only under D380, facts only; 0.1b7 installed, VP 5.5, a 156 x 98 map, one load, turn
+  131 reached in about 20 min of play].** The server logged live terrain on (land/water on, producer made in 2.2 s). The
+  IGE plots reached the server within the Update, by the plot message (kind 1002). Every terrain change of the load
+  (eight jobs in 45 s) ended `wait for reload: TooLarge: the freed cells span 89x35 plots`, each naming the same 29
+  plots spread over the map and none of the IGE plots' neighbourhood; no change before them had posted a job. This is the
+  pattern of the mechanism above (continent-only plots in every table, released at once); [I] that the 29 are farm plots
+  is by elimination (no other producer input changes without a relevant change); the stand-in run below (2026-12-05)
+  shows exactly this with three farms [L].
+
+**The fix (commit c6bc61ded, branch `task-5227-ige-live-terrain`) [C].** `LiveTerrain::onTable`: after the held plots,
+a plot whose record differs from the producer's table (`m_prodTable`) only in the continent art (no `FieldRelevantChange`)
+is sent with the producer's art. Stock keeps the load's terrain until a reload, so the picture is the stock one; a plot
+with a relevant change takes its new art with it, as the reload draws it. The journal records the table as sent (rule A
+replays what the producer was given; earlier bundles are unchanged, the player replays their recorded tables). One plain
+line per load the first time it happens: `live terrain: load seq N: K plot(s) changed only their continent art (first
+x,y; VP's farm art): the producer keeps the load's art for them until a relevant change or the reload, as stock (ticket
+5227)`; the stats line ends `continent-only plots kept K` (`Counters::continentKept`, the largest count of one table in
+the load). Not chosen: making the art relevant (every farm on America or Asia art would re-match terrain pieces around it
+live, visible changes in AI turns that stock never makes: a change to stock behaviour that would need its own key, D255).
+
+**Test [C, workstation, 2026-12-04 23:2x, plain clang-cl x64].** `server/tests/render/liveterrain/test_liveterrain.cpp`
+case `continent_only`, with the stub producer's cells taking the continent art as the real producer's do (STUB 5227) and
+`Producer::s_lastAfter` recording the table given: two farm plots (art 1 to 3), then three hills changes. With the masking
+line taken out: 8 of 345 checks failed (the first change waited with the farm plot in it, Water in the stub, every later
+change waited too, the table carried the new art); with the fix: 345 checks, 0 failed. Build: `python -I
+perf/quietlock/quietlock.py run --who <t> --what ... -- python -I server/tests/render/liveterrain/test_liveterrain_build.py
+--out <dir>`, then `<dir>/bin/test_liveterrain.exe [continent_only]` (under a minute). All builders:
+`server/evidence/5227/allb_5227.sh` (phases in its header; results below when run).
+
+**Live A/B [L, workstation, 2026-12-05 05:43-05:56 EST, impl-5227-a, the MC's GO 0136 #31058].** Pool instance
+c5h-55-c (VP 5.5 mods form, EXE build 26577625, the copy's own Documents; never the owner's), the 0.1b7 release installer
+`VP64-Patch-0.1b7-for-VP5.5.exe` (SHA-256 132c61b1...4244cc) laid by `run_installer.py` with its release options
+(ServerRenderer, ServerUnits, ServerFarmFields, HiddenEmbarks = 1; live terrain on, land/water on). Driver
+`server/evidence/5227/drv5227.sh` (claim, stamp, rest, snap take, install, `new A`, `case A`, stop, `swap`, `new B`,
+`case B`, stop, swapback, remove, snap restore, final, release) plus a camera move away and back (LEFT, then RIGHT, 1.5 s
+each). Each arm a fresh Standard Continents game (80 x 52 plots, quick speed, turn 0); `farms_5227.py` built three farms
+on art-1 (America) plots farthest from the first unit (each plot's continent art 1 -> 3, read back by Lua), then
+`lt.py set --pt PLOT_MOUNTAIN` on a flat plot next to the unit and `lt.py apply lake --near` the unit (land to coast,
+the IGE calls), 12 s each, stills in Visual Checks (issue 5227, DIAGNOSTIC). Records: `server/evidence/5227/live/`.
+- **Arm A, 0.1b7 as shipped (server.exe 65035121...):** the mountain (53,33): `wait for reload: TooLarge: the freed
+  cells span 41x25 plots [plots 15,13 21,14 13,19 53,33]`; the lake (52,31): `wait for reload: TooLarge: the changed coast
+  lines span 2588x1245 samples [plots 15,13 21,14 13,19 52,31]`. The three named far plots are exactly the three farm
+  plots; nothing drawn at once (stills 2 and 3 show the old flat land), nothing after the camera move (no new live-terrain
+  line, still 4 unchanged). The owner's report is reproduced, and the [I] above (the far plots are farm plots) is now
+  [L]. After a reload the load's terrain is rebuilt from the plots (stock behaviour; not repeated here).
+- **Arm B, the same layout with this branch's release server.exe (96ceea92..., c6bc61ded's fix, built in MC-B's LTO
+  slot 2026-12-05 00:48):** `3 plot(s) changed only their continent art (first 17,10; VP's farm art)` once, then the
+  mountain (62,36) `live, field generation 1: 1 plots, 1 rectangles` (producer 131 ms) and the lake `coast (live)` +
+  `live, field generation 2` (producer 129 ms); both drawn at once (stills 2 and 3), unchanged after the camera move. 0
+  TooLarge lines. Caveat: that server.exe was compiled from the predecessor's branch base with deps at d351d20b3, while
+  0.1b7's DLL pin is 35ed84e90 (5083's re-pins); only server.exe was swapped, so it ran with 0.1b7's own x64 DLL. The fix
+  touches no DLL interface and the game ran its load and both changes without an error line or box [L]; a product build
+  of the fix (a hotfix) is made at the current pin anyway.
+- Clean-up: server.exe back by hash, the patch removed (remover exit 0; the tree outside Logs, cache and the run's
+  autosaves equal to before), the autosave folders back to the snapshot by hash, DLL and VP64Options.ini equal to the
+  rest record, `provision.py verify --quick` OK, no box, claim released 05:55.
+- **Bisect against 0.1b6h2 / 0.1b6: not run** (the code read shows the filter and the cells unchanged since 4907 and 4903,
+  2026-11-19; a run of the older builds would show the same TooLarge after farms). Not done: the owner's IGE flow by hand
+  on the fixed build (the test mod's calls are IGE's calls, 11.12 above).
+
+**Rule A [C, workstation, 2026-12-05 07:00-07:54, the branch with main 2b6c1e60e merged, the MC's GO 0136 #31058
+after 5219's END].** `allb_5227.sh 4` (plain): render-host 321 passed, scenebundle-programs 5, scenebundle-py 42,
+offline-equals-live 17; 0 failed, 0 skipped (`run_all: OK: 4 suite(s) passed`). On the same merged head test_liveterrain
+(with the real producer's hook run, linked to rule A's c5render) `continent_only` 27 checks 0 failed and its pytest with
+icewaves 6 passed. The earlier builders (phases 1-3, 5, 6 above) ran on the predecessor's base before that merge.

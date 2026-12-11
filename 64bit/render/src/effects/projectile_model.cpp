@@ -75,7 +75,10 @@ M4 effectLocal(const c5m::VisEffectDef& def) {
     M4 s;
     if (!def.has_transform) return s;
     s.m[0] = s.m[5] = s.m[10] = def.scale;
-    M4 r = mul(mul(rotX(def.rotation_deg.x * kDeg), rotY(def.rotation_deg.y * kDeg)), rotZ(def.rotation_deg.z * kDeg));
+    // 5361 [C, the VisEffect loader's read on 4390913, effects-server.md 5.13.1 "Ticket 5361"]: the Rotation goes
+    // through D3DX's yaw-pitch-roll with yaw = y, pitch = x, roll = z: about z first, then x, then y (row vectors).
+    // Before 5361: x, then y, then z [I]; the two agree when at most one angle is not 0.
+    M4 r = mul(mul(rotZ(def.rotation_deg.z * kDeg), rotX(def.rotation_deg.x * kDeg)), rotY(def.rotation_deg.y * kDeg));
     M4 out = mul(s, r);
     out.m[12] = def.translation.x;
     out.m[13] = def.translation.y;

@@ -77,7 +77,7 @@ def test_dll_compile_and_link_flags():
 def test_every_link_and_compile_of_the_wrappers_uses_them():
     """The server, civ5save, vpipc, zlib and proxy command lines carry the flags (source text: no build is run)."""
     srv = (REPO / "server" / "build_server.py").read_text(encoding="utf-8")
-    assert srv.count("x64build.REPRO_LINK") == 3          # civ5save.exe, vp64fonts.exe and server.exe
+    assert srv.count("x64build.REPRO_LINK") == 3          # civ5save.exe, vp64fonts.exe and VP64Server.exe
     assert srv.count("x64build.repro_cl_args(") == 6      # zlib, civ5save, vp64fonts, server, vpipc, c5render (0131: was 4)
     prx = (REPO / "proxy" / "build_proxy.py").read_text(encoding="utf-8")
     assert "x64build.REPRO_LINK" in prx and "x64build.repro_cl_args(" in prx

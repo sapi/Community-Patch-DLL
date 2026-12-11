@@ -223,3 +223,19 @@ run's summary file and the extra logs, not the game. The times are workstation i
   ruling #26999 (2026-12-02 01:2x): keep the commit exactly as upstream has it (author, author date, message, no
   cherry-pick line), committer the fork handle (D329), Tekamthi named as the PR's author here and in the notices line;
   do not re-author it. The fork commit is so.
+
+## 8. Follow-up: upstream #13801 replaces #13740's setXY hunk (ticket 5286, 2026-12-06)
+
+- 2026-12-06: upstream #13801 (CIVITAS-John, head `c218885d2`) keeps #13740's `setPromotionActive` hunk and replaces its
+  `setXY` hunk: the embark flip now happens AFTER the old plot's sight is taken off with the range it was put on with, so
+  no sight is re-applied at the old plot at all. The case it fixes is new to this file [L, headless, pin `bc9f5dde3`]:
+  with #13740 a direct water-to-land `SetXY` puts the land range-2 sight on the old water plot for a moment; the counts
+  come back, but the plots it reached stay REVEALED (5 plots of ring 2 of the old plot, 3 from the destination, on
+  Continents Standard 1001/2002). On the take (`take/upstream-13798-13801-x64` `5d0bcbbce`) 0, and this file's probe still
+  reads 0 leaked plots in every case (A, B, controls). Details: [upstream-dll-takes.md](upstream-dll-takes.md) 13.1 and
+  13.4. Section 2's description of the setXY hunk describes the pins up to the next pin batch.
+- 2026-12-07 (impl-5286a): the same on 5277's pin `b2690b0e1` with release-pgo DLLs [L, headless, workstation, 08:12]:
+  pin (`B040F6B4`) A, B, CA, CB, CJ 0 at every read and #13801's case D = 5 (the same five plots); the take
+  (`take/upstream-13798-13801-x64-b2690b0e1` `d039a0025`, DLL `ebfc6a81`) A, B, CA, CB, CJ 0 and D = 0, control CD equal (2) on both: #13740's leak stays
+  fixed and #13801's reveal is gone on the take for the next pin batch. Details:
+  [upstream-dll-takes.md](upstream-dll-takes.md) 13.7.

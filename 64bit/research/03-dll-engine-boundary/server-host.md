@@ -194,7 +194,9 @@ the THROWAWAY team-2000 build `srv-fixes` (fork x64 e9d0c4837 + bug-fix cherry-p
 
 - **zlib version, level and call sequence** [C] (corpus, and zlib 1.2.3 `deflate.c`): the game's body is zlib **1.2.3**
   (the EXE imports the install's `zlib1.dll`, SHA-256 `b0953725...1d9dde`, version 1.2.3, measured by the coordinator
-  08:22), `deflateInit` level 6 (Z_DEFAULT_COMPRESSION), windowBits 15, memLevel 8, all input at once with Z_NO_FLUSH,
+  08:22), `deflateInit` level 6 (Z_DEFAULT_COMPRESSION), windowBits 15, memLevel 8, Z_NO_FLUSH on each write call of
+  the save stream as the DLL's Write calls fill it (*corrected 2026-12-05, ticket 5245, from the EXE's code:
+  `cut-saves.md` 2; was "all input at once with Z_NO_FLUSH", which gives the same bytes*),
   then Z_SYNC_FLUSH, no `Z_FINISH` (no final block, no Adler-32), into **one 64 KiB output buffer that is written out
   as a piece only when full** (and the rest at the end). The Z_SYNC_FLUSH call continues in the buffer the Z_NO_FLUSH
   calls left partly filled. When the last data block does not fit into what is left of that buffer, 1.2.3's
@@ -1246,3 +1248,54 @@ a word. Of arm B's 836 files, 382 are per-city (`CityStrategyAILog_*`, `...Produ
   (`server: LOUD: the DLL's log <name> could not be opened (error e, <text>)`), the rest are counted for the report line.
 - Not done: closing and reopening logs (an LRU). 8192 streams cover about 2,600 cities at three per-city logs each plus the
   per-player logs [I]; a massive-map game (idea 0594) past that would show the LOUD line and the count, not fail silently.
+
+## 21. Remote mode: a map script's Lua error and its text (ticket 5369, fork issue #69, 2026-12-08, account B)
+
+**Where the map script runs in remote mode [C code].** The DLL's `CreateLuaThread(Map Script)` makes the engine thread T
+in the EXE (forwarded) and the server's scratch thread S (`srv_remote_lua.cpp`); `LoadFile` is forwarded, so the EXE
+loads the script and resolves its `include`s through the EXE's own VFS, as in stock. The DLL's `CallFunction(S, ...)`
+runs on S locally and calls `GenerateMap` and the other entry points as engine-value stubs (`kRtE_LuaCall`), which the
+proxy serves with the engine's own `ICvEngineScriptSystem1::CallFunction` on T (`proxy_lua.cpp` `ServeLuaCall`). So the
+map script's Lua runs in the EXE's 32-bit VM, and only its `Map`, `Plot`, `Fractal`, `Game`, ... calls cross to the
+server's DLL.
+
+**Why the report had no text [C].** The engine's `CallFunction` takes its handler (`quicktraceback`, else
+`debug.traceback`), writes the handler's result (the message and the stack) into the player's `Lua.log`
+(`Runtime Error: ...`) and pops it; the proxy then found nothing on the stack and returned the fixed text
+`CallFunction failed`, which the server logged as `scratch Lua error: CallFunction: CallFunction failed` with its own
+frames (`[C]:-1 ?`, the stub's). `Lua.log` is written only with `LoggingEnabled = 1` in `config.ini`, so most players have
+no copy of the text at all.
+
+**The fix [C code and offline test].** `proxy/src/proxy_luamultret.h` `HookErrorText` / `UnhookErrorText`, called by
+`ServeLuaCall` around the engine's call: for the call only, the thread's global `quicktraceback` (raw) is a closure that
+calls the handler the engine would have found (the global `quicktraceback` through any `__index`, else
+`debug.traceback`, which it calls with level 2 so the closure's own frame is not in the traceback), keeps the result in a
+per-call box and returns it unchanged; afterwards the global is put back as it was. `Lua.log` gets the same text as
+before; the proxy returns the kept text (cut at 4000 bytes) instead of `CallFunction failed`, so server.log and the VP64
+report's server.log tail carry `scratch Lua error: CallFunction: <file>:<line>: <message>` and the stack. A nested call
+(the map script calls the DLL, which calls back into the engine) finds the outer hook and calls the outer hook's handler,
+so each call keeps its own text. Failing-first: `proxy/tests/luamultret/luamultret_test.cpp` (the engine's
+`CallFunction` stood in for as `proxy_luamultret.h` describes it): the kept text equals the engine handler's own, the
+global is put back after a failure, a success and nested hooks. Costs per `kRtE_LuaCall`: one table, one closure, a
+registry reference and four raw table operations on T (next to an IPC round trip).
+
+**Fork #69's map script error [C: the report; I: its cause].** Communitu_79a (VP 5.5's), Huge (97 x 66), map seed
+4628795: the script ran 12.4 s (33.6 s to 45.97 s) and stopped after `AddFeatures` (forests placed) and before
+`DetermineContinents` (no land plot with a continent art type), that is in `StartPlotSystem` or `AddGoodies` (VP's
+`MapGenerator.lua` order, CP's Includes copy). Without start plots no player got units, and the human was defeated at the
+first update (fog-of-war.md 16). The same stop is known on stock 32-bit: VP issue #13365 (VP 5.4.6 + EUI + Squads for VP,
+Communitu_79a line 1695 `attempt to index global 'RegionDivision' (a nil value)`; CP's `AssignStartingPlots.lua`, which
+has no `RegionDivision` (5.5's copy has none either [C]), won the include over VP's on that player's machine). The
+include is the EXE's, so the patch does not choose the copy. Whether fork #69's stop is that one needs the player's
+`Lua.log` (asked) or the next build's report.
+
+**Checked [L, 2026-12-08].** Headless (server/evidence/5369/sweep.sh, VP 5.5 release database and game folder copy, one
+turn each): Communitu_79a Huge, map seeds 4628795 (the reporter's), 1111, 2222, 3333, 4444 on x64 (run_server.py, beta
+7's layout `F:/c5-64bit-work/0960/r2/b7bin`, 16-39 s each) and 4628795, 1111 on x86 (c5h, VP 5.5's own DLL fd2fc01f,
+28-29 s): every run reached `StartPlotSystem` and `DetermineContinents`, no map script error (the only error line in both
+hosts is the known headless `!VPDLL ... GamecoreInit.lua:30: attempt to index local 'core'`). Live on the workstation
+(c5h-55-c, VP 5.5 mods + EUI, 0.1b7h1 + the fix): the unmodified Communitu_79a on Huge with 7 AIs generated without error;
+a copy with VP #13365's error put into it gave, through the fixed proxy, server.log's `scratch Lua error: CallFunction:`
+with the file, line, message and the stack equal to Lua.log's, where 0.1b7h1 logged `CallFunction failed`
+(fog-of-war.md 16.4). So the map script does not fail on the patch as such; fork #69's stop is in the player's setup
+(the include of `AssignStartingPlots`, VP #13365, is the known candidate `[I]`), and the next build's report will name it.

@@ -38,13 +38,15 @@ TOLERANCE_NOTE = "tolerance %s (%s; the MC's standing tolerance is %s, MC #1403,
 # from_frame is still checked (tolerance, depth); the bundle is then reported xfailed with the note, never a pass or a
 # skip. The re-record follow-up removes its entry.
 KNOWN_GAPS = {
-    "C5H-0742-OVERTAKE_0009_20261130-064308_workstation": {
-        "from_frame": 1388, "ticket": "5176", "date": "2026-12-04",
-        "why": "recorded with main's server before 5176; a route S walk's move now waits for the walk's first EXE position "
-               "(AnimFeed::setMoveWaitsFirstPos, default on), so the replayed figures run later from frame 1388",
-        "proof": "main 3e7cb8cb1's sceneshot passes, the branch with the switch off passes, the branch default on differs "
-                 "from frame 1388 (server/evidence/0042/5176/gap-note-0742.md)",
-        "remove": "the p5 follow-up re-records the bundle with the merged server and removes this entry"},
+    "C5H-0742-OVERTAKE_0009_20261204-055050_workstation": {
+        "from_frame": 1547, "ticket": "5262", "date": "2026-12-06",
+        "why": "recorded with main 648154465's server before 5237 (53f7de42e): a walk's figures now stop when the EXE's root "
+               "stops (UnitsCore::setWalkStops, default on), not at the later arrival record, so the replayed figures stand "
+               "earlier from frame 1547",
+        "proof": "b598aaf2a's sceneshot passes 9/9; 53f7de42e's and main e40665035's differ from frame 1547 with identical "
+                 "COMPARE lines; main with m_walkStops = false passes 9/9 (server/evidence/5262/results.txt)",
+        "remove": "the re-record ticket (filed by the MC when workstation launches resume, 5229) records the bundle again "
+                  "with a server carrying 5237 and removes this entry"},
 }
 
 

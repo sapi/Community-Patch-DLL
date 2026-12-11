@@ -33,7 +33,7 @@ namespace srvextras {
 
 const int32_t kActivityIntercept = 5;   // ActivityTypes ACTIVITY_INTERCEPT (srv_feed.h kUnitActivityChanged)
 
-// The look (candidates for the owner, 4986.0; the maker's one argument until the owner picks).
+// The look (candidates for the owner, 4986.0; since 4986's reopening the option's value picks one, InterceptLookOfValue).
 struct PatrolLook
 {
 	float radiusShare = 0.5f;   // the ring's radius as a share of the intercept range (C1: half the range)
@@ -47,7 +47,7 @@ struct PatrolLook
 	float speed = 24.0f;        // ground speed along the ring, world units per second [I, a look]
 	float arcSeconds = 6.0f;    // take-off and landing arc duration
 };
-PatrolLook PatrolLookA();   // (a) half range at z 90 (C1's recommendation: half range at the stock flight height; the default)
+PatrolLook PatrolLookA();   // (a) half range at z 90 (C1's recommendation: half range at the stock flight height; value 1)
 PatrolLook PatrolLookB();   // (b) the full range at z 90
 PatrolLook PatrolLookC();   // (c) half range, 40 above the base's ground (lower, closer to the city)
 PatrolLook PatrolLookD();   // (d) a fixed ring of 1.5 plots (96 units) at z 90: stays near its city on a close camera
@@ -95,10 +95,21 @@ struct InterceptChoice
 // unknown); team: AirTeamOf.
 InterceptChoice ChooseIntercept(const srvunits::UnitExtraUnit& u, bool patrolling, int32_t range, AirTeam team, bool plotOk);
 
-// The extra. id: its option row (Vp64Opt::kAirInterceptPatrol once row 27 exists; the maker in UnitExtraMakers() passes it).
-// ranges: Units ID -> AirInterceptRange; until the seam passes the database's (hunk H1) the caller gives it here (tests,
-// the scratch player). An empty table: every aircraft NoRange (E6: one line at the first aircraft on intercept).
-std::unique_ptr<UnitExtra> MakeAirInterceptPatrol(Vp64Opt::Id id, const PatrolLook& look = PatrolLookA(),
+// The option's values (ticket 4986 reopened 2026-12-04, MC #29821, the D250 pattern of ShipsMoored): 0 = off (the default
+// until the owner picks, D169/D207), 1 = look (a), 2 = (b), 3 = (c), 4 = (d). False (look untouched) for a value that names
+// no look (0 included). name: the look's short name for the log ("look (d) 1.5-plot ring at z 90"); may be null.
+bool InterceptLookOfValue(int value, PatrolLook& look, const char** name = nullptr);
+
+// The extra. id: its option row (Vp64Opt::kAirInterceptPatrol; the maker in UnitExtraMakers() passes it). The look is the
+// option's value in force (InterceptLookOfValue of Vp64Opt::Extra(o, id).value), read once in configure; a value that names
+// no look fails configure (one line). The extra logs its look once, after its first frame ("units extra
+// AirInterceptPatrol: look (d) 1.5-plot ring at z 90 (AirInterceptPatrol = 4)"). The ranges come from the scene's database
+// (hunk H1).
+std::unique_ptr<UnitExtra> MakeAirInterceptPatrol(Vp64Opt::Id id);
+// The same with a fixed look, whatever the value (the unit tests; never the product's maker). ranges: Units ID ->
+// AirInterceptRange, used when the scene passes no database table (tests). An empty table and none from the scene: every
+// aircraft NoRange (E6: one line at the first aircraft on intercept).
+std::unique_ptr<UnitExtra> MakeAirInterceptPatrol(Vp64Opt::Id id, const PatrolLook& look,
                                                   const std::map<int32_t, int32_t>& ranges = std::map<int32_t, int32_t>());
 
 // Counts (unit-frames, except activityEvents, takeOffs, landings, loads: events taken).

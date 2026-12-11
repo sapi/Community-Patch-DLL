@@ -258,10 +258,11 @@ std::string GuardWhy(bool d33, const std::string& sessionWhy, bool writesServerC
                      bool serverRendererFromFile, const std::string& createNote)
 {
 	if (!d33 || !writesServerCfg || helperMarker || serverRenderer != 0) return std::string();
+	// ticket 0624; a D33 session is a "patch session" in what the player reads (ticket 0859)
 	std::string why = "VP64Options.ini gives [Renderer] ServerRenderer = 0 (" +
 	                  std::string(serverRendererFromFile ? "set in the file" : "the table's default: the file does not set it") +
-	                  ") in a D33 session (" + sessionWhy + "): config.ini keeps the game's own fog of war, forests, "
-	                  "decals and yield icons off and the server would draw none of them, a degraded world (ticket 0624)";
+	                  ") in a patch session (" + sessionWhy + "): config.ini keeps the game's own fog of war, forests, "
+	                  "decals and yield icons off and the server would draw none of them, a degraded world";
 	if (!createNote.empty()) why += "; " + createNote;
 	return why;
 }
@@ -270,9 +271,10 @@ std::string CompositeGuardWhy(bool d33, const std::string& sessionWhy, bool writ
                               int serverRenderer, const std::string& refused)
 {
 	if (!d33 || !writesServerCfg || helperMarker || serverRenderer != 1 || refused.empty()) return std::string();
-	return "[Renderer] ServerRenderer = 1 in a D33 session (" + sessionWhy + "), but the " + refused +
+	// ticket 0624
+	return "[Renderer] ServerRenderer = 1 in a patch session (" + sessionWhy + "), but the " + refused +
 	       ": nothing would put the server's drawing into the game's picture while config.ini keeps the game's fog of war, "
-	       "forests, decals and yield icons off, a degraded world (a partial or damaged install) (ticket 0624)";
+	       "forests, decals and yield icons off, a degraded world (a partial or damaged install)";
 }
 }  // namespace ProxyOptions
 

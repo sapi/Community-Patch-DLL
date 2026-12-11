@@ -389,9 +389,11 @@ def test_call_target_pattern_refuses_a_swap(tmp_path):
                                       '--patterns', hdr])
     assert rc == 1 and 'REFUSED' in out, out
     m = re.search(r'REFUSED: (\d+) BAD', out)
-    assert m and m.group(1) == '3', out   # exactly the destructor's three C() rows
+    # exactly the destructor's three C() rows, and (ticket 5297) the two terrain pool resizes' C(uid_free_aligned) rows
+    assert m and m.group(1) == '5', out
     for p in ('tst dtor calls delete[] at +0x13', 'tst dtor calls delete[] at +0x2A',
-              'tst dtor calls the aligned free at +0x42'):
+              'tst dtor calls the aligned free at +0x42', 'height pool resize [tpr_resize16]',
+              'byte pool resize [tpr_resize8]'):
         assert re.search(r'BAD .*' + re.escape(p), out), (p, out)
     assert out.count('BAD') >= 3, out
     assert not (t / NEW / 'table.json').exists()
@@ -618,18 +620,73 @@ def test_table_names_are_ignored(path):
     assert git('check-ignore', '-q', '--no-index', path).returncode == 0, f'{path} is not ignored'
 
 
-def test_a_table_json_cannot_be_staged():
+@pytest.mark.parametrize('where,name', [(HERE / '_tmp_stage_probe', 'table.json'),
+                                        (REPO / 'tools/ifcat/static/_tmp_stage_probe_5340', 'table.json'),
+                                        (REPO / 'tools/ifcat/static/_tmp_stage_probe_5340', 'hand-review.tsv')])
+def test_a_table_json_cannot_be_staged(where, name):
+    """Ticket 5340: also under tools/ifcat, beside epic 5300's tracked call-site list, a build table is ignored."""
     needs_ignore_rules()
-    d = HERE / '_tmp_stage_probe'
-    d.mkdir(exist_ok=True)
-    f = d / 'table.json'
-    f.write_text('{"format": 1}\n', encoding='utf-8')
+    where.mkdir(parents=True, exist_ok=True)
+    f = where / name
+    f.write_text('{"format": 1}\n' if name.endswith('.json') else 'name\tva\treference\n', encoding='utf-8')
     try:
         cp = git('add', '--dry-run', str(f.relative_to(REPO)).replace('\\', '/'))
         assert cp.returncode != 0 and 'ignored' in (cp.stdout + cp.stderr)
         assert table.tracked_forbidden() == []
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(where, ignore_errors=True)
+
+
+IFCAT_HEADER = 'interface\tmethod\tx86_slot\toutcome\tcause\tvia\tsite_va_4390913\tfunction_va_4390913\tmark\tnote\n'
+IFCAT_ROW = 'ICvTst1\tTst\t3\tfound\tdirect\t\t0x00401000\t0x00400f00\tC\ttest row\n'
+
+
+def git_init(tmp_path):
+    repo = tmp_path / 'r'
+    repo.mkdir()
+    subprocess.run(['git', 'init', '-q', str(repo)], capture_output=True, check=True)
+    return repo
+
+
+def force_add(repo, path, text):
+    f = repo / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(text.encode('utf-8'))
+    subprocess.run(['git', '-C', str(repo), 'add', '-f', path], capture_output=True, check=True)
+    return f
+
+
+@pytest.mark.parametrize('path,text,refused', [
+    # epic 5300's call-site list at its own path: not a build table (ticket 5340)
+    (table.IFCAT_HAND_REVIEW, IFCAT_HEADER + IFCAT_ROW, False),
+    # real build tables under tools/ifcat are still refused (D202)
+    ('tools/ifcat/static/table.json', '{"format": 1}\n', True),
+    ('tools/ifcat/table-28b2a4bc1c630e9a.json', '{"format": 1}\n', True),
+    ('tools/ifcat/static/review.tsv', 'name\tcandidate\n', True),
+    (table.IFCAT_HAND_REVIEW, 'name\tva\treference\ntst_fn\t0x401000\tx.md\n', True),   # gen_table's hand answers
+    (table.IFCAT_HAND_REVIEW, IFCAT_HEADER.replace('\tmark', '\tsite_va_26577625\tmark') + IFCAT_ROW, True),
+    (table.IFCAT_HAND_REVIEW, IFCAT_HEADER.replace('4390913', '26577625') + IFCAT_ROW, True),
+    (table.IFCAT_HAND_REVIEW, '', True),
+    # the call-site list's header at any other path is still refused: the exemption is one path
+    ('tools/ifcat/evidence/hand-review.tsv', IFCAT_HEADER + IFCAT_ROW, True),
+    ('tools/exebuild/hand-review.tsv', IFCAT_HEADER + IFCAT_ROW, True),
+], ids=['ifcat-list', 'ifcat-table-json', 'ifcat-table-hash-json', 'ifcat-review-tsv', 'hand-answers-at-exempt-path',
+        'list-with-new-build-column', 'list-of-new-build-only', 'empty-at-exempt-path', 'list-at-ifcat-evidence',
+        'list-at-exebuild'])
+def test_only_the_ifcat_call_site_list_is_exempt(tmp_path, path, text, refused):
+    """Ticket 5340: tracked_forbidden passes tools/ifcat/static/hand-review.tsv only while its header in the index is
+    epic 5300's call-site list (EXE 4390913 columns only); every generated table name is still refused there."""
+    repo = git_init(tmp_path)
+    force_add(repo, path, text)
+    assert table.tracked_forbidden(repo) == ([path] if refused else [])
+
+
+def test_the_index_not_the_work_tree_decides(tmp_path):
+    """Ticket 5340: hand answers staged at the exempt path are refused even when the work tree holds the list."""
+    repo = git_init(tmp_path)
+    f = force_add(repo, table.IFCAT_HAND_REVIEW, 'name\tva\treference\n')
+    f.write_text(IFCAT_HEADER + IFCAT_ROW, encoding='utf-8')
+    assert table.tracked_forbidden(repo) == [table.IFCAT_HAND_REVIEW]
 
 
 def test_my_files_hold_no_new_build_address():

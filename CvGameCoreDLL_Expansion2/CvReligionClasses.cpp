@@ -341,7 +341,8 @@ void CvGameReligions::Init()
 
 	//extremely important, this vector should never be reallocated
 	//because we cache pointers to its entries in CvCityReligions!
-	m_CurrentReligions.reserve(MAX_CIV_PLAYERS);
+	//room for a pantheon for every player plus every religion
+	m_CurrentReligions.reserve(MAX_CIV_PLAYERS + GC.getNumReligionInfos());
 }
 
 /// Handle turn-by-turn religious updates
@@ -6636,6 +6637,49 @@ int CvReligionAI::GetNumCitiesToSpreadReligionTo(ReligionTypes eReligion, int& i
 	return iNumTotalCities;
 }
 
+#if defined(VP64_SPEED_MISSIONARY)
+// Ticket 0965 (c5-64bit-patch, research/08-performance/turn-time-0965.md): the missionary target choice searches a path
+// to its candidates in score order until one is found. A search that fails has no turn limit, so it ends only when the
+// unit's whole reachable region is closed; every later candidate is searched from the same plot, with the same flags,
+// on the same map (nothing moves inside this call). A later candidate none of whose plots a path can end on (the city's
+// six neighbours, MOVEFLAG_APPROX_TARGET_RING1) nor the city's own plot was closed by a failed search of this call
+// lies outside that region and is skipped as a failure. The first search of a call is never skipped (a cached path
+// answers it), and skips start only after a failed search has cleared the unit's cached path, as the original's next
+// failure would. VP64_SPEED_MISSIONARY_VERIFY runs the original search for every skipped candidate, checks that it
+// fails and plays the original's answer.
+#include "VP64SpeedVerify.h"
+namespace VP64Missionary
+{
+	// After a GeneratePath that returned false: when it ran a search of its own (the generation moved) and that search
+	// was exhausted, mark the plots of its closed nodes; true when it marked.
+	static bool MarkExhaustedSearch(unsigned int uGenerationBefore, std::vector<bool>& vClosed)
+	{
+		const CvTwoLayerPathFinder& kFinder = GC.GetPathFinder();
+		if (kFinder.GetCurrentGenerationID() == uGenerationBefore || !kFinder.VP64MissionaryLastSearchExhausted())
+			return false;
+		CvMap& kMap = GC.getMap();
+		if (vClosed.empty())
+			vClosed.assign(kMap.numPlots(), false);
+		const std::vector<CvAStarNode*>& vNodes = kFinder.VP64MissionaryClosedNodes();
+		for (std::vector<CvAStarNode*>::const_iterator it = vNodes.begin(); it != vNodes.end(); ++it)
+			vClosed[kMap.plotNum((*it)->m_iX, (*it)->m_iY)] = true;
+		return true;
+	}
+
+	// Did a failed search of this call close the target's plot or one of its six neighbours?
+	static bool RingTouched(const std::vector<bool>& vClosed, const CvPlot* pTarget)
+	{
+		if (vClosed[pTarget->GetPlotIndex()])
+			return true;
+		CvPlot** aNeighbors = GC.getMap().getNeighborsUnchecked(pTarget);
+		for (int i = 0; i < NUM_DIRECTION_TYPES; i++)
+			if (aNeighbors[i] != NULL && vClosed[aNeighbors[i]->GetPlotIndex()])
+				return true;
+		return false;
+	}
+}
+#endif
+#line 6640
 /// Find the city where a missionary should next spread his religion
 CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pair<int,int>>& vIgnoreTargets, int* piTurns) const
 {
@@ -6692,12 +6736,45 @@ CvCity* CvReligionAI::ChooseMissionaryTargetCity(CvUnit* pUnit, const vector<pai
 	//so reverse it
 	std::reverse(vTargets.begin(),vTargets.end());
 
+#if defined(VP64_SPEED_MISSIONARY)
+	std::vector<bool> vVP64Closed; //the plots this call's failed searches closed
+	bool bVP64Failed = false;
+#endif
+#line 6696
 	for (std::vector<SPlotWithScore>::iterator it=vTargets.begin(); it!=vTargets.end(); ++it)
 	{
 		//cache the path, we're about to reuse it
 		int iFlags = CvUnit::MOVEFLAG_NO_ENEMY_TERRITORY | CvUnit::MOVEFLAG_APPROX_TARGET_RING1| CvUnit::MOVEFLAG_ABORT_IF_NEW_ENEMY_REVEALED;
+#if defined(VP64_SPEED_MISSIONARY)
+		bool bVP64Skip = bVP64Failed && !VP64Missionary::RingTouched(vVP64Closed, it->pPlot);
+#if defined(VP64_SPEED_MISSIONARY_SPOIL)
+		if (!bVP64Skip && bVP64Failed && VP64_SPEED_SPOIL_NOW("MISSIONARY", VP64_SPEED_MISSIONARY_SPOIL))
+			bVP64Skip = true; //negative control: one searched candidate skipped wrongly
+#endif
+#if defined(VP64_SPEED_MISSIONARY_SPOIL_EVERY)
+		if (!bVP64Skip && bVP64Failed && VP64_SPEED_SPOIL_EVERY("MISSIONARY", VP64_SPEED_MISSIONARY_SPOIL_EVERY))
+			bVP64Skip = true; //negative control: every n-th searched candidate skipped wrongly
+#endif
+		if (bVP64Skip)
+		{
+#if defined(VP64_SPEED_MISSIONARY_VERIFY)
+			bool bVP64Orig = pUnit->GeneratePath(it->pPlot,iFlags,INT_MAX,piTurns);
+			VP64_SPEED_CHECK_K("MISSIONARY", "ChooseMissionaryTargetCity", 0, bVP64Orig ? 1 : 0, m_pPlayer->GetID(), pUnit->GetID(), it->pPlot->GetPlotIndex(), (int)(it - vTargets.begin()));
+			if (bVP64Orig)
+				return it->pPlot->getPlotCity();
+#endif
+			continue;
+		}
+		unsigned int uVP64Generation = GC.GetPathFinder().GetCurrentGenerationID();
+#endif
+#line 6700
 		if (pUnit->GeneratePath(it->pPlot,iFlags,INT_MAX,piTurns) )
 			return it->pPlot->getPlotCity();
+#if defined(VP64_SPEED_MISSIONARY)
+		if (VP64Missionary::MarkExhaustedSearch(uVP64Generation, vVP64Closed))
+			bVP64Failed = true;
+#endif
+#line 6702
 	}
 
 	return NULL;

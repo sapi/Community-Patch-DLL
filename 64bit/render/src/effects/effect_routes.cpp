@@ -216,7 +216,7 @@ bool planHitEffect(const unitanim::CombatHit& h, EffectNames& names, const NameV
     }
     if (h.projectile && !h.city) {
         out.route = HitRoute::Flight;
-        out.why = "the projectile's flight starts its HitEffect where it lands (4792)";
+        out.why = "the projectile's flight starts its HitEffect where it lands";   // ticket 4792
         return true;
     }
     if (!h.has_pos) {

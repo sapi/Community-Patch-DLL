@@ -164,6 +164,14 @@ struct AnimCounters
 	uint64_t resumes = 0;           // move events given again when a stood walk's root moved on (its kept moves, or a move)
 	uint64_t arrivesStood = 0;      // of arrives, those whose event the stand already gave (no second arrive event)
 	uint64_t movesWhileStood = 0;   // kind 12 moves of a stood walk kept until its root moves (given by the resume)
+	// ticket 5196 (hunk H3, AnimFeed::flying): the flight clip of the units an extra flies
+	uint64_t flightMoves = 0;       // move events given when a unit's flight began (1400)
+	uint64_t flightArrives = 0;     // arrive events given when it ended (1000)
+	uint64_t flightNoFacing = 0;    // of them, given as action run / idle (no facing known)
+	uint64_t flightWaits = 0;       // changes not given in a close: the controller does not hold the unit, or a fight or a
+	                                // walk back has its figures (asked again at the next frame)
+	uint64_t flightForgot = 0;      // flying units forgotten with no event: held in a fight (the fight owns the figures), or
+	                                // removed in a close with no create after it (lead-0042 #35749 point 2)
 };
 
 // ---- Issue 4772 (epic 0042): the walk's facing in mode exe (unit-server-scene.md 19) -------------------------------------
@@ -358,6 +366,19 @@ public:
 	// Ticket 5237: the stood walk's root moved again (the next leg, the walk on after a pause): its kept moves, or a move with
 	// the record's facing, at this close's end.
 	void rootMoved(int32_t owner, int32_t id);
+	// Ticket 5196 (hunk H3; extras-units.md 4986.0, 5196): the flight level an extra gives a unit (UnitOverride::flying), told
+	// by UnitsCore::buildList for every table unit of each build while an extra is in effect (or a unit still flies). The level
+	// last given to the controller is kept per unit; on a change, at the end of the next close (after its creates and the
+	// table follow, before the walks' stops and turns): `move` (1400, the airplane machine's flight) with the unit's facing
+	// when it starts to fly, `arrive` (1000, parked) when it stops. Without a facing (none given, no record facing 0-5):
+	// `action run` / `action idle` for every figure. A change for a unit the controller does not hold, or whose figures a
+	// fight or a walk back has, waits (asked again next frame). held: the unit is held in a fight (UnitsCore::heldInFight):
+	// its level is forgotten with no event (the fight owns its figures; a flight after the fight starts again with a move).
+	// A create of a flying unit (the table follow, an embark swap) gives the move again after it in the same close; a
+	// removal with no create in its close, and start(), forget it. Ignored until start().
+	void flying(int32_t owner, int32_t id, bool on, bool held);
+	size_t flyingUnits() const { return m_flying.size() + m_flightWant.size(); }   // given flying, or a change asked
+	bool givenFlying(int32_t owner, int32_t id) const { return m_flying.count(UnitKeyOf(owner, id)) != 0; }
 	// The controller starts: the next close() creates every unit of the table first; events taken so far are dropped.
 	void start();
 	bool started() const { return m_started; }
@@ -461,6 +482,16 @@ public:
 	void keepFightEnds(bool on) { m_keepEnds = on; }   // m_allEnds is filled only when on (unitfeed)
 	// Issue 4774: LOUD texts of the last close (a refused fight, a hold's overflow); the runner logs them through the core.
 	const std::vector<std::string>& lastLoud() const { return m_loud; }
+	// Ticket 5117 (1): one plain line per fight's own end in the last close (every fight and every end reason: Natural,
+	// Limit, Refused with its text, Gone, Reset), outside the AnimFailed note's first-20-then-every-100th limit: the seq, the
+	// EXE's event id, the reason, the record's kind, the frames from its add to its end, whether it waited behind a fight
+	// of one of its units, and both sides with their types and, at the end, the controller's hold of each (not held,
+	// failed with its code). Log only: the scene says them; nothing else reads them.
+	// Ticket 5118 (acceptance 4): the same list carries one plain line per art swap of a held unit in the close (a create of a
+	// held key, the Embark's model swap or the table follow of 4739, whose art row or embarked bit differs from the one it
+	// replaces): 'units: art swap (5118): unit 0/1001 UNIT_WARRIOR: the land row -> ART_DEF_UNIT_GALLEY (embarked 0 -> 1;
+	// the Embark's model swap, frame N)'.
+	const std::vector<std::string>& lastFightEndLines() const { return m_endLines; }
 	// Issue 4724: units whose fight has ended and whose view is kept while their figures walk back (AnimRunner::returning);
 	// the ops that pass for them meanwhile go into the view (a move in mode exe, a removal: the walk back stops there).
 	bool keptForReturn(int32_t owner, int32_t id) const { return m_returning.count(std::make_pair(owner, id)) != 0; }
@@ -496,6 +527,11 @@ private:
 		int8_t stoodFacing = -1;
 	};
 	void walkStops(const UnitsCore& core, c5r::unitanim::TimelineFrame& out);   // ticket 5237
+	// ticket 5196 (flying): the units given `move` for a flight; the changes asked since the last close (true: fly)
+	std::set<int64_t> m_flying;
+	std::map<int64_t, bool> m_flightWant;
+	std::set<int64_t> m_flightGone;   // flying units removed in this close (a create after it gives the move again)
+	void flights(const UnitsCore& core, c5r::unitanim::TimelineFrame& out);   // the close's end
 	// issue 4774
 	struct CombatIn
 	{
@@ -522,6 +558,19 @@ private:
 	std::vector<OwnerEnd> m_lastClipEnds;   // issue 4722
 	bool m_keepEnds = false;
 	std::vector<std::string> m_loud;
+	// ticket 5117 (1): what the end line of a fight names, taken when the clock adds it (the defender's type while its
+	// removal is still held), dropped at its end; the end lines of the last close
+	struct FightNote
+	{
+		std::string kind, attacker, defender, behind;
+		int32_t ao = -1, au = -1, dob = -1, du = -1;
+		int64_t addFrame = -1;
+	};
+	std::map<uint32_t, FightNote> m_fightNotes;
+	std::vector<std::string> m_endLines;
+	std::string sideText(const UnitsCore& core, int32_t owner, int32_t unit, int32_t city) const;
+	std::string heldText(int32_t owner, int32_t unit) const;
+	void noteFight(const UnitsCore& core, const SrvFeed::CombatRecord& rec, bool attackerBehind, bool defenderBehind);
 	std::set<std::pair<int32_t, int32_t>> m_returning;   // issue 4724: views kept for the walk back
 	int64_t m_frameId = -1;
 	uint32_t m_lastTakenSeq = 0;   // issue 4774
@@ -560,6 +609,19 @@ private:
 	// issue 4739: per held unit the embarked bit of the input it was created with (or its last embark event); per unit
 	// whose create was not formed, the table record's seq it was refused at (tried again only when the record changes)
 	std::map<int64_t, bool> m_heldEmbarked;
+	std::map<int64_t, std::string> m_heldRow;   // ticket 5118: the art row of that input ("" the land row), for the swap line
+	struct ArtBefore                            // ticket 5118: a held unit's bound art before a remove + create
+	{
+		bool have = false, embarked = false;
+		std::string row;
+	};
+	ArtBefore artBefore(int64_t key) const;
+	// ticket 5118: after a remove + create of a held unit, the swap line when its art changed (why null: named by the bit)
+	void swapLine(const UnitsCore& core, int32_t owner, int32_t id, const ArtBefore& b, const char* why);
+	uint64_t m_artSwaps = 0;
+public:
+	uint64_t artSwaps() const { return m_artSwaps; }   // ticket 5118: the swap lines given (held units whose art changed)
+private:
 	std::map<int64_t, uint32_t> m_unformed;
 	std::map<int32_t, std::string> m_builds;
 	std::string workArgument(int32_t build) const;   // the work action's argument for a build index (unknown: the hammer)
@@ -625,6 +687,30 @@ public:
 	// there, and only an extra's own heading is composed here
 	size_t mergeWalkTurns(BuiltFrame& b) const { return MergeWalkTurns(m_walkFacings, b, m_motionPlace != nullptr); }
 	const c5r::unitanim::Controller& controller() const { return m_ctl; }
+	// ticket 5298: the pose module behind pose() (its clip cache's counts for the slow frames' line); null before open()
+	const c5r::units::ModulePose* poseModule() const { return m_module.get(); }
+	// ticket 5298: the same, for the drawing renderer's worker (OpenRun) to warm before the controller's first frame
+	c5r::units::ModulePose* poseModule() { return m_module.get(); }
+	// ticket 5298: Controller::warmMembers on this runner's controller (the worker, before the controller's first frame)
+	size_t warmMembers(const c5r::units::UnitArt& art) { return m_open ? m_ctl.warmMembers(art) : 0; }
+	// ticket 5347: Controller::startClips on this runner's controller (the same caller and moment as warmMembers)
+	size_t startClips(const c5r::units::UnitArt& art, std::vector<std::vector<std::string>>& out)
+	{
+		if(!m_open)
+		{
+			out.assign(art.members.size(), std::vector<std::string>());
+			return 0;
+		}
+		return m_ctl.startClips(art, out);
+	}
+	// ticket 5347 (unit-controller.md 23.1): the last apply()'s time (QPC ms): before the controller's apply (players, walk
+	// facings, the fights' sets and flags, motions), the controller's apply (its parts: Controller::lastTimes), after it
+	// (the trigger tap, the programs handed to the pose source, the statuses)
+	struct ApplyTimes
+	{
+		double pre_ms = 0, ctl_ms = 0, post_ms = 0;
+	};
+	const ApplyTimes& lastTimes() const { return m_times; }
 	size_t programs() const { return m_ctl.programs().size(); }
 	// Issue 4468: clip durations read ahead (the pre-check's thread) into the graph factory (ClipGraphFactory::seed);
 	// returns how many it took. clipLazyReads: the clips the factory read itself since open().
@@ -792,6 +878,32 @@ public:
 	uint64_t cityCentres() const { return m_cityCentres; }        // city attackers placed at their plot's centre
 	uint64_t cityNoCentre() const { return m_cityNoCentre; }      // city attackers left without (no plot, centre refused)
 	std::vector<std::string> takeCityLines() { std::vector<std::string> v; v.swap(m_cityLines); return v; }
+	// Ticket 5117 (4), 5102's S5102-B: the controller's dead-entry repairs (ControllerOptions::repair_dead_entry), one line
+	// per (machine, state, path, value) per controller (Controller::takeDeadEntryLines, a pass-through); the scene says them
+	// beside takeCityLines' and counts deadEntryRepairs() on its units 1s line (anim_dead_entry). Logging only.
+	// Ticket 5118: the follow lines of setDrawnArtFollowsBound come after the controller's, said the same way (plain).
+	std::vector<std::string> takeDeadEntryLines()
+	{
+		std::vector<std::string> v = m_ctl.takeDeadEntryLines();
+		v.insert(v.end(), m_followLines.begin(), m_followLines.end());
+		m_followLines.clear();
+		return v;
+	}
+	size_t deadEntryRepairs() const { return m_ctl.deadEntryRepairs(); }
+	// Ticket 5118 (unit-combat-server.md 18.100): the drawn art follows the controller's bound art. A unit the controller holds
+	// is drawn (fillFigures, after the hold's view) with the art row and the embarked bit of the input the controller bound
+	// at its last create (Controller::unitInput), not with the record's, 0973's or the view's, when they differ: the
+	// controller's figures are made of that art, and the EXE too draws the model it last built until its Embark record
+	// replays. With HiddenEmbarks = 1 the DLL's record changes its embarked bit with no event; a unit whose hide waited behind
+	// 0971's teleport hold (0973) is still listed with its old art, the fight that names it freezes that row in its view
+	// (HoldView), and the flushed Embark, given by the fight, re-creates the controller's figures with the new art before the
+	// fight starts (a create is not a kind the fights' hold keeps): the old row over the new figures for the whole fight,
+	// 'figure 2 of 2 (ART_DEF_UNIT_TRANSPORT)' or ClipNotFound in the 4780 soak (test_scene_units heldembark_*). True (the default, a fault fix, D255: no player or host key, stock's behaviour); false: the
+	// rule before 5118 byte for byte. One plain line per unit when its drawn art starts to follow (an episode ends when the
+	// two agree again or the unit leaves the controller); drawnArtFollows() counts the unit-copies that followed.
+	void setDrawnArtFollowsBound(bool v) { m_followBound = v; }
+	bool drawnArtFollowsBound() const { return m_followBound; }
+	uint64_t drawnArtFollows() const { return m_followCount; }
 	// 0685 (diagnostic): with C5_RENDER_UNITS_WALK_LOG=1 (read at open) one line per move / turn / arrive / place / remove
 	// of a followed unit and per turning unit per frame; the scene says them with the frame's QPC time. Off: nothing.
 	std::vector<std::string> takeWalkLines() { std::vector<std::string> v; v.swap(m_walkLines); return v; }
@@ -976,10 +1088,16 @@ private:
 	std::map<int32_t, std::string> m_builds;
 	std::set<int64_t> m_failed;   // units whose failure was counted (an episode ends when the unit is Ok or gone)
 	size_t m_blends = 0;
+	ApplyTimes m_times;   // ticket 5347
 	WalkFacings m_walkFacings;   // issue 4772
 	std::map<int64_t, float> m_walkRates;   // 0685: a unit's turn rate (turns per second) by UnitKeyOf, read once
 	uint64_t m_walkYawPlaced = 0;           // 0783: placements turned to a walk's drawn yaw (MotionPlacement)
 	c5r::unitanim::QuickCombat m_quick;     // ticket 0796 (setQuickCombat; off)
+	void followBound(c5r::units::UnitInput& u) const;    // ticket 5118: fillFigures' step for one unit
+	bool m_followBound = true;                            // ticket 5118 (setDrawnArtFollowsBound; on)
+	mutable uint64_t m_followCount = 0;                   // ticket 5118: unit-copies drawn with the bound art
+	mutable std::set<int64_t> m_following;                // ticket 5118: units in a follow episode (one line each)
+	mutable std::vector<std::string> m_followLines;       // ticket 5118: taken by takeDeadEntryLines
 public:
 	uint64_t walkYawPlaced() const { return m_walkYawPlaced; }   // 0783
 };

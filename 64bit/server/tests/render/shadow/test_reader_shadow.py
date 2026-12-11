@@ -208,6 +208,22 @@ def test_layout_refused_is_final(craft, tmp_path, kw, text):
     assert txt.count("(VPSHDF_VERSION)") == 1
 
 
+@pytest.mark.parametrize("case,kw,rc_want,lines", [
+    ("refused", dict(slot_count=4), 1, ["result: state Failed failReason 8", "slots 4 x 368 bytes at 512"]),
+    ("bound", dict(), 0, ["result: state Active", "shadow: first triple bound: slot 1 generation 5"]),
+])
+def test_output_survives_an_end_without_dll_detach(craft, case, kw, rc_want, lines):
+    """Ticket 5291 (the overlay reader tool's twin): the tool ends by TerminateProcess (--end-hard), so no DLL gets its
+    process-detach call, the way Windows ends a process whose exit meets a lock held by a thread ExitProcess already killed.
+    The /MD CRT flushes stdout's buffer only in ucrtbase's process detach, so the 'result:' line (a printf after the last
+    fflush) must not wait for it. Every expected line is named when one is missing."""
+    c = craft(**kw)
+    rc, txt = c.run("--seconds", "1", "--end-hard", craft=tex(3))
+    assert rc == rc_want, txt
+    missing = [s for s in lines if s not in txt]
+    assert not missing, "missing from the tool's output: %r\n--- output ---\n%s" % (missing, txt)
+
+
 def m_nan():
     m = matrix()
     m[9] = float("nan")

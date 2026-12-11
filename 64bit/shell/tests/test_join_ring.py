@@ -244,3 +244,39 @@ def test_cpu_wait_slow_gpu_under_lockstep(jrun, rhost, mode):
         assert rl.count(GPU_WAIT_FAILED % f) == 1 and s["sink errors"] == 1, (s, rl[-2000:])
         assert "host: frame %d was not published" % f in rl, rl[-2000:]
     assert s["exceptions"] == 0 and s["state"] == "STOPPED", s
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Ticket 5235 (K60, fork #53): Proton Experimental's DXVK declares the device lost when one GPU submission runs over 5 s;
+# from then on no query of the device completes and GetDeviceRemovedReason answers DXGI_ERROR_DEVICE_RESET. The CPU-sync
+# wait read the removed reason only after its deadline (30 s live, here lockstep_hung_ms = 3 s), so each lost device cost
+# the whole deadline. render_test_cpu_wait_lost_at (TEST ONLY) stands in for DXVK's lost device on the first device only.
+DEVICE_RESET = "0x887A0007"
+
+
+def test_cpu_wait_on_a_removed_device_ends_at_once(jrun, rhost):
+    """K60: at the sink's 200th CPU-sync wait the device counts as removed and its GPU never finishes. Fixed: the wait reads
+    the removed reason while it spins and ends within 1 s (main: at the frame's deadline, about 3 s), its line and the host's
+    lost-device line name DXGI_ERROR_DEVICE_RESET, the host rebuilds once (a working device) and stops in order."""
+    ini = dict(INI_EXACT, **JR_TAPS, tap_test="synth", depth_write="1", handover="ring", ring_sync="cpu", hung_sink_test="1",
+               lockstep_hung_ms="3000")
+    jrun.set_ini(**ini)
+    srv, out = start_render_host(jrun, rhost, seconds=22, render_sync="cpu", render_test_cpu_wait_lost_at=CPU_WAIT_AT)
+    jrun.start_host(*HOST, seconds=12)
+    jrun.finish()
+    assert wait_exit(srv) == 0, out.read_text(errors="replace")[-2000:]
+    rl = jrun.server_log.read_text(errors="replace")
+    m = re.search(r"ring sink: TEST: render_test_cpu_wait_lost at frame (\d+)", rl)
+    assert m, rl[-2000:]
+    f = int(m.group(1))
+    failed = [ln for ln in rl.splitlines() if (GPU_WAIT_FAILED % f) in ln]
+    assert len(failed) == 1, (failed, rl[-2000:])
+    ms = re.search(r" after (\d+) ms", failed[0])
+    assert ms and int(ms.group(1)) < 1000, failed[0]
+    assert "removed" in failed[0] and DEVICE_RESET in failed[0], failed[0]
+    lost = [ln for ln in rl.splitlines() if "LOUD: device lost (" in ln]
+    assert len(lost) == 1 and DEVICE_RESET in lost[0], lost
+    assert "rebuild: device and renderer created again (rebuild 1)" in rl, rl[-2000:]
+    s = render_summary(out)
+    assert s["lost devices"] == 1 and s["rebuilds"] == 1, s
+    assert s["exceptions"] == 0 and s["state"] == "STOPPED", s

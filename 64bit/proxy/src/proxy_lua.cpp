@@ -25,6 +25,7 @@
 #include "proxy_uidraw.h"   // ticket 0765: the Exe table's UI draw-list answers
 #include "proxy_resync.h"   // ticket 5125: the Exe table's Force Resync answers
 #include "vp_luaraise.h"  // ticket 4804: kRtE_LuaRaise
+#include "vp64_options.h"  // ticket 5242: [Performance] PlotYieldsOneCrossing
 // Issue 3518: the Lua 5.1 C API is included here, not taken from the DLL's precompiled header. Lua/CvLuaSupport.h
 // included <lua.h>, <lualib.h> and <lauxlib.h> up to Release-5.4.8; on upstream master it no longer does.
 extern "C" {
@@ -995,6 +996,35 @@ volatile uint8_t g_fnPure[kFnMax];
 volatile LONG g_fnCand[kFnMax], g_fnHit[kFnMax], g_fnWould[kFnMax], g_fnStore[kFnMax];
 const uint32_t kWordWould = 1u << 29;  // bit 29 of the nargs word: a would-hit (shadow) or the verifying call of a hit
 
+// Ticket 5242 (fork #18; research/08-performance/yield-icons-scroll.md section 8), [Performance] PlotYieldsOneCrossing:
+// the swept functions. A miss of one of them, for the smallest value the script has passed in that argument so far,
+// crosses as ONE kRt_LuaSweep that runs the function for every value the script has passed there before (vp_wire.h,
+// LuaSweep*); each scalar reply is kept with the token of the crossing (the D30 bracket, as a kRt_LuaCall's fill) in
+// the lean cache (F2b, below), and the script's next calls are answered from it while the Lua epoch holds. Unlike the
+// rest of the UI-Lua mirror (lua_mirror, default 0), these answers are given in shadow mode too: the Lua epoch moves
+// there exactly as in mirror mode (pure-listed crossings are discounted, every other crossing moves it), so an entry of
+// the current Lua epoch is what the server would answer now. The function must also be pure-listed (purity.tsv).
+struct SweepFn
+{
+	const char* name;  // a name the proxy learns for the function (NoteFuncName)
+	uint32_t arg;      // the swept argument, 0-based among the call's arguments (the instance is 0)
+};
+const SweepFn kSweepFns[] = {
+    {"Plot.CalculateYield", 1},  // plot:CalculateYield(yield, display): YieldIconManager.lua's 17 a plot
+};
+const uint32_t kSweepFnCount = sizeof(kSweepFns) / sizeof(kSweepFns[0]);
+volatile uint8_t g_fnSweep[kFnMax];                  // 1 + the index in kSweepFns; 0 = not swept
+volatile LONG g_sweepLo[kSweepFnCount], g_sweepHi[kSweepFnCount];  // the values seen (vpw::LuaSweepBit), per function
+volatile LONG g_sweepState = -1;                     // -1 not read yet, 0 off ([Performance] PlotYieldsOneCrossing = 0
+                                                     // or a failed sweep), 1 on
+volatile LONG g_nSweeps = 0, g_nSweepValues = 0, g_nSweepStores = 0, g_nSweepHits = 0, g_nSweepFails = 0;
+// F2b (ticket 5242 v2; research section 11): the swept functions' answers are kept in a lean cache per thread and
+// function (vp_wire.h LuaLean*: keyed by the function id, the instance's token and a small key of the other arguments;
+// a few entries of 64 replies each), not in the UI-Lua mirror's string-keyed table: no key encoding, no lock, no map.
+// Entries are valid only in the Lua epoch they were read in (ProxyLocal::LuaNow / LuaKeep), as the mirror's.
+__declspec(thread) vpw::LuaLeanSet t_lean[kSweepFnCount];
+volatile LONG g_nSweepNotLean = 0;  // swept-function calls whose arguments the lean key cannot hold (crossed alone)
+
 // Issue 3503: the pure Lua names are data (the `lua` lines of purity.tsv, loaded at the boot; proxy_purity.h), no longer
 // a compiled kLuaPure; with no purity file every Lua call crosses.
 void NoteFuncName(uint32_t id, const std::string& name)
@@ -1004,6 +1034,9 @@ void NoteFuncName(uint32_t id, const std::string& name)
 	LuaLock l;
 	if (g_fnName[id].empty()) g_fnName[id] = name;
 	if (pure) g_fnPure[id] = 1;
+	if (pure)  // ticket 5242: only a pure-listed name is swept
+		for (uint32_t i = 0; i < kSweepFnCount; ++i)
+			if (name == kSweepFns[i].name) g_fnSweep[id] = (uint8_t)(i + 1);
 }
 
 // Issue 0313: the function ids marked pure so far (any of their names is pure-listed).
@@ -1087,9 +1120,9 @@ std::string LuaKey(lua_State* L, uint32_t id, int first, int nargs)
 }
 
 // A reply (status, n, values) that holds only scalars: the values that may be kept.
-bool ReplyScalar(const std::string& reply)
+bool ReplyScalarBytes(const uint8_t* data, uint32_t size)
 {
-	vpipc::Reader r(reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
+	vpipc::Reader r(data, size);
 	if (r.u32() != 0) return false;
 	const uint32_t n = r.u32();
 	for (uint32_t i = 0; i < n && r.ok(); ++i)
@@ -1105,6 +1138,11 @@ bool ReplyScalar(const std::string& reply)
 		}
 	}
 	return r.ok() && r.remaining() == 0;
+}
+
+bool ReplyScalar(const std::string& reply)
+{
+	return ReplyScalarBytes(reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
 }
 
 // kRt_LuaCall with the arguments L[firstArg..firstArg+nargs-1]; the reply (status onwards) copied into out.
@@ -1126,9 +1164,9 @@ bool SendLuaCall(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fi
 }
 
 // Pushes the results of a reply (or the error message). Returns the count, or -1 with the message on top of L.
-int PushReply(lua_State* L, const std::string& reply)
+int PushReplyBytes(lua_State* L, const uint8_t* data, uint32_t size)
 {
-	vpipc::Reader r(reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
+	vpipc::Reader r(data, size);
 	const uint32_t status = r.u32();
 	int result;
 	if (status == 0)
@@ -1157,6 +1195,11 @@ int PushReply(lua_State* L, const std::string& reply)
 	return result;
 }
 
+int PushReply(lua_State* L, const std::string& reply)
+{
+	return PushReplyBytes(L, reinterpret_cast<const uint8_t*>(reply.data()), (uint32_t)reply.size());
+}
+
 // The phase the server counts a call under (srv_remote_lua.cpp LuaStatAdd), bits 30-31 of the nargs word: 1 = the
 // epoch mirror is open (nothing impure in flight), 2 = an impure call is in flight, 0 = unknown (local answers off).
 uint32_t PhaseWord()
@@ -1165,6 +1208,207 @@ uint32_t PhaseWord()
 	ProxyLocal::Token t = ProxyLocal::MirrorBegin(vpipc::Handle());  // not canonical: ok=false, nothing counted
 	t.ok = true;
 	return (ProxyLocal::StillValid(t) ? 1u : 2u) << 30;
+}
+
+// Ticket 5242: [Performance] PlotYieldsOneCrossing, read once from the options file (the proxy loaded it at the boot).
+bool SweepOn()
+{
+	LONG s = g_sweepState;
+	if (s < 0)
+	{
+		s = ProxyRtInt::ProxyOptions().PlotYieldsOneCrossing() ? 1 : 0;
+		InterlockedCompareExchange(&g_sweepState, s, -1);
+		s = g_sweepState;
+	}
+	return s == 1;
+}
+
+void SweepNote(uint32_t slot, uint32_t bit)
+{
+	volatile LONG& word = bit < 32 ? g_sweepLo[slot] : g_sweepHi[slot];
+	const LONG b = (LONG)(1u << (bit & 31u));
+	for (;;)
+	{
+		const LONG old = word;
+		if ((old & b) || InterlockedCompareExchange(&word, old | b, old) == old) return;
+	}
+}
+
+// A failed or malformed kRt_LuaSweep: logged loudly (the first 5), and sweeps end for this process (every call crosses
+// alone, as with PlotYieldsOneCrossing = 0). A proxy and a server of one build never get here.
+void SweepFailed(const char* why)
+{
+	InterlockedExchange(&g_sweepState, 0);
+	if (InterlockedIncrement(&g_nSweepFails) <= 5)
+		LogErrPublic("Lua: LOUD: kRt_LuaSweep failed (%s): sweeps are off for this process, every call crosses alone (ticket "
+		       "5242)", why);
+}
+
+const int kSweepCrossAlone = -2;
+
+// F2b: the lean key of a call of swept function `slot`: argument 0 an instance (its token: the __instance light
+// userdata of an instance table, or a master-form instance's token; a token stands for one (type name, server
+// pointer) for the whole process and is never reused), the swept argument an integer 0..63, every other argument nil
+// or a boolean. False: the call is not lean (it crosses alone as a pure-listed call).
+bool LeanKeyOf(lua_State* L, int firstArg, int nargs, uint32_t slot, uint32_t& tok, uint32_t& skey, uint32_t& bit)
+{
+	const uint32_t a = kSweepFns[slot].arg;
+	if (nargs < 2 || nargs > 14 || a == 0 || (int)a >= nargs) return false;
+	tok = 0;
+	if (lua_type(L, firstArg) == LUA_TTABLE)
+	{
+		lua_pushstring(L, "__instance");
+		lua_rawget(L, firstArg);
+		if (lua_islightuserdata(L, -1)) tok = (uint32_t)(uintptr_t)lua_touserdata(L, -1);
+		lua_pop(L, 1);
+	}
+	else if (!MasterInstanceAt(L, firstArg, &tok))
+		tok = 0;
+	if (tok == 0) return false;
+	if (lua_type(L, firstArg + (int)a) != LUA_TNUMBER || !vpw::LuaSweepBit(lua_tonumber(L, firstArg + (int)a), bit))
+		return false;
+	uint8_t codes[14] = {0};
+	for (int i = 1; i < nargs; ++i)
+	{
+		if (i == (int)a) continue;
+		const int ty = lua_type(L, firstArg + i);
+		codes[i] = (uint8_t)(ty == LUA_TNIL ? 1 : (ty == LUA_TBOOLEAN ? (lua_toboolean(L, firstArg + i) ? 3 : 2) : 0));
+	}
+	return vpw::LuaLeanSmall((uint32_t)nargs, a, codes, skey);
+}
+
+// Ticket 5242: the miss of a swept function's smallest known value: one kRt_LuaSweep for every value of the set; each
+// scalar reply that fits is kept in this thread's lean cache with token t's epoch (F2b; only if
+// ProxyLocal::LuaKeep(t)), the asked value's reply pushed. Returns the number of results pushed, -1 with an error
+// message on the top (the asked value's own Lua error), or kSweepCrossAlone (nothing pushed: the sweep failed; the
+// caller crosses alone).
+int SweepCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot, uint32_t askedBit, uint32_t word,
+              const ProxyLocal::Token& t, int mode, uint32_t tok, uint32_t skey)
+{
+	const uint32_t argIdx = kSweepFns[slot].arg;
+	double values[vpw::kLuaSweepMax];
+	const uint32_t m = vpw::LuaSweepValues((uint32_t)g_sweepLo[slot], (uint32_t)g_sweepHi[slot], values);
+	uint32_t asked = m;
+	for (uint32_t i = 0; i < m; ++i)
+		if (values[i] == (double)askedBit) asked = i;
+	if (asked == m) return kSweepCrossAlone;
+	vpipc::Channel& ch = ProxyRt::Chan();
+	if (mode == 2) ProxyLocal::ForcePureNext();  // pure, as the kRt_LuaCall it replaces
+	else ProxyLocal::LuaShadowMarkNext();       // shadow: moves g_epoch as the kRt_LuaCall did, not the Lua epoch
+	vpipc::Writer& w = ProxyRt::Begin(ch, vpw::kRt_LuaSweep);
+	w.u32(vpw::kLCFunc);
+	w.u32(id);
+	w.u32(argIdx);
+	w.u32(m);
+	for (uint32_t i = 0; i < m; ++i) w.f64(values[i]);
+	w.u32((uint32_t)nargs | (word & ~kWordWould));
+	for (int i = 0; i < nargs; ++i) EncTop(L, firstArg + i, w);
+	vpipc::Reader r;
+	const bool ok = ProxyRt::End(ch, vpw::kRt_LuaSweep, r);
+	if (mode == 1) ProxyLocal::LuaShadowEnd();
+	if (!ok)
+	{
+		SweepFailed("the call failed");
+		return kSweepCrossAlone;
+	}
+	// The m reply blocks, read in place (the RETURN buffer stays this thread's until its next crossing).
+	const uint8_t* rep[vpw::kLuaSweepMax];
+	uint32_t len[vpw::kLuaSweepMax];
+	bool good = r.u32() == m;
+	for (uint32_t i = 0; good && i < m; ++i)
+	{
+		len[i] = 0;
+		rep[i] = r.bytes(&len[i]);
+		good = r.ok();
+	}
+	ProxyRt::DecodeCheck(vpw::kRt_LuaSweep, r);
+	if (!good || r.remaining() != 0)
+	{
+		SweepFailed("a malformed RETURN");
+		return kSweepCrossAlone;
+	}
+	InterlockedIncrement(&g_nSweeps);
+	InterlockedExchangeAdd(&g_nSweepValues, (LONG)m);
+	if (ProxyLocal::LuaKeep(t))
+	{
+		vpw::LuaLeanEntry& e = vpw::LuaLeanTake(t_lean[slot], id, tok, skey, t.epoch);
+		for (uint32_t i = 0; i < m; ++i)
+		{
+			if (!ReplyScalarBytes(rep[i], len[i]) || !vpw::LuaLeanStore(e, (uint32_t)values[i], rep[i], len[i])) continue;
+			InterlockedIncrement(&g_fnStore[id]);
+			InterlockedIncrement(&g_nSweepStores);
+		}
+	}
+	const uint32_t n = len[asked];
+	if (n <= vpw::kLuaLeanReplyMax)
+	{
+		uint8_t buf[vpw::kLuaLeanReplyMax];
+		if (n) memcpy(buf, rep[asked], n);
+		return PushReplyBytes(L, buf, n);
+	}
+	const std::string reply(reinterpret_cast<const char*>(rep[asked]), n);
+	return PushReply(L, reply);
+}
+
+// Ticket 5242 F2b: a call of swept function `slot` with a lean key. Answered from this thread's lean cache while the
+// Lua epoch holds (as a UI-Lua mirror hit, in shadow mode too: the Lua epoch moves there exactly as in mirror mode, so
+// an entry of the current Lua epoch is what the server would answer now); otherwise the sweep (on the miss of the set's
+// smallest value) or one kRt_LuaCall, whose scalar reply is kept. Never touches the UI-Lua mirror's table. Returns as
+// LuaCallImpl.
+int SweptCall(lua_State* L, uint32_t id, int firstArg, int nargs, uint32_t slot, uint32_t tok, uint32_t skey,
+              uint32_t bit, int mode)
+{
+	InterlockedIncrement(&g_fnCand[id]);
+	SweepNote(slot, bit);
+	long now = 0;
+	uint32_t len = 0;
+	const uint8_t* held =
+	    ProxyLocal::LuaNow(now) ?
+	        vpw::LuaLeanGet(vpw::LuaLeanFind(t_lean[slot], id, tok, skey), bit, now, ProxyLocal::LuaStaleTest(), len) :
+	        0;
+	if (held)
+	{
+		uint8_t val[vpw::kLuaLeanReplyMax];
+		if (len) memcpy(val, held, len);  // a nested call during the verifying crossing may refill the entry
+		InterlockedIncrement(&g_fnHit[id]);
+		InterlockedIncrement(&g_nSweepHits);
+		ProxyLocal::LuaAnswered();
+		if (ProxyLocal::Verify())
+		{
+			// The verifying read is pure in this epoch (the function is pure-listed): it must not move it.
+			std::string srv;
+			ProxyLocal::ForcePureNext();
+			if (SendLuaCall(L, vpw::kLCFunc, id, 0, firstArg, nargs, PhaseWord() | kWordWould, srv))
+				ProxyLocal::LuaVerifyResult(g_fnName[id].c_str(),
+				                            srv.size() == len && (!len || memcmp(srv.data(), val, len) == 0));
+		}
+		return PushReplyBytes(L, val, len);
+	}
+	FlushReleases(CurrentChannelIndex());
+	const uint32_t word = PhaseWord();
+	const ProxyLocal::Token t = ProxyLocal::LuaBegin();
+	// The miss of the smallest known value: one crossing for all of them.
+	if (t.ok && vpw::LuaSweepTrigger((uint32_t)g_sweepLo[slot], (uint32_t)g_sweepHi[slot], bit))
+	{
+		const int n = SweepCall(L, id, firstArg, nargs, slot, bit, word, t, mode, tok, skey);
+		if (n != kSweepCrossAlone) return n;
+	}
+	if (mode == 2) ProxyLocal::ForcePureNext();  // the pure-listed call does not move the epoch (exactly this one)
+	else ProxyLocal::LuaShadowMarkNext();       // shadow: it moves g_epoch as before, discounted in the Lua epoch
+	std::string reply;
+	const bool ok = SendLuaCall(L, vpw::kLCFunc, id, 0, firstArg, nargs, word, reply);
+	if (mode == 1) ProxyLocal::LuaShadowEnd();
+	if (!ok)
+	{
+		lua_pushstring(L, "vpproxy: the call into the 64-bit DLL failed (see vpproxy.log)");
+		return -1;
+	}
+	if (ReplyScalar(reply) && ProxyLocal::LuaKeep(t))
+	{
+		vpw::LuaLeanEntry& e = vpw::LuaLeanTake(t_lean[slot], id, tok, skey, t.epoch);
+		if (vpw::LuaLeanStore(e, bit, reply.data(), (uint32_t)reply.size())) InterlockedIncrement(&g_fnStore[id]);
+	}
+	return PushReply(L, reply);
 }
 
 // kRt_LuaCall with the arguments L[firstArg..top], or its answer from the UI-Lua mirror. Returns the number of
@@ -1176,13 +1420,30 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 	const int nargs = top >= firstArg ? top - firstArg + 1 : 0;
 	const int mode = ProxyLocal::LuaMode();
 	const bool pureFn = mode != 0 && tag == vpw::kLCFunc && id < kFnMax && g_fnPure[id];
-	const bool cand = pureFn && ArgsSimple(L, firstArg, top);
+	// Ticket 5242 (F2b): a swept function's call with a lean key (an instance, the swept argument an integer 0..63, the
+	// others nil or booleans) takes the lean cache's path: hits answered in shadow mode too, a miss of the set's smallest
+	// value sweeps. Any other call of it goes on below as a pure-listed call.
+	if (pureFn && g_fnSweep[id] && SweepOn())
+	{
+		const uint32_t s = g_fnSweep[id] - 1u;
+		uint32_t tok = 0, skey = 0, bit = 0;
+		if (LeanKeyOf(L, firstArg, nargs, s, tok, skey, bit))
+			return SweptCall(L, id, firstArg, nargs, s, tok, skey, bit, mode);
+		InterlockedIncrement(&g_nSweepNotLean);
+	}
+	// Ticket 5242 (F2b): in shadow mode (lua_mirror=0, the product) the UI-Lua mirror's key, lookup and fill only count
+	// would-hits; they cost about as much as a crossing (research/08-performance/yield-icons-scroll.md 10-11). So they
+	// run only in mirror mode and in local_verify=1 runs (diagnostics); otherwise a pure-listed call just crosses with
+	// the shadow discount, which keeps the Lua epoch exactly as before.
+	const bool keyed = mode == 2 || ProxyLocal::Verify();
+	const bool cand = pureFn && keyed && ArgsSimple(L, firstArg, top);
 	// Issue 0313: a pure-listed function whose arguments include server-side userdata (upstream master's instances,
 	// until they cross as instances: 0314) cannot be kept (a stub's id is no stable key) but, being pure, does not move
 	// the epoch either, as the pin's object-returning pure calls (ForcePureNext below). Only data and userdata stubs:
-	// a function argument could be called by the DLL function.
-	const bool pureStub = pureFn && !cand && ArgsPureStubs(L, firstArg, top);
-	if (pureStub) InterlockedIncrement(&g_nPureStubCalls);
+	// a function argument could be called by the DLL function. (Unkeyed shadow calls with plain data arguments take
+	// this branch too; only keyed runs count them as stub calls.)
+	const bool pureCross = pureFn && !cand && ArgsPureStubs(L, firstArg, top);
+	if (pureCross && keyed) InterlockedIncrement(&g_nPureStubCalls);
 	std::string key, reply;
 	bool would = false;
 	if (cand)
@@ -1212,13 +1473,13 @@ int LuaCallImpl(lua_State* L, uint32_t tag, uint32_t id, uint32_t ltype, int fir
 	FlushReleases(CurrentChannelIndex());
 	const uint32_t word = PhaseWord() | (would ? kWordWould : 0u);
 	const ProxyLocal::Token t = cand ? ProxyLocal::LuaBegin() : ProxyLocal::Token();
-	if (cand || pureStub)
+	if (cand || pureCross)
 	{
 		if (mode == 2) ProxyLocal::ForcePureNext();  // the pure-listed call does not move the epoch (exactly this one)
 		else ProxyLocal::LuaShadowMarkNext();       // shadow: it moves g_epoch as before, discounted in the Lua epoch
 	}
 	const bool ok = SendLuaCall(L, tag, id, ltype, firstArg, nargs, word, reply);
-	if ((cand || pureStub) && mode == 1) ProxyLocal::LuaShadowEnd();
+	if ((cand || pureCross) && mode == 1) ProxyLocal::LuaShadowEnd();
 	if (!ok)
 	{
 		lua_pushstring(L, "vpproxy: the call into the 64-bit DLL failed (see vpproxy.log)");
@@ -2179,8 +2440,13 @@ bool ServeLuaCall(vpipc::Reader& args0, vpipc::Writer& ret, vpipc::Channel& ch)
 	// (proxy_luamultret.h): such a call goes through Pack and is asked for one result, a table of all of them.
 	const bool all = nret == (uint32_t)LUA_MULTRET;
 	if (all) ProxyLuaMultret::Wrap(T, base + 1);
+	// ticket 5369: the engine's handler's text of a failed call (message and stack traceback, as Lua.log gets it)
+	const int errBox = ProxyLuaMultret::HookErrorText(T);
 	bool ok = ss->CallFunction(T, all ? nargs + 1 : nargs, all ? 1 : nret);
-	const char* failed = "CallFunction failed";
+	std::string errText;
+	ProxyLuaMultret::UnhookErrorText(T, errBox, errText);
+	if (errText.size() > 4000) errText.resize(4000);
+	const char* failed = !ok && !errText.empty() ? errText.c_str() : "CallFunction failed";
 	if (ok && all && !ProxyLuaMultret::Unpack(T, base + 1))
 	{
 		ok = false;
@@ -2383,6 +2649,10 @@ void ProxyLuaMirrorReport()
 		Log("local: UI-Lua mirror %-42s candidates %ld, hits %ld, would-hits %ld, fills %ld", g_fnName[i].c_str(),
 		    g_fnCand[i], g_fnHit[i], g_fnWould[i], g_fnStore[i]);
 	}
+	Log("local: Lua sweeps (ticket 5242, PlotYieldsOneCrossing %s): kRt_LuaSweep %ld over %ld values, kept %ld, answered "
+	    "here %ld, failed %ld; calls not held by the lean key (crossed alone) %ld",
+	    g_sweepState == 1 ? "on" : (g_sweepState == 0 ? "off" : "not read"), g_nSweeps, g_nSweepValues, g_nSweepStores,
+	    g_nSweepHits, g_nSweepFails, g_nSweepNotLean);
 	Log("local: Lua bridge (issue 0313): DLL functions of server-side userdata from the per-stub cache %ld (filled %ld); "
 	    "pure-listed calls with server-side userdata arguments crossed without moving the epoch %ld",
 	    g_nMethodHits, g_nMethodFills, g_nPureStubCalls);

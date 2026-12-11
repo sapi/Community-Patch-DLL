@@ -88,3 +88,8 @@ mmf_wrap	data	0x1A0C568	proxy/src/proxy_minimap_fog.cpp	the byte the fog handler
 # Multiplayer Force Resync (proxy_resync.h, ticket 5125; research/03-dll-engine-boundary/multiplayer-missing-dlc.md 4). Anchors: VP 5.4.8's CvDllGame::InitExeStuff (DX11 flag) and upstream #13379's CvExeAddresses.h signature, both checked on the golden copy.
 pxr_want_force_resync	data	0x2DD2F68	proxy/src/proxy_resync.h	Civ5NetMessage::s_wantForceResync: the host's force-resync byte (polled and cleared by the sync check; the next 3 bytes are not ours); Exe.TryScheduleResync writes 1
 pxr_netreset_clear_resync	code	0x525BD3	proxy/src/proxy_resync.h	the net-reset function's clear of s_wantForceResync (mid-function; its abs32 at +0x13 is pxr_want_force_resync; the pattern anchor)
+# The EXE's terrain pool reserve (proxy_terrainpool.h, ticket 5297; research/03-dll-engine-boundary/upstream-13810-terrain-memory.md 8). Object: shell.tsv's cam_grid (GridHeightmap); allocator and free: uid_malloc_aligned, uid_free_aligned.
+tpr_startup_site	code	0x476018	proxy/src/proxy_terrainpool.h	app start-up: mov ecx, GridHeightmap; call tpr_reserve with the largest map's block count (mid-function; the pattern ties cam_grid to tpr_reserve)
+tpr_reserve	code	0x64C620	proxy/src/proxy_terrainpool.h	GridHeightmap reserve: thiscall (object, count), ret 4: count -> +0x9C; each pool (+0x28, +0x68) below the count is resized to it
+tpr_resize16	code	0x5D73A0	proxy/src/proxy_terrainpool.h	the height pool's resize (512-byte blocks): thiscall (pool {array, size, capacity}, n), ret 4; n = 0: capacity 0, array freed and 0
+tpr_resize8	code	0x6CFE10	proxy/src/proxy_terrainpool.h	the byte pool's resize (256-byte blocks): as tpr_resize16; a look-alike of it (only the block shift differs)

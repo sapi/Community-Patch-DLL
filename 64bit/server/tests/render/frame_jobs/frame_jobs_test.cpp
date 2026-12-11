@@ -8,6 +8,12 @@
 //       owner-counted     R2 without fatal checks: the call is refused, counted, LOUD on stderr, exit 0
 //       join-thread       a join on another thread than the fork, fatal checks -> exit 0xF1
 //       writer-fatal      MC #12834: a second thread claims a FrameJobsOneWriter another holds, fatal checks -> exit 0xF1
+//       frozen-fatal      ticket 5250: FrameJobsReportViolation (the units' frozen caches) with fatal checks -> exit 0xF1
+//
+// Ticket 5250 (2026-12-06): the pure range (FrameJob::range, R5 as amended, R10) and render_frame_jobs_help: the key; a
+// range of 0, 1, 3, 4, many items; a late help ticket runs nothing; the lowest throwing index is reported; the close waits
+// for a helper inside an item; stop() during a range; outside its job; outputs byte-equal to the serial loop with help 0,
+// join, all and all + jitter (FTZ/DAZ set after the pool started, so the helpers' MXCSR is checked).
 //
 // Ticket 0922 (2026-11-29): the busy watch (BusyWatch, FrameJobsProgressWord) and the TEST ONLY stall
 // (FrameJobsArmTestStall, server.cfg test_frame_job_stall): a 2-s stall inside a job, worker and inline, progress 1|0;
@@ -749,8 +755,479 @@ static void TestStallArming()
 	CHECK(FrameJobsProgressWord() != w0);
 }
 
+// ---- ticket 5250: the pure range (R5 as amended, R10; srv_frame_jobs.h) -------------------------------------------------
+
+// render_frame_jobs_help: auto by physical cores (join at 4 or fewer, all above), 0, join, all; nothing else
+static void TestHelpKey()
+{
+	int h = -1;
+	std::string why;
+	CHECK(ParseFrameJobsHelpKey("auto", 1, h, why) && h == kFrameJobsHelpJoin);
+	CHECK(ParseFrameJobsHelpKey("auto", 4, h, why) && h == kFrameJobsHelpJoin);
+	CHECK(ParseFrameJobsHelpKey("auto", 5, h, why) && h == kFrameJobsHelpAll);
+	CHECK(ParseFrameJobsHelpKey("auto", 16, h, why) && h == kFrameJobsHelpAll);
+	CHECK(ParseFrameJobsHelpKey("0", 8, h, why) && h == kFrameJobsHelpNone);
+	CHECK(ParseFrameJobsHelpKey("join", 8, h, why) && h == kFrameJobsHelpJoin);
+	CHECK(ParseFrameJobsHelpKey("all", 2, h, why) && h == kFrameJobsHelpAll);
+	const char* bad[] = {"", "1", "2", "none", "JOIN", "All", "join ", " all", "auto0", "-1"};
+	for(const char* b : bad)
+	{
+		h = 77;
+		why.clear();
+		CHECK(!ParseFrameJobsHelpKey(b, 8, h, why));
+		CHECK(h == 77 && !why.empty());
+	}
+	CHECK(!strcmp(FrameJobsHelpName(kFrameJobsHelpNone), "0") && !strcmp(FrameJobsHelpName(kFrameJobsHelpJoin), "join") &&
+	      !strcmp(FrameJobsHelpName(kFrameJobsHelpAll), "all"));
+	const unsigned pc = FrameJobsPhysicalCores();
+	CHECK(pc >= 1 && pc <= FrameJobsLogicalCores());
+	printf("help key: this machine %u physical, %u logical cores: auto = %s\n", pc, FrameJobsLogicalCores(),
+	       FrameJobsHelpName(pc <= kFrameJobsHelpAutoAllAbove ? kFrameJobsHelpJoin : kFrameJobsHelpAll));
+}
+
+// The items' shared bookkeeping: each item run exactly once, slots in range and never two calls on one slot at once
+struct RangeBook
+{
+	std::vector<int> runs;   // per item (written only by the item's own call)
+	std::atomic<int> inUse[kFrameJobsRangeSlots];
+	std::atomic<int> bySlot[kFrameJobsRangeSlots];
+	std::atomic<int> clashes{0};
+	std::atomic<int> badSlots{0};
+	std::vector<float> scratch[kFrameJobsRangeSlots];   // the claimer's scratch (capacity kept)
+	explicit RangeBook(size_t n) : runs(n, 0)
+	{
+		for(size_t s = 0; s < kFrameJobsRangeSlots; ++s)
+		{
+			inUse[s].store(0);
+			bySlot[s].store(0);
+		}
+	}
+	bool enter(size_t slot)
+	{
+		if(slot >= kFrameJobsRangeSlots)
+		{
+			badSlots++;
+			return false;
+		}
+		if(inUse[slot].exchange(1))
+			clashes++;
+		bySlot[slot]++;
+		return true;
+	}
+	void leave(size_t slot) { inUse[slot].store(0); }
+	bool once() const
+	{
+		for(int r : runs)
+			if(r != 1)
+				return false;
+		return true;
+	}
+};
+
+// A pure item: float arithmetic with denormals (so the MXCSR matters, R7) into out[i] through the claimer's scratch
+static void PureItem(size_t i, size_t slot, int frame, float cam, std::vector<float>& out, RangeBook& b, int spinUs)
+{
+	if(!b.enter(slot))
+		return;
+	std::vector<float>& s = b.scratch[slot];
+	s.resize(24);
+	float acc = 0;
+	for(size_t k = 0; k < 24; ++k)
+	{
+		s[k] = 1.0e-39f * (float)(i * 24 + k + 1) * (0.5f + cam) + (float)frame * 1.0e-41f;
+		acc = acc * 0.75f + s[k];
+	}
+	out[i] = acc + (float)i * 1.0e-3f;   // the denormal sums: flushed under FTZ/DAZ, kept without
+	if(spinUs)
+		SpinUs(spinUs);
+	b.runs[i]++;
+	b.leave(slot);
+}
+
+static uint64_t HashFloats(const std::vector<float>& v)
+{
+	uint64_t h = 1469598103934665603ull;
+	for(float f : v)
+	{
+		uint32_t u;
+		memcpy(&u, &f, 4);
+		h = (h ^ u) * 1099511628211ull;
+	}
+	return h;
+}
+
+struct RangeSeriesOut
+{
+	std::vector<uint64_t> hashes;
+	uint64_t items[3] = {0, 0, 0};
+	uint32_t ranges = 0;
+	double closeMax = 0;
+	FrameJobs::Counts counts;
+	bool allOnce = true;
+	int clashes = 0, badSlots = 0;
+};
+
+// Frames of one job that opens a range of n(frame) items (0..40, so also fewer than 4) after a serial head, half through
+// FrameJob::runRange (the units' seam), half through job.range. workers < 0: the serial reference (a plain loop, no pool).
+// The MXCSR (FTZ|DAZ) is set AFTER the pool started, so a helper that did not take the job's would differ (R7).
+static RangeSeriesOut RangeSeries(int workers, int help, bool jitter, int frames, uint32_t seed)
+{
+	RangeSeriesOut o;
+	const unsigned old = _mm_getcsr();
+	FrameJobs pool;
+	if(workers >= 0)
+	{
+		FrameJobs::Options opt;
+		opt.workers = workers;
+		opt.help = help;
+		opt.jitter = jitter;
+		opt.seed = seed;
+		std::string why;
+		CHECK(pool.start(opt, why));
+	}
+	_mm_setcsr(old | _MM_FLUSH_ZERO_ON | 0x0040u /* DAZ */);
+	FrameJob job("test-range");
+	for(int f = 0; f < frames; ++f)
+	{
+		const size_t n = (size_t)((f * 7 + 3) % 41);
+		const float cam = 0.125f * (float)(f % 5);
+		std::vector<float> out(n, -1.0f);
+		RangeBook book(n);
+		const int spin = jitter ? 0 : 15;
+		const FrameJob::RangeFn item = [&out, &book, f, cam, spin](size_t i, size_t slot) { PureItem(i, slot, f, cam, out, book, spin); };
+		if(workers < 0)
+		{
+			for(size_t i = 0; i < n; ++i)
+				item(i, 0);
+		}
+		else
+		{
+			const bool viaSeam = (f & 1) != 0;
+			pool.fork(job, [&item, n, viaSeam, jitter](FrameJob& j) {
+				if(!jitter)
+					SpinUs(250);   // the job's serial head (build, controller, resolve): the render thread reaches the join
+				if(viaSeam)
+					FrameJob::runRange(n, item);
+				else
+					j.range(n, item);
+			});
+			if(!jitter)
+				SpinUs(150);   // the render thread's own work before the join (the worker claims the job meanwhile)
+			const FrameJobResult& r = pool.join(job);
+			CHECK(r.ran && !r.failed);
+			CHECK(r.rangeItems[0] + r.rangeItems[1] + r.rangeItems[2] == n);
+			CHECK(r.ranges <= 1 && (n >= kFrameJobsRangeMinItems || r.ranges == 0));
+			for(int k = 0; k < 3; ++k)
+				o.items[k] += r.rangeItems[k];
+			o.ranges += r.ranges;
+			o.closeMax = (std::max)(o.closeMax, r.rangeCloseMaxMs);
+		}
+		o.allOnce = o.allOnce && book.once();
+		o.clashes += book.clashes.load();
+		o.badSlots += book.badSlots.load();
+		o.hashes.push_back(HashFloats(out));
+	}
+	if(workers >= 0)
+	{
+		o.counts = pool.counts();
+		pool.stop();
+	}
+	_mm_setcsr(old);
+	return o;
+}
+
+// R5 as amended, R7, R8, R10: the range's outputs are the same bytes as the serial loop's with help 0, join, all and all
+// with the jitter (several seeds), each item exactly once, slots never shared; the claimers really took items
+static void TestRangeDeterminism()
+{
+	const int frames = 160;
+	const RangeSeriesOut serial = RangeSeries(-1, 0, false, frames, 0);
+	const RangeSeriesOut h0 = RangeSeries(2, kFrameJobsHelpNone, false, frames, 1);
+	const RangeSeriesOut hj = RangeSeries(2, kFrameJobsHelpJoin, false, frames, 2);
+	const RangeSeriesOut ha = RangeSeries(2, kFrameJobsHelpAll, false, frames, 3);
+	const RangeSeriesOut* all[] = {&h0, &hj, &ha};
+	for(const RangeSeriesOut* s : all)
+	{
+		CHECK(s->hashes == serial.hashes);
+		CHECK(s->allOnce && s->clashes == 0 && s->badSlots == 0);
+	}
+	uint64_t jitterJoin = 0, jitterWorker = 0;
+	for(uint32_t seed = 11; seed < 15; ++seed)
+	{
+		const RangeSeriesOut hx = RangeSeries(2, kFrameJobsHelpAll, true, 60, seed);
+		CHECK(hx.hashes.size() == 60 && std::equal(hx.hashes.begin(), hx.hashes.end(), serial.hashes.begin()));
+		CHECK(hx.allOnce && hx.clashes == 0 && hx.badSlots == 0);
+		jitterJoin += hx.items[1];
+		jitterWorker += hx.items[2];
+	}
+	// sensitivity: without FTZ/DAZ the outputs differ (so a helper without the job's MXCSR would be caught)
+	{
+		const size_t n = (size_t)((3 * 7 + 3) % 41);   // frame 3's items
+		std::vector<float> out(n, -1.0f);
+		RangeBook book(n);
+		for(size_t i = 0; i < n; ++i)
+			PureItem(i, 0, 3, 0.125f * 3.0f, out, book, 0);   // this thread's MXCSR: no FTZ/DAZ
+		CHECK(HashFloats(out) != serial.hashes[3]);
+	}
+	CHECK(h0.ranges == 0 && h0.items[1] == 0 && h0.items[2] == 0);   // help 0: the reference loop, no range opened
+	CHECK(hj.ranges > 0 && hj.items[2] == 0);                         // join: never a worker ...
+	CHECK(hj.items[1] > 0);                                           // ... and the joining thread took items
+	CHECK(ha.items[1] + ha.items[2] > 0);
+	CHECK(jitterJoin > 0 && jitterWorker > 0);                        // the jitter took both helpers' paths
+	CHECK(hj.counts.helpTickets == 0 && ha.counts.helpTickets > 0);
+	printf("range determinism: %d frames byte-equal; items job/join/worker: help 0 %llu/%llu/%llu, join %llu/%llu/%llu, all "
+	       "%llu/%llu/%llu; all + jitter (4 seeds x 60 frames): join %llu, worker %llu; tickets %llu, late %llu; close max %.3f ms "
+	       "(all)\n",
+	       frames, (unsigned long long)h0.items[0], (unsigned long long)h0.items[1], (unsigned long long)h0.items[2],
+	       (unsigned long long)hj.items[0], (unsigned long long)hj.items[1], (unsigned long long)hj.items[2],
+	       (unsigned long long)ha.items[0], (unsigned long long)ha.items[1], (unsigned long long)ha.items[2],
+	       (unsigned long long)jitterJoin, (unsigned long long)jitterWorker, (unsigned long long)ha.counts.helpTickets,
+	       (unsigned long long)ha.counts.helpLate, ha.closeMax);
+}
+
+// A range of 0, 1, 3 (no range), 4 and many items: every item once, the job's numbers add up
+static void TestRangeSizes()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 2;
+	o.help = kFrameJobsHelpAll;
+	std::string why;
+	CHECK(pool.start(o, why));
+	const size_t sizes[] = {0, 1, 3, 4, 5, 17, 1000};
+	for(size_t n : sizes)
+	{
+		std::vector<float> out(n, 0.0f);
+		RangeBook book(n);
+		FrameJob job("sizes");
+		const FrameJob::RangeFn item = [&out, &book](size_t i, size_t slot) { PureItem(i, slot, 1, 0.5f, out, book, 3); };
+		pool.fork(job, [&item, n](FrameJob& j) { j.range(n, item); });
+		SpinUs(100);
+		const FrameJobResult& r = pool.join(job);
+		CHECK(r.ran && !r.failed);
+		CHECK(book.once() && book.clashes.load() == 0);
+		CHECK(r.rangeItems[0] + r.rangeItems[1] + r.rangeItems[2] == n);
+		CHECK(r.ranges == (n >= kFrameJobsRangeMinItems ? 1u : 0u));
+		if(n < kFrameJobsRangeMinItems)
+			CHECK(r.rangeItems[0] == n && book.bySlot[0].load() == (int)n);   // a plain loop on the job's thread
+	}
+}
+
+// R10: a help ticket taken after the range closed runs nothing (counted late)
+static void TestRangeLateHelper()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 2;
+	o.help = kFrameJobsHelpAll;
+	o.testHelperDelayMs = 40;   // the worker holds the ticket this long before it registers
+	std::string why;
+	CHECK(pool.start(o, why));
+	std::vector<float> out(12, 0.0f);
+	RangeBook book(12);
+	FrameJob job("late");
+	// 2 ms an item: the idle worker takes the ticket at once (and then waits 40 ms); the job's thread and the joining
+	// thread end the range in about 12 ms
+	const FrameJob::RangeFn item = [&out, &book](size_t i, size_t slot) { PureItem(i, slot, 2, 0.5f, out, book, 2000); };
+	pool.fork(job, [&item](FrameJob& j) { j.range(12, item); });
+	const FrameJobResult& r = pool.join(job);
+	CHECK(r.ran && r.ranges == 1 && r.rangeItems[2] == 0);
+	Sleep(150);   // the worker's delay ends: it finds the range closed
+	const FrameJobs::Counts c = pool.counts();
+	CHECK(c.helpTickets == 1 && c.helpLate == 1 && c.workerHelps == 0);
+	CHECK(book.once());
+	printf("range late helper: tickets %llu, late %llu, worker helps %llu\n", (unsigned long long)c.helpTickets,
+	       (unsigned long long)c.helpLate, (unsigned long long)c.workerHelps);
+}
+
+// An item that throws stops the range; the job's thread rethrows the failure of the LOWEST index, whatever the timing
+static void TestRangeThrow()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 2;
+	o.help = kFrameJobsHelpAll;
+	o.jitter = true;
+	std::string why;
+	CHECK(pool.start(o, why));
+	int lowest = 0, runs = 0;
+	for(int k = 0; k < 30; ++k)
+	{
+		std::string caught;
+		FrameJob job("thrower-range");
+		pool.fork(job, [&caught](FrameJob& j) {
+			try
+			{
+				j.range(32, [](size_t i, size_t) {
+					SpinUs(30);
+					if(i == 9 || i == 21 || i == 30)
+						throw std::runtime_error("item " + std::to_string(i));
+				});
+			}
+			catch(const std::runtime_error& e)
+			{
+				caught = e.what();
+			}
+		});
+		const FrameJobResult& r = pool.join(job);
+		CHECK(r.ran && !r.failed);
+		++runs;
+		if(caught == "item 9")
+			++lowest;
+	}
+	CHECK(lowest == runs);
+	// uncaught in the job: the job fails with it (its LOUD line); a plain loop (3 items) throws its first
+	FrameJob job("thrower-range-2");
+	pool.fork(job, [](FrameJob& j) {
+		j.range(40, [](size_t i, size_t) {
+			if(i == 4 || i == 33)
+				throw std::runtime_error("range item " + std::to_string(i));
+		});
+	});
+	const FrameJobResult& r2 = pool.join(job);
+	CHECK(r2.failed && !r2.lines.empty() && r2.lines.back().find("range item 4") != std::string::npos);
+	std::string small;
+	pool.fork(job, [&small](FrameJob& j) {
+		try
+		{
+			j.range(3, [](size_t i, size_t) {
+				if(i >= 1)
+					throw std::runtime_error("small " + std::to_string(i));
+			});
+		}
+		catch(const std::exception& e)
+		{
+			small = e.what();
+		}
+	});
+	CHECK(!pool.join(job).failed && small == "small 1");
+	printf("range throw: %d of %d runs reported item 9 (items 9, 21, 30 throw)\n", lowest, runs);
+}
+
+// R10: the close waits for a helper inside an item (range_close_ms); when range() returns, every item has ended
+static void TestRangeCloseWaits()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 1;
+	o.help = kFrameJobsHelpJoin;
+	std::string why;
+	CHECK(pool.start(o, why));
+	bool seen = false;
+	for(int attempt = 0; attempt < 8 && !seen; ++attempt)
+	{
+		std::atomic<int> ended[8];
+		for(std::atomic<int>& e : ended)
+			e.store(0);
+		bool allEnded = false;
+		FrameJob job("close");
+		pool.fork(job, [&ended, &allEnded](FrameJob& j) {
+			SpinUs(3000);   // the render thread is asleep at the join when the range opens
+			j.range(8, [&ended](size_t i, size_t slot) {
+				if(slot != 0)
+					Sleep(40);   // a helper inside its item while the job's thread runs out of items
+				else
+					SpinUs(300);
+				ended[i].store(1);
+			});
+			allEnded = true;
+			for(std::atomic<int>& e : ended)
+				allEnded = allEnded && e.load() == 1;
+		});
+		SpinUs(300);
+		const FrameJobResult& r = pool.join(job);
+		CHECK(r.ran && !r.failed && allEnded);
+		if(r.rangeItems[1] > 0 && !r.inlineRun)
+		{
+			seen = true;
+			CHECK(r.rangeCloseMaxMs > 10.0);   // it waited for the helper's 40-ms item
+			CHECK(r.joinHelpMs >= 35.0);       // the joining thread's time in items ...
+			CHECK(r.joinWaitMs < r.jobMs);     // ... is not counted as asleep
+			printf("range close waits: close %.1f ms (max %.1f), join help %.1f ms, join wait %.1f ms, job %.1f ms\n",
+			       r.rangeCloseMs, r.rangeCloseMaxMs, r.joinHelpMs, r.joinWaitMs, r.jobMs);
+		}
+	}
+	CHECK(seen);
+}
+
+// stop() while a range is open: the range ends with its registered helpers, every item once; afterwards the pool has no
+// worker, the next job runs inline at its join and its range is a plain loop (no helper possible)
+static void TestRangeStop()
+{
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 2;
+	o.help = kFrameJobsHelpAll;
+	std::string why;
+	CHECK(pool.start(o, why));
+	std::vector<int> runs(64, 0);
+	FrameJob job("stopped");
+	pool.fork(job, [&runs](FrameJob& j) {
+		j.range(64, [&runs](size_t i, size_t) {
+			Sleep(1);
+			runs[i]++;
+		});
+	});
+	Sleep(10);
+	pool.stop();   // joins the workers: the job's worker ends its range and its job, a helper its items
+	CHECK(pool.workers() == 0);
+	const FrameJobResult& r = pool.join(job);
+	CHECK(r.ran && !r.failed && r.rangeItems[0] + r.rangeItems[1] + r.rangeItems[2] == 64);
+	bool once = true;
+	for(int x : runs)
+		once = once && x == 1;
+	CHECK(once);
+	std::vector<int> runs2(16, 0);
+	pool.fork(job, [&runs2](FrameJob& j) { j.range(16, [&runs2](size_t i, size_t slot) { runs2[i] += slot == 0 ? 1 : 100; }); });
+	const FrameJobResult& r2 = pool.join(job);
+	CHECK(r2.inlineRun && r2.ranges == 0 && r2.rangeItems[0] == 16);
+	once = true;
+	for(int x : runs2)
+		once = once && x == 1;
+	CHECK(once);
+}
+
+// FrameJob::runRange outside a job is the plain loop (slot 0); range() on a job from outside its function is a misuse
+// (counted, LOUD) and runs as a plain loop
+static void TestRangeOutsideJob()
+{
+	FrameJobsSetOwnerChecksFatal(false);
+	std::vector<int> a(9, 0);
+	FrameJob::runRange(9, [&a](size_t i, size_t slot) { a[i] += slot == 0 ? 1 : 100; });
+	CHECK(std::count(a.begin(), a.end(), 1) == 9);
+	CHECK(FrameJob::current() == nullptr);
+	FrameJobs pool;
+	FrameJobs::Options o;
+	o.workers = 1;
+	o.help = kFrameJobsHelpAll;
+	std::string why;
+	CHECK(pool.start(o, why));
+	FrameJob job("outside");
+	FrameJob* seen = nullptr;
+	pool.fork(job, [&seen](FrameJob&) {
+		Sleep(30);
+		seen = FrameJob::current();
+	});
+	const uint64_t m0 = pool.counts().misuses;
+	std::vector<int> b(9, 0);
+	job.range(9, [&b](size_t i, size_t slot) { b[i] += slot == 0 ? 1 : 100; });   // the render thread, not the job's function
+	CHECK(std::count(b.begin(), b.end(), 1) == 9);
+	CHECK(pool.counts().misuses == m0 + 1);
+	pool.join(job);
+	CHECK(seen == &job);
+	FrameJobsTakeLoudLines();
+}
+
 static int Child(const char* which)
 {
+	if(!strcmp(which, "frozen-fatal"))
+	{
+		// ticket 5250: a user's own check (the units' frozen caches) reports through the pool: fatal with the checks on
+		FrameJobsSetOwnerChecksFatal(true);
+		FrameJobsReportViolation("LOUD: units: ModulePose::model (child) changes a cache frozen while a range is open (ticket 5250)");
+		printf("child frozen-fatal: not fatal\n");
+		return 2;
+	}
 	if(!strcmp(which, "writer-fatal"))
 	{
 		FrameJobsSetOwnerChecksFatal(true);
@@ -811,7 +1288,7 @@ int main(int argc, char** argv)
 		return Child(argv[2]);
 	if(argc != 1)
 	{
-		fprintf(stderr, "usage: frame_jobs_test.exe [--child owner-fatal|owner-counted|join-thread|writer-fatal]\n");
+		fprintf(stderr, "usage: frame_jobs_test.exe [--child owner-fatal|owner-counted|join-thread|writer-fatal|frozen-fatal]\n");
 		return 64;
 	}
 	TestKey();
@@ -825,6 +1302,14 @@ int main(int argc, char** argv)
 	TestCounters();
 	TestChurn();
 	TestDeterminism();
+	TestHelpKey();              // ticket 5250
+	TestRangeOutsideJob();
+	TestRangeSizes();
+	TestRangeLateHelper();
+	TestRangeThrow();
+	TestRangeCloseWaits();
+	TestRangeStop();
+	TestRangeDeterminism();
 	TestStallArming();          // ticket 0922
 	TestBusyWatchQuiet();
 	TestBusyWatchRenderThread();

@@ -222,7 +222,7 @@ void ModeWriter::checkBound(int64_t qpc)
 	char why[512];
 	snprintf(why, sizeof(why),
 	         "units: the unit readiness was lost in play for %.0f ms of frames that ran (%.0f ms wall; a stall of the server counts "
-	         "at most %.0f ms), beyond render_units_ready_hold_ms=%.0f: the server cannot draw the units (D118)",
+	         "at most %.0f ms), beyond render_units_ready_hold_ms=%.0f: the server cannot draw the units",   // D118
 	         lost, ms(m_lostAt, qpc), kUnitsStepGapMs, m_holdMs);
 	m_failWhy = why;
 	say("LOUD: %s", why);
@@ -248,7 +248,7 @@ void ModeWriter::checkFilter(int64_t qpc)
 	char why[512];
 	snprintf(why, sizeof(why),
 	         "units: the compositor's unit filter cannot drop the EXE's pass-0 unit draws (%s; filterState 0x%X) while it has "
-	         "latched the unit bit: units drawn twice (D118)",
+	         "latched the unit bit: units drawn twice",   // D118
 	         FilterReason(reason), state);
 	m_failWhy = why;
 	say("LOUD: %s", why);

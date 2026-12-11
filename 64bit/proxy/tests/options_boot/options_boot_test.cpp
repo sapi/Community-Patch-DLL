@@ -328,10 +328,10 @@ void TestGuardWhy()
 	Check("guard rule: of the 16 combinations of D33 / writes server.cfg / shell.helper / ServerRenderer only "
 	      "D33 + writes + no switch + ServerRenderer 0 refuses",
 	      refusals == 1 && bad == 0);
-	const std::string w = ProxyOptions::GuardWhy(true, "D33 session: config mask 0x1", true, false, 0, false, "the note");
+	const std::string w = ProxyOptions::GuardWhy(true, "patch session: config mask 0x1", true, false, 0, false, "the note");
 	Check("guard rule: the reason names ServerRenderer = 0, that the file does not set it, the session and the note",
 	      Has(w, "ServerRenderer = 0") && Has(w, "does not set it") && Has(w, "config mask 0x1") && Has(w, "; the note") &&
-	          Has(w, "a degraded world"),
+	          Has(w, "a degraded world") && !Has(w, "ticket") && !Has(w, "D33"),
 	      w);
 	Check("guard rule: a file that sets 0 is named as such",
 	      Has(ProxyOptions::GuardWhy(true, "s", true, false, 0, true, ""), "set in the file"));
@@ -351,10 +351,10 @@ void TestGuardWhy()
 	Check("composite guard rule: of 32 combinations (D33, writes server.cfg, shell.helper, ServerRenderer 0/1, refused) "
 	      "only D33 + writes + no switch + ServerRenderer 1 + refused refuses",
 	      crefusals == 1 && cbad == 0);
-	const std::string cw = ProxyOptions::CompositeGuardWhy(true, "D33 session: config mask 0x1", true, false, 1,
+	const std::string cw = ProxyOptions::CompositeGuardWhy(true, "patch session: config mask 0x1", true, false, 1,
 	                                                       "composite C:\\x\\shell_composite.dll REFUSED: shell_composite.dll is missing");
 	Check("composite guard rule: the reason names ServerRenderer = 1, the session, the refusal and the partial install",
-	      Has(cw, "ServerRenderer = 1 in a D33 session") && Has(cw, "config mask 0x1") &&
+	      Has(cw, "ServerRenderer = 1 in a patch session") && Has(cw, "config mask 0x1") &&
 	          Has(cw, "REFUSED: shell_composite.dll is missing") && Has(cw, "partial or damaged install"),
 	      cw);
 }

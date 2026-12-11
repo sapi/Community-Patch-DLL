@@ -180,6 +180,68 @@ PoseStatus poseFigureProgram(ClipCache& cache, const PoseModel& pm, const unitan
                              float yaw_rad, const float T[3], const std::vector<uint32_t>& meshes,
                              std::vector<MeshPalette>& out);
 
+// ---------------------------------------------------------------------------------------------- 5240: resolve, evaluate
+// Ticket 5240 (U2 step 1, research/07-architecture-decisions/architect-2026-12-05-units-prepare-split.md 4): a pose
+// request in two halves. resolve() (PoseSource, units.h) does every look-up, check, cache fill and counter of rows() for
+// the request, in rows()'s order and with its statuses, and appends one work item here; evaluatePose() later computes
+// the item's rows from const data only (the PoseModel, the CachedClips, the program, the item) into the caller's scratch,
+// byte-equal to the rows rows() writes. Items point into the source's caches and into the controller's programs: they
+// are valid until the source's next resolve of another frame, or a change of its programs.
+struct PoseWork {
+    enum Kind : uint8_t {
+        Identity,   // a mesh without bindings: identity rows (no clip asked, as rows())
+        Sample,     // the skeleton sampled at (clip, t, loop) into the figure's world slot `world`
+        Program,    // the skeleton posed by a program of more than one node into the figure's world slot `world`
+        Reuse,      // the figure's world slot `world`, sampled by an earlier item of the same figure (the memo)
+        Rows,       // a source that does not split: its rows() answer, kept in PoseResolve::rows from `rows`
+    };
+    Kind kind = Identity;
+    uint16_t world = 0;
+    bool loop = false;
+    const PoseModel* pm = nullptr;
+    uint32_t mesh = 0;                           // index into pm->meshes
+    float t = 0;                                 // Sample
+    const CachedClip* clip = nullptr;            // Sample: the binding usableClip gave (the default clip for a dropped one)
+    const unitanim::PoseProgram* prog = nullptr; // Program
+    uint32_t clips = 0;                          // Program: its nodes' bindings from PoseResolve::clips[clips] (null: Blend)
+    uint32_t rows = 0;                           // Rows: first of kPaletteBones * 3 rows in PoseResolve::rows
+    float scale = 0, yaw = 0, T[3] = {0, 0, 0};
+};
+// One prepare call's pose items. The per-figure world memo (design 4.3): a request whose figure already has an item
+// with the same model, skeleton and pose (clip, t bits and loop rule; or the same program object) reuses that item's
+// world slot. Slots are numbered from 0 per figure.
+struct PoseResolve {
+    std::vector<PoseWork> items;
+    std::vector<const CachedClip*> clips;
+    std::vector<Float4> rows;
+    size_t figure = 0;                           // the first item of the current figure (the memo's scope)
+    uint16_t worlds = 0;                         // world slots taken by the current figure
+    void beginFigure() {
+        figure = items.size();
+        worlds = 0;
+    }
+    void clear() {   // capacity kept
+        items.clear();
+        clips.clear();
+        rows.clear();
+        figure = 0;
+        worlds = 0;
+    }
+};
+// The containers of evaluatePose (capacity kept between frames): one per thread that evaluates, never shared.
+struct PoseScratch {
+    PoseScratch();
+    ~PoseScratch();
+    PoseScratch(const PoseScratch&) = delete;
+    PoseScratch& operator=(const PoseScratch&) = delete;
+    struct Data;
+    std::unique_ptr<Data> d;
+};
+// Item `i` of `ctx`: identity rows, then its bones' rows, as rows() writes them. Pure: reads const data, writes `out`
+// and `s`. The items of one figure are evaluated in order on one scratch (the memo's world slots live in it). False
+// with `fail` set when the arithmetic refuses (world_from_local; it cannot on a PoseModel buildPoseModel accepted).
+bool evaluatePose(const PoseResolve& ctx, size_t i, PoseScratch& s, Float4 out[kPaletteBones * 3], UnitStatus& fail);
+
 // The module's pose step (units.h's PoseSource). Builds a PoseModel per (req.model->gr2, member .fxsxml) from
 // req.model->file and req.member->files.animations on first use; clip "" = defaultClip(fortified flag); t wraps
 // (every clip treated as looping until the controller, U5, says otherwise). Rows of slots the mesh does not bind are
@@ -189,6 +251,12 @@ public:
     explicit ModulePose(c5m::FileProvider& files, const c5m::StringDatabase* strings = nullptr);
     explicit ModulePose(ClipFileLoader loader);
     UnitStatus rows(const PoseRequest& req, Float4 out[kPaletteBones * 3]) override;
+    // 5240: rows() in two halves (PoseWork above): resolve() and resolveProgram() fail as rows() and rowsProgram() fail,
+    // count samples() and the memo's worldHits() / worldSamples() (per figure, not the ring's), and fill the caches as
+    // they do; the arithmetic is left to evaluatePose(). sampleMs() is not counted on this path.
+    bool splits() const override { return true; }
+    UnitStatus resolve(const PoseRequest& req, PoseResolve& ctx) override;
+    UnitStatus resolveProgram(const PoseRequest& req, const unitanim::PoseProgram& prog, PoseResolve& ctx);
     // Binds every clip of the member's .fxsxml to every skeleton its meshes use (the pre-check's clip binding).
     // 5215 (D377): a clip whose file is found but cannot be read, decoded or bound is dropped, not a failure: the
     // status stays Ok with one warning per dropped clip file, "ClipUndecodable: clip <file> (ec <ec>): <reason>; ...".
@@ -201,6 +269,13 @@ public:
     size_t droppedRequests() const { return dropped_requests_; }
     // 4409 (additive): the request's rows from a pose program instead of (clip, t) (req.clip and req.t unused).
     UnitStatus rowsProgram(const PoseRequest& req, const unitanim::PoseProgram& prog, Float4 out[kPaletteBones * 3]);
+    // 5347 (additive; unit-controller.md 23): binds `clip` for the request's mesh as a pose program's Sample of it would
+    // (the model, the mesh's skeleton, the clip's binding to it), so that a later rowsProgram / resolveProgram naming it
+    // reads and binds nothing. Fills only the caches those calls fill (the model, the clip cache, the clip map); no row
+    // is computed and no counter of samples or dropped requests changes. A dropped clip (5215) is bound as dropped and
+    // answers Ok (its stand-in, the default clip, is bound by rows() with no clip). A mesh without bindings asks for no
+    // clip (Ok). Otherwise the status of the binding (ClipNotFound is not kept, as before).
+    UnitStatus warmClip(const PoseRequest& req, const std::string& clip);
     // 4409 (additive): the duration of a clip of the member (any skeleton its meshes use; the first that binds).
     UnitStatus clipDuration(const MemberArt& member, const UnitModel& model, const std::string& clip, float& out);
     const ClipCache& cache() const { return cache_; }
@@ -212,7 +287,12 @@ public:
     // model, clip, clip time and loop rule, or the same pose program) / that sampled the clip.
     size_t worldHits() const { return world_hits_; }
     size_t worldSamples() const { return world_samples_; }
+    // 5250 (units.h FrozenCaches): rows, rowsProgram, resolve, resolveProgram, bindAll, clipDuration and the model and
+    // clip look-ups behind them ask the renderer's frozen check before they may change a cache or a counter.
+    void watchFrozen(const FrozenCaches* frozen) override { frozen_ = frozen; }
 private:
+    bool mayChange(const char* what) const { return !frozen_ || frozen_->check(what); }
+    const FrozenCaches* frozen_ = nullptr;
     UnitStatus model(const MemberArt& member, const UnitModel& m, const PoseModel*& out);
     // 4466: one mesh's rows by the memo; the same checks, codes, messages and float operations as poseFigure /
     // poseFigureProgram with that one mesh (render/tests/units/test_pose.cpp compares them byte for byte).
@@ -275,6 +355,10 @@ private:
     PoseStatus usableClip(const PoseModel& pm, const std::string& clip, uint32_t skeleton, bool fortified,
                           const CachedClip*& out, bool& swapped);
     size_t dropped_requests_ = 0;
+    // 5240: memoRows' resolve half (its checks, the clip, the per-figure memo, a program's bindings and basis checks)
+    UnitStatus resolveMemo(const PoseModel& pm, const PoseRequest& req, const std::string* clip, float t, bool loop,
+                           const unitanim::PoseProgram* prog, PoseResolve& ctx);
+    std::vector<const Basis*> rbases_;   // 5240: resolveMemo's node bases (capacity kept)
 };
 
 }}  // namespace c5r::units

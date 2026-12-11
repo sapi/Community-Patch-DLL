@@ -299,6 +299,9 @@ bool ServerHook_ICvGame2_Read(ICvGame2* self, vpipc::Reader& args, vpipc::Writer
 		return SrvRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "ICvGame1::Read(FDataStream &): bad arguments");
 	}
 	SrvExeCrash::NoteLoad();  // ticket 0418: the EXE-crash report's "time since the save load began" (and test_exe_kill=load)
+	// Ticket 5252: the load's read-ahead opens before ScanSave's reads (srv_save_readahead.h; exact pulls until the save
+	// file is found, and always with [Performance] SaveStreamReadAhead = 0)
+	SrvRemote::BeginLoadReadAhead(s);
 	bool bTest = false;
 	const int running = RunningMajors(&bTest);
 	std::string version, why;
@@ -337,19 +340,19 @@ bool ServerHook_ICvGame2_Read(ICvGame2* self, vpipc::Reader& args, vpipc::Writer
 		SrvSaveMods::SetLoadBytesFn(&SrvRt::PulledBytes);
 	}
 	if(saved <= 0)
-		SrvRemote::Report("save variant: \"%s\": count unknown (%s); the DLL reads the save unchecked (ticket 0354)",
+		SrvRemote::Report("save variant: \"%s\": count unknown (%s); the DLL reads the save unchecked",   // ticket 0354
 		                  version.c_str(), why.c_str());
 	else if(running <= 0)
 	{
 		SrvLog("remote: LOUD: save variant: the running DLL's major count is unknown (the player-limits guard did not "
-		       "run); save \"%s\" (%d majors by %s) not checked (ticket 0354)", version.c_str(), saved, how);
+		       "run); save \"%s\" (%d majors by %s) not checked", version.c_str(), saved, how);   // ticket 0354
 		SrvRemote::Report("save variant: save \"%s\" not checked: the running DLL's major count is unknown",
 		                  version.c_str());
 	}
 	else
 	{
-		SrvRemote::Report("save variant: save \"%s\" has %d major civilizations (by %s%s%s), the running DLL %d%s: %s "
-		                  "(ticket 0354)",
+		SrvRemote::Report("save variant: save \"%s\" has %d major civilizations (by %s%s%s), the running DLL %d%s: %s",
+		                  // ticket 0354
 		                  version.c_str(), saved, how, why.empty() ? "" : ": ", why.c_str(), running,
 		                  bTest ? " (VP_SERVER_TEST_MAJOR_CIVS)" : "", saved == running ? "loads" : "REFUSED");
 		if(saved != running)
@@ -358,7 +361,7 @@ bool ServerHook_ICvGame2_Read(ICvGame2* self, vpipc::Reader& args, vpipc::Writer
 			sprintf_s(sz,
 			          "save-variant: the save was made with a %d-civilization build of Vox Populi (by %s; gamecore "
 			          "version \"%s\"), the running DLL has %d major civilizations; refused before the DLL read the game "
-			          "section (ticket 0354)",
+			          "section",   // ticket 0354
 			          saved, how, version.c_str(), running);
 			SrvRemote::ReportAndExit((int)(kExitBase | ((unsigned)saved << 8) | (unsigned)running), sz);
 		}

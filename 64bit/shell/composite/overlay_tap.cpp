@@ -455,7 +455,7 @@ static void Fail(uint32_t reason, const char* why)
 {
 	if (g_mode != M_FAILED)
 		OLOG("overlay_tap: LOUD: FAILED %s at the install: %s - no overlay for this process; the server ends the game "
-		     "through D125's route (decision 5)", kFailNames[reason], why);
+		     "through its failure route", kFailNames[reason], why);   // D125's route (decision 5)
 	g_mode = M_FAILED; g_fail = reason;
 	ReleaseAll();
 	g_inited = true;   // nothing is set up again in this process

@@ -317,6 +317,7 @@ public:
 	int GetNumUnitPromotions(PromotionTypes ePromotion);
 	int GetNumUnitsInProduction(DomainTypes eDomain, bool bMilitaryOnly);
 	void UpdateDangerPlots();
+	void UpdateDangerPlotsIfDirty();
 	void SetDangerPlotsDirty();
 
 	bool isHuman(IsHumanReason eIsHumanReason = OTHER_ISHUMAN_REASON) const;

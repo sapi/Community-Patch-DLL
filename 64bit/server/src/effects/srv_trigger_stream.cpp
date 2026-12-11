@@ -1,6 +1,8 @@
 // srv_trigger_stream.cpp - the trigger stream as one object for a host (ticket 4722; srv_trigger_stream.h).
 // Hand-written for this repository. SPDX-License-Identifier: GPL-3.0-or-later
 #include "srv_trigger_stream.h"
+#include "srv_model_divert.h"     // 4791 (5376: its own header)
+#include "srv_particle_scene.h"   // 4790
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -340,6 +342,20 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		sec_->setRequireRouteS(cfg.requireRouteS);   // ticket 4783: R9, the question asked now
 		sink = sec_.get();
 	}
+	// 4790: the particle scene the particle divert feeds (needs the install's files; the library is read below)
+	particlesWhy_.clear();
+	const bool particles = cfg.particles && cfg.provider;
+	if(cfg.particles && !cfg.provider)
+		particlesWhy_ = "no install files given to the trigger stream";
+	if(particles)
+		pscene_.reset(new SrvParticleScene(*cfg.provider, fxlib_));
+	// 4790: the particle divert in front of whatever the section's side starts with (4791's divert or the section)
+	auto front = [this, particles](TriggerSink& s, const SectionSink* sec, bool observe) -> TriggerSink& {
+		if(!particles)
+			return s;
+		pdivert_.reset(new ParticleDivert(s, sec, observe, *pscene_));
+		return *pdivert_;
+	};
 	if(!cfg.logPath.empty())
 	{
 		log_.reset(new LogSink());
@@ -350,18 +366,43 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		}
 		if(sink)
 		{
-			tee_.reset(new TeeSink(*sec_, *log_));
+			if(cfg.modelEffects)   // 4791: the diverter in front of the section only; the log keeps every record
+			{
+				divert_.reset(new ModelDivert(*sec_, sec_.get(), false));
+				tee_.reset(new TeeSink(front(*divert_, sec_.get(), false), *log_));
+			}
+			else
+				tee_.reset(new TeeSink(front(*sec_, sec_.get(), false), *log_));
 			sink = tee_.get();
 		}
 		else
+		{
 			sink = log_.get();
+			if(cfg.modelEffects)   // 4791: no section (offline): observe, every record goes on to the log
+			{
+				divert_.reset(new ModelDivert(*log_, nullptr, true));
+				sink = divert_.get();
+			}
+			sink = &front(*sink, nullptr, true);   // 4790: offline: observe as well
+		}
 	}
+	else if(sink && cfg.modelEffects)   // 4791: a section without a log
+	{
+		divert_.reset(new ModelDivert(*sec_, sec_.get(), false));
+		sink = &front(*divert_, sec_.get(), false);
+	}
+	else if(sink)   // 4790: a section without a log, no model divert
+		sink = &front(*sec_, sec_.get(), false);
 	if(!sink)
 	{
 		why = "neither a section nor a log";
 		return false;
 	}
-	em_.reset(new TriggerEmitter(*sink, cfg.params));
+	// 5378: lasting trigger effects live by their trigger only while the server draws the particles (render_particles=1,
+	// TEST ONLY), where the early ClipEnded stops cut the trails; the shipped path keeps main's rule (effects-server.md 5.17)
+	EmitterParams ep = cfg.params;
+	ep.effectsByTrigger = ep.effectsByTrigger || particles;
+	em_.reset(new TriggerEmitter(*sink, ep));
 	em_->setScripts(&scripts_);
 	em_->setSubstitutions(subs_.get());
 	em_->setPositions(geo_.get());
@@ -398,6 +439,14 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 		{
 			names_.reset(new c5r::effects::EffectNames(fxlib_));
 			geo_->setNames(names_.get());
+			if(ep.effectsByTrigger)   // 5378: each effect's hold after its last post is its definition's own duration
+			{
+				std::map<std::string, double> holds;
+				for(const std::string& n : fxlib_.names(c5m::FxKind::VisEffect))
+					if(const c5m::VisEffectDef* v = fxlib_.vis_effect(n))
+						holds[n] = c5m::EffectLibrary::duration(*v, -1.0f);
+				em_->setEffectHolds(&holds);
+			}
 			if(cfg.bones)
 				geo_->setBoneSource(cfg.provider, cfg.strings);
 			routes_.reset(new EffectRoutes(*em_, *names_, cfg.routes));
@@ -416,6 +465,38 @@ bool TriggerStream::open(const TriggerStreamConfig& cfg, c5m::TableSource& db, s
 				return geo->plan(t, effect, from, routes->now(), out, why);
 			});
 			tap_->setRoutes(routes_.get());
+		}
+	}
+	// 4791: the model-only VisEffects the diverter takes (their duration: fBaseDuration x fBaseDurationScale)
+	modelEffectsWhy_.clear();
+	if(divert_)
+	{
+		if(!routes_ || !cfg.provider)
+			modelEffectsWhy_ = "the effect routes did not open: " + effectsWhy_;
+		else
+		{
+			std::map<std::string, float> d;
+			for(const std::string& n : c5r::effects::modelOnlyEffects(fxlib_, *cfg.provider))
+				if(const c5m::VisEffectDef* v = fxlib_.vis_effect(n))
+					d[n] = (std::max)(0.0f, v->base_duration * v->base_duration_scale);
+			if(d.empty())
+				modelEffectsWhy_ = "no model-only VisEffect in the install's effect definitions";
+			divert_->setEffects(std::move(d));
+		}
+	}
+	// 4790: the particle-only VisEffects the particle divert takes; the mixed ones it only counts (stage A)
+	if(pdivert_)
+	{
+		if(!routes_)
+			particlesWhy_ = "the effect routes did not open: " + effectsWhy_;
+		else
+		{
+			std::vector<std::string> mixed;
+			std::map<std::string, float> d = c5r::effects::particleOnlyEffects(fxlib_, *cfg.provider, &mixed);
+			if(d.empty())
+				particlesWhy_ = "no particle-only VisEffect in the install's effect definitions";
+			pdivert_->setEffects(std::move(d));
+			pdivert_->setMixed(mixed);
 		}
 	}
 	// 0795: the prop route (its bones need the install's files; its trigger files are the controller's)
@@ -692,6 +773,97 @@ bool TriggerStream::plotTag(int32_t terrainId, int32_t featureId, std::string& o
 NameCounters TriggerStream::nameCounters() const
 {
 	return subs_ ? subs_->n : NameCounters();
+}
+
+// Ticket 4791
+const c5r::effects::ModelEffectSet* TriggerStream::modelEffects() const
+{
+	return divert_ && divert_->any() ? &divert_->set : nullptr;
+}
+
+uint64_t TriggerStream::modelEffectsDiverted() const
+{
+	return divert_ ? divert_->diverted : 0;
+}
+
+void TriggerStream::modelEffectsFrame(double nowMs)
+{
+	if(!divert_)
+		return;
+	const double dt = modelLastMs_ >= 0 && nowMs > modelLastMs_ ? (nowMs - modelLastMs_) / 1000.0 : 0.0;
+	modelLastMs_ = nowMs;
+	divert_->set.tick((float)dt);
+	divert_->watchdog();
+}
+
+// Ticket 4790 stage 2
+SrvParticleScene* TriggerStream::particles()
+{
+	return pdivert_ && pdivert_->any() ? pscene_.get() : nullptr;
+}
+
+ParticleDivertCounters TriggerStream::particleDivertCounters() const
+{
+	return pdivert_ ? pdivert_->counters() : ParticleDivertCounters();
+}
+
+void TriggerStream::setParticleFog(const uint8_t* states, size_t n, uint32_t mapW, uint32_t mapH)
+{
+	pfog_ = states;
+	pfogN_ = n;
+	pfogW_ = mapW;
+	pfogH_ = mapH;
+	if(pdivert_)
+		particleFogToDivert();
+}
+
+void TriggerStream::particleFogToDivert()
+{
+	pdivert_->setFog(grid_, pfog_, pfogN_, pfogW_, pfogH_, grid_ ? grid_->wrapX : true);
+}
+
+void TriggerStream::particlesFrame(double nowMs, std::vector<std::string>* lines)
+{
+	if(!pdivert_ || !pscene_)
+		return;
+	const double dt = particleLastMs_ >= 0 && nowMs > particleLastMs_ ? (nowMs - particleLastMs_) / 1000.0 : 0.0;
+	particleLastMs_ = nowMs;
+	pscene_->tick((float)dt);
+	pdivert_->watchdog((float)dt);
+	if(!lines || (particleLineMs_ >= 0 && nowMs - particleLineMs_ < 10000.0))   // stage 4: the counters line
+		return;
+	const ParticleDivertCounters& d = pdivert_->counters();
+	const ParticleSceneCounters& k = pscene_->counters();
+	// the set's own counters (W284, after the first live look drew nothing with 50 starts: which step lost them)
+	const c5r::effects::ParticleSetCounters& e = pscene_->set().counters();
+	const size_t liveN = pscene_->set().instances().size();
+	const uint64_t sum = d.diverted + d.moved + d.stopped + d.ownerStops + d.capped + d.notTaken + d.mixedStageA +
+	                     k.starts + k.notParticleOnly + k.artFailed + k.draws + k.quads + k.noTexture + k.noProgram +
+	                     k.blendUnknown + k.drawFailed + k.builderNotDrawn + k.restDropped + k.facesEmitter + k.auxMissing +
+	                     e.started + e.extended + e.dropped + e.unknown + e.notMade + e.noArt + e.emitterRefused +
+	                     e.stopsDeferred + liveN;
+	if(sum == particleLineSum_)
+		return;
+	particleLineSum_ = sum;
+	particleLineMs_ = nowMs;
+	char b[960];
+	snprintf(b, sizeof(b),
+	         "units particles (4790): diverted %llu, moved %llu, stopped %llu, owner stops %llu, capped %llu, not taken %llu, "
+	         "mixed stage A %llu; scene starts %llu, not particle-only %llu, art failed %llu, draws %llu, quads %llu, "
+	         "no texture %llu, no program %llu, blend unknown %llu, draw failed %llu, builder not drawn %llu, rest dropped %llu, "
+	         "faces emitter %llu, aux missing %llu; set started %llu, extended %llu, dropped %llu, unknown %llu, "
+	         "hidden by FOWMask %llu, no art %llu, emitters refused %llu, stops deferred %llu, live %zu",
+	         (unsigned long long)d.diverted, (unsigned long long)d.moved, (unsigned long long)d.stopped,
+	         (unsigned long long)d.ownerStops, (unsigned long long)d.capped, (unsigned long long)d.notTaken,
+	         (unsigned long long)d.mixedStageA, (unsigned long long)k.starts, (unsigned long long)k.notParticleOnly,
+	         (unsigned long long)k.artFailed, (unsigned long long)k.draws, (unsigned long long)k.quads,
+	         (unsigned long long)k.noTexture, (unsigned long long)k.noProgram, (unsigned long long)k.blendUnknown,
+	         (unsigned long long)k.drawFailed, (unsigned long long)k.builderNotDrawn, (unsigned long long)k.restDropped,
+	         (unsigned long long)k.facesEmitter, (unsigned long long)k.auxMissing, (unsigned long long)e.started,
+	         (unsigned long long)e.extended, (unsigned long long)e.dropped, (unsigned long long)e.unknown,
+	         (unsigned long long)e.notMade, (unsigned long long)e.noArt, (unsigned long long)e.emitterRefused,
+	         (unsigned long long)e.stopsDeferred, liveN);
+	lines->push_back(b);
 }
 
 }  // namespace srveffects

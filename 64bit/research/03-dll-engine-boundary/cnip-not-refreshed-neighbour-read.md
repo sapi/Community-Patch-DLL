@@ -97,6 +97,15 @@ Open pull requests touching `CvAStar*`: #13518 (build-route callbacks; names `Re
 and #13424 (tactical-zone cache, `CvAStarNode.h` `ReachablePlots`): neither touches the two sites. Upstream commits to
 `CvAStar.cpp` since the pins' base: #13520, #13582, #13428, #13423 (none changes the sites, above).
 
+**#13518 taken (ticket 5294, 2026-12-07)** `[C]`: msw1age's #13518 (head `f5f6c24f8`, still open; "Memoize the build
+route callbacks per route search") was picked onto both VP 5.5 pins (x64 `b2690b0e1`, i0 `536ab00f1`), which carry this
+fix (`CvAStar.cpp` 688 and 3160 on the x64 pin). It applies without a conflict and changes neither site: it touches only
+`BuildRouteCost`/`BuildRouteValid` (a per-search memo keyed by plot, `CvRouteSearchMemo`), one scope line in
+`CvAStar::FindPathWithCurrentConfiguration` and one invalidation call in `CvCityConnections::Update`. Route searches
+(`PT_BUILD_ROUTE`, `PT_BUILD_ROUTE_MIXED`) use the step finder and read no unit node cache, so this fix and #13518 do not
+interact. Its patch id differs from upstream's by one context line only (the A10 generation-wrap line). Details:
+[upstream-dll-takes.md](upstream-dll-takes.md) section 14.
+
 ## 2. The fix `[C]`
 
 One commit, "Path finder: update the node cache of a common neighbour and of extra children before reading it",

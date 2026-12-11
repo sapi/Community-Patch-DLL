@@ -860,7 +860,7 @@ namespace
 			return;	// a read of a file that is not there is an answer, not a failure
 		std::string why = std::string(szWhy) +
 		                  "; the DLL would leave the save's embedded database unread and read the rest of the body "
-		                  "misaligned, so the load stops here (ticket 0488)";
+		                  "misaligned, so the load stops here";   // ticket 0488
 		SrvLog("LOUD: %s", why.c_str());
 		if(s_strCreateFailure.empty())
 			s_strCreateFailure = why;
@@ -1120,7 +1120,7 @@ private:
 				if(p->OpenError() > 0)
 					strerror_s(szErr, p->OpenError());
 				SrvLog("server: LOUD: the DLL's log %s could not be opened (error %d, %s); later failures are counted in "
-				       "server-report.txt ('dll log files'; ticket 5126)", szSafe, p->OpenError(), szErr);
+				       "server-report.txt ('dll log files')", szSafe, p->OpenError(), szErr);   // ticket 5126
 			}
 		}
 		LeaveCriticalSection(&m_cs);
@@ -1149,7 +1149,7 @@ public:
 			sprintf_s(szFirst, ", the first %s (error %d)", first.c_str(), iFirstErr);
 		char sz[MAX_PATH + 512];
 		sprintf_s(sz, "dll log files: the DLL asked for %u, %u open now, %u could not be opened%s; C runtime stream limit %d "
-		          "(dll_logs=%d; ticket 5126)", (unsigned)m_logs.size(), nOpen, m_nOpenFailed, szFirst, _getmaxstdio(),
+		          "(dll_logs=%d)", (unsigned)m_logs.size(), nOpen, m_nOpenFailed, szFirst, _getmaxstdio(),   // ticket 5126
 		          SrvKeepDllLogs() ? 1 : 0);
 		LeaveCriticalSection(&m_cs);
 		return sz;

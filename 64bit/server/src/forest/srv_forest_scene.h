@@ -63,6 +63,9 @@
 // below the tap generation in force when its field arrived (trees.md 12.4's trap), and the merged set keeps the tap's
 // generation, so a forest change sent with a tap generation could be skipped. A tap set that already holds Tree_Shadow
 // decals (the EXE's Forest on) is refused by the merge: LOUD, counted, the tap's set used as it is, never fatal.
+// Ticket 5243 (ForestSceneOptions::shadowAhead, server.cfg render_forest_shadow_ahead): the decals loadMarks computes are
+// kept as every plot's own, a record's add or change makes its decal at once, and the plots not built in a view are
+// refreshed after a cut change, so a plot's first build in a view changes no decal (no merge, no re-bake).
 #pragma once
 #include "srv_render_common.h"
 #include "srv_fow_scene.h"      // FowPlotTable, MakeFeedPlotTable (the feed's plot table seam)
@@ -79,6 +82,7 @@
 #include "c5r/heightfield/heightfield.h"
 #include "c5r/decal/decal.h"
 #include <functional>
+#include <future>   // ticket 5226: the worker's merge
 #include <memory>
 #include <string>
 #include <utility>
@@ -116,7 +120,25 @@ struct ForestSceneOptions
 	double cutWaitMs = 20000;
 	std::wstring cutControlName;
 	bool cutForceFail = false;
+	// Ticket 5226 (research/08-performance/auto-cycle-pan-cost.md 10): render_forest_decal_async. false (tools, the offline
+	// player, the tests that do not name it): composeDecals merges the Tree_Shadow decals into a whole new set on the
+	// caller's thread at every change (the render thread, in front of the camera's frame: 8-17 ms on the huge save). true:
+	// while the tap's set is the one of the last merge, a change of the decals is merged on a worker (one at a time) and
+	// composeDecals hands on the last finished merge; takeDecalChanges hands on only the changes a finished merge holds, so
+	// the residency still gets the set before the changes that need it (P13). A new tap set still merges at once.
+	bool asyncCompose = false;
+	// Ticket 5243 (research/08-performance/auto-cycle-pan-cost.md 12): render_forest_shadow_ahead. false (tools, the tests
+	// that do not name it; the offline player takes the bundle's key): a plot's Tree_Shadow decal is made when the plot is
+	// first built in a view, so its tiles are re-baked after the trees are drawn (0.2-0.5 s on the mid save while panning).
+	// true: every record's decal is made ahead (at the load, from the decals loadMarks builds anyway; at a record's add or
+	// change), so the load's first set and its bake-ahead hold it and the first build in a view finds the same decal (no
+	// change, no re-bake: the shadow in the tree's first frame). The plots built in a view keep their rules (m_built, the
+	// cut rebuild); the ahead decals of the others are refreshed after a cut change, a live window or a field re-applied, a
+	// few plots a poll (kShadowAheadPerPoll), and their changes go on as one change at the pass's end.
+	bool shadowAhead = false;
 };
+// Ticket 5243: plots an ahead refresh pass builds per poll (about 0.1 ms each on the laptop: loadMarks, 228 plots in 20-26 ms)
+const uint32_t kShadowAheadPerPoll = 8;
 
 // A plot of the newest frame's visible list (tests, 4552).
 struct ForestVisiblePlot
@@ -298,7 +320,7 @@ public:
 	const c5r::forest::Placement& placement() const { return m_place; }
 	std::shared_ptr<const c5r::decal::DecalSet> composeDecals(const std::shared_ptr<const c5r::decal::DecalSet>& tap) override;
 	bool takeDecalChanges(std::vector<DecalChange>& out) override;
-	size_t shadowCount() const { return m_shadows.size(); }                       // decals of plots built in a view
+	size_t shadowCount() const { return m_shadows.size(); }                       // decals of plots built in a view (5243: and made ahead)
 	const c5r::forest::ShadowDecal* shadowAt(int32_t x, int32_t y) const;          // null: none
 	const std::vector<c5r::decal::TileOrigin>& marks() const { return m_marks; }   // tile coordinates, sorted by y then x
 	const float* worldRect() const { return m_worldRect; }
@@ -325,6 +347,18 @@ public:
 	int64_t decalComposes = 0, decalMerges = 0, tapShadowRefusals = 0, mergeErrors = 0, shadowErrors = 0, decalChangesMade = 0;
 	int64_t markPlots = 0;
 	int64_t cutChanges = 0, cutRebuilds = 0, cutReaders = 0;
+	// ticket 5226 (ForestSceneOptions::asyncCompose): merges started on the worker, taken, dropped (a newer tap set or a
+	// new load came first), the polls that held changes back, the worker's longest merge
+	int64_t asyncStarted = 0, asyncTaken = 0, asyncDropped = 0, asyncHeld = 0;
+	double asyncMsMax = 0;
+	// tests: a worker merge is in flight / wait for it to end (it is taken at the next composeDecals or takeDecalChanges)
+	bool asyncBusy() const;
+	void asyncWait();
+	// ticket 5243 (ForestSceneOptions::shadowAhead): decals made ahead (the load's, a record's add or change), first builds in
+	// a view whose decal was already there and unchanged / changed, refresh passes ended and the decals they changed, and
+	// whether a pass is under way (tests)
+	int64_t aheadMade = 0, aheadSeenKept = 0, aheadSeenChanged = 0, aheadPasses = 0, aheadPassChanged = 0;
+	bool aheadPending() const { return m_aheadDirty; }
 
 private:
 	void fail(const std::string& why);
@@ -425,7 +459,7 @@ private:
 	ForestPlotHook m_hook = nullptr;
 	void* m_hookUser = nullptr;
 	float m_worldRect[4] = {0, 0, 0, 0};
-	std::vector<std::unique_ptr<c5r::forest::ShadowDecal>> m_shadows;   // built plots' decals (quads > 0), oldest first
+	std::vector<std::unique_ptr<c5r::forest::ShadowDecal>> m_shadows;   // built (5243: or made ahead) plots' decals (quads > 0), oldest first
 	std::vector<c5r::forest::ShadowDecal> m_pending;                    // built or dropped since takeDecalChanges
 	std::vector<c5r::decal::TileOrigin> m_marks;                        // the load's area marks (tile coordinates)
 	std::vector<c5r::decal::TileOrigin> m_pendingMarks;                 // marks added since takeDecalChanges
@@ -435,11 +469,59 @@ private:
 	uint64_t m_mergedVersion = 0;
 	uint32_t m_refusedTapGen = 0xFFFFFFFFu;
 	std::string m_lastShadowErr, m_lastMergeErr;
+	// ticket 5226: the worker's merge (asyncCompose). A job merges m_mergedTap with a copy of the decals and marks at
+	// version `version`; the changes pending when it started (m_jobCovered*) are handed on once its set is taken
+	// (m_ready*), with all the changes still pending when a merge on the caller's thread came first.
+	struct AsyncMerge
+	{
+		std::shared_ptr<const c5r::decal::DecalSet> tap;
+		uint64_t version = 0;
+		std::shared_ptr<c5r::decal::DecalSet> out;
+		c5r::forest::MergeStats stats;
+		bool ok = false;
+		std::string err;
+		double ms = 0;
+		uint32_t marks = 0;
+	};
+	std::future<std::shared_ptr<AsyncMerge>> m_job;
+	bool m_jobStale = false;                                              // its tap or its changes were overtaken
+	std::vector<c5r::forest::ShadowDecal> m_jobCovered, m_ready;          // the changes it holds / handed on next
+	std::vector<c5r::decal::TileOrigin> m_jobCoveredMarks, m_readyMarks;
+	bool asyncOn() const { return m_opt.asyncCompose; }
+	void asyncCollect();                     // a finished job taken (or dropped); never blocks
+	void asyncStart();                       // a job for the pending changes when none runs and the merged set is behind
+	void asyncReset();                       // a new load or a restored span: nothing in flight counts any more
+	void asyncAllReady();                    // a merge on the caller's thread holds every change: all to m_ready
+	void logMerge(const c5r::forest::MergeStats& ms, uint32_t tapGen, uint32_t marks, double msTook, bool worker);
+	void makeChange(const std::vector<c5r::forest::ShadowDecal>& pending, const std::vector<c5r::decal::TileOrigin>& pendingMarks,
+	                std::vector<DecalChange>& out);
 	void addShadow(int32_t x, int32_t y, const c5r::forest::PlotBlocks& b);
 	void dropShadow(int32_t x, int32_t y);
 	void dropAllShadows();
 	void addMarks(const std::vector<c5r::decal::TileOrigin>& tiles);
 	void loadMarks();
+	// ticket 5243 (ForestSceneOptions::shadowAhead): one record's decal made now (a plot not built in a view, with a record and
+	// no decal); a refresh pass started again (a cut change, a live window, the field re-applied, a new cut source) / stopped
+	// (a new load, a table applied: loadMarks makes every decal); one step of the pass (poll); the pass's staged decals
+	// applied at its end. A staged entry: the plot, its record's kind and layout when built, and its decal (quads 0: none).
+	void aheadPlot(int32_t x, int32_t y);
+	void aheadRestart(const char* why);
+	void aheadStop();
+	void aheadStep();
+	void aheadApply();
+	struct AheadStaged
+	{
+		uint64_t key = 0;
+		uint32_t kind = 0, layout = 0;
+		c5r::forest::ShadowDecal decal;
+	};
+	bool m_aheadDirty = false;
+	size_t m_aheadCursor = 0;
+	uint32_t m_aheadPolls = 0;
+	double m_aheadMs = 0;
+	const char* m_aheadWhy = "";
+	std::vector<uint64_t> m_aheadKeys;     // the records at the pass's start, in the placement's order
+	std::vector<AheadStaged> m_aheadStaged;
 
 	// per frame / second
 	ForestStageStats m_last;

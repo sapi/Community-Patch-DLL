@@ -94,7 +94,31 @@ FORMAT_HEADER = '# vp64-purity 1'
 # in two, `[cited at d351d20b3]`. Was 126d6de1a5a19f3cd556a7045314a57be31c8ffa.
 # Re-baselined 2026-12-02 at the hotfix 0.1b6h2 pin 691d75577 (ticket 5148: 5119, 5120, 5124's eight and 5132's
 # commits on d351d20b3): the derivation keeps all 169 rows, 0 dropped. Was d351d20b35da48724feca9b41e5b0059d3ade4a4.
-AUDITED_AT = '35ed84e905ec43aec2e0ae193f512032cb36c9cf'
+# Re-baselined 2026-12-05 at ticket 0960's pin on the release line, x64-0960-on-0.1b7 bc9f5dde3 (beta 7's 35ed84e90 +
+# upstream's revised #13522, the heads of #13720, #13728, #13737, #13779, the small heap, policy and missionary speed
+# packages): the derivation keeps 167 rows and drops two, ICvGame1::IsOption and ICvGame1::CountNumHumanGameTurnActive,
+# for "callee GetGameOption changed" (upstream #13737 changed the const char* overload of GetGameOption, CvPreGame.cpp).
+# The same two rows and the same cause as at 0960's first head e52cc6540 (on d351d20b3), where both were re-audited by
+# hand and found still pure (proxy-design.md 17.5d); CvPreGame.cpp/.h, CvGame.cpp and CvDllGame.cpp are byte-equal
+# between e52cc6540 and bc9f5dde3, and no hunk of the release line touches isHuman, isPitBoss or GetGameOption, so that
+# audit holds unchanged; no cited text changed. Was 35ed84e905ec43aec2e0ae193f512032cb36c9cf (beta 7's pin, 169 kept).
+# Re-baselined 2026-12-06 at ticket 5277's pin b2690b0e1 (bc9f5dde3 + epic 0562's x64-only trade and P4 speed
+# packages, every change behind their defines): the derivation keeps all 170 rows, 0 dropped; the new baseline equals
+# bc9f5dde3's in every citation, callee and definition, 0 moved lines (cmp_baselines.py), only audited_at differs
+# (MC #33353). Was bc9f5dde3b4ca9f491ebb0734a93fa21ce3e2e06.
+# Re-baselined 2026-12-08 at beta 8's pin x64-0.1b8-pins 249aac2a2 (ticket 5381: upstream master's DLL changes since
+# Release-5.5 (D395) + the x64-only speed packages P3 P5 P6 P7 P11 PO1): the derivation keeps 151 rows and drops 19, each
+# only for a callee-name count (begin, end, size, empty, find, Get, Key: one or two NEW definitions each, all inside the
+# packages' own types VP64P3PlotScores, P7PlotIndex, VP64P3Ta11Stats and P6's verify-only accessor); every audited
+# definition is still present, no cited text changed; re-audited by hand, all 19 stay pure
+# (tools/release/evidence/5381/purity-reaudit.md; MC #36618). Was b2690b0e1d25bf8293ab0f615597ddbee37cf0b7.
+# Moved the same day to x64-0.1b8-pins-p14 434786df9 (249aac2a2 + epic 0562's P14, path finder, behind its define;
+# lead-5381 #36694): the derivation at 434786df9 keeps all 170 rows, 0 dropped; re-baselined under MC #36618.
+# Was 249aac2a254063300b6c699fbc54c2137457d0c8.
+# Moved again the same day to x64-0.1b8-pins-h1 077dc9808 (434786df9 + the five H1 upstream DLL changes for VP 5.5.1,
+# D396; lead-5381 #36739): the derivation keeps all 170 rows, 0 dropped; re-baselined under MC #36618.
+# Was 434786df9c16d0ec81e29814a75c7f20d1cdbf3a.
+AUDITED_AT ='077dc98088b2b1eb7528d157d276bb0936cdcb69'
 # One-off 9087 (D286): the lists of the VP 5.4.8 builds (proxy/model-vp-5.4.8, C5_VP_RELEASE=5.4.8) are audited at the
 # 5.4.8 pin (deps/vp-5.4.8/dll.lock); --make-baseline there uses this commit. Re-baselined 2026-11-27 at x64-548-backport
 # e11d5b9ef (1b87dd185 + 7 upstream crash fixes): the derivation keeps all 169 rows there, so beta 4's audit (1b87dd185,

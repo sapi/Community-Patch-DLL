@@ -33,10 +33,13 @@ Steps:
    vp_exe_tables.gen.h from the local per-build tables (setting exe_tables) before any compile; every unit (render units
    too) has `exebuild/include` and `<out>/gen-exebuild` on its include path. Without the tables the build fails, naming
    the setting.
-3. `<out>/bin`: server.exe, civ5save.exe, vp64fonts.exe (fonts/, the installer's 2x font generator), vp64uiart.exe
+3. `<out>/bin`: VP64Server.exe, civ5save.exe, vp64fonts.exe (fonts/, the installer's 2x font generator), vp64uiart.exe
    (uiart/, the installer's interface art generator), CvGameCore_Expansion2.dll, lua51_x64.dll, CvGameDatabase_x64.dll,
    CvLocalization_x64.dll and their PDBs, ready for
-   `server/run_server.py --bin <out>/bin`.
+   `server/run_server.py --bin <out>/bin`. Ticket 5135 (D366, 2026-12-02): the server program is linked as
+   `VP64Server.exe` (it was `server.exe`, which players could not place in Task Manager); a `server.exe` and its PDB
+   left in `<out>/bin` by an earlier build are removed, so a bin folder never holds both. Tools that take a bin folder
+   find the server under either name (`SERVER_EXE_NAMES`, new name first).
 4. The x86 proxy (task 2302): `proxy/build_proxy.py --out <out>/proxy --src <src> --gen <out>/gen --config <config>`
    when that script exists (the same generated tree, so both sides share one kAppSchemaHash); the proxy lands in
    `<out>/proxy/bin`. `--no-proxy` skips it; a missing script is a failure (issue 9008; it used to be skipped with a
@@ -87,6 +90,20 @@ import linkcheck  # noqa: E402  tools/x64-dll/linkcheck.py (one-off 9023, P10)
 #: The success lines of the sub-builds (one-off 9023, P10): exit 0 without them is a failure.
 BUILD_ALL_OK = r'^build_all: OK\b'
 BUILD_PROXY_OK = r'^build_proxy: OK\b'
+# Ticket 5135 (D366, 2026-12-02): the server program's name. SERVER_EXE_NAMES is the order in which tools look for it in a
+# bin folder: the new name first, then server.exe of the builds and installs before 5135.
+SERVER_EXE = 'VP64Server.exe'
+SERVER_EXE_OLD = 'server.exe'
+SERVER_EXE_NAMES = (SERVER_EXE, SERVER_EXE_OLD)
+
+
+def server_exe(folder) -> Path:
+    """Ticket 5135: the server program in `folder` (a bin or VP64 folder): VP64Server.exe, else server.exe of an older
+    build or install, else the VP64Server.exe path (missing)."""
+    for n in SERVER_EXE_NAMES:
+        if (Path(folder) / n).is_file():
+            return Path(folder) / n
+    return Path(folder) / SERVER_EXE
 
 
 def _apply_repo_identity(*args):
@@ -622,7 +639,7 @@ def main():
             objs.append(obj)
     if not ok:
         fail(f'compile errors (warnings are errors, /WX); see {sdir / "build_server.log"}')
-    exe = sdir / 'server.exe'
+    exe = sdir / SERVER_EXE   # ticket 5135 (D366): VP64Server.exe
     lp = lambda q: x64build.link_path(q, sdir)   # issue 0115: the PDB records the paths the linker is given
     lines = [f'/OUT:"{lp(exe)}"', f'/PDB:"{lp(exe.with_suffix(".pdb"))}"', f'/MAP:"{lp(exe.with_suffix(".map"))}"',
              '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/DEBUG', '/DYNAMICBASE', '/NXCOMPAT', '/ERRORLIMIT:0',
@@ -715,6 +732,12 @@ def copy_bin(bin_, exe, tool, dlldir, stubs, say=print, fonts_tool=None, uiart_t
     missing one fails the build and nothing is copied); a missing .pdb removes the earlier build's copy. One line per
     file with SHA-256, size and timestamp; returns their records for build.json."""
     files = []
+    # ticket 5135 (D366): the server is VP64Server.exe now; an earlier build's server.exe (and its PDB) in bin_ goes, so
+    # no tool takes a stale server and no folder holds two
+    for old in (SERVER_EXE_OLD, Path(SERVER_EXE_OLD).with_suffix('.pdb').name):
+        if exe.name.lower() != old.lower() and (bin_ / old).is_file():
+            (bin_ / old).unlink()
+            say(f'removed {bin_ / old} (an earlier build\'s server under its old name; ticket 5135)')
     for f in [exe, tool] + [t for t in (fonts_tool, uiart_tool) if t] + [dlldir / 'CvGameCore_Expansion2.dll', stubs / 'lua51_x64.dll', stubs / 'CvGameDatabase_x64.dll',
               stubs / 'CvLocalization_x64.dll']:
         files += [(f, True), (f.with_suffix('.pdb'), False)]

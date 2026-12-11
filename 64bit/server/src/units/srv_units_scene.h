@@ -158,7 +158,13 @@ struct UnitsOptions
 	                                     // #18177) alone since D316 (ticket 0896: it also needed [Renderer] HideTreadEffect
 	                                     // = 1, a key that is gone; the tread filter is always on). The EXE's effects
 	                                     // either way: no server pixel (the shell draws them), so no bundle key
-	bool walkHomeNearest = true;         // ticket 5069 (rule A): CombatParams::walk_home_nearest (AnimRunner::
+	bool modelEffects = false;           // ticket 4791 (route S stage B, E6; effects-formats.md 17):
+	                                     // TriggerStreamConfig::modelEffects, render_model_effects (default 0, D255):
+	                                     // the model-only VisEffects drawn by the server after its units
+	bool particles = false;              // ticket 4790 stage 2 (route S stage B, E5; effects-server.md 5.13.1):
+	                                     // TriggerStreamConfig::particles, render_particles (default 0, D255): the
+	                                     // particle-only VisEffects drawn by the server after the units (drawParticles)
+	bool walkHomeNearest = true;        // ticket 5069 (rule A): CombatParams::walk_home_nearest (AnimRunner::
 	                                     // setWalkHomeNearest; render_units_walk_home_nearest; sceneshot: absent = false)
 	bool type2FootEndAfterDying = true;  // ticket 0849 (rule A): CombatParams::type2_foot_end_after_dying (AnimRunner::
 	                                     // setType2FootEndAfterDying; render_units_type2_foot_end_after_dying; sceneshot:
@@ -294,6 +300,20 @@ public:
 	// grid = the scene's kept height field (null: no units drawn, counted). Errors are counted and LOUD; never thrown.
 	virtual void drawScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
 	                       uint32_t h, const UnitsCamera& cam, const c5r::heightfield::HeightGrid* grid) = 0;
+	// Ticket 4790 stage 2 (UnitsOptions::particles): the trigger stream's particle-only VisEffects with the EXE's Fork
+	// programs, after drawScene and before the cloud planes, the three wrap copies sorted together, against the units'
+	// depth. The programs open at the first frame with an instance; a failure is LOUD once and the route is off for the
+	// load. Nothing while the option is off or no instance lives.
+	virtual void drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv,
+	                           uint32_t w, uint32_t h, const UnitsCamera& cam)
+	{
+		(void)ctx;
+		(void)rtv;
+		(void)dsv;
+		(void)w;
+		(void)h;
+		(void)cam;
+	}
 	// Ticket 4785 (unit-combat-server.md 9 and 13): the shadow-mask pass (the module's PassKind::ShadowMask: the EXE's pass-1
 	// programs, no depth, blend off) of the frame's plans into rtv (w x h: the EXE's ShadowRaw size; cleared, or at quality 1
 	// the tapped map's copy, by the caller) with cb1 r4-r7 = shadowMatrix0 (the tapped ShadowMatrix0 of view 0, row-major as
@@ -449,6 +469,10 @@ struct UnitOverride
 	float footRadius = 0;         // issue 4982 (FixUnitPlacement): > 0: each figure on land stands on the highest ground within
 	                              // this radius of its origin (UnitInput::foot_radius, PlacementInput::footRadius); 0 = the
 	                              // EXE's rule; [0, kMaxUnitExtraFootRadius]
+	bool flying = false;          // ticket 5196 (hunk H3): a level, the unit flies while an extra moves it. The host keeps the
+	                              // last level per unit and on a change gives the controller the unit's `move` (1400, the
+	                              // flight clip) or `arrive` (1000, parked) in that frame's close (AnimFeed::flying); a unit
+	                              // held in a fight is never given one (the fight owns its figures). false: as before
 };
 const float kMaxUnitExtraScale = 4.0f;
 const float kMaxUnitExtraLift = 200.0f;

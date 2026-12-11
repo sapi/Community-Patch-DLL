@@ -71,6 +71,15 @@ def test_two_writers_at_once_is_fatal_with_checks_on():
     assert 'not fatal' not in cp.stdout
 
 
+def test_frozen_cache_violation_is_fatal_with_checks_on():
+    # ticket 5250: the units' frozen check (a cache changed while a range is open) reports through the pool
+    cp = run('--child', 'frozen-fatal', timeout=60)
+    assert cp.returncode == FATAL_EXIT, (cp.returncode, cp.stdout, cp.stderr)
+    assert 'ModulePose::model (child) changes a cache frozen while a range is open' in cp.stderr
+    assert 'FATAL' in cp.stderr
+    assert 'not fatal' not in cp.stdout
+
+
 def test_bad_arguments_exit_64():
     assert run('--child', 'nothing', timeout=60).returncode == 64
     assert run('--bogus', timeout=60).returncode == 64

@@ -7,6 +7,7 @@
 #include "c5r/shaders/shadersection.h"
 #include "srv_render_scene.h"   // ticket 0961: LoadWaitClock, LoadProgress (ticket 0958's install-wait clocks)
 #include <algorithm>
+#include <chrono>   // ticket 5226: the worker's merge polled without waiting
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -191,6 +192,7 @@ ForestScene::ForestScene(std::unique_ptr<FowPlotTable> table) : m_table(std::mov
 
 ForestScene::~ForestScene()
 {
+	asyncWait();   // ticket 5226: a merge in flight reads only its own copies and the tap set it holds
 	releaseDevice();
 }
 
@@ -275,13 +277,13 @@ std::string ForestScene::loadProgressText(bool ids) const
 	char b[400];
 	_snprintf_s(b, sizeof(b), _TRUNCATE,
 	            "%.0f ms of it without load progress, %.0f ms held by progress, %.0f ms of the server's own stalls not counted; the "
-	            "reads of pid %u: %.1f MB in all, %llu marks of %llu KiB; ticket 0961",
+	            "reads of pid %u: %.1f MB in all, %llu marks of %llu KiB",   // ticket 0961
 	            c.countedMs, c.heldMs, c.stalledMs, w.pid, (double)w.prog.bytes / (1024.0 * 1024.0), (unsigned long long)w.prog.marks,
 	            (unsigned long long)(kLoadProgressBytes / 1024));
 	std::string s = b;
 	if(c.boxedMs > 0)   // ticket 5109
 	{
-		_snprintf_s(b, sizeof(b), _TRUNCATE, "; %.0f ms in %u box(es) of the EXE not counted (ticket 5109)", c.boxedMs,
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "; %.0f ms in %u box(es) of the EXE not counted", c.boxedMs,
 		            c.box.episodes + (c.box.inBox ? 1u : 0u));
 		s += b;
 	}
@@ -294,7 +296,7 @@ void ForestScene::fail(const std::string& why)
 		return;
 	m_state = kFailed;
 	m_failWhy = why;
-	RNote("LOUD: forest: install failure: %s (render_forest=1 cannot draw the trees; the host ends the game, D118 / D125)", why.c_str());
+	RNote("LOUD: forest: install failure: %s (render_forest=1 cannot draw the trees; the host ends the game)", why.c_str());   // D118, D125
 }
 
 void ForestScene::drawWithout()
@@ -535,6 +537,8 @@ bool ForestScene::makeLayouts()
 	m_marks.clear();
 	m_pending.clear();
 	m_pendingMarks.clear();
+	asyncReset();   // ticket 5226
+	aheadStop();    // ticket 5243: the table's apply below makes every decal
 	m_shadowVersion++;
 	const int64_t q0 = Qpc();
 	const c5r::Status st = m_place.initWith(m_params, m_masks, m_grid->hexToWorld, m_layoutSeed);
@@ -566,13 +570,14 @@ void ForestScene::onField(const c5h::HeightGrid& g, uint32_t loadSeq)
 	if(newLoad || !m_layoutsOk)
 		makeLayouts();
 	else if(!live.empty() && reheightWindows(live))
-		;   // a live window (ticket 4904): only the built plots whose trees read it were built again
+		aheadRestart("a live window");   // ticket 4904: only the built plots whose trees read it were built again; 5243: the rest
 	else
 	{
 		// the same load's field again (a device rebuild, a re-applied tap): every block rebuilt from it
 		m_place.invalidateAll();
 		m_built.clear();
 		hook(-1, -1, nullptr, nullptr);
+		aheadRestart("the field applied again");   // ticket 5243: every decal again, a few a poll
 	}
 }
 
@@ -740,7 +745,11 @@ bool ForestScene::onBatch(const SrvFeed::Batch& b)
 	bool changed = false;
 	if(m_layoutsOk && m_ids.resolved)
 		for(uint32_t idx : moved)
-			changed |= applyPlot(idx);
+			if(applyPlot(idx))
+			{
+				changed = true;
+				aheadPlot((int32_t)(idx % m_w), (int32_t)(idx / m_w));   // ticket 5243: a new or changed record's decal now
+			}
 	return changed;
 }
 
@@ -776,6 +785,7 @@ bool ForestScene::pollCut()
 		m_cutGenSeen = m_cutReader->generation();
 		cutChanges++;
 		rebuildBuilt();
+		aheadRestart("a cut change");   // ticket 5243: the plots not built in a view, a few a poll
 		changed = true;
 	}
 	if(m_cutReader->hasGrid())
@@ -853,6 +863,7 @@ void ForestScene::rebuildBuilt()
 bool ForestScene::poll()
 {
 	const bool cutChanged = pollCut();
+	aheadStep();   // ticket 5243: a refresh pass's next plots (nothing without one)
 	// ticket 0961: the feature-ids wait's clock steps at every loop iteration (a gap between two counts at most
 	// kLoadWaitStepCapMs); the bound itself is checked in drawStage, as before
 	if(m_lw->ids.running() && (m_ids.resolved || m_idsExternal))
@@ -903,6 +914,7 @@ void ForestScene::setCutSource(const c5f::CutSource* cut)
 	m_built.clear();
 	m_place.invalidateAll();
 	hook(-1, -1, nullptr, nullptr);
+	aheadRestart("a new cut source");   // ticket 5243
 }
 
 bool ForestScene::centre(int32_t x, int32_t y, float out[3]) const
@@ -1007,8 +1019,8 @@ c5r::Status ForestScene::drawStage(ID3D11DeviceContext* ctx, ID3D11RenderTargetV
 				char b[900];
 				_snprintf_s(b, sizeof(b), _TRUNCATE,
 				            "the feature ids of FEATURE_FOREST / FEATURE_JUNGLE were not published within %.0f ms of the first plot table "
-				            "(forest %d, jungle %d: the feed's DLL side must call ForestFeatureTagSeen / ForestFeatureIdsResolved, trees.md "
-				            "13.6; %.0f ms after the first plot table, %s)",
+				            "(forest %d, jungle %d: the feed's DLL side must call ForestFeatureTagSeen / ForestFeatureIdsResolved; "
+				            "%.0f ms after the first plot table, %s)",   // trees.md 13.6
 				            m_opt.idsWaitMs, m_ids.forest, m_ids.jungle, nowMs - m_firstTableMs, loadProgressText(true).c_str());
 				fail(b);
 			}
@@ -1071,7 +1083,10 @@ c5r::Status ForestScene::drawStage(ID3D11DeviceContext* ctx, ID3D11RenderTargetV
 			st.builtNow++;
 			plotsBuilt++;
 			m_builtSec++;
+			const uint64_t v0 = m_shadowVersion;
 			hook(vp.x, vp.y, rec, pb);
+			if(m_opt.shadowAhead)   // ticket 5243: the decal made ahead was this one (no change to bake), or not
+				(m_shadowVersion == v0 ? aheadSeenKept : aheadSeenChanged)++;
 		}
 		const uint32_t entry = styleAt(terrain, vp.x, vp.y);
 		const uint32_t kind = rec && c5f::isJungle(rec->kind) ? 1u : 0u;
@@ -1314,14 +1329,213 @@ void ForestScene::loadMarks()
 	}
 	RNote("forest: the load's Tree_Shadow marks: %u plots with drawn trees, %u tiles marked (%u new), %.1f ms", (unsigned)all.size(),
 	      (unsigned)m_marks.size(), (unsigned)(m_marks.size() - before), QpcToMs(Qpc() - q0));
+	if(!m_opt.shadowAhead)
+		return;
+	// ticket 5243: the same decals kept as the plots' own (every record's, built under this cut), so the load's first set
+	// and its bake-ahead hold them; a plot built in a view later finds its decal unchanged (addShadow's equality)
+	aheadStop();
+	std::set<uint64_t> have;
+	for(const auto& d : m_shadows)
+		have.insert(Key(d->plotX, d->plotY));
+	uint32_t made = 0;
+	for(c5f::ShadowDecal& d : all)
+	{
+		const uint64_t k = Key(d.plotX, d.plotY);
+		if(m_built.count(k) || !have.insert(k).second)
+			continue;   // a plot built in a view keeps its own (none at a load: applyAll dropped every one)
+		m_pending.push_back(d);
+		m_shadows.push_back(std::unique_ptr<c5f::ShadowDecal>(new c5f::ShadowDecal(std::move(d))));
+		made++;
+	}
+	if(made)
+		m_shadowVersion++;
+	aheadMade += made;
+	RNote("forest: shadows ahead: %u Tree_Shadow decals made at the table's apply for the plots not built in a view "
+	      "(render_forest_shadow_ahead=1, ticket 5243); %u decals in all", made, (unsigned)m_shadows.size());
+}
+
+// ---- ticket 5243: the decals made ahead (ForestSceneOptions::shadowAhead; the header's block at the option) --------------
+
+void ForestScene::aheadPlot(int32_t x, int32_t y)
+{
+	if(!m_opt.shadowAhead || !m_grid || !m_layoutsOk || m_built.count(Key(x, y)) || shadowAt(x, y))
+		return;
+	const c5f::PlotRecord* rec = m_place.record(x, y);
+	if(!rec)
+		return;
+	const c5f::CutSource& cut = m_cut ? *m_cut : (const c5f::CutSource&)m_emptyCut;
+	c5f::PlotBlocks b;
+	std::unique_ptr<c5f::ShadowDecal> d(new c5f::ShadowDecal());
+	c5r::Status st = c5f::buildPlot(*m_grid, m_place.params(), m_place.layouts()[rec->layout], *rec, cut, c5f::BuildOptions(), b);
+	if(st.ok())
+		st = c5f::shadowDecal(b, x, y, m_worldRect, *d);
+	if(!st.ok())
+	{   // as addShadow's: LOUD, counted; the plot gets its decal at its first build in a view
+		shadowErrors++;
+		const std::string e = st.str();
+		if(loudDue(shadowErrors) || e != m_lastShadowErr)
+			RNote("LOUD: forest: plot %d,%d: no Tree_Shadow decal made ahead: %s (%lld so far)", x, y, e.c_str(), (long long)shadowErrors);
+		m_lastShadowErr = e;
+		return;
+	}
+	if(!d->quads)
+		return;
+	m_pending.push_back(*d);
+	m_shadows.push_back(std::move(d));
+	m_shadowVersion++;
+	aheadMade++;
+}
+
+void ForestScene::aheadStop()
+{
+	m_aheadDirty = false;
+	m_aheadCursor = 0;
+	m_aheadPolls = 0;
+	m_aheadMs = 0;
+	m_aheadKeys.clear();
+	m_aheadStaged.clear();
+}
+
+void ForestScene::aheadRestart(const char* why)
+{
+	if(!m_opt.shadowAhead)
+		return;
+	// a pass under way hands on what it built so far first (built under a cut no older than the decals it replaces), so
+	// that cut changes closer together than a pass still move the decals on
+	if(m_aheadDirty && !m_aheadStaged.empty())
+		aheadApply();
+	aheadStop();
+	m_aheadDirty = true;
+	m_aheadWhy = why;
+	m_aheadKeys.reserve(m_place.recordCount());
+	for(const c5f::PlotRecord& r : m_place.records())
+		m_aheadKeys.push_back(Key(r.plotX, r.plotY));
+}
+
+void ForestScene::aheadStep()
+{
+	if(!m_aheadDirty)
+		return;
+	if(!m_grid || !m_layoutsOk || m_state == kOff || m_state == kFailed || m_state == kWithout)
+		return;   // kept for the next poll
+	const int64_t q0 = Qpc();
+	const c5f::CutSource& cut = m_cut ? *m_cut : (const c5f::CutSource&)m_emptyCut;
+	uint32_t n = 0;
+	while(m_aheadCursor < m_aheadKeys.size() && n < kShadowAheadPerPoll)
+	{
+		const uint64_t k = m_aheadKeys[m_aheadCursor++];
+		if(m_built.count(k))
+			continue;   // built in a view: its own rules (the cut rebuild, the live window) keep it
+		const int32_t x = (int32_t)(uint32_t)(k & 0xFFFFFFFFu), y = (int32_t)(uint32_t)(k >> 32);
+		const c5f::PlotRecord* rec = m_place.record(x, y);
+		if(!rec)
+			continue;
+		n++;
+		AheadStaged s;
+		s.key = k;
+		s.kind = (uint32_t)rec->kind;
+		s.layout = rec->layout;
+		c5f::PlotBlocks b;
+		c5r::Status st = c5f::buildPlot(*m_grid, m_place.params(), m_place.layouts()[rec->layout], *rec, cut, c5f::BuildOptions(), b);
+		if(st.ok())
+			st = c5f::shadowDecal(b, x, y, m_worldRect, s.decal);
+		if(!st.ok())
+		{
+			shadowErrors++;
+			const std::string e = st.str();
+			if(loudDue(shadowErrors) || e != m_lastShadowErr)
+				RNote("LOUD: forest: plot %d,%d: no Tree_Shadow decal made ahead: %s (%lld so far)", x, y, e.c_str(), (long long)shadowErrors);
+			m_lastShadowErr = e;
+			continue;   // its decal stays as it is; its first build in a view makes it
+		}
+		m_aheadStaged.push_back(std::move(s));
+	}
+	// the keys this poll would only skip (built in a view, no record): passed now, so the pass ends in the poll of its last build
+	while(m_aheadCursor < m_aheadKeys.size())
+	{
+		const uint64_t k = m_aheadKeys[m_aheadCursor];
+		if(!m_built.count(k) && m_place.record((int32_t)(uint32_t)(k & 0xFFFFFFFFu), (int32_t)(uint32_t)(k >> 32)))
+			break;
+		m_aheadCursor++;
+	}
+	m_aheadPolls++;
+	m_aheadMs += QpcToMs(Qpc() - q0);
+	if(m_aheadCursor >= m_aheadKeys.size())
+		aheadApply();
+}
+
+void ForestScene::aheadApply()
+{
+	uint32_t changed = 0;
+	for(AheadStaged& s : m_aheadStaged)
+	{
+		if(m_built.count(s.key))
+			continue;   // built in a view since: its build made its decal
+		const int32_t x = (int32_t)(uint32_t)(s.key & 0xFFFFFFFFu), y = (int32_t)(uint32_t)(s.key >> 32);
+		const c5f::PlotRecord* rec = m_place.record(x, y);
+		if(!rec || (uint32_t)rec->kind != s.kind || rec->layout != s.layout)
+			continue;   // the record went or changed since (its change made or dropped the decal)
+		const c5f::ShadowDecal* old = shadowAt(x, y);
+		if(s.decal.quads)
+		{
+			if(old && old->hash == s.decal.hash && old->quads == s.decal.quads)
+				continue;
+			dropShadow(x, y);
+			m_pending.push_back(s.decal);
+			m_shadows.push_back(std::unique_ptr<c5f::ShadowDecal>(new c5f::ShadowDecal(std::move(s.decal))));
+			m_shadowVersion++;
+			changed++;
+		}
+		else if(old)
+		{
+			dropShadow(x, y);
+			changed++;
+		}
+	}
+	const bool whole = m_aheadCursor >= m_aheadKeys.size();
+	aheadPasses++;
+	aheadPassChanged += changed;
+	RNote("forest: shadows ahead: %s after %s: %zu plots not built in a view, %u decals changed, %.1f ms in %u polls (ticket 5243)",
+	      whole ? "refreshed" : "a pass cut short by a new one, what it built handed on", m_aheadWhy, m_aheadStaged.size(), changed,
+	      m_aheadMs, m_aheadPolls);
+	m_aheadStaged.clear();
+	if(whole)
+		m_aheadDirty = false;
 }
 
 bool ForestScene::takeDecalChanges(std::vector<DecalChange>& out)
 {
+	if(asyncOn())
+	{   // ticket 5226: only the changes a finished merge holds go on, after the set that holds them (P13)
+		asyncCollect();
+		asyncStart();
+		if(m_ready.empty() && m_readyMarks.empty())
+		{
+			if(!m_pending.empty() || !m_pendingMarks.empty() || !m_jobCovered.empty() || !m_jobCoveredMarks.empty())
+				asyncHeld++;
+			return false;
+		}
+		std::vector<c5f::ShadowDecal> decals;
+		std::vector<c5r::decal::TileOrigin> marks;
+		decals.swap(m_ready);
+		marks.swap(m_readyMarks);
+		makeChange(decals, marks, out);
+		return true;
+	}
 	if(m_pending.empty() && m_pendingMarks.empty())
 		return false;
+	makeChange(m_pending, m_pendingMarks, out);
+	m_pending.clear();
+	m_pendingMarks.clear();
+	return true;
+}
+
+// One DecalChange in the forest's band for the decals built or dropped and the marks added (takeDecalChanges).
+void ForestScene::makeChange(const std::vector<c5f::ShadowDecal>& pending, const std::vector<c5r::decal::TileOrigin>& pendingMarks,
+                             std::vector<DecalChange>& out)
+{
 	std::vector<const c5f::ShadowDecal*> ptrs;
-	for(const c5f::ShadowDecal& d : m_pending)
+	for(const c5f::ShadowDecal& d : pending)
 		ptrs.push_back(&d);
 	c5f::ShadowChange ch;
 	const c5r::Status st = c5f::shadowChange(ptrs.data(), ptrs.size(), m_worldRect, ch);
@@ -1338,20 +1552,162 @@ bool ForestScene::takeDecalChanges(std::vector<DecalChange>& out)
 	{   // a rectangle the module refuses: every tile that has or had decals is baked again (the overflow's rule)
 		c.all = true;
 		shadowErrors++;
-		RNote("LOUD: forest: the change of %u Tree_Shadow decals refused (%s): every decal tile re-baked", (unsigned)m_pending.size(),
+		RNote("LOUD: forest: the change of %u Tree_Shadow decals refused (%s): every decal tile re-baked", (unsigned)pending.size(),
 		      st.str().c_str());
 	}
 	std::set<uint64_t> have;
 	for(const c5r::decal::TileOrigin& t : c.areaTiles)
 		have.insert(TileKey(t));
-	for(const c5r::decal::TileOrigin& t : m_pendingMarks)
+	for(const c5r::decal::TileOrigin& t : pendingMarks)
 		if(have.insert(TileKey(t)).second)
 			c.areaTiles.push_back(t);
-	m_pending.clear();
-	m_pendingMarks.clear();
 	out.push_back(std::move(c));
 	decalChangesMade++;
-	return true;
+}
+
+// ---- ticket 5226: the merge on a worker (ForestSceneOptions::asyncCompose; the header's AsyncMerge) ----------------------
+
+bool ForestScene::asyncBusy() const
+{
+	return m_job.valid() && m_job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+void ForestScene::asyncWait()
+{
+	if(m_job.valid())
+		m_job.wait();
+}
+
+void ForestScene::asyncAllReady()
+{
+	m_ready.insert(m_ready.end(), m_jobCovered.begin(), m_jobCovered.end());
+	m_ready.insert(m_ready.end(), m_pending.begin(), m_pending.end());
+	m_readyMarks.insert(m_readyMarks.end(), m_jobCoveredMarks.begin(), m_jobCoveredMarks.end());
+	m_readyMarks.insert(m_readyMarks.end(), m_pendingMarks.begin(), m_pendingMarks.end());
+	m_jobCovered.clear();
+	m_jobCoveredMarks.clear();
+	m_pending.clear();
+	m_pendingMarks.clear();
+	if(m_job.valid())
+		m_jobStale = true;   // the merge on the caller's thread holds more than the worker's will
+}
+
+void ForestScene::asyncReset()
+{
+	if(m_job.valid())
+		m_jobStale = true;
+	m_jobCovered.clear();
+	m_jobCoveredMarks.clear();
+	m_ready.clear();
+	m_readyMarks.clear();
+	if(asyncOn())
+	{   // the next compose merges on the caller's thread (a new load's first set; the sync path merges again there too)
+		m_merged.reset();
+		m_mergedTap.reset();
+	}
+}
+
+void ForestScene::asyncCollect()
+{
+	if(!m_job.valid() || m_job.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+		return;
+	std::shared_ptr<AsyncMerge> r;
+	try
+	{
+		r = m_job.get();
+	}
+	catch(const std::exception& e)
+	{
+		mergeErrors++;
+		RNote("LOUD: forest: the worker's Tree_Shadow merge threw (%s): the next change merges again", e.what());
+	}
+	const bool use = r && !m_jobStale && m_merged && r->tap == m_mergedTap && r->version > m_mergedVersion;
+	m_jobStale = false;
+	if(r)
+		asyncMsMax = (std::max)(asyncMsMax, r->ms);
+	if(!use)
+	{   // overtaken (a new tap set merged on the caller's thread, a new load): its changes were handed on with that merge
+		asyncDropped++;
+		m_ready.insert(m_ready.end(), m_jobCovered.begin(), m_jobCovered.end());
+		m_readyMarks.insert(m_readyMarks.end(), m_jobCoveredMarks.begin(), m_jobCoveredMarks.end());
+		m_jobCovered.clear();
+		m_jobCoveredMarks.clear();
+		return;
+	}
+	asyncTaken++;
+	if(r->ok)
+	{
+		decalMerges++;
+		logMerge(r->stats, r->tap->generation, r->marks, r->ms, true);
+		m_merged = r->out;
+	}
+	else
+	{   // as the caller's thread does: LOUD, the tap's set as it is
+		mergeErrors++;
+		if(loudDue(mergeErrors) || r->err != m_lastMergeErr)
+			RNote("LOUD: forest: the Tree_Shadow decals were not merged into the tap's set (generation %u): %s; the tap's set as it is "
+			      "(%lld so far)",
+			      r->tap->generation, r->err.c_str(), (long long)mergeErrors);
+		m_lastMergeErr = r->err;
+		m_merged = r->tap;
+	}
+	m_mergedVersion = r->version;
+	m_ready.insert(m_ready.end(), m_jobCovered.begin(), m_jobCovered.end());
+	m_readyMarks.insert(m_readyMarks.end(), m_jobCoveredMarks.begin(), m_jobCoveredMarks.end());
+	m_jobCovered.clear();
+	m_jobCoveredMarks.clear();
+}
+
+void ForestScene::asyncStart()
+{
+	if(!asyncOn() || m_job.valid() || !m_merged || !m_mergedTap || m_mergedVersion == m_shadowVersion)
+		return;
+	std::shared_ptr<AsyncMerge> in = std::make_shared<AsyncMerge>();
+	in->tap = m_mergedTap;
+	in->version = m_shadowVersion;
+	std::shared_ptr<std::vector<c5f::ShadowDecal>> decals = std::make_shared<std::vector<c5f::ShadowDecal>>();
+	decals->reserve(m_shadows.size());
+	for(const auto& d : m_shadows)
+		decals->push_back(*d);   // oldest first, as the caller's thread merges them
+	std::shared_ptr<std::vector<c5r::decal::TileOrigin>> marks = std::make_shared<std::vector<c5r::decal::TileOrigin>>(m_marks);
+	try
+	{
+		m_job = std::async(std::launch::async, [in, decals, marks]() {
+			std::vector<const c5f::ShadowDecal*> ptrs;
+			ptrs.reserve(decals->size());
+			for(const c5f::ShadowDecal& d : *decals)
+				ptrs.push_back(&d);
+			in->out = std::make_shared<c5r::decal::DecalSet>();
+			const int64_t q0 = Qpc();
+			const c5r::Status st = c5f::mergeShadows(*in->tap, ptrs.data(), ptrs.size(), marks.get(), *in->out, &in->stats);
+			in->ms = QpcToMs(Qpc() - q0);
+			in->ok = st.ok();
+			if(!in->ok)
+				in->err = st.str();
+			in->marks = (uint32_t)marks->size();
+			return in;
+		});
+	}
+	catch(const std::exception& e)
+	{   // no thread: this change merges on the caller's thread at the next compose (the version stays behind)
+		RNote("LOUD: forest: no worker for the Tree_Shadow merge (%s): merged on the render thread from now on", e.what());
+		m_opt.asyncCompose = false;
+		asyncAllReady();
+		m_merged.reset();   // the next composeDecals merges everything on the caller's thread
+		return;
+	}
+	asyncStarted++;
+	m_jobCovered.insert(m_jobCovered.end(), m_pending.begin(), m_pending.end());
+	m_jobCoveredMarks.insert(m_jobCoveredMarks.end(), m_pendingMarks.begin(), m_pendingMarks.end());
+	m_pending.clear();
+	m_pendingMarks.clear();
+}
+
+void ForestScene::logMerge(const c5f::MergeStats& ms, uint32_t tapGen, uint32_t marks, double msTook, bool worker)
+{
+	RLog("forest: merged %u Tree_Shadow decals (%u vertices) and %u marks into the tap's set generation %u (%u decals): area bits +%u, "
+	     "%s%.1f ms",
+	     ms.shadowDecals, ms.shadowVertices, marks, tapGen, ms.tapDecals, ms.areaBitsSet, worker ? "on a worker, " : "", msTook);
 }
 
 std::shared_ptr<const c5r::decal::DecalSet> ForestScene::composeDecals(const std::shared_ptr<const c5r::decal::DecalSet>& tap)
@@ -1359,8 +1715,16 @@ std::shared_ptr<const c5r::decal::DecalSet> ForestScene::composeDecals(const std
 	decalComposes++;
 	if(!tap || m_state == kOff)
 		return tap;
+	if(asyncOn())
+		asyncCollect();   // ticket 5226
 	if(m_merged && m_mergedTap == tap && m_mergedVersion == m_shadowVersion)
 		return m_merged;
+	if(asyncOn() && m_merged && m_mergedTap == tap)
+	{   // ticket 5226: the same tap set, newer decals: the last finished merge now (its changes alone go on), the new one on
+		// the worker
+		asyncStart();
+		return m_merged;
+	}
 	if(c5f::treeShadowCount(*tap) > 0)
 	{   // the EXE's Forest is on: its own Tree_Shadow decals would draw twice; the tap's set as it is (not fatal)
 		tapShadowRefusals++;
@@ -1388,15 +1752,17 @@ std::shared_ptr<const c5r::decal::DecalSet> ForestScene::composeDecals(const std
 			      "(%lld so far)",
 			      tap->generation, e.c_str(), (long long)mergeErrors);
 		m_lastMergeErr = e;
+		if(asyncOn())
+			asyncAllReady();   // ticket 5226: the changes go on with the tap's set, as on the caller's thread
 		return tap;
 	}
 	decalMerges++;
-	RLog("forest: merged %u Tree_Shadow decals (%u vertices) and %u marks into the tap's set generation %u (%u decals): area bits +%u, "
-	     "%.1f ms",
-	     ms.shadowDecals, ms.shadowVertices, (unsigned)m_marks.size(), tap->generation, ms.tapDecals, ms.areaBitsSet, QpcToMs(Qpc() - q0));
+	logMerge(ms, tap->generation, (uint32_t)m_marks.size(), QpcToMs(Qpc() - q0), false);
 	m_mergedTap = tap;
 	m_merged = out;
 	m_mergedVersion = m_shadowVersion;
+	if(asyncOn())
+		asyncAllReady();   // ticket 5226: this set holds every change so far
 	return m_merged;
 }
 
@@ -1422,6 +1788,19 @@ void ForestScene::secondLine(char* out, size_t n)
 		            !m_cutReader ? (m_opt.cutTap ? "NO_PID" : "NONE") : m_cutReader->hasGrid() ? "ACTIVE" : m_cutReader->off() ? "OFF" : "WAITING",
 		            m_cutReader ? m_cutReader->imageGeneration() : 0u, (long long)(m_cutReader ? m_cutReader->accepted : 0),
 		            (long long)(m_cutReader ? m_cutReader->refused : 0), (long long)cutChanges, (long long)cutRebuilds);
+	}
+	if(asyncOn())
+	{   // ticket 5226: the worker's merges (running totals)
+		const size_t used = strlen(out);
+		_snprintf_s(out + used, n - used, _TRUNCATE, " | async started=%lld taken=%lld dropped=%lld held=%lld worker_ms_max=%.1f",
+		            (long long)asyncStarted, (long long)asyncTaken, (long long)asyncDropped, (long long)asyncHeld, asyncMsMax);
+	}
+	if(m_opt.shadowAhead)
+	{   // ticket 5243: the decals made ahead (running totals)
+		const size_t used = strlen(out);
+		_snprintf_s(out + used, n - used, _TRUNCATE, " | ahead made=%lld seen_kept=%lld seen_changed=%lld passes=%lld pass_changed=%lld pending=%d",
+		            (long long)aheadMade, (long long)aheadSeenKept, (long long)aheadSeenChanged, (long long)aheadPasses,
+		            (long long)aheadPassChanged, m_aheadDirty ? 1 : 0);
 	}
 	m_drawnSec = m_builtSec = 0;
 	m_blocksSec = 0;
@@ -1482,8 +1861,11 @@ bool ForestScene::spanState(ForestSpanState& s, std::string& why) const
 		s.records.push_back(o);
 	}
 	std::set<uint64_t> seen;
-	for(const auto& d : m_shadows)   // the decals' order (composeDecals merges them oldest first)
-		if(m_built.count(Key(d->plotX, d->plotY)) && seen.insert(Key(d->plotX, d->plotY)).second)
+	// the decals' order (composeDecals merges them oldest first). Ticket 5243: with render_forest_shadow_ahead the plots whose
+	// decal was made ahead are listed too (without the option only built plots', as before), so a replay holds every decal;
+	// it builds them under the span's cut (a refresh pass under way at the span's start: [I] its plots may differ)
+	for(const auto& d : m_shadows)
+		if((m_opt.shadowAhead || m_built.count(Key(d->plotX, d->plotY))) && seen.insert(Key(d->plotX, d->plotY)).second)
 			s.built.push_back(std::make_pair(d->plotX, d->plotY));
 	std::vector<uint64_t> rest;
 	for(const auto& kv : m_built)
@@ -1595,6 +1977,8 @@ bool ForestScene::restoreSpanState(const ForestSpanState& s, std::string& why)
 	m_shadows.clear();
 	m_pending.clear();
 	m_pendingMarks.clear();
+	asyncReset();   // ticket 5226
+	aheadStop();    // ticket 5243: the recorded decals (s.built, those made ahead among them) are restored below
 	for(const ForestSpanRecord& r : s.records)
 	{
 		const c5f::Kind k = (c5f::Kind)r.kind;

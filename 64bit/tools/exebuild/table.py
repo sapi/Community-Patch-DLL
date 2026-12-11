@@ -49,6 +49,10 @@ GOLDEN_EXE = {
 }
 # Names that must never be in git (D202): the generated tables, the hand answers, the review list, the generated header.
 FORBIDDEN_NAMES = ('table.json', 'hand-review.tsv', 'review.tsv', 'vp_exe_tables.gen.h')
+# Ticket 5340: epic 5300's hand-reviewed list of interface call sites shares the name hand-review.tsv but is not a build
+# table: it holds EXE 4390913 addresses only, which may be committed (D363), and gen_table.py never reads it. It is
+# exempt at this one path, and only while its header (read from the index) is that list's: see is_ifcat_call_site_list.
+IFCAT_HAND_REVIEW = 'tools/ifcat/static/hand-review.tsv'
 
 
 def gen_command(steam_build: str) -> str:
@@ -319,8 +323,19 @@ def array(build, name: str, tables: Optional[Path] = None, environ=None) -> Opti
     return [[int(c, 16) if isinstance(c, str) else c for c in row] for row in e['rows']] if e else None
 
 
+def is_ifcat_call_site_list(header: str) -> bool:
+    """True for the header line of epic 5300's call-site list (ticket 5340): it starts interface, method, x86_slot, has
+    a site_va_4390913 column, and no column names any build but 4390913. A build table's hand answers (name, va,
+    reference), or a list with a column of another build (above all 26577625, D202), is not."""
+    cols = header.rstrip('\r\n').split('\t')
+    named = {b for c in cols for b in re.findall(r'\d{6,}', c)}
+    return cols[:3] == ['interface', 'method', 'x86_slot'] and 'site_va_4390913' in cols and named == {'4390913'}
+
+
 def tracked_forbidden(repo: Optional[Path] = None) -> List[str]:
-    """Paths git tracks (or has staged) whose name must never be committed (FORBIDDEN_NAMES, D202). [] = clean."""
+    """Paths git tracks (or has staged) whose name must never be committed (FORBIDDEN_NAMES, D202). [] = clean.
+    The one exception is IFCAT_HAND_REVIEW while its header in the index is epic 5300's call-site list (ticket 5340);
+    a staged deletion of it (no longer in the index) is not reported either."""
     r = Path(repo or REPO)
     out = []
     for args in (['ls-files'], ['diff', '--cached', '--name-only']):
@@ -330,5 +345,10 @@ def tracked_forbidden(repo: Optional[Path] = None) -> List[str]:
         for p in cp.stdout.splitlines():
             n = p.rsplit('/', 1)[-1]
             if n in FORBIDDEN_NAMES or (n.startswith('table-') and n.endswith('.json')):
+                if p == IFCAT_HAND_REVIEW:
+                    blob = subprocess.run(['git', '-C', str(r), 'show', f':{p}'], capture_output=True, text=True,
+                                          encoding='utf-8', errors='replace')
+                    if blob.returncode != 0 or is_ifcat_call_site_list(blob.stdout.split('\n', 1)[0]):
+                        continue
                 out.append(p)
     return sorted(set(out))

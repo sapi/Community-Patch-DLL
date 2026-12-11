@@ -46,6 +46,10 @@ public:
         uint32_t made = 0;         // cube views made so far
         uint32_t unknown = 0;      // distinct identities asked for that no install cube has
         uint32_t failed = 0;       // cubes whose view could not be made
+        // ticket 5341: the cubes of the Texture Quality Low packs (Resource/DX9_Low, landmark-renderer.md 7.11) whose
+        // identity no other cube has, and how many asked identities were found only there
+        uint32_t lowIdentities = 0;
+        uint32_t lowMade = 0;
         bool buildingsFromFile = false, fowFromFile = false;
         double openMs = 0;
     };
@@ -58,7 +62,10 @@ public:
     // CPU part (any thread): the ramp's and the volumes' bytes, the cube index. files is borrowed and must outlive the
     // object. Errors: fogramp.dds missing or not a 2D texture [NotFound / Unsupported]; a ColorKey file that does not
     // parse [buildColorKeyLut's]; a missing ColorKey file is not an error (the identity volume, as the EXE).
-    Status open(const gamefs::GameFiles& files);
+    // Ticket 5341: lowFiles (optional, borrowed like files) is the same install opened with Options.includeDx9Low, the
+    // file system the EXE reads at Texture Quality Low; its cubes that come from a DX9_Low pack are indexed too (a
+    // whole-install cube of the same identity wins), so t2-t4 resolve at either quality.
+    Status open(const gamefs::GameFiles& files, const gamefs::GameFiles* lowFiles = nullptr);
     // GPU part: the ramp, the two volumes, a 1 x 1 white and a 1 x 1 black texture [Device]; open() first [NotFound].
     Status create(ID3D11Device* dev);
     void release();   // the GPU part (open()'s data is kept: create() may be called again on another device)
@@ -85,10 +92,12 @@ public:
 
 private:
     const gamefs::GameFiles* files_ = nullptr;
+    const gamefs::GameFiles* lowFiles_ = nullptr;   // ticket 5341
     bool opened_ = false;
     std::vector<uint8_t> rampBytes_, lut6Bytes_, lut9Bytes_;
     gamefs::DdsImage rampImg_;                   // its pixels are owned (bytes, converted)
     std::map<uint64_t, std::string> cubes_;      // identity -> the first name holding it
+    std::map<uint64_t, std::string> low_;        // ticket 5341: a DX9_Low cube's identity -> its name in lowFiles_
     std::map<uint64_t, ID3D11ShaderResourceView*> made_;
     std::map<uint64_t, bool> unknown_;
     Counts counts_;

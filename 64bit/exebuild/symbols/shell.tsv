@@ -375,6 +375,43 @@ uf_vs_0a3f2230_handle	data	0x2DE1588	shell/composite/unit_filter.cpp	VS 0a3f2230
 uf_vs_34b98e63_blob	shader	0x61A2BB8	shell/composite/unit_filter.cpp	VS 34b98e63 blob (5_0 set) mask (6)
 uf_vs_34b98e63_push	code	0x4EBC48	shell/composite/unit_filter.cpp	VS 34b98e63: push of its blob before the create call (mid-function)
 uf_vs_34b98e63_handle	data	0x2DE1598	shell/composite/unit_filter.cpp	VS 34b98e63: 16-bit handle global the create site stores
+# ticket 4788 (E3a, the particle tap; effects-server.md 5): the 12 Fork programs (materials 45-49, the 5_0 set), blob, push and handle as the units' and models' rows above; resolved by path 2 only while particle_tap=1
+uf_vs_ec8fba0f_blob	shader	0x67712A8	shell/composite/unit_filter.cpp	VS ec8fba0f blob (5_0 set) Fork 45 46 47 48 pass 0 1
+uf_vs_ec8fba0f_push	code	0x4ED81B	shell/composite/unit_filter.cpp	VS ec8fba0f: push of its blob before the create call (mid-function)
+uf_vs_ec8fba0f_handle	data	0x2DE1A04	shell/composite/unit_filter.cpp	VS ec8fba0f: 16-bit handle global the create site stores
+uf_vs_121efb79_blob	shader	0x6772B50	shell/composite/unit_filter.cpp	VS 121efb79 blob (5_0 set) Fork 49 pass 0 1
+uf_vs_121efb79_push	code	0x4ED83B	shell/composite/unit_filter.cpp	VS 121efb79: push of its blob before the create call (mid-function)
+uf_vs_121efb79_handle	data	0x2DE1A08	shell/composite/unit_filter.cpp	VS 121efb79: 16-bit handle global the create site stores
+uf_ps_70ed01e8_blob	shader	0x6774468	shell/composite/unit_filter.cpp	PS 70ed01e8 blob (5_0 set) Fork 45 pass 0
+uf_ps_70ed01e8_push	code	0x4ED856	shell/composite/unit_filter.cpp	PS 70ed01e8: push of its blob before the create call (mid-function)
+uf_ps_70ed01e8_handle	data	0x2DE1A0C	shell/composite/unit_filter.cpp	PS 70ed01e8: 16-bit handle global the create site stores
+uf_ps_cb0568e5_blob	shader	0x6774918	shell/composite/unit_filter.cpp	PS cb0568e5 blob (5_0 set) Fork 45 pass 1
+uf_ps_cb0568e5_push	code	0x4ED871	shell/composite/unit_filter.cpp	PS cb0568e5: push of its blob before the create call (mid-function)
+uf_ps_cb0568e5_handle	data	0x2DE1A10	shell/composite/unit_filter.cpp	PS cb0568e5: 16-bit handle global the create site stores
+uf_ps_882ced9f_blob	shader	0x6774EF0	shell/composite/unit_filter.cpp	PS 882ced9f blob (5_0 set) Fork 46 pass 0
+uf_ps_882ced9f_push	code	0x4ED88C	shell/composite/unit_filter.cpp	PS 882ced9f: push of its blob before the create call (mid-function)
+uf_ps_882ced9f_handle	data	0x2DE1A14	shell/composite/unit_filter.cpp	PS 882ced9f: 16-bit handle global the create site stores
+uf_ps_7e0f7c34_blob	shader	0x6775550	shell/composite/unit_filter.cpp	PS 7e0f7c34 blob (5_0 set) Fork 46 pass 1
+uf_ps_7e0f7c34_push	code	0x4ED8A7	shell/composite/unit_filter.cpp	PS 7e0f7c34: push of its blob before the create call (mid-function)
+uf_ps_7e0f7c34_handle	data	0x2DE1A18	shell/composite/unit_filter.cpp	PS 7e0f7c34: 16-bit handle global the create site stores
+uf_ps_74bba6fd_blob	shader	0x6775CA0	shell/composite/unit_filter.cpp	PS 74bba6fd blob (5_0 set) Fork 47 pass 0
+uf_ps_74bba6fd_push	code	0x4ED8C2	shell/composite/unit_filter.cpp	PS 74bba6fd: push of its blob before the create call (mid-function)
+uf_ps_74bba6fd_handle	data	0x2DE1A1C	shell/composite/unit_filter.cpp	PS 74bba6fd: 16-bit handle global the create site stores
+uf_ps_668a37ef_blob	shader	0x6776230	shell/composite/unit_filter.cpp	PS 668a37ef blob (5_0 set) Fork 47 pass 1
+uf_ps_668a37ef_push	code	0x4ED8DD	shell/composite/unit_filter.cpp	PS 668a37ef: push of its blob before the create call (mid-function)
+uf_ps_668a37ef_handle	data	0x2DE1A20	shell/composite/unit_filter.cpp	PS 668a37ef: 16-bit handle global the create site stores
+uf_ps_8bd9a0b1_blob	shader	0x67768B0	shell/composite/unit_filter.cpp	PS 8bd9a0b1 blob (5_0 set) Fork 48 pass 0
+uf_ps_8bd9a0b1_push	code	0x4ED8F8	shell/composite/unit_filter.cpp	PS 8bd9a0b1: push of its blob before the create call (mid-function)
+uf_ps_8bd9a0b1_handle	data	0x2DE1A24	shell/composite/unit_filter.cpp	PS 8bd9a0b1: 16-bit handle global the create site stores
+uf_ps_aead7544_blob	shader	0x6776E80	shell/composite/unit_filter.cpp	PS aead7544 blob (5_0 set) Fork 48 pass 1
+uf_ps_aead7544_push	code	0x4ED913	shell/composite/unit_filter.cpp	PS aead7544: push of its blob before the create call (mid-function)
+uf_ps_aead7544_handle	data	0x2DE1A28	shell/composite/unit_filter.cpp	PS aead7544: 16-bit handle global the create site stores
+uf_ps_b82dfd25_blob	shader	0x6777578	shell/composite/unit_filter.cpp	PS b82dfd25 blob (5_0 set) Fork 49 pass 0
+uf_ps_b82dfd25_push	code	0x4ED92E	shell/composite/unit_filter.cpp	PS b82dfd25: push of its blob before the create call (mid-function)
+uf_ps_b82dfd25_handle	data	0x2DE1A2C	shell/composite/unit_filter.cpp	PS b82dfd25: 16-bit handle global the create site stores
+uf_ps_e1475ac2_blob	shader	0x6777F30	shell/composite/unit_filter.cpp	PS e1475ac2 blob (5_0 set) Fork 49 pass 1
+uf_ps_e1475ac2_push	code	0x4ED949	shell/composite/unit_filter.cpp	PS e1475ac2: push of its blob before the create call (mid-function)
+uf_ps_e1475ac2_handle	data	0x2DE1A30	shell/composite/unit_filter.cpp	PS e1475ac2: 16-bit handle global the create site stores
 # ticket 0792 (D269 step F; landmark-renderer.md 7.7.1, 7.7.2): the landmark vis system's views listener on type 34 of the A manager, and Render Landmarks' cull (the A manager's lock, index, handler and the import are fg_a_lock, fg_a_lockinit, qg_channel_index, fg_type_handler, fg_iat_interlockedcompareexchange; the world box cam_aabb)
 lb_views_listener	code	0x6025F0	shell/composite/landmark_box.cpp	the landmark vis system's views listener: copies the 0x84C-byte views snapshot into its object + 0xFC (thiscall, one argument, ret 4)
 lb_views_reg_group	code	0x73BAF0	shell/composite/landmark_box.cpp	the vis system's listener group: {object, views listener} to the type-34 register first
