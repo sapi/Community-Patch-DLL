@@ -1328,8 +1328,16 @@ vector<PlayerTypes> CvDiplomacyAI::GetWarAllies(PlayerTypes eOtherPlayer, bool b
 		return result;
 
 	int iLoopUntil = bIncludeMinors ? MAX_CIV_PLAYERS : MAX_MAJOR_CIVS;
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 1331
 	vector<PlayerTypes> vOurTeam = GET_TEAM(GetTeam()).getPlayers();
 	vector<PlayerTypes> vTheirTeam = GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).getPlayers();
+#else
+	// VP64 (ticket 5181): read the teams' member lists in place; nothing in this const query changes a team's members
+	const vector<PlayerTypes>& vOurTeam = GET_TEAM(GetTeam()).getPlayers();
+	const vector<PlayerTypes>& vTheirTeam = GET_TEAM(GET_PLAYER(eOtherPlayer).getTeam()).getPlayers();
+#endif
+#line 1333
 
 	if (!bReverseMode)
 	{
@@ -1398,7 +1406,13 @@ vector<PlayerTypes> CvDiplomacyAI::GetWarAllies(PlayerTypes eOtherPlayer, bool b
 			// Our coop war ally?
 			bool bBreak = false;
 			bool bAvoidExchanges = AvoidExchangesWithPlayer(eLoopPlayer);
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 1401
 			vector<PlayerTypes> vLoopTeam = GET_TEAM(GET_PLAYER(eLoopPlayer).getTeam()).getPlayers();
+#else
+			const vector<PlayerTypes>& vLoopTeam = GET_TEAM(GET_PLAYER(eLoopPlayer).getTeam()).getPlayers(); // VP64 (ticket 5181): in place
+#endif
+#line 1402
 			for (size_t i=0; i<vOurTeam.size(); i++)
 			{
 				if (!GET_PLAYER(vOurTeam[i]).isAlive() || !GET_PLAYER(vOurTeam[i]).isMajorCiv())
@@ -1660,7 +1674,13 @@ vector<PlayerTypes> CvDiplomacyAI::GetWarAllies(PlayerTypes eOtherPlayer, bool b
 
 			// Their coop war ally?
 			bool bBreak = false;
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 1663
 			vector<PlayerTypes> vLoopTeam = GET_TEAM(GET_PLAYER(eLoopPlayer).getTeam()).getPlayers();
+#else
+			const vector<PlayerTypes>& vLoopTeam = GET_TEAM(GET_PLAYER(eLoopPlayer).getTeam()).getPlayers(); // VP64 (ticket 5181): in place
+#endif
+#line 1664
 			for (size_t i=0; i<vTheirTeam.size(); i++)
 			{
 				if (!GET_PLAYER(vTheirTeam[i]).isAlive() || !GET_PLAYER(vTheirTeam[i]).isMajorCiv())
@@ -5108,7 +5128,13 @@ void CvDiplomacyAI::SetUntrustworthyFriend(PlayerTypes ePlayer, bool bValue)
 /// Is this player a backstabber according to anyone on our team?
 bool CvDiplomacyAI::IsUntrustworthy(PlayerTypes ePlayer) const
 {
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 5111
 	vector<PlayerTypes> vOurTeam = GET_TEAM(GetTeam()).getPlayers();
+#else
+	const vector<PlayerTypes>& vOurTeam = GET_TEAM(GetTeam()).getPlayers(); // VP64 (ticket 5181): in place
+#endif
+#line 5112
 	for (size_t i=0; i<vOurTeam.size(); i++)
 	{
 		CvPlayer* pTeamMember = &GET_PLAYER(vOurTeam[i]);
@@ -7266,7 +7292,13 @@ bool CvDiplomacyAI::IsCapitalCapturedBy(PlayerTypes ePlayer, bool bCurrently, bo
 
 	if (bTeammates && !bCurrently)
 	{
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 7269
 		vector<PlayerTypes> vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers();
+#else
+		const vector<PlayerTypes>& vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers(); // VP64 (ticket 5181): in place
+#endif
+#line 7270
 		for (size_t i=0; i<vTheirTeam.size(); i++)
 		{
 			if (IsPlayerCapturedCapital(vTheirTeam[i]) || (bCheckEver && IsPlayerEverCapturedCapital(vTheirTeam[i])))
@@ -7332,7 +7364,13 @@ bool CvDiplomacyAI::IsHolyCityCapturedBy(PlayerTypes ePlayer, bool bCurrently, b
 
 	if (bTeammates && !bCurrently)
 	{
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 7335
 		vector<PlayerTypes> vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers();
+#else
+		const vector<PlayerTypes>& vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers(); // VP64 (ticket 5181): in place
+#endif
+#line 7336
 		for (size_t i=0; i<vTheirTeam.size(); i++)
 		{
 			if (IsPlayerCapturedHolyCity(vTheirTeam[i]) || (bCheckEver && IsPlayerEverCapturedHolyCity(vTheirTeam[i])))
@@ -22874,8 +22912,16 @@ bool CvDiplomacyAI::AvoidExchangesWithPlayer(PlayerTypes ePlayer, bool bWarOnly,
 	if (IsAtWar(ePlayer))
 		return true;
 
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 22877
 	vector<PlayerTypes> vOurTeam = GET_TEAM(GetTeam()).getPlayers();
 	vector<PlayerTypes> vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers();
+#else
+	// VP64 (ticket 5181): read the teams' member lists in place; nothing here changes a team's members
+	const vector<PlayerTypes>& vOurTeam = GET_TEAM(GetTeam()).getPlayers();
+	const vector<PlayerTypes>& vTheirTeam = GET_TEAM(GET_PLAYER(ePlayer).getTeam()).getPlayers();
+#endif
+#line 22879
 	for (size_t i=0; i<vOurTeam.size(); i++)
 	{
 		if (!GET_PLAYER(vOurTeam[i]).isAlive() || !GET_PLAYER(vOurTeam[i]).isMajorCiv() || GET_PLAYER(vOurTeam[i]).getNumCities() <= 0)
@@ -25526,7 +25572,7 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness(bool bMyTurn)
 		bool bCapturedAnyCityWeWantToLiberate = false;
 		bool bWeAreInAnyDanger = false;
 		bool bAnySeriousDangerUs = false;
-		bool bAllWarsArePhony = false;
+		bool bAllWarsArePhony = true;
 		bool bFailedAnyVassalagePrereq = false;
 		int iLowestWarScore = 0;
 		int iLowestTurnsSinceCityCapture = INT_MAX;
@@ -25679,7 +25725,7 @@ void CvDiplomacyAI::DoUpdatePeaceTreatyWillingness(bool bMyTurn)
 			continue;
 		}
 		// If this is a phony war and they're not in danger, let's offer peace.
-		else if (bAllWarsArePhony && !bTheyAreInAnyDanger)
+		else if (bPopulatedWarAllies && bAllWarsArePhony && !bTheyAreInAnyDanger)
 		{
 			vMakePeaceTeams.push_back(*it);
 			if (bLog)

@@ -1395,6 +1395,11 @@ switches `[DisableSystems] Decal, Forest, FOW, FluidFOW, YieldIcons, DistanceFog
 only, so saves made there are unaffected `[I]`. Since this change `create` writes those six keys as 0 when the source
 has 1 (`PATCH_SESSION_SWITCHES`, recorded in `files[...config.ini].edits`); the three instances made before it are
 fixed by hand (back up by SHA-256, the six keys to 0).
+*2026-12-05 (ticket 5230, `[C]` unit tests): `create` only cleans the copy it makes; later proxy-layout jobs put the
+keys back (the laptop's tb1-55 had River, Arrows and the six = 1, and a stock arm crashed at load in the River render,
+5226). `verify` now FAILS an instance without the proxy layout whose `config.ini` sets any of the patch's session keys
+to 1 and names them; the key list is read from `proxy/src/proxy_session_keys.h` and `shell/tools/darkred.py`, and a
+unit test keeps `PATCH_SESSION_SWITCHES` equal to the header's list. Details and the fix: runbook.md 3.12.*
 
 **A 5.4.8 save on VP 5.5, live** [L]: the one granted live load (a copy of REL548-TINY_0008 on c5h-55-a with the
 -ia DLL) ran into the F: saturation above, so it shows nothing about the save; the [C] reading of 0848d52cc stands.
@@ -1464,6 +1469,19 @@ its hash, roots `C:/` then `F:/c5-64bit-work/keep/vp55-saves`) for a tag `Releas
 `TINY_SAVE` / `TINY_SHA256` (REL548, `b2ceb663...`); `C5_RELEASE_TINY_SAVE` still names the path. The tier stage uses
 the same function.
 
+**VP 5.5.1 takes** (ticket 5381, D396, 2026-12-08, impl-5381a) [C, code + `tools/release/tests/test_vp551_5381.py`]:
+until 5381, `VP_OF_TAG_RE` (`^Release-(\d+\.\d+)(?:\.0)?(?![\d.])`) gave None for `Release-5.5.1`, so a 5.5.1 take fell
+back to every 5.4.8 default (Tiny save, `modpack548`, `mods548`, the 5.4.8 kit; found by impl-5384, #36770). Now
+`vp_of_tag` returns `X.Y` for `Release-X.Y[.0][-...]` and `X.Y.N` for `Release-X.Y.N[-...]` (N > 0), and only for a
+release with a `TINY_SAVES_BY_VP` row (5.5, 5.5.1). `instance.SAVES_OF_VP = {'5.5.1': '5.5'}`: a 5.5.1 take plays the
+5.5 saves (no DLL commit of Release-5.5..5.5.1 changes what a save writes or reads, [C] by reading, lead-5381 #36764;
+impl-5384's testbed loads of the 5.5 G/L/S/T19 saves on 5.5.1 are the live check, and a failure there gives 5.5.1 saves
+of its own) on its own profiles: modpack `BY_VP['5.5.1']` = `modpack551` + `MPK55-STD-T0019`, liveterrain
+`mods551` + the 5.5 Tiny/m43 saves, sweep `KITS_BY_VP['5.5.1']` = `kit-55.json` with the claim on `mods551` (the kit's
+5.5 accepted because it is 5.5.1's `saves_release`). Not changed: `stages/hi_journey.py` `take_vp` already gives
+`5.5.1`, and its journey index (`load_index`) has no 5.5.1 journeys [C, `tools/hi/journeys/journeys.json`: 0 entries with `"vp": "5.5.1"`; the stage not run], so the HI journeys of a 5.5.1 take
+need 5.5.1 entries in the index or a mapping like `SAVES_OF_VP` there (reported to lead-5381 with this change).
+
 **Plots and units keyed to the old saves** (to pick again on the new maps; from the repository at main 3f2534191 and
 the 0766 branch, read 2026-11-25):
 - 0456 and 0477's air-strike and fight scenes (`server/evidence/0456/scripts/setup.lua`, `ai_setup.lua`): placed
@@ -1489,3 +1507,26 @@ hosts) and `tb2-55` (oldpc) of profile `mods55` beside the 5.4.8 `tb1`..`tb6`, f
 manifest and the two -ia DLLs) and `saves55` (the 5.5 saves above and 0771's huge and large ones), by `commission.py
 create-instances --profile mods55 --names ...`; a job names the copy with `--instance`. How, the timings and the load
 checks: quiet-testbed.md section 34.
+
+**VP 5.5.1** (ticket 5384, D396, 2026-12-08) [L]: profiles `mods551` and `modpack551` in `provision.py` (tree
+`Release-5.5.1` = `7b6fd986427f`, manifest `26a7dcf8b99a...`, kept at `C:/c5-64bit-work/keep/vp-release/vp-Release-5.5.1`,
+env `C5_VP551_TREE`; `modpack551` refuses until its manifest is pinned, `VP551_MODPACK_MANIFEST_SHA256`). On the test
+machines: oldpc `tb1-551`, `tb2-551` and laptop `tb1-551` (`commission.py create-instances --profile mods551`), bases
+item `vp551` in its own folder `base/vp-release-551` (an item replaces its whole dest folder, so it cannot share
+`vp55`'s), saves from `saves55` (now with L, `HI-0771-LC21B55-T200`). The 5.5 saves G and L load and play one turn on
+5.5.1 on both machines: installer-notes 25.4. Driver: `tools/instances/evidence/5384/lay551.sh` and `load551.sh`
+(`TB_GRANT` = the granting queue post).
+
+**The VP 5.5.1 modpack and c5h-551-mpk** (ticket 5384 item 3, MC GO #37593, 2026-12-09 08:49-09:06 EST, workstation)
+[L]: made as 5.5's above, on c5h-551-a (mods551, -ia DLL 5b131612) with `C5_MODPACK_TAG=Release-5.5.1
+make_modpack55.py` (check-mods byte for byte against the 5.5.1 tree; load REL55-TINY_0008, a 5.5 save; CreateMPMP 3.5 s,
+fill 17.2 s): `C:/c5-64bit-work/keep/vp-release/modpack551/VP_MODPACK`, 2,747 files, 283,167,921 B, manifest SHA-256
+**`347866fa...275b`** (pinned as `provision.VP551_MODPACK_MANIFEST_SHA256`), tag DLL 68737006.... The instance
+**c5h-551-mpk** on `F:/c5-instances` (profile modpack551, EXE 26577625): `provision.py --root F:/c5-instances create
+c5h-551-mpk --like c5h-new-mpk --profile modpack551 --exe-build 26577625 --dll <vp551-ia> --user-src
+C:/c5-64bit-work/5384/user` (the 3 ini files copied from c5h-551-a, outside every root) through `quietlock.py run`:
+16,059 + 5 files, 8.24 GB, 131.6 s; `verify --full` ok, 0 warnings. A fresh instance has no `Saves\single`: it was made,
+and `MPK55-STD-T0019.Civ5Save` (fefe04b7..., the 5.5 T19 that `stages/modpack.py BY_VP['5.5.1']` plays) put there;
+load check in the modpack form: 0 activated mods, turn 20 Aztecs, 8 majors, 80 x 52, one turn 20 -> 21 in 3 s, gated
+stop, verify ok. TRAP (lead-5381 #37602, release-builds.md 17): on an F: instance the stock launch's database rebuild
+after a DLL change may not fit the 600 s front-end wait; warm it once before a timed run.

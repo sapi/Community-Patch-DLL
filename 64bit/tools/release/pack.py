@@ -21,7 +21,8 @@ to CvGameCore_Expansion2_x64.dll (issue 2606, MC #3403: the EXE's DLC scan in th
                                                                                  name CvGameCore_Expansion2.dll)
      "purity":  {"file": "purity.tsv", "sha256": "..."},
      "built":   {"fork_commit": "...", "tools_commit": "..."},
-     "files":   {"server.exe": "<sha256>", ...}}         (the other x64 files; the proxy does not read this)
+     "files":   {"VP64Server.exe": "<sha256>", ...}}     (the other x64 files; the proxy does not read this; ticket
+                                                         5135: "server.exe" in packs made before the rename)
 
 x86_dlls lists every 32-bit DLL the pack fits; the proxy boots the 64-bit path when fallback_dll (the player's DLL kept
 beside the proxy) has one of these hashes, else the 32-bit DLL with one loud line naming its hash. MC rulings 2026-11-13
@@ -63,6 +64,13 @@ i2) and an option set, the VP64Options.ini values the installer writes for the p
 {"<Key>": <int>, ...}, ...}, checked as the descriptor's "options" field (descriptor.parse_options; [Renderer]
 ServerRenderer is refused, vp64helper on sets it) and written into the manifest as "options" (always present for i3,
 {} without --options). --options without --shell-config i3 is refused (exit 2). thin and i2 packs are unchanged.
+
+--option-offers FILE (ticket 5388, D392; i3 only): JSON {"<Section>": {"<Key>": <int>, ...}, ...}, the descriptor's
+"option_offers": the value the installer's options page puts in an "a to b" radio button's number box when the
+option's value lies outside that range (AirAnimationMaxSeconds: 0 = off, the box offers 3). Checked as the options
+are (names, integers, not [Renderer] ServerRenderer) and written into the manifest as "option_offers" (absent without
+the flag; the manifest is then byte for byte the one of before). Whether each offer fits its option's ranges is checked
+by the installer build against the server's own option table (tools/installer/options_schema.py).
 """
 import argparse
 import hashlib
@@ -76,8 +84,13 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
+# Ticket 5135 (D366, 2026-12-02): the server program is VP64Server.exe. A build before the rename has server.exe in its
+# bin/ (the pins under C:/c5-64bit-work/keep, older layouts): make_pack takes it and writes it into the pack as
+# VP64Server.exe, so every pack from now on names the server the new way; a bin/ with both names is refused.
+SERVER_EXE = 'VP64Server.exe'
+SERVER_EXE_OLD = 'server.exe'
 # The five x64 files by their names in a build's bin/ (server/build_server.py's output).
-X64_FILES = ['server.exe', 'CvGameCore_Expansion2.dll', 'lua51_x64.dll', 'CvGameDatabase_x64.dll',
+X64_FILES = [SERVER_EXE, 'CvGameCore_Expansion2.dll', 'lua51_x64.dll', 'CvGameDatabase_x64.dll',
              'CvLocalization_x64.dll']
 X64_DLL = 'CvGameCore_Expansion2.dll'   # the x64 DLL's name in the build
 # Issue 2606 (MC #3403, 2026-11-17): in the pack the x64 DLL is CvGameCore_Expansion2_x64.dll. Under the build's name
@@ -85,12 +98,24 @@ X64_DLL = 'CvGameCore_Expansion2.dll'   # the x64 DLL's name in the build
 # into the 32-bit process (error 193, then 0xC0000005; installer-notes section 15). The proxy names the x64 DLL by the
 # manifest's x64_dll.file (pack=1), so a pack of either name boots; packs written before 2606 keep the old name.
 X64_DLL_PACK = 'CvGameCore_Expansion2_x64.dll'
-PACK_NAMES = {X64_DLL: X64_DLL_PACK}     # build name -> pack name (the other files keep theirs)
+PACK_NAMES = {X64_DLL: X64_DLL_PACK,     # build name -> pack name (the other files keep theirs)
+              SERVER_EXE_OLD: SERVER_EXE}   # ticket 5135: an older build's server.exe
 
 
 def pack_name(build_name):
     """The name a build's x64 file has in the pack."""
     return PACK_NAMES.get(build_name, build_name)
+
+
+def build_files(bin_dir):
+    """Ticket 5135: X64_FILES by the names bin_dir has them: the server as VP64Server.exe, or server.exe of a build before
+    the rename. PackError when bin_dir holds both (a stale server beside the new one)."""
+    bin_dir = Path(bin_dir)
+    new, old = (bin_dir / SERVER_EXE).is_file(), (bin_dir / SERVER_EXE_OLD).is_file()
+    if new and old:
+        raise PackError('%s holds both %s and %s: a layout has one server (ticket 5135)' % (bin_dir, SERVER_EXE,
+                                                                                             SERVER_EXE_OLD))
+    return [SERVER_EXE_OLD if (f == SERVER_EXE and old) else f for f in X64_FILES]
 
 
 def copy_writable(src, dst):
@@ -201,7 +226,7 @@ def x86_from_file(p, what='--x86-dll'):
         raise PackError('%s %s does not exist' % (what, p))
     if pe_machine(head(p)) != 0x14C:
         raise PackError('%s %s is not a 32-bit PE image' % (what, p))
-    return sha256_file(p), 'file %s' % p
+    return sha256_file(p), 'file %s' % p.name   # the name only: manifest.json reaches every report (ticket 0859)
 
 
 def git_head():
@@ -282,8 +307,23 @@ def check_options(shell_config, options):
         raise PackError(str(e))
 
 
+def check_offers(shell_config, offers):
+    """Ticket 5388: the option offers an i3 pack records ({section: {key: int}}, checked as the options are), or None
+    when none were given. PackError for offers given to another configuration or a bad set."""
+    if offers is None:
+        return None
+    if shell_config != 'i3':
+        raise PackError('--option-offers only with --shell-config i3 (this pack: %s)' % (shell_config or 'thin'))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import descriptor   # the same check as the descriptor's "option_offers" field
+    try:
+        return descriptor.parse_options('--option-offers', 'option_offers', offers)
+    except descriptor.DescriptorError as e:
+        raise PackError(str(e))
+
+
 def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, tools_commit=None, pdb=False,
-              major=MAJOR_CIVS_DEFAULT, shell_config=None, options=None):
+              major=MAJOR_CIVS_DEFAULT, shell_config=None, options=None, offers=None):
     """x86_dlls: [{"sha256", "origin"}, ...], the tag's DLL first. major: the x64 DLL's major count (issue 4252);
     recorded as manifest "major_civs" when it is not 22. shell_config: 'thin' | 'i2' | None (issue 2602): checked
     against the build and recorded as manifest "shell_config" when given. options (ticket 0574): the i3 option set,
@@ -293,9 +333,11 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
     if shell_config is not None:
         check_shell_config(layout, shell_config)
     options = check_options(shell_config, options)
+    offers = check_offers(shell_config, offers)   # ticket 5388
     out = Path(out)
     bin_dir = layout / 'bin' if (layout / 'bin').is_dir() else layout
-    for f in X64_FILES:
+    names = build_files(bin_dir)   # ticket 5135
+    for f in names:
         p = bin_dir / f
         if not p.is_file():
             raise PackError('%s is missing' % p)
@@ -317,8 +359,8 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
             raise PackError('--purity %s is bound to the x64 DLL %s, the layout\'s is %s' % (purity, bound, x64_sha))
     out.mkdir(parents=True, exist_ok=True)
     files = {}
-    for f in X64_FILES:
-        to = pack_name(f)   # issue 2606: the x64 DLL as CvGameCore_Expansion2_x64.dll
+    for f in names:
+        to = pack_name(f)   # issue 2606: the x64 DLL as CvGameCore_Expansion2_x64.dll; 5135: server.exe as VP64Server.exe
         copy_writable(bin_dir / f, out / to)
         if pdb:
             # the PDB keeps the build's name: the DLL's debug directory names CvGameCore_Expansion2.pdb
@@ -347,6 +389,8 @@ def make_pack(layout, out, x86_dlls, release, purity=None, fork_commit=None, too
         m['shell_config'] = shell_config
     if options is not None:
         m['options'] = options
+    if offers:   # ticket 5388: absent without offers (the manifest of before)
+        m['option_offers'] = offers
     tmp = out / (MANIFEST + '.tmp')
     tmp.write_text(json.dumps(m, indent=1) + '\n', encoding='utf-8', newline='\n')
     os.replace(tmp, out / MANIFEST)
@@ -361,7 +405,7 @@ def main(argv=None):
     ap.add_argument('--tag', help='the release tag whose committed 32-bit DLL the pack fits')
     ap.add_argument('--x86-dll', help='the release tag\'s committed 32-bit DLL as a file (instead of --fork/--tag)')
     ap.add_argument('--x86-origin', help='origin text of --x86-dll (default: "tag <release> (1) Community Patch/'
-                    'CvGameCore_Expansion2.dll (file <path>)")')
+                    'CvGameCore_Expansion2.dll"; never a folder of the build machine, ticket 0859)')
     g = ap.add_mutually_exclusive_group()
     g.add_argument('--published-x86-dll', help='the 32-bit DLL of the release\'s published installer or modpack')
     g.add_argument('--published-x86-sha256', help='its SHA-256, when only the hash is known from an official source')
@@ -385,17 +429,25 @@ def main(argv=None):
     ap.add_argument('--options', metavar='FILE',
                     help='i3 only (ticket 0574): a JSON file with the option set {"Section": {"Key": int}} the '
                          'installer writes into VP64Options.ini; recorded as the manifest key "options"')
+    ap.add_argument('--option-offers', metavar='FILE',
+                    help='i3 only (ticket 5388): a JSON file {"Section": {"Key": int}} with the number-box values the '
+                         'installer\'s options page offers for "a to b" radio buttons; recorded as the manifest key '
+                         '"option_offers"')
     a = ap.parse_args(argv)
     if a.options and a.shell_config != 'i3':
         ap.error('--options needs --shell-config i3')
+    if a.option_offers and a.shell_config != 'i3':
+        ap.error('--option-offers needs --shell-config i3')
     try:
         release = a.release or a.tag
         tdll = tag_dll(a.major_civs)
         if a.x86_dll:
             if a.fork:
                 raise PackError('give --x86-dll or --fork/--tag, not both')
-            x86_sha, src = x86_from_file(a.x86_dll)
-            origin = a.x86_origin or 'tag %s %s (%s)' % (release, tdll, src)
+            x86_sha, _file = x86_from_file(a.x86_dll)
+            # ticket 0859: the manifest is copied whole into every error report; its origin names the release tag and
+            # the DLL's file inside the tag, never the build machine's folder (the file was a path before)
+            origin = a.x86_origin or 'tag %s %s' % (release, tdll)
         elif a.fork and a.tag:
             x86_sha, origin = x86_from_tag(a.fork, a.tag, a.major_civs)
         else:
@@ -421,9 +473,15 @@ def main(argv=None):
                 options = json.loads(Path(a.options).read_text(encoding='utf-8'))
             except (OSError, ValueError) as e:
                 raise PackError('--options %s: %s' % (a.options, e))
+        offers = None
+        if a.option_offers:   # ticket 5388
+            try:
+                offers = json.loads(Path(a.option_offers).read_text(encoding='utf-8'))
+            except (OSError, ValueError) as e:
+                raise PackError('--option-offers %s: %s' % (a.option_offers, e))
         out = Path(a.out) / PACK_DIR
         m = make_pack(a.layout, out, x86, release, a.purity, a.fork_commit, a.tools_commit, a.pdb, a.major_civs,
-                      a.shell_config, options)
+                      a.shell_config, options, offers)
     except PackStop as e:
         print(e.line())
         return 10

@@ -1218,7 +1218,8 @@ Simulation + 0xC14EC.. holds the message payload's flag bytes (payload 0x500 = s
 
 Figure record (0x158 bytes from participant + 0x54): +0x10 position (x, y, z; the bombers at z 90, the submarine at
 z 10.1), +0x5C member combat record, +0x64 weapon index, +0x74 the action last requested, +0x78 the action the model
-plays, +0x94 target (participant << 16 | figure; -1 none), +0x98 flags, +0x9C state (5.2), +0xA0 targeting kind.
+reports (*corrected 2026-12-04 by W248, 5183, unit-combat-server.md 18.88 `[C]`: the current machine state's `action`
+attribute, not the clip; the omni attack state reports 1100 for a 1140 too; was "the action the model plays"*), +0x94 target (participant << 16 | figure; -1 none), +0x98 flags, +0x9C state (5.2), +0xA0 targeting kind.
 Flags: 0x2 strike done, 0x10 takes no part, 0x80 is targeted, 0x100 ranged, 0x200 marked for a projectile hit,
 0x8000 air figure, 0x10000 sea figure, 0x200000 has taken a hit, 0x2000000 cannot attack, 0x4000000 protected survivor.
 

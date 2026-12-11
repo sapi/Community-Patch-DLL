@@ -242,15 +242,15 @@ def cases(s, unit, tag='clang', env_base=None):
     chk('end (c): the reason names both hashes, the mismatch before the error, one error and the deliberate end',
           r.startswith('save-mod-mismatch: the game\'s DLL reports that the save\'s game data hash [%s] differs from the '
                        'running game\'s [%s]' % (SAVE_HASH, GAME_HASH)) and
-          '; deserialization errors 1; the server ended at the DLL\'s first deserialization error (ticket 0744): '
+          '; deserialization errors 1; the server ended at the DLL\'s first deserialization error: '
           'save-mod-mismatch: the game\'s DLL reports a deserialization error in the save\'s read (' in r and
           ', after the game data mismatch): its read is out of step with the save, so the server ends before the misread '
-          'can damage its memory (ticket 0744, K31)' in r and 'body version "Release-5.4.8-unit"' in r, r)
+          'can damage its memory' in r and 'body version "Release-5.4.8-unit"' in r, r)
     chk('end (c): server.log has the mismatch, the deserialization line and the LOUD end line, then the result line',
           'save mods: LOUD: the game\'s DLL reports that the save\'s game data hash' in slog and
           'the DLL reports a deserialization error (a sentinel of the save did not match) after the game data mismatch' in slog
           and 'save mods: LOUD: the server ends at the DLL\'s first deserialization error of the load (exit 6, code '
-          'save-mod-mismatch; ticket 0744)' in slog and 'server-fatal.txt written (exit 6, code save-mod-mismatch)' in slog
+          'save-mod-mismatch)' in slog and 'server-fatal.txt written (exit 6, code save-mod-mismatch)' in slog
           and 'result: FAILED: save-mod-mismatch: ' in slog, slog[-2500:])
 
     rc, out, rec, pid, slog = run_case(s, unit, 'end-nohash')
@@ -262,7 +262,7 @@ def cases(s, unit, tag='clang', env_base=None):
           r.startswith('save-mod-mismatch: the game\'s DLL reports a deserialization error in the save\'s read (a sentinel '
                        'of the save did not match) without a game data hash mismatch before it') and
           'the active mods could not be read' in r and 'after the game data mismatch' not in r and
-          '; the server ended at the DLL\'s first deserialization error (ticket 0744): ' in r,
+          '; the server ended at the DLL\'s first deserialization error: ' in r,
           '%s %s %s' % (rc, rec, out[-800:]))
 
     # (a) render* after a deserialization error, direct mode (no end hook)

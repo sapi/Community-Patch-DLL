@@ -9,7 +9,8 @@
 ;
 ; Pages: welcome; Windows on ARM (ticket 5084; only on ARM64 Windows: the patch is untested there, Next goes on, Cancel
 ; stops; a silent run logs one WARNING line and goes on); the notice; what to do (install/update or remove); the My Games folder (Inno's destination page);
-; the game folder; which Vox Populi (ticket 0955; install only, and only when Vox Populi is found both in MODS and in
+; the game folder (both pre-filled with the folders of the last successful install when they still hold the game: ticket
+; 5161, "the remembered folders"); which Vox Populi (ticket 0955; install only, and only when Vox Populi is found both in MODS and in
 ; exactly one modpack: the modpack or the mods; silent: /VPFORM=modpack|mods); the options (one-off 9081; install only:
 ; VP64Options.ini's options from the build's own table, payload.iss P64OptData); the checks; Vox Populi's interface files
 ; (ticket 5096; install only, and only when Assets\DLC\VPUI\Core\Highlights.xml is older than the Vox Populi found, or
@@ -37,16 +38,23 @@
 #endif
 
 [Setup]
+; The patch's home, the one place its address is written (D393/D394, ticket 5382, 2026-12-08: the repository in the
+; VoxPopuliTeam organisation; it was the owner's fork). Players find updates on its releases page (D263) and report on
+; its new-issue page (D337): AppPublisherURL, AppSupportURL, ReportLink and ExeBuildCheck below. These comment lines
+; stay under [Setup]: the included payload.iss ends in its [Code] section, where a ';' line does not compile.
+#define P64Repo "https://github.com/VoxPopuliTeam/VP64"
+#define P64Releases P64Repo + "/releases"
+#define P64Issues P64Repo + "/issues/new"
 AppId=VoxPopuli64BitPatch
 AppName=Vox Populi 64-bit patch
 AppVersion={#P64Release}
 AppVerName=Vox Populi 64-bit patch {#P64Release} for Vox Populi {#P64VPVersion}{#P64TestMark}
 AppPublisher=c5-64bit-patch
-; D263 (C) (ticket 0775, 2026-11-25): where players find an update of the patch is the fork's releases page until
-; upstream merges the pull request (amends D260 for the update links only: here and in ExeBuildCheck below)
-AppPublisherURL=https://github.com/artemigkh/Community-Patch-DLL/releases
-; ticket 0574 (D195), then D260 (ticket 0767, 2026-11-25): players report on upstream's issues
-AppSupportURL=https://github.com/artemigkh/Community-Patch-DLL/issues/new
+; D263 (C) (ticket 0775, 2026-11-25): where players find an update of the patch is its releases page (here and in
+; ExeBuildCheck below)
+AppPublisherURL={#P64Releases}
+; ticket 0574 (D195), D337 (ticket 0950): players report on the patch's new-issue page
+AppSupportURL={#P64Issues}
 DefaultDirName={userdocs}\My Games\Sid Meier's Civilization 5
 AppendDefaultDirName=no
 DirExistsWarning=no
@@ -118,6 +126,9 @@ const
   UiArtLogName = 'uiart-log.txt';
   { the generator's per-texture report (spec 5.8), written beside its log; kept in <My Games>\Logs\VP64 for bug reports }
   UiArtReportName = 'uiart-log.tsv';
+  { ticket 5161 (fork #38): the remembered folders' file, its first line ("the remembered folders" below) }
+  RememberMagic = 'VP64-INSTALLER-FOLDERS';
+  RememberFormat = '1';
 
 var
   X86Std, X86M43, VerRows, FileRows, VpFixDlls: TStringList;
@@ -182,6 +193,9 @@ var
   { plan-ui-scale-option.md 3 (the owner, 2026-12-06): UIScale (the interface size in use) follows the ticked sizes and
     the monitor until the player chooses it on the page or their file already sets it (OptUiOwn) }
   OptUiOwn: Boolean;
+  { ticket 5161 (fork #38): the My Games folder and the game folder of the last successful install, still valid ('' =
+    none: today's detection) }
+  RemMyGames, RemGameDir: String;
 
 { ---------------------------------------------------------------- helpers }
 
@@ -230,10 +244,10 @@ begin
     Result := 'thin client: the game draws the map';
 end;
 
-{ ticket 0574 (D195): where players report a problem; upstream's issues since D260 (ticket 0767, 2026-11-25) }
+{ ticket 0574 (D195): where players report a problem; the patch's new-issue page (D337; P64Issues, ticket 5382) }
 function ReportLink: String;
 begin
-  Result := 'https://github.com/artemigkh/Community-Patch-DLL/issues/new';
+  Result := '{#P64Issues}';
 end;
 
 { the off switch as the configuration has it: i2 and i3 change config.ini through vp64helper (installer-notes 9) }
@@ -431,20 +445,20 @@ begin
   Build := KnownExeBuild(Stamp, Size);
   if Build = '' then
   begin
-    Result := 'Civilization V was updated: its CivilizationV_DX11.exe is a build this version of the 64-bit patch does not know (PE stamp 0x' + Format('%.8x', [Stamp]) + ', SizeOfImage 0x' + Format('%.8x', [Size]) + '; it knows Steam builds 4390913 and 26577625). The patch would switch itself off at the game''s start, so it is not installed. Look for a version of the patch that supports this build among the releases, https://github.com/artemigkh/Community-Patch-DLL/releases, then run that installer.';
-    Link := 'https://github.com/artemigkh/Community-Patch-DLL/releases';
+    Result := 'Civilization V was updated: its CivilizationV_DX11.exe is a build this version of the 64-bit patch does not know (PE stamp 0x' + Format('%.8x', [Stamp]) + ', SizeOfImage 0x' + Format('%.8x', [Size]) + '; it knows Steam builds 4390913 and 26577625). The patch would switch itself off at the game''s start, so it is not installed. Look for a version of the patch that supports this build among the releases, {#P64Releases}, then run that installer.';
+    Link := '{#P64Releases}';
     Exit;
   end;
   Report.Add('Game EXE: CivilizationV_DX11.exe is Steam build ' + Build + ' (PE stamp 0x' + Format('%.8x', [Stamp]) + ', SizeOfImage 0x' + Format('%.8x', [Size]) + ').');
   { a known build the product does not support yet (vp_exe_build.h VpExeBuildProductReady): a warning, the player may stop }
   if not ProductReadyExeBuild(Build) then
   begin
-    Msg := 'Civilization V was updated: its CivilizationV_DX11.exe is Steam build ' + Build + ', which this version of the 64-bit patch does not support yet. Installed now, the patch switches itself off at the game''s start (with a message) and the game runs as the normal 32-bit Vox Populi game until a version that supports this build is installed (look among the releases, https://github.com/artemigkh/Community-Patch-DLL/releases).';
+    Msg := 'Civilization V was updated: its CivilizationV_DX11.exe is Steam build ' + Build + ', which this version of the 64-bit patch does not support yet. Installed now, the patch switches itself off at the game''s start (with a message) and the game runs as the normal 32-bit Vox Populi game until a version that supports this build is installed (look among the releases, {#P64Releases}).';
     if not WizardSilent then
       if MsgBox(Msg + #13#10#13#10 + 'Install anyway (Yes), or stop here (No)?', mbConfirmation, MB_YESNO) <> IDYES then
       begin
         Result := Msg + ' Stopped at your choice.';
-        Link := 'https://github.com/artemigkh/Community-Patch-DLL/releases';
+        Link := '{#P64Releases}';
         Exit;
       end;
     if WizardSilent then
@@ -517,11 +531,186 @@ begin
     Result := SteamLibraryGame;
 end;
 
+{ ---------------------------------------------------------------- the remembered folders (ticket 5161, fork #38) }
+
+{ The My Games folder and the game folder of the last successful install are offered first on the next run, on Windows
+  and under Wine/Proton alike (fork #38: a player under Proton browsed to a Steam library on Z:\ and to the Proton
+  prefix's Documents at every update). They are kept in a file of their own,
+  %LOCALAPPDATA%\Vox Populi 64-bit patch\installer-folders.txt (Inno's localappdata constant; UTF-8 with a BOM, one "key<TAB>value" per line after
+  the first line "VP64-INSTALLER-FOLDERS<TAB>1"): not in the install record, which lies under the very My Games folder
+  it would have to name, and not in Inno's previous data (UsePreviousAppDir, GetPreviousData), which lives in the
+  uninstall key this installer does not create (Uninstallable=no, CreateUninstallRegKey=no). Nothing is written to the
+  registry. Written after a successful install only; a removal with "also remove logs, reports and your settings"
+  deletes it. Test mode reads and writes only /P64REMEMBERFILE=<file> (none given: nothing is read or written). }
+function RememberFile: String;
+begin
+  if TestMode then
+    Result := ExpandConstant('{param:P64REMEMBERFILE|}')
+  else
+    Result := ExpandConstant('{localappdata}\Vox Populi 64-bit patch\installer-folders.txt');
+end;
+
+{ The value of the line "Key<TAB>value" ('' = no such line). }
+function RememberValue(const L: TArrayOfString; const Key: String): String;
+var
+  I, P: Integer;
+begin
+  Result := '';
+  for I := 1 to GetArrayLength(L) - 1 do
+  begin
+    P := Pos(#9, L[I]);
+    if (P > 1) and (Copy(L[I], 1, P - 1) = Key) then
+    begin
+      Result := Trim(Copy(L[I], P + 1, Length(L[I])));
+      Exit;
+    end;
+  end;
+end;
+
+{ A remembered My Games folder still holds the game's files: it exists, with the game's config.ini or a MODS folder. }
+function MyGamesHoldsGame(const Dir: String): Boolean;
+begin
+  Result := DirExists(Dir) and (FileExists(AddBackslash(Dir) + 'config.ini') or DirExists(AddBackslash(Dir) + 'MODS'));
+end;
+
+{ Reads the file (InitializeWizard) into RemMyGames and RemGameDir. A remembered folder that no longer exists or no
+  longer holds the game is dropped with one log line, and the run offers today's detection for it. }
+procedure RememberLoad;
+var
+  F, S, Msg: String;
+  L: TArrayOfString;
+begin
+  RemMyGames := '';
+  RemGameDir := '';
+  F := RememberFile;
+  if F = '' then
+    Exit;
+  if not FileExists(F) then
+  begin
+    Log('folders: none remembered (no ' + F + '): today''s detection');
+    Exit;
+  end;
+  if not LoadStringsFromFile(F, L) then
+  begin
+    Log('folders: ' + F + ' cannot be read: today''s detection');
+    Exit;
+  end;
+  if GetArrayLength(L) > 0 then
+  begin
+    S := L[0];
+    if (Length(S) > 0) and (Ord(S[1]) = $FEFF) then
+      L[0] := Copy(S, 2, Length(S));
+  end;
+  if (GetArrayLength(L) < 1) or (L[0] <> RememberMagic + #9 + RememberFormat) then
+  begin
+    Log('folders: ' + F + ' is not a file of remembered folders of format ' + RememberFormat + ': today''s detection');
+    Exit;
+  end;
+  S := RemoveBackslashUnlessRoot(RememberValue(L, 'mygames'));
+  if S <> '' then
+  begin
+    if MyGamesHoldsGame(S) then
+    begin
+      RemMyGames := S;
+      Log('folders: the My Games folder of the last install is offered: ' + S);
+    end
+    else
+      Log('folders: the remembered My Games folder ' + S + ' no longer exists or holds neither config.ini nor MODS: today''s detection');
+  end;
+  S := RemoveBackslashUnlessRoot(RememberValue(L, 'gamedir'));
+  if S <> '' then
+  begin
+    if GameFolderOk(S, Msg) then
+    begin
+      RemGameDir := S;
+      Log('folders: the game folder of the last install is offered: ' + S);
+    end
+    else
+      Log('folders: the remembered game folder no longer holds the game (' + Msg + '): today''s detection');
+  end;
+end;
+
+{ Puts the remembered folders into the wizard's fields: the My Games folder (Inno's destination page) when TakeDir, the
+  game folder when TakeGame. A folder not remembered leaves its field as it is (the destination page's default; the game
+  folder page fills an empty field by detection when it is shown). }
+procedure RememberApply(TakeDir, TakeGame: Boolean);
+begin
+  if TakeDir and (RemMyGames <> '') then
+    WizardForm.DirEdit.Text := RemMyGames;
+  if TakeGame and (RemGameDir <> '') then
+    GameDirPage.Values[0] := RemGameDir;
+end;
+
+{ After a successful install: the folders it used, for the next run. A failure to write is one log line; the install
+  stands. }
+procedure RememberSave;
+var
+  F: String;
+  L: TArrayOfString;
+begin
+  F := RememberFile;
+  if F = '' then
+    Exit;
+  SetArrayLength(L, 4);
+  L[0] := RememberMagic + #9 + RememberFormat;
+  L[1] := 'mygames' + #9 + MyGames;
+  L[2] := 'gamedir' + #9 + GameDir;
+  L[3] := 'release' + #9 + '{#P64Release}';
+  if ForceDirectories(ExtractFileDir(F)) and SaveStringsToUTF8File(F, L, False) then
+    Log('folders: remembered for the next run in ' + F + ': My Games ' + MyGames + '; game ' + GameDir)
+  else
+    Log('folders: ' + F + ' could not be written (the next run offers today''s detection; the install is not affected)');
+end;
+
+{ After a successful removal with "also remove logs, reports and your settings": the file goes too (its folder when
+  empty). }
+procedure RememberForget;
+var
+  F: String;
+begin
+  F := RememberFile;
+  if (F = '') or not FileExists(F) then
+    Exit;
+  if DeleteFile(F) then
+  begin
+    RemoveDir(ExtractFileDir(F));
+    Log('folders: ' + F + ' removed (the remembered folders)');
+  end
+  else
+    Log('folders: ' + F + ' could not be removed');
+end;
+
+{ test mode only (/P64TEST=1 /P64FOLDERTEST=<file>, written at InitializeWizard): what a run without /DIR and /GAMEDIR
+  would offer. The fields are set as such a run has them (the destination page's default, an empty game folder),
+  RememberApply runs on them, and they are read back: "mygames|<folder>|remembered|detection" and
+  "gamedir|<folder>|remembered|detection" (an empty game folder: the page fills it by detection when shown), in UTF-8.
+  The test's /DIR and /GAMEDIR are put back afterwards. The default is DefaultDirName's text (a static test keeps the
+  two the same). }
+procedure RememberSelfTest(const OutFile: String);
+var
+  DirKeep, GameKeep, Src: String;
+  L: TArrayOfString;
+begin
+  DirKeep := WizardForm.DirEdit.Text;
+  GameKeep := GameDirPage.Values[0];
+  WizardForm.DirEdit.Text := ExpandConstant('{userdocs}\My Games\Sid Meier''s Civilization 5');
+  GameDirPage.Values[0] := '';
+  RememberApply(True, True);
+  SetArrayLength(L, 2);
+  if (RemMyGames <> '') and (MyGames = RemMyGames) then Src := 'remembered' else Src := 'detection';
+  L[0] := 'mygames|' + MyGames + '|' + Src;
+  if (RemGameDir <> '') and (GameDir = RemGameDir) then Src := 'remembered' else Src := 'detection';
+  L[1] := 'gamedir|' + GameDir + '|' + Src;
+  WizardForm.DirEdit.Text := DirKeep;
+  GameDirPage.Values[0] := GameKeep;
+  SaveStringsToUTF8File(OutFile, L, False);
+end;
+
 { ---------------------------------------------------------------- the checks }
 
-{ A running game: CivilizationV.exe, CivilizationV_DX11.exe, CivilizationV_Tablet.exe, or a server.exe whose path has a
-  VP64 folder. In test mode only processes whose path lies under /P64PROCROOT count (the workstation runs other test
-  games). Returns the first one found as text, or ''. }
+{ A running game: CivilizationV.exe, CivilizationV_DX11.exe, CivilizationV_Tablet.exe, or the patch's server whose path
+  has a VP64 folder: VP64Server.exe (ticket 5135, D366), or server.exe of a release before it. In test mode only
+  processes whose path lies under /P64PROCROOT count (the workstation runs other test games). Returns the first one found as text, or ''. }
 function RunningGame: String;
 var
   Locator, Service, Set_, Obj: Variant;
@@ -545,7 +734,7 @@ begin
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Set_ := Service.ExecQuery('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process WHERE Name = ''CivilizationV.exe'' OR Name = ''CivilizationV_DX11.exe'' OR Name = ''CivilizationV_Tablet.exe'' OR Name = ''server.exe''');
+    Set_ := Service.ExecQuery('SELECT Name, ExecutablePath, ProcessId FROM Win32_Process WHERE Name = ''CivilizationV.exe'' OR Name = ''CivilizationV_DX11.exe'' OR Name = ''CivilizationV_Tablet.exe'' OR Name = ''VP64Server.exe'' OR Name = ''server.exe''');
     for I := 0 to Set_.Count - 1 do
     begin
       Obj := Set_.ItemIndex(I);
@@ -555,7 +744,7 @@ begin
         Path := Obj.ExecutablePath;
       if (Root <> '') and (Pos(Root, Lowercase(Path)) <> 1) then
         Continue;
-      if (Name = 'server.exe') and (Pos('\vp64\', Lowercase(Path)) = 0) then
+      if ((Name = 'vp64server.exe') or (Name = 'server.exe')) and (Pos('\vp64\', Lowercase(Path)) = 0) then
         Continue;
       Result := Obj.Name + ' (process ' + IntToStr(Obj.ProcessId) + ')';
       Exit;
@@ -757,7 +946,14 @@ begin
   if '{#P64VpuiWhere}' <> '' then
     VpuiWarn := VpuiWarn + ' ({#P64VpuiWhere})';
   VpuiWarn := VpuiWarn + ', with or without this patch.';
-  VpuiFix := 'To fix it, run Vox Populi {#P64VPVersion}''s own installer once (it puts these files in place), or copy the VPUI folder of Vox Populi {#P64VPVersion} into ' + AddBackslash(GameDir) + 'Assets\DLC, replacing the old one. This installer does not change that folder (the one file of the game folder it may change is EUI''s Assets\DLC\UI_bc1\GameSetup\PopulateUniques.lua, only when it is Vox Populi''s own, as one of its Lua fixes).';
+  VpuiFix := 'To fix it, run Vox Populi {#P64VPVersion}''s own installer once (it puts these files in place), or copy the VPUI folder of Vox Populi {#P64VPVersion} into ' + AddBackslash(GameDir) + 'Assets\DLC, replacing the old one.';
+  { ticket 5384: the LoadMenu.lua sentence only for a build whose Lua fixes add that file (5.5's; ticket 5381: and
+    5.5.1's, by pull request 13827, MC 37589). No line here may start with the hash sign: ISPP reads it as a directive. }
+#if P64VpFixAddsFile
+  VpuiFix := VpuiFix + ' This installer does not change that folder, except that its Lua fixes may add one file to it, VPUI\FrontEnd\LoadMenu.lua (Vox Populi''s fix of the load menu), where there is none. The only other file of the game folder it may change is EUI''s Assets\DLC\UI_bc1\GameSetup\PopulateUniques.lua, only when it is Vox Populi''s own, as one of its Lua fixes.';
+#else
+  VpuiFix := VpuiFix + ' This installer does not change that folder. The only file of the game folder it may change is EUI''s Assets\DLC\UI_bc1\GameSetup\PopulateUniques.lua, only when it is Vox Populi''s own, as one of its Lua fixes.';
+#endif
   if WizardSilent then
     Report.Add('WARNING: ' + VpuiWarn + ' ' + VpuiFix + ' (Silent install: installed anyway.)')
   else
@@ -1160,7 +1356,8 @@ end;
 { The data is payload.iss's P64OptData, written by build_installer.py from the staged server.exe's own option table
   (tools/installer/options_schema.py; installer-notes 16): OptOpts 'section|key|default|min|max|kind|start|locked|parent|title'
   (kind B = a checkbox, R = radio buttons, T = a text option as one checkbox with its default text in an eleventh field,
-  ticket 0745: unticked writes Key = "", ticked keeps the player's own text or writes the default), OptHelp the help, OptVals 'option|lo|hi|caption' per radio button, OptItems
+  ticket 0745: unticked writes Key = "", ticked keeps the player's own text or writes the default), OptHelp the help, OptVals 'option|lo|hi|caption' per radio button
+  (ticket 5388: '...|caption|offer' on the "a to b" button that holds the release's offer for its number box), OptItems
   'S|section' or 'O|depth|option' in display order. OptValue holds what the page shows; a box under a parent that is
   off is greyed but keeps its own tick. The list's State property cannot be written from a script (ISCC 6.2.2: "Read-only
   property", although the help lists it read write), and its Checked makes a parent's tick from its children's, so every
@@ -1432,13 +1629,16 @@ begin
       Log('options page: ' + OptKey(I) + ' = ' + IntToStr(V) + ' from ' + AddBackslash(MG) + 'VP64Options.ini');
     end;
   OptUiPreselect;
-  { the number boxes start at the value when it lies in their range }
+  { the number boxes start at the value when it lies in their range; else (ticket 5388, D392) at the release's offer,
+    the row's fifth field when it has one, so that choosing the range writes the offered value }
   for J := 0 to OptVals.Count - 1 do
   begin
     I := StrToIntDef(RowField(OptVals[J], 0), 0);
     if (StrToIntDef(RowField(OptVals[J], 1), 0) < StrToIntDef(RowField(OptVals[J], 2), 0)) and
        (OptValue[I] >= StrToIntDef(RowField(OptVals[J], 1), 0)) and (OptValue[I] <= StrToIntDef(RowField(OptVals[J], 2), 0)) then
-      OptRowText[J] := IntToStr(OptValue[I]);
+      OptRowText[J] := IntToStr(OptValue[I])
+    else if RowField(OptVals[J], 4) <> '' then
+      OptRowText[J] := RowField(OptVals[J], 4);
   end;
 end;
 
@@ -1816,12 +2016,15 @@ end;
 
 { Test mode only (/P64TEST=1 /P64PAGETEST=<file>, hermetic tests): the page's logic without a window. Loads the values
   for /DIR, clicks the lines /P64PAGECLICKS names ("Key" toggles a checkbox, "Key=V" chooses the radio button holding V
-  and, for an "a to b" button, types V into its box) as a click does (the list's own toggle, then the page's handler),
-  and writes one line per list line ("line|level|caption|state|enabled") and the choices ("choice|Section|Key|V|default"). }
+  and, for an "a to b" button, types V into its box; ticket 5388: "Key@V" chooses that button without typing, as a
+  player who only clicks it) as a click does (the list's own toggle, then the page's handler), and writes one line per
+  list line ("line|level|caption|state|enabled"), the number boxes as they stand after the clicks ("box|Key|lo|hi|text",
+  ticket 5388) and the choices ("choice|Section|Key|V|default"). }
 procedure OptPageSelfTest(const OutFile: String);
 var
   Clicks, Item, Key, Out_: String;
   P, K, I, V, J: Integer;
+  NoType: Boolean;
   Lines: TStringList;
 begin
   OptLoad(RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}')));
@@ -1837,6 +2040,12 @@ begin
     if Item = '' then
       Continue;
     P := Pos('=', Item);
+    NoType := False;
+    if P = 0 then
+    begin
+      P := Pos('@', Item);   { ticket 5388: choose the button, type nothing }
+      NoType := P > 0;
+    end;
     if P > 0 then
     begin
       Key := Copy(Item, 1, P - 1);
@@ -1868,7 +2077,7 @@ begin
           begin
             OptList.Checked[K] := True;
             OptClickCheck(OptList);
-            if OptNumBox.Visible then
+            if OptNumBox.Visible and not NoType then
             begin
               OptNumBox.Text := IntToStr(V);
               OptNumChange(OptNumBox);
@@ -1889,6 +2098,10 @@ begin
       if OptList.ItemEnabled[K] then Out_ := Out_ + '|enabled' else Out_ := Out_ + '|disabled';
       Lines.Add(Out_);
     end;
+    for J := 0 to OptVals.Count - 1 do   { ticket 5388: each "a to b" button's number box }
+      if StrToIntDef(RowField(OptVals[J], 1), 0) < StrToIntDef(RowField(OptVals[J], 2), 0) then
+        Lines.Add('box|' + OptKey(StrToIntDef(RowField(OptVals[J], 0), 0)) + '|' + RowField(OptVals[J], 1) + '|' +
+          RowField(OptVals[J], 2) + '|' + OptRowText[J]);
     Out_ := OptCheck;
     Lines.Add('check|' + Out_);
     OptToChoices;
@@ -2042,6 +2255,14 @@ begin
     False, '');
   GameDirPage.Add('');
   GameDirPage.Values[0] := ExpandConstant('{param:GAMEDIR|}');
+  { ticket 5161 (fork #38): the folders of the last successful install, offered first where /DIR and /GAMEDIR name
+    none (test mode always names both: its runs only read and write /P64REMEMBERFILE, and /P64FOLDERTEST shows what a
+    run without them would offer) }
+  RememberLoad;
+  if not TestMode then
+    RememberApply(ExpandConstant('{param:DIR|}') = '', GameDirPage.Values[0] = '');
+  if TestMode and (ExpandConstant('{param:P64FOLDERTEST|}') <> '') then
+    RememberSelfTest(ExpandConstant('{param:P64FOLDERTEST|}'));
 
   ChecksPage := CreateOutputMsgMemoPage(GameDirPage.ID, 'Checks', 'What the installer found.',
     'Nothing has been changed yet.', '');
@@ -2125,7 +2346,7 @@ begin
   begin
     Lead := 'The patch is installed (' + VariantName(Variant) + ', ' + ConfigName + ').';
     Details :=
-      'How to tell it runs: while a game is set up or running, Task Manager lists server.exe, and the game window''s title does not end with "VP64 64-bit patch OFF".' + #13#10#13#10 +
+      'How to tell it runs: while a game is set up or running, Task Manager lists VP64Server.exe, and the game window''s title does not end with "VP64 64-bit patch OFF".' + #13#10#13#10 +
       OffSwitchText + #13#10#13#10 +
       'When something goes wrong, the patch writes a report under ' + AddBackslash(MyGames) + 'VP64\reports. Please report problems at ' + ReportLink + ' and attach that report.' + #13#10#13#10 +
       DiagReportText + #13#10#13#10 +
@@ -2786,7 +3007,11 @@ begin
       FailText := 'The removal failed: ' + Err;
     end
     else
+    begin
       Log('removed: ' + FoundRelease + ' from ' + FoundCpDir);
+      if RemoveLogsBox.Checked then
+        RememberForget;   { ticket 5161 }
+    end;
   end
   else
   begin
@@ -2794,7 +3019,8 @@ begin
     { ticket 0638 (D225): Vox Populi's own Lua fixes, when they apply and the box is ticked }
     P64VpFixDir := '';
     P64VpFixOffNote := '';
-    { ticket 5158: a fix of EUI's own file (UI_bc1) goes under the game folder's Assets\DLC }
+    { ticket 5158: a fix of EUI's own file (UI_bc1) goes under the game folder's Assets\DLC; ticket 5295: so does
+      the one file added to Vox Populi's interface folder (VPUI\FrontEnd\LoadMenu.lua) }
     P64VpFixGameDir := GameDir;
     if P64ShouldExtractFix then
       P64VpFixDir := ExpandConstant('{tmp}\payload\vpfix')
@@ -2822,6 +3048,7 @@ begin
         Log('vpfix: ' + P64VpFixSummary);
       FontsStep;
       UiArtStep;
+      RememberSave;   { ticket 5161 }
     end;
   end;
   if P64Exit <> 0 then

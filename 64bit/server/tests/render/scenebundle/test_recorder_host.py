@@ -168,6 +168,8 @@ def test_bundle_from_the_host(rig, tmp_path, checker):
     # ticket 5175 (rule A): farm fields at or above the routes' priority under the roads, as the live side ran it
     # ([Extras] FixFieldsOverRoads default 1)
     assert m["render_config"]["render_farm_fields_under_routes"] == "1", m["render_config"]
+    # ticket 5243 (rule A): the forest's decals made ahead, as the live side ran it (default 1)
+    assert m["render_config"]["render_forest_shadow_ahead"] == "1", m["render_config"]
     # ticket 5065 (rule A): a walking unit's work and fortify after its walk, as the live side ran it (default 1)
     assert m["render_config"]["render_units_orders_after_walk"] == "1", m["render_config"]
     # ticket 5052 (rule A): the trigger names as the live side ran them (striker weapon default 1 since W76, MC #10847;

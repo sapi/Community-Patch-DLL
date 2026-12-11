@@ -496,8 +496,8 @@ void Scene::liveTerrainStep()
 				if(const liveterrain::MapSeedFaultFn rep = liveterrain::GetMapSeedFaultReport())
 					rep(v.line);
 				else
-					RNote("LOUD: live terrain: no D118 report writer is registered (it lives beside the seed reader in "
-					      "server/src/srv_liveterrain_seed.cpp): the fault is in this log only");
+					RNote("LOUD: live terrain: no error report writer is registered (it lives beside the seed reader in "
+					      "server/src/srv_liveterrain_seed.cpp): the fault is in this log only");   // the D118 report
 			}
 		}
 		m_live->onField(std::move(in), recs);

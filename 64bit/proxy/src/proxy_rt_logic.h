@@ -38,7 +38,8 @@ std::string ResolvePath(const std::string& base, const std::string& p);
 //   <proxy dir>/CvGameCore_Expansion2.dll        the proxy (x86)
 //   <proxy dir>/CvGameCore_Expansion2_x86.dll    the original 32-bit DLL (mode=off loads it)
 //   <proxy dir>/vpproxy.ini
-//   <proxy dir>/VP64/                            server.exe, CvGameCore_Expansion2_x64.dll (the x64 DLL; see
+//   <proxy dir>/VP64/                            VP64Server.exe (server.exe before ticket 5135; see ServerExeName),
+//                                                CvGameCore_Expansion2_x64.dll (the x64 DLL; see
 //                                                X64DllName), lua51_x64.dll, CvGameDatabase_x64.dll,
 //                                                CvLocalization_x64.dll
 //   <proxy dir>/VP64/run/<yyyymmdd-hhmmss>-<pid>-<n>/   one folder per boot (logs, server.cfg, server outputs); in an
@@ -50,6 +51,10 @@ std::string ResolvePath(const std::string& base, const std::string& p);
 // when the new one is absent, so every development and test layout keeps working.
 #define VP64_X64_DLL_FILE "CvGameCore_Expansion2_x64.dll"
 #define VP64_X64_DLL_FILE_OLD "CvGameCore_Expansion2.dll"
+// Ticket 5135 (D366, 2026-12-02): the 64-bit server's program is VP64Server.exe, so that a player can tell it in Task
+// Manager. Older packs and test layouts have server.exe: it is used when VP64Server.exe is absent (ServerExeName).
+#define VP64_SERVER_EXE_FILE "VP64Server.exe"
+#define VP64_SERVER_EXE_FILE_OLD "server.exe"
 struct Settings
 {
 	// where the settings came from
@@ -60,7 +65,7 @@ struct Settings
 	std::string fallbackDll;  // fallback_dll= (default <proxy dir>/CvGameCore_Expansion2_x86.dll)
 	// the D28 layout
 	std::string x64Dir;       // x64_dir= (default <proxy dir>/VP64)
-	std::string serverExe;    // server_exe= (default <x64 dir>/server.exe)
+	std::string serverExe;    // server_exe= (default <x64 dir>\ServerExeName(x64 dir): VP64Server.exe, ticket 5135)
 	std::string x64Dll;       // the x64 DLL server.cfg's dll= names: <x64 dir>\X64DllName(x64 dir, "") after
 	                          // ParseSettings; with pack=1 the proxy replaces it by the checked manifest's file (issue 2606)
 	std::string serverConfig; // server_config= (default: written by the proxy into the boot's run folder)
@@ -132,6 +137,9 @@ struct Settings
 // Issue 2606: the x64 DLL's file name in x64Dir. manifestFile (the pack manifest's x64_dll.file, checked with pack=1)
 // wins when not empty; otherwise VP64_X64_DLL_FILE when that file exists in x64Dir, else VP64_X64_DLL_FILE_OLD.
 std::string X64DllName(const std::string& x64Dir, const std::string& manifestFile);
+// Ticket 5135 (D366): the server's file name in x64Dir: VP64_SERVER_EXE_FILE unless only VP64_SERVER_EXE_FILE_OLD
+// exists there (an older pack or test layout); with neither present the new name (the start then fails as before).
+std::string ServerExeName(const std::string& x64Dir);
 // Issues 0148 and 2606: where the patch's run-time files go in an installed game: <the player's user folder>\Logs\VP64,
 // the user folder being the folder of the game's config.ini, where the error report goes too (ProxyReport::Root). Both
 // VP forms, matched on path by folder names in any case:
@@ -341,4 +349,72 @@ private:
 	uint32_t m_next;
 	std::vector<uint8_t> m_bufs[kSlots];
 };
+
+// ================================================================================================ server.exe's environment
+// Ticket 5235 (K60, fork #53): under Wine/Proton DXVK makes the server's D3D 11 device, and Proton sets DXVK_LOG_LEVEL=none
+// unless PROTON_LOG is set, so no VP64 report from Linux held DXVK's own lines (its "Timeout occured, GPU likely hung."
+// device loss among them). Under Wine server.exe gets DXVK_LOG_LEVEL=warn when the variable is unset or "none", and
+// DXVK_LOG_PATH=<the run folder> when it is unset, so DXVK writes server_d3d11.log and server_dxgi.log there and the
+// report's run-folder tails take them. A player's own value (PROTON_LOG's "info", a path of theirs) is kept. On Windows
+// nothing is set (no DXVK there). curLevel / curPath: the proxy's current values, NULL when unset; runDir "" = no run
+// folder (no path set). Returns the assignments; empty = server.exe inherits the proxy's environment unchanged.
+// Ticket 5260 (K60 fallback, fork #53; DXVK issue doitsujin/dxvk#6067: an NVIDIA driver fault on RTX 50 boards with
+// DXVK's descriptor heap): heapOff ([Compatibility] ProtonDescriptorHeapOff = 1) under Wine gives server.exe DXVK_CONFIG
+// with "dxvk.enableDescriptorHeap = False" (DxvkConfigHeapOff) unless the player's DXVK_CONFIG (curConfig, NULL = unset)
+// already names that option; then, as with key 0 or on Windows, DXVK_CONFIG is not set. Its assignment comes last.
+// Ticket 5270 (NVIDIA-only value): heapOff is the key's value: 0 = never, 1 = always (the default, D384), 2 = only when
+// gpuVendor is NVIDIA (0x10DE) or unknown (0; the safe side) (DxvkHeapOffWanted); gpuVendor is HeapGpuVendor's answer.
+struct EnvAssign
+{
+	std::wstring name, value;
+};
+std::vector<EnvAssign> ServerDxvkEnv(bool underWine, const std::wstring& runDir, const wchar_t* curLevel,
+                                     const wchar_t* curPath, const wchar_t* curConfig, int heapOff, uint32_t gpuVendor = 0);
+// ---- ticket 5270: the adapter vendor under Wine, read from Vulkan (DXGI is masked) ----
+// DXVK's DXGI reports an NVIDIA adapter as AMD (0x1002) unless NVAPI is enabled (dxgi.hideNvidiaGpu, default Auto;
+// doitsujin/dxvk 9e57fa0b2 src/dxgi/dxgi_options.cpp 223-225, src/dxgi/dxgi_adapter.cpp 418-446), so the proxy reads the
+// Vulkan physical devices that DXVK itself builds its adapters from (research/06 known-crash-causes.md, K60, ticket 5270).
+const uint32_t kGpuVendorNvidia = 0x10DE, kGpuVendorAmd = 0x1002, kGpuVendorIntel = 0x8086;
+struct GpuSeen
+{
+	uint32_t vendor;   // VkPhysicalDeviceProperties::vendorID
+	int type;          // VkPhysicalDeviceType: 0 other, 1 integrated, 2 discrete, 3 virtual, 4 CPU
+	std::string name;  // deviceName (UTF-8)
+};
+// "NVIDIA", "AMD", "Intel", "unknown" (0) or "0x<hex>".
+std::string GpuVendorName(uint32_t vendor);
+// The vendor that value 2 decides on. server.exe draws on the EXE's adapter (its LUID arrives in the scene header) or
+// else the one with the most video memory; the proxy starts server.exe before either is known, so: among the devices
+// DXVK would list (the CPU devices only when there is no other), NVIDIA when any is NVIDIA, else the vendor of the
+// first in DXVK's order (discrete, integrated, virtual, then the rest; the Vulkan order inside each); 0 when none.
+uint32_t HeapGpuVendor(const std::vector<GpuSeen>& gpus);
+// Whether server.exe gets the descriptor heap off: value 0 no; 1 yes; 2 when vendor is NVIDIA or 0 (unknown); any other
+// value as 1 (the default).
+bool DxvkHeapOffWanted(int value, uint32_t vendor);
+// The boot line's list: "NVIDIA 'name' discrete, AMD 'name' integrated" ("none" when empty).
+std::string GpuListText(const std::vector<GpuSeen>& gpus);
+// Reads the Vulkan physical devices: the first of dlls (NULL = winevulkan.dll then vulkan-1.dll, DXVK's own order) that
+// exports vkGetInstanceProcAddr; a Vulkan 1.0 instance with no layer and no extension; vkEnumeratePhysicalDevices;
+// vkGetPhysicalDeviceProperties; the instance destroyed. The library is not unloaded (the EXE's DXVK uses it). True with
+// *source = the DLL's name and *gpus filled (possibly empty); false with *why = one line (no library, no entry point,
+// the VkResult of a failed call, or a fault inside the driver, caught).
+bool ReadVulkanGpus(std::vector<GpuSeen>* gpus, std::string* source, std::string* why, const wchar_t* const* dlls = NULL,
+                    size_t ndlls = 0);
+// Ticket 5260: DXVK_CONFIG's value for server.exe. DXVK (src/util/config/config.cpp, Config::getUserConfig and
+// parseUserConfigLine at Proton Experimental's 9e57fa0b2) splits DXVK_CONFIG at every ';'; an entry is blanks (space, tab,
+// CR), a key of [0-9A-Za-z._], blanks, '=', a value; keys are case-sensitive; an entry without '=' is ignored; an entry
+// "[name.exe]" makes the entries after it apply only to that program. When cur (the player's value; NULL or "" = unset)
+// has no entry that DXVK reads as the key dxvk.enableDescriptorHeap, *out = kDxvkHeapOffEntry + "; " + cur (the entry
+// alone when cur is unset) and the result is true: put in FRONT, so that a "[name.exe]" entry of the player's cannot
+// confine it to another program; else false and *out is left alone (the player's own value for the option is kept).
+extern const wchar_t kDxvkHeapOffEntry[];  // L"dxvk.enableDescriptorHeap = False"
+bool DxvkConfigHeapOff(const wchar_t* cur, std::wstring* out);
+// A Unicode environment block for CreateProcessW (with CREATE_UNICODE_ENVIRONMENT): the parent's entries
+// (double-NUL-terminated, as GetEnvironmentStringsW gives it; NULL = none) without those whose name is in set (names
+// compared case-insensitively), then set's entries in order; double-NUL-terminated.
+std::vector<wchar_t> MergeEnvBlock(const wchar_t* parent, const std::vector<EnvAssign>& set);
+// Ticket 5283: the player's sentence for a proxy/server pair whose wire protocol versions differ (vp_wire.h
+// kWireProtocol; theirs 0 = the server sent none, it is older than the check): both numbers and the remedy (run the
+// VP64 patch installer again). The D118 report's failure detail and, with its prefix, the popup's summary.
+std::string WireMismatchText(uint32_t mine, uint32_t theirs);
 }  // namespace ProxyLogic

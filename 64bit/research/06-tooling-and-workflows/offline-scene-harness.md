@@ -2987,7 +2987,8 @@ unchanged since the first build), and the layout's bin from ticket 0551's valida
 out under the pins folder). SHA-256: server.exe `7cae2cc5...`, proxy `31ea1875...`, composite `65460118...`,
 recorder_test.exe `bb80d748...`, sceneshot.exe `c0aefa06...`. Every bundle's scene.json carries these pins and the EXE
 `04cfdc71...`. The first link of that `build_all` failed in 0.0 s with lld-link rc 3221225794 (0xC0000142,
-STATUS_DLL_INIT_FAILED: the "no process could start" state of upstream-fix-batch-2.md); the repeat linked [L]. The first
+STATUS_DLL_INIT_FAILED: the "no process could start" state of upstream-fix-batch-2.md; since 2026-12-04 read as a
+process tree left on a console without a host, test-runs-no-error-boxes.md 2-3 [I]); the repeat linked [L]. The first
 build (03:17-03:36, `build_4883.sh all`, the batch-4 pin c29442e8c, layout `x64-c29442e8-p58724e0`; server.exe
 `8fef58d7...`) recorded the first series, which is not the library (below).
 
@@ -4204,3 +4205,34 @@ Written 2026-11-29 14:2x EST by impl-0908s2 (branch `task-0908s2-uprez-changed-f
   same. scene.json's `save.turn` reads 8 (the run's `state_load` turn), where the old bundle said 9. The recorder's
   pins stamp reads `deps/dll.lock` (main's 5.5 pin) unless the wrapper points it at `deps/vp-5.4.8/` as
   `rec0978.py` does: a 5.4.8 recording through `recorder_live.py` alone would name the wrong x64 pin commit.
+- **Recorded again (ticket 5191, W245 2026-12-04, impl-5191 2026-12-05) [L]/[C].** After 5176 (a route S walk's move
+  waits for the walk's first EXE position; unit-combat-server.md 18.89) the 0978 bundle replayed later figures from
+  frame 1388 (a dated `KNOWN_GAPS` entry in `test_offline_equals_live.py`). Recorded again by 0978's recipe on main
+  648154465's 5.4.8 server (`server/evidence/0042/5191/live5191.sh`, c5h-a, EXE 4390913, 2026-12-04 05:50-05:57):
+  **`C5H-0742-OVERTAKE_0009_20261204-055050_workstation`** (format 12, 450 frames from 1497, 9 dumps 1497..1897 every
+  50, 4.2 GB; damage A 10 / B 74 / C 13 / D 45 as before), byte-equal 9/9 with that main's sceneshot and again with the
+  readers of 2026-12-05 08:13 and 17:13 (5160, 5215 and later units and render changes merged in between). Swapped by
+  `swap5191.py` (old bundle to `retired/` with a RETIRED.log line, `index-before-5191.json` kept, `--undo` exists),
+  scenerun baseline made and compared (`baselines5191.sh`), `scenelib.py sync` and `check`; `KNOWN_GAPS` is empty again;
+  F: index.json `cc809bb738cfb19e...` (the one before kept as `index-before-5191.json`, `22e1aab94bdaeaad...`); rule A
+  (`rulea5191.sh`, 2026-12-05 17:38-18:38, alone on the MC's order, the C: copy): render-host 321, scenebundle-programs 5,
+  scenebundle-py 42, **offline-equals-live 18 passed, 0 xfailed** (617 s), `run_all: OK`. From now on an
+  `offline-equals-live` failure on this bundle is not 5176's gap. The span's first frame was 1497 this time (frame ids are the server's own count). Main's recorder writes
+  format 12 since 5203 (`minimap.c5mm`), so a swap script copied from 0978's must accept 12. A one-bundle
+  offline-equals-live needs no library copy: point `C5_SCENE_LIBRARY` at a plain folder holding that bundle alone
+  (`oel5191.sh new`). `scenelib.py sync` refuses below 40 GB free on C: (`--floor-gb`): free C: space before a swap,
+  or the C: copy stays Stale and blocks every rule A.
+- **Gap again from 5237 (ticket 5262, impl-5262, 2026-12-06) [C].** From main 53f7de42e (5237, 2026-12-05 17:10: a
+  walk's figures stop at the EXE root's second standing frame, `UnitsCore::setWalkStops`, default on, no key;
+  unit-server-scene.md 23.7) this bundle replays frame 1497 equal and frames 1547-1897 different (colour 23,621-35,038
+  of 3,603,694 pixels, depth too). 5191's rule A passed only because its branch head b598aaf2a predates 5237's merge;
+  5237's own rule A saw the old bundle, xfailed by 5176's entry. Offline bisect (`server/evidence/5262/`, sceneshot
+  `--dumped --compare` on the C: copy, sceneshot from a git archive per commit): b598aaf2a 9/9 byte-equal; 53f7de42e
+  and main e40665035 fail with identical COMPARE lines and shot hashes; both with `m_walkStops = false` 9/9 byte-equal;
+  no later merge (5239's controller skip, 5118, the roads) moves this replay. **A dated `KNOWN_GAPS` entry from frame
+  1547** (the MC's choice, thread 5262 #32530): main's player 1 xfailed, the off player fails with the entry's
+  "remove" message. The re-record by 5191's route waits for workstation launches (5229); its ticket removes the entry.
+  **Rule for the next units change:** a change in the units scene that moves a figure in a recorded walk or fight moves
+  this bundle (the first live bundle with walks into fights, section 43) `[I]`; bisect it with
+  `arm5262.sh src|build|shot` (one sceneshot build about 4-7 min, one replay about 1 min, no game) before blaming the
+  replay.

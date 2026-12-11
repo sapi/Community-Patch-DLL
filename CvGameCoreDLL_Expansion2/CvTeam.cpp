@@ -3062,7 +3062,12 @@ void CvTeam::updateTeamStatus()
 	m_bIsMinorTeam = false;
 	m_bIsObserverTeam = false;
 
-	//one member determines the result
+	// One minor member makes a minor team. An observer team is one whose members are ALL observer slots: a team that
+	// also holds a playing civ stays that civ's team. A game set up from a World Builder map can put a major (or a
+	// city-state) on the team of an unused major slot, which CvPreGame turns into an observer slot; marking that whole
+	// team observer made the civ neither major nor minor, and the first city-state quest given to it stopped the
+	// game in CvMinorCivQuest::IsComplete. Runs on load too (CvPlayer::Read), so such a save plays on.
+	int iNumObservers = 0;
 	for(std::vector<PlayerTypes>::const_iterator iI = m_members.begin(); iI != m_members.end(); ++iI)
 	{
 		if (CvPreGame::isMinorCiv(*iI))
@@ -3073,10 +3078,23 @@ void CvTeam::updateTeamStatus()
 		CvPlayer& kPlayer = GET_PLAYER(*iI);
 		if (kPlayer.isObserver())
 		{
-			m_bIsObserverTeam = true;
+			iNumObservers++;
+		}
+	}
+	m_bIsObserverTeam = iNumObservers > 0 && iNumObservers == (int)m_members.size();
+
+	if (iNumObservers > 0 && !m_bIsObserverTeam)
+	{
+		// logged once per team and game session
+		static bool s_abLogged[MAX_TEAMS] = {};
+		if (m_eID >= 0 && m_eID < MAX_TEAMS && !s_abLogged[m_eID])
+		{
+			s_abLogged[m_eID] = true;
+			CUSTOMLOG("Team %d has %d observer slot(s) among %d members: kept as a playing team", (int)m_eID, iNumObservers, (int)m_members.size());
 		}
 	}
 }
+#line 3080
 
 //	--------------------------------------------------------------------------------
 bool CvTeam::isMajorCiv() const

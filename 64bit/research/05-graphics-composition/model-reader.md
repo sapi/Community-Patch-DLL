@@ -156,6 +156,60 @@ order chosen here makes the larger, probably newer loose copies lose; `research/
 (script VFS: DLC by package priority, mods over DLC) suggests the opposite. **The EXE's mount order is not known**
 and decides which model is drawn.
 
+### 3.1 An optional `.fxsxml` entry without a file attribute is skipped, not fatal (ticket 5261, 2026-12-05)
+
+impl-5261 (account A), 2026-12-05 19:03-22:30 EST, branch `task-5261-fxsxml-trigger-no-file` from main 4a420d629.
+Known crash cause: `../06-tooling-and-workflows/known-crash-causes.md` (row text in `server/evidence/5261/k-row.md`).
+
+**Why.** Fork #63 (a player, 2026-12-05; 0.1b7, VP 5.5 + EUI, 43-civ variant, '(6) Future Age for VP' from its
+repository folder): the game ended while loading a map, exit 5, code `render-units`, `units: pre-check: 1 of 432 art
+rows failed: UNIT_FW_HYDRA ... BadModel: ... hydra.fxsxml (...): line 36: <TimedTrigger> without a file attribute`
+(the VP64 report, D308, outside git). Cause `[C]`: `parse_fxsxml` (`models/src/art_xml.cpp`) refused the whole model
+when ANY of Mesh, Animation, Texture, DecisionTree, TimedTrigger, AnimGraph, StateMachine lacked a usable `file`
+(absent or empty); `ArtResolver::resolve_uncached` turns `Err::Xml` into `BadModel`, the pre-check refuses the row and the
+server ends the game (D118). The stock game loads this unit `[I]` (the player plays the mod on the 32-bit game; what
+the engine itself does with a trigger entry that names no file is not in the knowledge base).
+
+**The rule as built `[C]`.**
+- `<TimedTrigger>`, `<DecisionTree>`, `<AnimGraph>`, `<Texture>` without a usable `file` only add an optional reference
+  (a sound/effect timeline, a landmark decision tree, an animation graph, a texture preload hint; textures bind by the
+  `.gr2` material, section 3 above): the entry is left out and listed in `FxsAsset::skipped` (`FxsSkipped` {element,
+  line}, `text()` = `line N: <Element> without a file attribute`); the other entries and the model load as before.
+- `<Mesh>`, `<Animation>`, `<StateMachine>` without a file still refuse the model (`Err::Xml`, the same text): without
+  the mesh nothing is drawn, an animation entry without its clip has no meaning, and the controller needs the state
+  machine (`render/src/unitanim/controller.cpp` `MachineNotFound`). D118 and D377 keep their meaning.
+- `resolve_fxsxml` (`models/src/art_resolve.cpp`) copies the list into `ResolvedArt::skipped` and names each in
+  `problems` (`skipped entry of <fxsxml>: line N: ...`, not fatal).
+- The units pre-check (`render/src/units/precheck.cpp`) puts one warning per skipped entry, art row and member on the
+  row, which stays Ok: `FxsEntryWithoutFile: <art row>: member <m>: <fxsxml> (<origin>): line N: <Element> without a
+  file attribute; the entry is skipped (the unit is drawn)`. The server logs it as `units: pre-check warning (the unit
+  is drawn): ...` and counts the kind in its summary line (`srv_units_scene.cpp` counts kinds generically; no server
+  change). For the player's file this is `... hydra.fxsxml (...): line 36: <TimedTrigger> without a file attribute ...`.
+- The landmark library, the path models and the projectile models use the same parser: they load such a model now too.
+
+**Census `[C, 2026-12-05]`.** 1,681 `.fxsxml` (the 3100 extraction `D:/c5-64bit-work/3100/extract` plus the `Assets`
+folder of the `render_game_dir` install, VP as DLC) have 0 entries of the seven elements without a usable file: the
+rule changes nothing for the stock game, DLC or VP. The mod's own art was not scanned: its repository was not
+downloaded (a download needs the owner's word, as for 5211), so whether other Future Age models have such entries is
+not known; the warning names each one at the first game.
+
+**Tests `[C]`.** Failing-first (`server/evidence/5261/failing_first_test_art.out.txt`, main 4a420d629 with the new tests):
+`test_art` 212 checks, 30 failures (each of five entries refused the model). With the fix:
+- `models/tests/test_art.cpp` `test_fxsxml_entry_without_file`: a `<TimedTrigger>` without file, one with `file=""`, a
+  `<DecisionTree/>`, an `<AnimGraph file="">`, a `<Texture source="Max"/>`, each on line 4 beside entries with files:
+  parse Ok, the others kept, `skipped` = 1 with element and line; `resolve_fxsxml` on a fake provider carries it and
+  names it once in `problems`; two entries skipped in document order; the warrior sample skips none; refused as before:
+  `<Animation>` without file and with `file=""`, `<Mesh file="">`, `<StateMachine/>`.
+- `render/tests/units/test_precheck.cpp` `precheck_fxsxml_entry_without_file_is_a_warning` (install-backed): a copy of the
+  install's warrior `.fxsxml` with `<TimedTrigger state="3"/>` added before `</Asset>`, made at test time in a loose root
+  under `C5R_WORK` (nothing of the game's files committed), as `ART_DEF_UNIT_FW_HYDRA`: row Ok, exactly one
+  `FxsEntryWithoutFile` warning naming row, member, file, origin and line; the same copy with `<Animation ec="1000"/>`
+  added instead: `BadModel` naming its line, no warnings.
+- Builders: `[L]` workstation 2026-12-05, each start after no open RULE A or LOAD on 0136: models plain (`models/build.py --out F:/c5-64bit-work/5261/m-plain`, ctest with the three variables of the runbook) 12 of 12, 0 skipped, test_art 279 checks 0 failures (19:3x); render plain `render/build.py --build-dir F:/c5-64bit-work/5261/rb --test -R "c5r_units_|c5r_unitanim_"` 44 of 44, 0 skipped (21:01-21:05; `c5r_units_test_precheck` 6 run, 0 failed, `server/evidence/5261/test_precheck.plain.out.txt`); server units `build_units_tests.py --out F:/c5-64bit-work/5261/units --c5render F:/c5-64bit-work/5261/rb`, `test_scene_units.exe` 175 of 175, `test_units_missing_art.exe` 6 of 6 (21:13-21:21); models ASan (`--asan --out F:/c5-64bit-work/5261/m-asan`, ctest with the MSVC ASan runtime on PATH) 12 of 12, 0 ASan reports (21:22-21:28); render ASan `--asan --mem-cap-mb 8192 --build-dir F:/c5-64bit-work/5261/rb-asan --test -R "c5r_units_|c5r_unitanim_"` 44 of 44, 0 skipped, 0 ASan reports (21:29-22:19, cold tree). `test_scene_units` was not run under ASan. Rule A: not run (the server draws the same for every model it could load before; a model it refused now loads).
+
+**Not verified.** No live game with the mod (its art is not on the project's machines). What the EXE does with the
+skipped trigger entry (ignore it, or bind a default) is `[I]`; the server's units draw no timed-trigger effect from it.
+
 ## 4. The sweep over every `.gr2` file
 
 Inputs: extraction of c5h-b's install copy by worker 3102 (`models/tools/pyref/extract.py`, 98 archives, 24,063
@@ -335,7 +389,10 @@ so the evaluator must handle degree 3 as well as 2. Formats 0, 6, 7 do not occur
 
 **Why it matters.** A player's new game with '(6) Future Age for VP' v13 (Civilization: Beyond Earth art) ended at load:
 the units pre-check refused `rangedmarine04p_attack_city.gr2` (track `Base HumanSpine2`, curve format 7 `DaK8uC8u`),
-and the pre-check ends the game on any refused clip (D118). Known crash cause K57 (`../06-tooling-and-workflows/known-crash-causes.md`).
+and the pre-check ended the game on any refused clip (D118). Known crash cause K57 (`../06-tooling-and-workflows/known-crash-causes.md`).
+*(Corrected 2026-12-04 by ticket 5215, D377: a clip that still cannot be read, decoded or bound no longer ends the game; it
+is dropped from that member with a LOUD line and the member's idle clip is drawn in its place; was "the pre-check ends the
+game on any refused clip". Rule and limits: `unit-server-scene.md` section 22.)*
 Since 5211 the sampler decodes every Granny format 0-18 and refuses only a number above 18 (`AnimErr::UnsupportedFormat`).
 
 Layouts (L, commit above; `CurveDataHeader` first as for every format; the decoders in `anim_curves.cpp` are translated

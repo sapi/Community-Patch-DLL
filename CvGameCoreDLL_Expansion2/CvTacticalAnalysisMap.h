@@ -299,6 +299,10 @@ private:
 
 	friend FDataStream& operator<<(FDataStream& saveTo, const CvTacticalDominanceZone& readFrom);
 	friend FDataStream& operator>>(FDataStream& loadFrom, CvTacticalDominanceZone& writeTo);
+#if defined(VP64_SPEED_P4)
+	friend struct VP64P4;
+#endif
+#line 302
 };
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -342,6 +346,10 @@ protected:
 
 	friend FDataStream& operator<<(FDataStream& saveTo, const CvTacticalAnalysisMap& readFrom);
 	friend FDataStream& operator>>(FDataStream& loadFrom, CvTacticalAnalysisMap& writeTo);
+#if defined(VP64_SPEED_P4)
+	friend struct VP64P4;
+#endif
+#line 345
 };
 
 

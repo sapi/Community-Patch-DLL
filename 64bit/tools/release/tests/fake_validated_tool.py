@@ -287,7 +287,7 @@ if name == 'frontend':
 if name == 'pack':
     out = Path(opt('--out')) / 'vp64pack'
     out.mkdir(parents=True, exist_ok=True)
-    for f in ('server.exe', 'CvGameCore_Expansion2.dll', 'purity.tsv'):
+    for f in ('VP64Server.exe', 'CvGameCore_Expansion2.dll', 'purity.tsv'):
         (out / f).write_bytes(f.encode())
     (out / 'manifest.json').write_text(json.dumps({'format': 1, 'test': opt('--test-x86-dll')}))
     sys.exit(0)

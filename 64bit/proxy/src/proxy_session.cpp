@@ -472,7 +472,9 @@ uint32_t RuleBits() { return BitsOfKeys(OurKeys(), NULL) & ~StockOffBits(); }
 
 Kind Classify(uint32_t configMask, uint32_t ruleBits) { return (configMask & ruleBits) == ruleBits ? kStock : kD33; }
 
-const char* KindName(Kind k) { return k == kStock ? "stock" : "D33"; }
+// kD33's name in report.txt's [session] line is "patch" (a session whose config.ini has the patch's settings, D33):
+// no decision numbers in what a player reads (ticket 0859).
+const char* KindName(Kind k) { return k == kStock ? "stock" : "patch"; }
 
 Kind SessionKind(const Masks& m, std::string* why)
 {
@@ -496,14 +498,14 @@ Kind SessionKind(const Masks& m, std::string* why)
 	}
 	if (m.knownExe)
 	{
-		*why = "D33 session (assumed): the known EXE build, but its config mask cannot be read (" + m.why + "); fail loud";
+		*why = "patch session (assumed): the known EXE build, but its config mask cannot be read (" + m.why + "); fail loud";
 		return kD33;
 	}
 	if (m.gameExe)
 	{
 		// Ticket 0588: a game EXE whose masks are not read and whose config.ini cannot be read either: never assumed stock
 		// (a 32-bit game in the A'' form would draw no terrain).
-		*why = "D33 session (assumed): " + m.why + "; fail loud";
+		*why = "patch session (assumed): " + m.why + "; fail loud";
 		return kD33;
 	}
 	*why = "stock session (assumed): not a game EXE and no test mask (" + m.why + ")";
@@ -516,7 +518,7 @@ const char* ConfigFormName(ConfigForm f)
 	switch (f)
 	{
 	case kFormStock: return "stock";
-	case kFormA2: return "A''";
+	case kFormA2: return "patch form";  // the A'' form; its design name stays out of report.txt (ticket 0859)
 	default: return "unknown (unreadable)";
 	}
 }
@@ -583,8 +585,9 @@ BootGate DecideBoot(const BootGateIn& in)
 			g.remember = true;
 			g.exitCode = 3;
 			_snprintf_s(line, sizeof(line), _TRUNCATE,
+			            // no play: D125
 			            "exe build: %s: not the DirectX 11 EXE, the only one the 64-bit path runs in; config.ini %s: no play "
-			            "(D125: the 32-bit game would draw no terrain): the report (stage exe-not-dx11), vp64helper failed "
+			            "(the 32-bit game would draw no terrain): the report (stage exe-not-dx11), vp64helper failed "
 			            "(it changes nothing: the patch stays on), the end of the game (exit code 3)",
 			            build.c_str(), ConfigFormName(in.form));
 			g.why = line;
@@ -617,10 +620,10 @@ BootGate DecideBoot(const BootGateIn& in)
 	            "build is installed",
 	            known ? ("Steam build " + std::string(VpExeBuildInfoOf(in.build)->steamBuild)).c_str() : "a new build",
 	            in.stamp, in.sizeOfImage);
-	// D263 (C), ticket 0775: the update link names the fork's releases page until upstream merges the pull request
-	// (amends D260 for this link only; the error popup's bug-report link stays upstream's issues)
+	// The update link names the patch's releases page: D263 (C), ticket 0775, the fork's; D393/D394 (ticket 5382), its
+	// repository in the VoxPopuliTeam organisation
 	static const char kWhere[] =
-		" Look for an update of the patch on its page, https://github.com/artemigkh/Community-Patch-DLL/releases, or where you got it.";
+		" Look for an update of the patch on its page, https://github.com/VoxPopuliTeam/VP64/releases, or where you got it.";
 	if (in.form != kFormStock)
 	{
 		g.action = kBootNoPlay;
@@ -628,7 +631,8 @@ BootGate DecideBoot(const BootGateIn& in)
 		g.remember = true;
 		g.exitCode = 3;
 		_snprintf_s(line, sizeof(line), _TRUNCATE,
-		            "exe build: %s: %s; config.ini %s: no play (D125: the 32-bit game would draw no terrain): the report, "
+		            // no play: D125
+		            "exe build: %s: %s; config.ini %s: no play (the 32-bit game would draw no terrain): the report, "
 		            "vp64helper failed (it restores config.ini after the game's end), the end of the game (exit code 3)",
 		            build.c_str(), what, ConfigFormName(in.form));
 		g.why = line;

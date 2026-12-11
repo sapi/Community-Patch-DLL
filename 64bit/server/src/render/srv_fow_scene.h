@@ -438,6 +438,17 @@ private:
 	bool m_recUsed = false;          // ticket 5052 (T): m_rec is the newest read and it was used (not refused for its size)
 	uint32_t m_fogGen = 0;            // +1 whenever a plot's state changed (or a new table)
 	uint32_t m_revealed = 0;          // plots not unexplored
+	// Ticket 5369 (fork #69): the install's wait ended with no revealed plot in the table the feed read from the DLL: the
+	// game's own state (the active team has explored nothing: a human defeated at the start, as after a map script that
+	// stopped with a Lua error), drawn as stock draws it, every plot unexplored; LOUD once, never a failure
+	bool m_noRevealedStood = false;
+	// ticket 5369: the feed's player rows (Batch::players, sent with the units on) for that LOUD line: the newest active team
+	// (-2 no row yet) and each player's row: set, team, alive flag
+	int32_t m_rowActiveTeam = -2;
+	uint8_t m_rowSet[64] = {};
+	int8_t m_rowTeam[64] = {};
+	uint8_t m_rowAlive[64] = {};
+	std::string activeTeamText() const;
 	uint32_t m_lastSeq = 0;
 	uint64_t m_lastDropped = 0;
 	// ticket 0865: the EXE-side whole-map override (exeWholeRecords above); m_over[i] = 1: plot i takes m_overState

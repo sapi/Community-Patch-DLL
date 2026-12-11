@@ -1236,6 +1236,11 @@ cause (fork #50 thread, relayed by the MC #30500). The raw report files stay out
 
 ### 7.2 The root cause [C, code at bffaf9bd4; I, the trigger]
 
+*(Corrected 2026-12-05 by ticket 5246: the player's third report, on 0.1b7 with this section's fix in, names the site:
+`dxgi.dll+0x44462 (read of 0xFFFFFFFF)`, inside the system's dxgi, not the copy read. The copy race below is real and
+stays fixed, but the players' faults are most likely section 9's: the same draw detour's target probe running the back
+buffer's Release, which RTSS rewrites. This section read the copy race as the players' trigger [I].)*
+
 - **Which detour and thread.** "draw" names `SafeDrawSlow` (`UnitFilter_Draw*` detours); the model publication worker
   would be named "model publication (worker)". The thread is not the render thread, so the draw was on a **deferred
   context recorded by an EXE worker thread** (the EXE records on nine deferred contexts, 3.1; the unit counters show
@@ -1296,8 +1301,8 @@ cause (fork #50 thread, relayed by the MC #30500). The raw report files stay out
   them (no exception, at least 1,000 pending reads and 1,000 copy moves, the frame's drops and records exact);
   `test_fow_models.py` 33 passed (426.1 s, its own fow producer build). ASan shell build: the same two files 133 passed
   (363.6 s), no sanitizer report.
-- **Not verified:** a live run on the product path (EFFECTIVENESS item 14: none tonight by MC-B #30486, a later
-  START-REQUEST); the players' save (not downloaded); which buffer's copy moved in the players' faults (their lines have
+- **Not verified:** (corrected 2026-12-04 by 5223: the live run on the product path and the player's own save were done,
+  7.6, both PASS; this line said "a live run on the product path ...; the players' save (not downloaded)") which buffer's copy moved in the players' faults (their lines have
   no address; from 5221 on the line names it). Not changed (noted, not a crash): with `model_map_cache=verify` (TEST
   ONLY) `VerifyRead` scans every copy from any thread without the lock; and a deferred skinned draw whose ids are its
   own context's copy but whose palette is the immediate context's resolves the ids at placement from the immediate
@@ -1314,3 +1319,548 @@ The chain `C:/c5-64bit-work/5221/chain.sh` (outside git; run from the worktree r
 shell build of the fix; (4) `test_model_filter.py` and `test_unit_filter.py`; (5)-(6) the fow producer
 (`server/tests/render/fow/test_fow_build.py`) and `test_fow_models.py`; (7)-(8) the ASan shell build and steps (4)'s
 two files on it. Environment: `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `C5_SHELL_BUILD` per step, `C5_FOWMASK_PRODUCER`.
+
+### 7.6 The live check with the player's own save (ticket 5223, 2026-12-04, workstation, account B)
+
+**Set-up.** The player's save and mods (fork #50; downloaded on the owner's yes, kept outside git in the work folder;
+untrusted data, loaded only on the test copy). The save's header names the mods CP, VP, `=More Great Artists=` (v 910)
+and `Capture+` (v 7), and no EUI compatibility mod; map script `Communitu_79a.lua`, Huge, Marathon, King, ancient era,
+22 majors and 41 minors [C, the header's strings]. The mods hold only `.modinfo`, `.sql`, `.xml`, `.txt` and `.dds`
+files (no Lua, nothing executable). Instance c5h-55-a (F:, VP 5.5 mods form, EXE 26577625), laid by beta 7's provisional
+test installer `VP64-Patch-0.1b7-for-VP5.5-TEST.exe` (SHA-256 `cd5bb085...1c8f`, 5083's GO-LIVE; composite `f4871cd3...`,
+tools commit e626876d1 = 5221's merge, so the fix of 7.3 is in it) [C, the installer's log and the hashes]. The release's
+options file (ServerUnits, ServerCities, ServerLandmarks = 1); no TEST key. Driver `server/evidence/5223/live5223.sh`.
+
+**A trap met here (2026-12-04 22:29, `[L]`):** a save's header does not list the EUI compatibility mod (3a): its
+`.modinfo` has `AffectsSavedGames` 0, so the mod set read from the header (`cp,vp,<the two mods>`) leaves (3a) off, and on
+an instance with `UI_bc1` the EXE raises the known `Texture Load Error` box (`DC45_WorkerPlanner.dds`,
+`terrain-bake-slow-first-use.md` 7.8) during the load. The first arm A stopped on it; MC-B's override (#30649) pressed OK,
+the harness stop followed, and arm A ran again with `cp,vp,eui,<the two mods>` (the player's report names EUI). Take the
+mod set from the save header AND the player's report: add `eui` when the player has EUI.
+
+**Results.** The installed layout is beta 7's REAL installer `VP64-Patch-0.1b7-for-VP5.5.exe` (SHA-256 `132c61b1...44cc`,
+MC-B #30616), laid after the provisional one was removed; its proxy, composite (`f4871cd3...`), server, x64 DLL, helper and
+options file are byte-equal to the provisional's [C, the hashes after each install].
+
+| Arm | Game | Turns | Verdict (`shell_composite.log`) |
+|---|---|---|---|
+| A (2026-12-04 22:32-22:36) | the player's save with `cp,vp,eui,=More Great Artists=,Capture+`; it loads at turn 18 (3730 BC), not 16 | 6 turn ends, 18 -> 24 (3-7 s each) | **PASS** `[L]`: no `EXCEPTION` line, no box; `filterState 0x1` and `filterState2 0x10001` (all can drop) from present 1 to the end; last `unitfilter totals:` presents=5768 frames_set=5467 frames_drop=5467 **frames_unable=0** dropped=41636 passed_set=0 mismatch=0 ctx=9; last `modelfilter totals:` set_keys=5541 **seen_skinned=56522** (the skinned class whose read faulted in 5221) frames_unable_c=0 frames_unable_l=0 dropped_landmarks=459267 dropped_cities=8880 |
+| B (2026-12-04 22:49-22:55) | a new game, `cp,vp,eui`, no player mods (the ticket's item 3): Communitu_79a as `GameInfo.MapScripts` resolves it (the stock `Assets\Maps` copy, not VP's `Mapscripts` copy the player used), Huge asked, map 97 x 66, Marathon, King, 22 majors + 24 minors | 20 turn ends, 0 -> 20 (3-8 s each) | **PASS** `[L]`: no `EXCEPTION`, no box; filterState 0x1 / 0x10001 throughout; unitfilter presents=8162 frames_set=7840 frames_drop=7840 frames_unable=0 dropped=203814 passed_set=0 mismatch=0 ctx=9; modelfilter frames_unable_c=0 frames_unable_l=0 dropped_landmarks=247776, but **seen_skinned=0 and dropped_cities=0** |
+
+- **Arm A** is the player's own case: `ctx=9` and the 56,522 skinned draws show the deferred-context path of 7.2 in use, and
+  the identity set held 5,541 keys, the same count as report 20261204-181046's last line before its fault (7.1).
+- **Arm B does not exercise 7.2's path** (seen_skinned 0, dropped_cities 0): the harness's forced turn ends move no unit,
+  so the human's settler probably never founded a city `[I]`, and no animated landmark was drawn. One server LOUD line in
+  B, the known 0314 one (`a Unit instance ... is no longer live`). Map 97 x 66 although Huge was asked: the stock
+  Communitu_79a's own size `[I]`.
+- Both games: the harness stop after the newest save settled (EXE exit 15, no `exe-crash.txt`), autosaves restored by
+  SHA-256; afterwards the save copy and the two mods moved out of the instance by hash, the installer's removal (exit 0),
+  My Games and the DLC folder identical to before outside the run outputs, `provision.py verify --quick` ok, no leftovers.
+  Pictures in the Visual Checks feed (issue 5223, DIAGNOSTIC). Record: `server/evidence/5223/acceptance.txt`.
+- **Not verified:** absence of the race in general (it is timing-bound, 7.2; arm A is one session of 6 turns on this
+  machine, not the player's RX 9070 XT at 3840 x 2160 with RTSS); the failing-first live form on 0.1b6h2 (item 2 of the
+  ticket; not run, MC-B's plan of #30566); the player's replay without mods on VP's own Communitu_79a.
+
+## 8. Fork #52: the AMD one-frame flicker and the bone palette (ticket 5234, 2026-12-05)
+
+### 8.1 The report [L, the reporter's text and attachments]
+
+Fork #52 (2026-12-05 01:37 EST): AMD RX 9070 XT, Adrenalin 26.11.2, VP 5.5 with EUI, on the reporter's own fork of
+VP64. A one-frame (about 5 ms) geometry corruption ("AMD flicker"), not seen on NVIDIA or an Intel iGPU, no crash. The
+reporter's reading: the model tap reads the skinned draws' bone palette (VS t27: `VSGetShaderResources(27)`,
+`GetResource`, "a staging Map") from the game's live buffer every frame while the game draws; skipping that read for
+skinned parts stopped the flicker for 30+ minutes.
+
+**The attachments** (downloaded 2026-12-05 02:34 on the owner's yes, MC #30946, into `C:/c5-64bit-work/5234/fork52/`,
+outside git; three PNG 1600 x 884 and one ASCII text, types checked) `[L, the reporter's data, read by impl-5234]`:
+- `probe_flash_excerpt.txt`: the reporter's probe dumps the EXE's back buffer right before Present and compares each
+  frame with its neighbours; a FLASH is a frame that differs from both neighbours by more than 40 while the neighbours
+  are equal (dEnds 0.0-0.3). Three in about six minutes (11:08:40, 11:09:14, 11:14:16; presents 168877, 172121,
+  8282). Their words: "the server slot dump of the same frame is correct". A palette line counts 1,895,500 reads with
+  1,895,496 changes (the palette is rewritten almost every frame: animated parts).
+- The two corrupted frames against the normal one (same view, presents 24714 / 24715): a few huge triangles cover most of
+  the map, textured with the fog clouds' texture stretched along their edges or with flat dark and white planes; the
+  interface and the units' flags are intact; the terrain shows through only outside them. That is a mesh whose vertices
+  were thrown across the screen in one frame, as a skinned mesh drawn with garbage bone matrices does `[I]`.
+- **The probe's server dump is not shown to be the corrupted present's** `[C, the excerpt's text]`: each FLASH line names
+  presents N-1|N|N+1 (N corrupted) and then "server frame N+1 slot s", written at detection, after the third present.
+  How the server's frame numbers align with the presents (the server draws present P from tap P-1) is not stated.
+- **The reporter's arms (2026-12-05, relayed by the MC #30961)** `[L, the reporter]`: B (`model_map_cache=0`, every buffer
+  written by the EXE itself) still flickers, a few times in about 2 minutes; C (`ServerCities = 0`, `ServerLandmarks = 0`)
+  shows no flicker in 9+ minutes. A was pending.
+- **Reading (corrected 2026-12-05 02:5x; was: "the EXE's back buffer is wrong, the server's picture right, so case (iii)
+  of 8.2 is ruled out and the palette's live bytes are to blame")** `[I]`: B rules out the capture's byte path (i)-(ii).
+  What fits B, C, the workaround and the pictures together is case (iii): the server draws an animated (skinned) city or
+  landmark model, for one frame, from a record whose bone rows do not belong to its instances. C stops the server drawing
+  models; the workaround leaves every skinned draw incomplete, so the server gets no skinned record and the EXE draws
+  them. A [C] defect that produces exactly this is in 8.2a. If the probe's dump does belong to the corrupted present, the
+  only EXE-side part of the take-over that changes the EXE's own drawing is the landmark box (`landmark_box.cpp`, the
+  views snapshot with widened boxes while the server draws landmarks; C turns it off, B does not), but the workaround
+  would not turn it off. Asked of the reporter through the MC (#30966).
+
+### 8.2 Where the palette's bytes come from [C, `shell/composite/unit_filter.cpp` at main 2a2902d97, read by impl-5234]
+
+- **At the draw** (`ModelDraw`, skinned class): `VSGetShaderResources(27)`, `GetDesc` and `GetResource` only fetch the
+  view and the buffer pointer (state queries; no Map, no copy). The buffer is entered in the interest table
+  (`InterestAdd`, `InterestNeed` with the palette's high-water mark `palEnd`). The ids, the bounds check and the
+  record's palette rows come from the compositor's **own copy** (`SourceSh`): on the immediate context at once, on a
+  deferred context as a reference resolved at that list's `ExecuteCommandList` on the render thread (`ResolveRefs`,
+  synchronous also with `model_merge_async=1`: `Enqueue` resolves before queueing). Nothing at the draw touches the
+  game's buffer.
+- **The copy is made at the EXE's own Map/Unmap** of the buffer (a 262,144-byte DYNAMIC buffer written by
+  `WRITE_DISCARD` once a frame on the immediate context, `city-renderer.md` 10.2, `[C]` there). Being DYNAMIC and not a
+  constant buffer, its maps take 0719's cached map: the EXE is handed the compositor's staging (ordinary memory,
+  write-watched) instead of the driver's pointer; at `Unmap`, before the real `Unmap`, the pages the EXE wrote are
+  copied whole (4 KB) to the driver's pointer (`Forward`), and with `ModelCaptureStaging = 1` (the default since beta 6,
+  D340) the pages below the draws' mark that this map did not write are written there from the staging too (0925
+  route (b)). The copy reads the staging. **Nothing is read from the driver's memory of the palette**; with the key 0
+  the unwritten pages below the mark would be read instead.
+- So the reported mechanism, "a read of the live buffer collides with the game's drawing", does not exist in this
+  code. A driver sees only the bytes in the buffer at `Unmap` and the timing, not how the CPU wrote them. What the
+  capture changes against stock, for the palette: (i) bytes this map did not write, in a written page or below the
+  mark, are the staging's older bytes instead of the driver's (both undefined after `WRITE_DISCARD`); (ii) the time
+  between Map and Unmap. And independently of the palette's bytes: (iii) with ServerCities / ServerLandmarks the
+  EXE's colour draws of animated models are dropped and the server draws them from the record
+  (`render/src/landmarks/draw.cpp`, material 6).
+- The reporter's workaround changes two things at once: an incomplete skinned draw is never dropped (the EXE draws
+  every animated model itself, the server none), and the palette leaves the interest table (its maps go back to the
+  EXE untouched) `[I: their code is not public; this is what skipping the palette block of ModelDraw does in ours]`.
+- **AMD-only in practice is route (a), not the palette** `[L, fork #50's two AMD RX 9070 XT reports, 2026-12-04, read
+  from C:/c5-64bit-work/5221/report*/ by impl-5234]`: `map_cb_staged` is half of `map_cb` (36,305 of 72,370 a second in
+  report 20261204-181046; 57,322 of 114,144 in total in 20261204-183726): half of all constant-buffer maps are
+  write-combined there and get 0925's whole-buffer staging. On NVIDIA the constant buffers are cached and (a) never fires
+  (frame-rate-phase2.md 4.5). The palette's route (0719 plus (b)) is the same on both vendors. Same logs: `place_miss` 0,
+  `ww_fail` 0, `stage_fail` 0, `map_noover` 0, `map_cached` 180 a second at 60 presents (3 cached maps a present),
+  `unwritten_kb` 886 and `tail_fwd_kb` 56 a second (about 15 KB a present unwritten inside the copied part, about
+  0.9 KB a present written from the staging below the mark).
+
+### 8.2a A record defect that gives a skinned model wrong bones [C, `unit_filter.cpp` at main 2a2902d97, impl-5234]
+
+`ModelDraw` takes the instance ids (vertex slot 1) and the palette (VS t27) each from `SourceSh`: the draw's own deferred
+context's copy when that context mapped the buffer since its last `FinishCommandList` (not pending), else the immediate
+context's (pending: resolved at `ExecuteCommandList`). When both are not pending the rows are copied at once; otherwise
+ONE reference (`MREF_PALETTE`) is stored, and `ResolveRefs` reads **both** the ids and the palette from the **immediate**
+context's copies (`ShadowFind(res, g_immCi)`). So in the two mixed cases the record is built from a copy the draw did not
+use: ids own and palette pending -> the immediate context's ids (another frame's or another list's instances); ids
+pending and palette own -> the immediate context's palette. Either gives that draw's instances other instances' bone
+blocks for that frame: the server then draws the animated model with wrong bones. 5221 noted the first case as "a
+possibly wrong record, never a fault" (7.4, `[I]` there). It needs the EXE to map the ids or the palette on a deferred
+context in that frame: the 3910 captures saw both mapped once a frame on the immediate context (one NVIDIA frame each,
+`city-renderer.md` 10.2); whether the EXE does so on AMD (whose driver has no native command lists) is not known `[I]`.
+The stand-in's `--map-def` maps both buffers on the deferred context with the same contents, which hides the defect.
+
+**The fix (ticket 5234)** `[C: code]`: ids own and palette pending -> each instance's id is read at the draw from the
+draw's own copy (only its thread writes it) and kept in the first 4 bytes of that instance's block of rows; the reference
+(`MREF_PALETTE_OWNIDS`) reads only the palette from the immediate context's copy at placement, with those ids. Ids pending
+and palette own -> no copy holds the pair at placement (the context's next Map may rewrite its own palette copy before the
+list runs), so the draw passes (counted `no_shadow`; no drop without an exact record, D242). Both cases are counted in a
+`modelfilter skinned totals: mixed_ids=N mixed_pal=N` line, logged once either is above 0, so a player's log shows whether
+the EXE takes these routes on their machine. Stand-in: `unit_filter_host --map-def-one ids|pal` (the deferred context
+maps only that buffer, with contents of its own: ids 2, 1, 0 against 1, 0, 2; the palette negated); tests
+`test_skinned_ids_own_palette_immediate_records_the_drawn_bones`, `test_skinned_palette_own_ids_immediate_passes`,
+`test_skinned_both_immediate_logs_no_mixed_line`, `test_map_def_one_refuses_a_bad_value`. Results: 8.5 when run.
+
+### 8.3 Arms that decide it without a new build (proposed to MC-B, 2026-12-05 02:1x, ticket 0136 note #30926)
+
+On the reporter's current build, each arm long enough to see the flicker at its normal rate:
+
+| Arm | Setting | Takes away | If the flicker goes |
+|---|---|---|---|
+| A | `VP64Options.ini` `[Performance] ModelCaptureStaging = 0` | routes (a) and (b) | route (a) (AMD-only) or (b) |
+| B | `shell_composite.ini` beside `shell_composite.dll`, `[composite]` `model_map_cache=0` (no option and no proxy variable sets it) | every staging: the GPU gets exactly the EXE's own bytes in every buffer, the palette included; the capture reads the mapped memory | 0719's page forward (if A did not) |
+| C | `ServerCities = 0`, `ServerLandmarks = 0` | the server's drawing of models | the server's drawing of animated models |
+
+None: the capture is not the cause. (2026-12-05 02:4x: arm C was dropped from the reply draft on the probe's "server
+picture correct"; the reporter had already run B and C on the first form: B flickers, C clean, 8.1. Corrected 02:5x: C was
+the decisive arm, and the probe's claim is not established; A was still pending.)
+
+### 8.4 The TEST ONLY key `model_palette_route` (ticket 5234, `shell/composite/unit_filter.cpp`) [C: code]
+
+Read from `VPSHELL_MODEL_PALETTE_ROUTE` or `[composite] model_palette_route` of `shell_composite.ini` beside the DLL (no
+option, no proxy variable: D255 is not engaged while it stays TEST ONLY):
+- `staging` (unset, the default): as before (0719's cached map, 0925's route (b) for the tail).
+- `direct`: a buffer that a skinned draw bound at VS t27 is marked in the interest table (`InterestMarkPal`); its maps
+  skip the cached path in `OnMap`, so the EXE writes the driver's memory itself (the GPU gets exactly its bytes; nothing
+  of the compositor is written there) and `OnUnmap` copies `[0, want)` from the mapped memory with 0878's read. Every
+  other buffer keeps its route.
+- `exe`: a skinned draw is not tapped (passed, no record; the EXE draws every animated model, the server none), counted
+  `pal_exe` and as incomplete for the landmark box (`IncompleteSinceLast`); its palette never enters the interest table.
+- A bad value: `CONFIG ERROR model_palette_route='...' (staging, direct or exe): staging`. While the key is not
+  `staging`: one line at the first Present and `modelfilter palette totals: route=... pal_direct_maps=N pal_exe=N` at each
+  stats tick.
+- Stand-in tests: `shell/tests/test_model_filter.py` `test_palette_route_*` (direct with `model_map_cache` 1 and verify
+  over four map patterns; staging as the default; exe per bit; the bad value). Results: 8.5 when run.
+
+### 8.5 Results on the stand-in (2026-12-05, workstation, account B; record `shell/evidence/5234/`) [L stand-in]
+
+- **Failing-first [C]:** an ASan shell build with main's `unit_filter.cpp` (2a2902d97) and this branch's host and tests:
+  the four mixed-copy cases fail, each with the deferred skinned cells dropped (`DDDDDPPPP`) and the reader's
+  `record N (cell 3): palette rows` (ids own: the record held the immediate context's ids' bones; palette own: the
+  immediate context's palette) (`failing-first.txt`, 19.3 s).
+- **With the fix, plain build:** the 19 tests of 5234 pass (58.4 s): the two mixed cases with `model_map_cache` 0 and 1,
+  the no-mixed-line case, the host's refusal, and the `model_palette_route` cases (direct over four map patterns with
+  `model_map_cache` 1 and verify; staging as the default; exe per bit; the bad value).
+- The whole `test_model_filter.py` + `test_unit_filter.py`, plain build: 152 passed in 432.9 s (2026-12-05 03:21-03:28).
+  ASan build: 152 passed in 464.8 s (03:31-03:39), no sanitizer report (`acceptance.txt`).
+- **The reporter's own workaround** (fork #52 follow-up, `amd-flicker-workaround.patch`, read 2026-12-05 03:3x, not
+  applied): a key `model_skip_pal_map=1` that sets `complete = false` before `SourceSh(palette)` in the skinned branch. The
+  palette still enters the interest table and its maps are still staged, so it changes only whether skinned parts are
+  dropped and drawn by the server. `model_palette_route=exe` is that idea as a TEST ONLY switch (idea credited to the
+  reporter, D376). Their arms (MC #30983): A (`ModelCaptureStaging = 0`) flickers less often, B flickers within
+  seconds, ServerCities = 0 + ServerLandmarks = 1 flickers, ServerCities = 1 + ServerLandmarks = 0 is clean 9+ min; the
+  probe holds no server picture of the corrupted present (it dumped the next one's). So: the landmark skinned path.
+- **The landmark-only part of the take-over** `[I]`: the landmark box (`landmark_box.cpp`, 0792) widens the EXE's
+  landmark cull box while the camera moves and sweeps the world after a load, so the EXE submits landmarks it would cull;
+  if it does not update the bones of animated landmarks it normally culls, those dropped draws carry stale bones that the
+  server then draws. The reporter's log B shows the box at work (the sweep at the load, 401-444 widened snapshots). A
+  no-build arm decides it: `[composite] landmark_box=0` with ServerLandmarks = 1 (proposed to MC-B 2026-12-05 03:3x).
+  **Ruled out (2026-12-05 04:1x, the reporter's Test F, relayed by the MC #31012)** `[L, the reporter]`: ServerLandmarks = 1,
+  ServerCities = 0, `landmark_box=0` still flickers; the reporter reads it as the bone-data mix-up. The MC's decision: the
+  mixed-copy fix of 8.2a is the remedy, no landmark-box change; a `--test-build` installer goes to the reporter for a
+  ServerLandmarks = 1 run on their card.
+- **Again after main's merge (2026-12-05, workstation, account A, impl-5234 successor; branch at the merge cb710fc17,
+  chain `C:/c5-64bit-work/5234/chain-a.sh`, outside git, every step through `quietlock.py run`):** plain build 05:38:53-05:41:22 (BUILD OK); the 19 tests of 5234 passed in
+  50.1 s; `test_model_filter.py` + `test_unit_filter.py` 152 passed in 411.2 s (05:42-05:49); ASan build 05:49-05:52
+  (BUILD OK); the same suites under ASan 152 passed in 432.2 s (05:52-05:59, rc 0), no sanitizer report
+  (`C:/c5-64bit-work/5234/asanlogs-a` empty). main's merge changed nothing under `shell/`; the result equals 03:40's.
+- **Cost (the acceptance's performance check)** `[C: code at the branch; no timing measured, no speed claimed]`: on the
+  default route (`staging`, no TEST ONLY key) the fix adds per skinned draw one probe of the 256-entry interest table
+  (`InterestMarkPal`, usually one slot, a store only the first time), one compare in `OnMap` that short-circuits on
+  `g_palRoute`, and per stats tick two compares; the mixed-ids case (not seen on the stand-in's normal maps, nor in the
+  3910 NVIDIA captures) costs one 4-byte copy per instance at the draw instead of at placement; the mixed-palette case
+  passes the draw (the EXE draws it, as with any `no_shadow` pass). Nothing is added to the immediate context's maps or to
+  any buffer copy, so the capture's bytes per frame are unchanged. Under PERFORMANCE.md section 1 this is a correctness
+  change with no performance claim; a frame-rate check on the product path was not run.
+
+- **The test installer for the reporter (2026-12-05 06:32-06:35, MC #31075)** `[L: built and compared, not installed]`:
+  `<deliverables>/0.1b7-test-5234/VP64-Patch-0.1b7-test-flicker-for-VP5.5-TEST.exe`,
+  SHA-256 `712ea948d8f28bc0a61c398e124dee1a894984bd6e3996d8b2a3f3d7b6bca191`: released 0.1b7 with only the compositor
+  rebuilt from cut3 e626876d1 plus this fix (compositor `e57d2f82...`); against the release's payload only the two
+  compositors, their manifests and the notices differ. Record `shell/evidence/5234/testbuild-record.txt`; command in
+  the runbook, 1.13.
+
+### 8.6 Not verified
+
+Anything on AMD (no AMD machine in the project): that the fix ends the flicker waits for the reporter's run of the test
+build. Whether the EXE maps the skinned ids or the palette on a deferred context at all (the `modelfilter skinned totals:
+mixed_ids= mixed_pal=` line in the reporter's log will say; a log without the line means neither case occurred and the
+flicker has another cause). A live run of the fix on the product path (EFFECTIVENESS For-workers 14) was not made: the
+MC sent the build to the reporter after the stand-in suites (#31012). (Corrected 2026-12-05 by the successor; was: "which
+geometry flickers (the screenshots are not read); the reporter's exact workaround (their fork is not public)": both were
+read since, 8.1 and 8.5.)
+
+**8.6, corrected 2026-12-05 (v3):** "that the fix ends the flicker waits for the reporter's run of the test build": run;
+it does not end it, and the fix's branches did not occur in that run (8.7). "A log without the line means neither case
+occurred and the flicker has another cause": so it is.
+
+### 8.7 The test build made it "more frequent": what the reporter's log shows (ticket 5234 v3, 2026-12-05, impl-5234 v3)
+
+**The report** `[L, the reporter, fork #52, 2026-12-05 12:18 EST]`: 0.1b7-test-flicker (0.1b7 with main ee64ae5b6's
+`unit_filter.cpp`, 8.2a's fix) installed over 0.1b7, default options (ServerCities = 1, ServerLandmarks = 1): the flicker
+"significantly" more frequent; recorded with OBS at 120 fps, three isolated corrupted video frames (270, 712, 784) with
+large stretched geometry over the map. The session's `shell_composite.log` is attached (`shell_composite_testbuild.zip`,
+VP64's own log, D308; downloaded 2026-12-05 into `F:/c5-64bit-work/5234/dl-testbuild/`, outside git, one ASCII member of
+12,654,012 bytes, read with `python -I`). The frame images and videos were not downloaded (they wait for the owner).
+
+**The fix took no branch of its own in that session** `[L, the reporter's log; C, unit_filter.cpp at ee64ae5b6]`: the
+log has no `modelfilter skinned totals:` line. That line is written at every stats tick once `mixed_ids` or `mixed_pal`
+is above 0 (`ModelStatsLines`), beside the `modelfilter totals:` line, which the log has 1,550 times. So in 27 minutes
+(00:48:23-01:15:19, 193,648 presents, about 115 a second at 2554 x 1411) with 5,245,817 skinned draws (program
+`7a9e17f6`, 5,209,311 dropped) neither mixed case occurred: every skinned draw took the same branch as in 0.1b7 (both
+copies own, or both pending), and the change of 8.2a changed nothing in the picture. The MC's reading of #31280 ("case 2
+now passes more skinned draws to the EXE") does not hold for this session: the case-2 pass ran 0 times. The same log
+`[L]`: `place_miss=0`, `no_shadow=1200` (only in the seconds of the two loads), `held=5588`, `map_cache=1`,
+`capture_staging=1`, `map_cb_staged` 50,250,458 of `map_cb` 99,924,386 (route (a), AMD, as in 8.2), no `EXCEPTION`, no
+`CONFIG ERROR`. The build's identity is the reporter's word: the fix adds no line at the defaults, so the log cannot
+show which compositor wrote it `[I]`.
+
+**The flicker's rate follows the number of dropped skinned draws, not the build** `[L, the three logs; I, the link]`:
+
+| Log (reporter, RX 9070 XT) | Presents | Skinned draws dropped (`7a9e17f6` d) | Per present | Reporter's flicker rate |
+|---|---|---|---|---|
+| Test A (`ModelCaptureStaging = 0`), 15:41-15:45 | 24,802 | 83,479 | 3.4 | "much lower than in test B" |
+| Test B (`model_map_cache = 0`), 15:47-15:52 | 28,160 | 660,272 | 23.4 | "a few times in 2 minutes", "within seconds" |
+| 0.1b7-test-flicker, 00:48-01:15 | 193,648 | 5,209,311 | 26.9 | "significantly more frequent" (and OBS at 120 fps) |
+
+The views differ (A's session showed about one seventh of B's animated models a present); a rate per dropped skinned draw
+that is about constant fits all three. So the "more frequent" says more animated landmarks were on screen (and a
+different recording load), not that the build made it worse.
+
+**What remains** `[I]`: B (no staging, the GPU gets exactly the EXE's bytes) still flickers, so the capture's byte path is
+out; the reporter's workaround (no skinned record, every skinned draw passed) and C (no server models) are clean; F
+(`landmark_box=0`) flickers. Three candidates are left, and the existing arms do not separate them, because each arm
+changes the EXE's drop and the server's draw together:
+- (i) **the EXE's own frame with its skinned landmark colour draws dropped** (the server's picture correct);
+- (ii) **the server's drawing of skinned records on AMD** (`render/src/landmarks/draw.cpp`, material 6: the frame's rows
+  in one DYNAMIC buffer bound as vertex buffer and shader resource, written with `WRITE_DISCARD` at each `drawItems` call
+  (the colour and the id pass of each view), and a new shader resource view on it at t27 per skinned item and pass);
+- (iii) a record whose palette rows are not the bones the EXE's draw used, by a route not yet found (8.2a's two routes
+  did not occur, above).
+A stretched mesh in one frame is what a skinned mesh drawn with zero or foreign bone rows looks like in either process
+`[I]`: a vertex whose bone matrix is zero lands at the world origin.
+
+**The arms that separate them** (proposed to MC-B 2026-12-05, ticket 5234 v3 plan): the default draws skinned landmarks
+by the server only (drop + record: flickers); the workaround by the EXE only (pass, no record: clean). Two more cells of
+that square, as TEST ONLY values of `model_palette_route` (8.4): `drop_only` (dropped, no record: nobody draws them) and
+`both` (passed and recorded HELD: the EXE and the server both draw them). Flicker with `drop_only` and none with `both`
+names (i); the reverse names (ii) or (iii). Independently, the reporter's probe can dump the server's slot of the
+corrupted present itself (offered on #52, 08:03 EST): a correct server picture there names (i).
+
+**The two values (ticket 5234 v3, `shell/composite/unit_filter.cpp`, MC-B's GO #31312)** `[C: code]`, added to 8.4's
+TEST ONLY key (`[composite] model_palette_route` of `shell_composite.ini`, or `VPSHELL_MODEL_PALETTE_ROUTE`; no option, no
+proxy variable, D255 not engaged; the default stays `staging`):
+- `drop_only`: a skinned draw is not tapped (the palette never enters the interest table, as with `exe`); one the set
+  drops is still dropped once the bound shaders are read back (`BoundShadersTracked`, the same check as every drop's, now
+  one helper), with no record and no hold, so nobody draws it. Counted `pal_drop_only` (every skinned draw that reached the
+  branch) and as incomplete for the landmark box.
+- `both`: a skinned draw the set drops (after the same check) is passed and recorded HELD, so the EXE draws it and the
+  server draws its record (`ServerDrawsRecord` takes HELD as DROPPED). Counted `pal_both` and as `held`.
+- The bad-value line names the five values: `CONFIG ERROR model_palette_route='...' (staging, direct, exe, drop_only or
+  both): staging`. The stats line: `modelfilter palette totals: route=... pal_direct_maps=N pal_exe=N pal_drop_only=N
+  pal_both=N`. One line at the first Present names the value (`model_palette_route=drop_only - TEST ONLY: ...`).
+- Stand-in tests (`shell/tests/test_model_filter.py`): `test_palette_route_drop_only_drops_skinned_cells_unrecorded`
+  (cities, landmarks, both words: from frame 3 the cells as without the key; the reader's check names exactly the latched
+  skinned cells as dropped without a record, `N dropped records for N + 2k dropped cells`, everything else exact) and
+  `test_palette_route_both_passes_skinned_cells_recorded_held` (the latched skinned cells pass on both contexts, each
+  frame's tap holds 2k HELD records from frame 4, `held` equals `pal_both`, every record checks). Results `[L stand-in]` (2026-12-05, own worktree on F:, every step through `quietlock.py run`;
+  record `shell/evidence/5234/acceptance-v3.txt`): the 5234 tests 26 passed (78.5 s); `test_model_filter.py` +
+  `test_unit_filter.py` 158 passed plain (385.0 s) and under ASan (403.9 s), no sanitizer report; after main's merge
+  with 5246 (f2cb7f483) 159 passed plain (555.5 s, under another job's CPU load) and ASan (849.5 s), no report.
+- The second test installer (2026-12-05 19:03, `[L: built and compared, not installed]`):
+  `VP64-Patch-0.1b7-test-flicker2-for-VP5.5-TEST.exe`, SHA-256 `d2143d0e30c732aca8961042fceaea2dd78fddfedf8e851e23e54ff141730873`,
+  0.1b7's cut plus beced24eb's `unit_filter.cpp` (compositor `40741bcc...`); against the release only the compositors,
+  their manifests and the notices differ. Record `shell/evidence/5234/testbuild-record-v3.txt`; `testbuild.sh` now takes
+  `TB`, `FIX`, `WHO` from outside.
+- A test build for the reporter (the compositor only, 0.1b7's cut plus this `unit_filter.cpp`) is the MC's to offer; the
+  reply draft with tests G (`drop_only`) and H (`both`), the probe extension and a diagnostic report is
+  `server/evidence/5234/reply-draft.txt`.
+- **A trap met here (2026-12-05 13:2x, `[L]`):** a worktree shared between implementers (the brief named one desk
+  worktree for four) was switched to another branch while this ticket's suites ran from it: the run read the other
+  branch's files (152 tests where this branch has 158) and its ASan build compiled the other branch's sources. Work only
+  in a worktree of one's own (`git worktree add F:/c5-64bit-work/<t>/wt <branch>`, about 35 min for a cold checkout on F:
+  on 2026-12-05) and point every chain at it.
+
+**Not verified:** anything on AMD; the build identity of the reporter's log; whether the skinned draws in the reporter's
+sessions are on deferred contexts. A small unrelated count seen on the way: `rb_pending` reads 4294967295 in the second
+of the load at 00:49:02 (an unsigned underflow of the read-back pending counter, `[L]`; not followed here).
+
+**8.7a (MC, 2026-12-05 21:5x, from fork #52):** the reporter ran tests G and H on 0.1b7-test-flicker2 at default options (RX 9070 XT): G (`model_palette_route=drop_only`) shows no flicker (the parts are gone, as expected); H (`both`) still flickers (one corrupted 120 fps video frame at 13.97 s: a large semi-transparent white patch over the terrain, the next frame clean). With the game's frame and the server's draw both present the flicker stays, and with neither it is gone: this points at the server's skinned draw on AMD, cause (ii) or (iii), not (i) `[L, the reporter; I, the reading]`. Their diagnostic report and logs are for the next 5234 step.
+
+### 8.8 Tests G and H read: the server's skinned draw, and its palette view on a renamed buffer (ticket 5234 v4, 2026-12-05, impl-5234v4)
+
+**The reporter's data** `[L, the reporter, fork #52, 2026-12-06 02:39 UTC]`: G (`model_palette_route=drop_only`) clean,
+H (`both`) flickers (one corrupted 120 fps frame, a large semi-transparent white patch over the terrain, the next frame
+clean), RX 9070 XT, Adrenalin 26.11.2, 0.1b7-test-flicker2 at default options. The reporter's note on the probe: its
+`probe_srv_*` files are named by the server's frame number, which runs one ahead of the Present index, so the dump read
+in 8.1 as "of present N+1" is the corrupted present's own (their word; the dump itself was not seen here). Attachments
+`vp64-diagnostic.zip` (1,012,941 bytes, SHA-256 `f3898e6f...`) and `shell_composite_H.log` (11,071,009 bytes,
+`19d0b72d...`), VP64's own (D308), downloaded 2026-12-05 22:29 EST into `F:/c5-64bit-work/5234/dl-v4-h/`, outside git,
+read with `python -I`; no picture downloaded.
+
+**What the logs say** `[L, the reporter's logs]`: the zip is the H session itself (EXE pid 13460, 10:06-10:33 local, cut
+e626876d1, both processes on the RX 9070 XT, the server's device made with flags 0, so the driver's internal threading
+on). Compositor: `route=both`, skinned program `7a9e17f6` seen 7,955,988, dropped 0, passed 7,955,988, `held` 7,937,630
+(= `pal_both`), 144,792 presents: the server drew about 55 skinned records a present, the EXE the same parts.
+`no_shadow` 1,114 (the loads), no `EXCEPTION`, no `CONFIG ERROR`, `map_cb_staged` half of `map_cb` (route (a), AMD).
+Server (`render.log`): 166,497 model frames, 166,490 drawn from the previous Present's tap (`older`), `lag2` once,
+`draw_errors` 0, `unknown` 410; the model store keeps no skinned record (`KeepMaterial`: materials 3-5 only, `[C]`).
+No line marks the corrupted frame (the logs have no per-frame record, and the video's 13.97 s cannot be aligned with
+them): the logs say what the server drew, not which frame broke.
+
+**Reading** `[I]`: H and the reporter's workaround differ only in whether the server draws the skinned records, so the
+broken frame is the server's skinned draw: (ii) its GPU path or (iii) the rows it is given. In the server's model pass
+(`render/src/landmarks/draw.cpp` `drawItems`, `[C]`) the skinned draw (material 6) is the only draw that makes a
+buffer shader resource view **per draw call** (VS and PS t27, released after the call) on the frame's row block, a
+DYNAMIC buffer that `uploadFrame` writes with `Map(WRITE_DISCARD)` at **every** `drawItems` (the colour and the id pass
+of the scene and of the reflection target: at least four renames a frame); the same buffer is bound as vertex slot 1 of
+materials 4 and 5, which never flickered (G still draws them). Since ticket 4884 (2026-11-19, `97f9c1550`) the row
+block is that DYNAMIC buffer; before it, a new IMMUTABLE buffer per pass. A skinned vertex whose bone rows read as zero
+or foreign lands at the world origin or elsewhere: the stretched triangles of 8.1. The suspected mechanism is the AMD
+driver's handling of views made per draw on a buffer renamed several times a frame with its internal threading on; it
+is not provable without an AMD card.
+
+**The no-build arm I** (to the reporter through the MC, MC-B #31897): vpproxy.ini `server_cfg_extra=<file>` with the
+line `render_prevent_driver_threading=1` (ticket 0435's key: the server's device made with
+`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`). Clean with I: the driver's threading is involved.
+
+**The fix (ticket 5234 v4, `render/src/landmarks/draw.cpp`, `draw.h`)** `[C: code]`:
+- **Own palette buffer** (`PaletteBuffer::Own`, the default): `uploadFrame` writes the skinned records' row range
+  (the lowest `instRow` to the highest `instRow + 96 x instanceCount`) into a buffer of its own, `USAGE_DEFAULT`,
+  `BIND_SHADER_RESOURCE` only, with `UpdateSubresource` and a box over that range, same row indices as the row block;
+  it is never renamed (made anew only when the frame's rows outgrow it: size as the row block's, 1.5 x in 64 KB steps).
+  The t27 views on it are made once per (first row, rows) and kept for the buffer's life (`palViews_`, all released when
+  the buffer is made anew, at `release()`, or past 4,096 at the start of a pass). The row block keeps its route for
+  materials 4 and 5.
+- **TEST ONLY** `server.cfg render_models_palette_buffer = own | rows` (`srv_render_host.cpp`; anything else refuses
+  the configuration, exit 2, as every render key): `rows` is the build before v4 (a view per call on the row block); a
+  LOUD line names it once. Through vpproxy.ini `server_cfg_extra=` for an A/B on the player's machine. Not a renderer
+  input of a scene bundle (rule A): both routes give the GPU the same rows.
+- **The row check** (`checkPaletteBlock`, `skinnedBoneMask`): per skinned part the bones its vertices weight are found
+  once when its buffers are made (Skinned28: weights `R8G8B8A8_UNORM` at 8, indices at 12, from its index range; a bone
+  index of 32 or above is outside the 96 rows and not in the mask). Before each skinned draw (both passes alike) every
+  instance's used bones are checked: a non-finite value -> the item is not drawn (nothing right can be drawn from it);
+  all 12 values zero -> drawn (as the EXE would) and counted. Counts per pass in `DrawReport` (`paletteNonFinite`,
+  `paletteZeroBones`, `paletteViewsMade`, `paletteBadFile`); the server's `models store:` line ends with
+  `pal buf=own|rows nonfinite=N zero=N views=N` (both passes, totals); `LOUD: models: the scene pass's tap frame N holds
+  skinned instances whose palette rows are not finite (N, not drawn) or all zero for a used bone (N, drawn), the first
+  in <file> (...; ticket 5234, at most every 10 s)`. In a reporter's log of the fixed build: counts above 0 at the
+  flicker name (iii), the rows (back to the compositor); 0 with the flicker still there names the GPU path.
+
+**Results on the stand-in** `[L stand-in, workstation RTX 4080, 2026-12-05/06, own worktree, every step through
+quietlock]`: `render/build.py --config Release --test -R "c5r_landmarks_test_draw|..._inputs|..._tap"` 3/3 passed
+(test_draw 7 cases, 28.7 s), among them `palette_check`, `skinned_bone_mask` and
+`skinned_palette_routes_same_pixels`: a library skinned part with two instances drawn with Own and with Rows gives
+byte-identical colour and id targets (64 x 64, more than 50 id pixels covered); Own keeps one view across draws and
+makes none on the second; a NaN in a used bone skips the item on both routes (`paletteNonFinite` 1, the file named);
+an all-zero used bone draws and counts; rows grown past the buffer make it anew with one new view; palette rows past
+the row block skip. The first ASan build stopped at `/WX` C4244 in the new test (a `std::pair<uint8_t, uint8_t>` from
+ints), fixed. `server/build_server.py` of main + v4 against beta 7's x64 source and dependency build (lock 35ed84e90):
+OK in 700 s. **Rule A** (2026-12-06 05:35-06:25 EST, branch head 126a31010 with main merged, alone, the C: library copy
+checked, mods548-vt, `--sb-timeout-scale 2`, out `C:/c5-64bit-work/5234/rulea`): render-host 326 passed (1155 s; among
+them `test_models_palette_buffer_key`: own and rows accepted, Own, 1 and both refused with exit 2), scenebundle-programs
+5 passed, scenebundle-py 42 passed, offline-equals-live 17 passed and 1 failed: only `C5H-0742-OVERTAKE_0009_20261204-055050`
+(frame 1497 equal, 1547-1897 differ, 23,621-35,038 pixels each), whose nine COMPARE lines equal main's recorded ones
+(`perf/evidence/5239/rulea-main-oel.txt`, which keeps each line's first 200 characters) in every recorded character:
+clean under the OVERTAKE rule. The 17 bundles recorded with the old route (a view per call on the row block) replay
+equal with the own palette buffer.
+Render ASan `c5r_landmarks_test_draw`: passed, 0 ASan reports (238.7 s, 2026-12-06 00:51).
+
+**The third test installer** `[L: built and compared, not installed]` (2026-12-06 00:53, MC-B #31897 / #32092):
+`VP64-Patch-0.1b7-test-flicker3-for-VP5.5-TEST.exe`, SHA-256 `929bdc0b212e87bf09740a359698ef98ba1ab22bf71445d086c789cabde552e4`:
+the second test build's compositor unchanged and a server.exe built from beta 7's cut plus v4's render/server patch
+(`c8585bf8...`); against the second test build only the two server.exe, their manifests and the notices differ.
+Record `shell/evidence/5234/testbuild-record-v4.txt`; `testbuild.sh` takes `SERVER_PATCH` and `COMPOSITE` (runbook
+1.13). No live run (no AMD card;
+no game on the workstation, MC-B 2026-12-06).
+
+**Cost** `[C: code; no timing claimed]`: per pass one `UpdateSubresource` of the skinned rows (about 1.5 KB an instance;
+about 55 instances a present in the H session: about 84 KB a pass) on top of the row block's `Map`; per skinned call a
+map lookup instead of `CreateShaderResourceView` + `Release`; the row check reads 12 floats per used bone and instance
+(at most 32 x 12 per instance). Under PERFORMANCE.md section 1 this is a correctness change with no performance claim.
+
+**Not verified (at v4's merge; see 8.9 for the reporters' result, 2026-12-07):** anything on AMD (the cause is `[I]` until the reporter's tests I, J, K); that the views per draw on the
+renamed buffer are what the AMD driver gets wrong (the fix removes both the renaming and the per-draw views together;
+test I separates the driver's threading).
+
+### 8.9 The reporters' result on test build 3 (ticket 5234, 2026-12-07)
+
+- **Fork #52 [L, the reporter's machine, 2026-12-07 06:39 EST]:** 0.1b7-test-flicker3 (installer SHA-256 `929bdc0b...52e4`,
+  section 8.8's fix: the skinned palette from a buffer of its own, default `own`) on an AMD RX 9070 XT, Adrenalin
+  26.11.2, with defaults: no `render_prevent_driver_threading`, no `model_palette_route`. No flicker in about 40 min of
+  play. The reporter reads the cause as the race (the per-draw view on the renamed row block). They attached
+  `vp64-diagnostic-testflicker3.zip`, which has not been read here.
+- **Fork #64 [L, that player's machine, 2026-12-06]:** the player also saw no flicker on test-flicker3.
+- **What this settles:** the fix ships in the next build from main (merged 56a89566a, 2026-12-06), with default `own`.
+  What remains `[I]`: which of the two removed things the AMD driver got wrong, the renaming or the per-draw views.
+  Test I (driver threading only) was not run; the fix removes both. Ticket 5234 is closed. The fork issues are answered
+  at beta 8's release note.
+
+## 9. Fork #50 on 0.1b7: the back buffer's Release under RTSS (ticket 5246, 2026-12-05)
+
+### 9.1 The report [L, the player's VP64 report 20261205-120745]
+
+The player's third report, on the released 0.1b7 (proxy stamp e626876d1 = 5221's merge, so 7.3's copy lock is in; x64
+DLL hash matches; EXE 26577625; Windows 10.0.22621; AMD RX 9070 XT at 3840 x 2160; MSAASamples 1; RTSS, MSI Afterburner
+and the Steam overlay loaded in the EXE; VP 5.5 mods form with EUI, Squads, Modpack Maker, More Great Artists, Capture+,
+Tomatekh's Shipwrecks; the options file with ServerArc, ServerPath, ServerMinimap and the visual extras on). Downloaded
+under D308 into `F:/c5-64bit-work/5246/report-raw/` (zip SHA-256 `a90c3f0a...0101`, outside git). `shell_composite.log`:
+
+    12:07:44.916 [ 2624] unit_filter: LOUD: EXCEPTION 0xC0000005 in the draw detour at dxgi.dll+0x44462 (read of 0xFFFFFFFF), thread 2624
+    12:07:44.919 [10448] unit_filter: filterState 0x302 ... at present 28364
+    12:07:44.919 [10448] model_filter: filterState2 0x3020302 ... at present 28364
+
+Thread 2624 is not the render thread (10448). The second before: filterState 1, frames_unable 0, set_gen 2, 5,546 keys,
+`seen_skinned` about 240 a second. The server: exit 5, code `render-units`, 585.6 s into its run. So: not 7.2's copy read
+(that read is in `shell_composite.dll`, and 0.1b7 has the lock); the faulting instruction is in the **system's
+dxgi.dll** (the composite is `shell_composite.dll`; `dxgi.dll` in a site is Windows' own).
+
+### 9.2 The root cause [C, the site and the code; I, the dxgi function on the player's build]
+
+- **The only way from the draw detour into dxgi.** Inside `SafeDrawSlow` (the "draw" detour) the unit path calls only
+  `PSGetShader`/`VSGetShader` (d3d11). The model path (`ModelDraw`) asks d3d11 for the bound state, and in step 1, each
+  time a context's RTV or DSV pointer changed since its last model draw (the per-context target cache, `lastRtv`,
+  `lastDsv`), it took the target's size with `rtv->GetResource`, `QueryInterface(ID3D11Texture2D)`, `GetDesc`, `Release`,
+  `Release`. For a view of the **swap chain's back buffer** (the scene's target when MSAASamples is 1, the player's
+  setting) those AddRef, QueryInterface and Release calls are the swap chain's, in dxgi: the back buffer's reference
+  count is the swap chain's (`hooks-overlays-and-ceg.md` 7, 0895 [L]).
+- **The race.** RTSS writes its 5-byte `E9 rel32` jump over dxgi's swap-chain functions while the game runs; a thread that
+  has executed the first instruction of such a function (2 bytes: `push 1Ch` in 19041's Release, `mov edi, edi` in a
+  hot-patchable prologue) then runs the jump's displacement bytes as code and faults at **function start + 2**. 0x44462 is
+  a 16-byte-aligned address + 2, the same signature as 0895's `0xC0000096 at dxgi.dll+0x68DB2` (= the swap chain's
+  Release at dxgi+0x68DB0 + 2 on oldpc's dxgi 10.0.19041.5794, disassembled [C]). The code and the address differ with
+  the displacement bytes (RTSS's load address) and the dxgi build; the player's dxgi (22621) was not disassembled [I].
+- **Why 0895 did not cover it.** 0895 moved the composite's OMSetRenderTargets handlers onto a list of the back buffer's
+  views (`IsBackBuffer`: a listed view is answered by its description, no reference taken); the model filter's own probe
+  (ticket 4874) was never moved onto that list.
+- **All three fork #50 reports had RTSS in the EXE** (7.1 and 9.1); 5223's live check of the player's save ran without
+  RTSS and passed; our test machines run no RTSS except oldpc (D309).
+- **Ruled out [C]:** 7.2's copy read (the lock is in 0.1b7, and its site would be `shell_composite.dll`); the publication
+  worker (named otherwise); the unit pass-0 path (d3d11 calls only); the composite's other back-buffer `GetResource`
+  sites on worker threads: the deferred OMSet handler since 0895 (listed views), `DeferredDraw` (only `insert=inlist`,
+  not the product's `tagged`), `IsMsScene` (MSAA views only), `ViewSize` (non-back-buffer views, trace only).
+
+### 9.3 The fix (ticket 5246; `shell/composite/unit_filter.cpp` `ModelDraw` step 1, `shell_composite.cpp`)
+
+- `Shell_BackBufferTarget(rtv, out4)` (declared in `unit_filter.h`, defined beside `IsBackBuffer`): for a view that
+  `IsBackBuffer` knows (the 0895 list: same pointer, same view description, no reference taken) it returns width, height,
+  sample count and format from a record of the back buffer (`g_bbDesc`, written with its identity under `g_bbViewLock` by
+  `RefreshBackBuffer`, so a worker never pairs a new back buffer with the old size). 1 = answered; 0 = not a back-buffer
+  view (the draw detour keeps `GetResource` on it: its reference count is d3d11's); -1 = a back-buffer view whose record
+  does not match (a resize in progress): the draw passes without a record (`MC_BOUND`), the view's resource is not asked.
+- The values are the ones the probe read (the back buffer's own `D3D11_TEXTURE2D_DESC`), so the records, the drops and
+  the server's picture are unchanged by design.
+- Counters, logged only in a stats tick where they changed: `modelfilter target totals: probes=<GetResource probes>
+  bb_record=<back-buffer targets answered from the record> bb_wait=<refused while the record was not ready>`. `bb_record`
+  in a live log is the number of back-buffer reference walks 0.1b7 would have made on that run.
+- What remains: `IsBackBuffer`'s first sight of a new back-buffer view still calls `GetResource` once (0895's accepted
+  residue; the deferred OMSet handler does it at the view's first bind, before any draw into it).
+
+### 9.4 Results on the stand-in (2026-12-05, workstation, account B; record `server/evidence/5246/acceptance.txt`) [L stand-in]
+
+- **Stand-in mode** `unit_filter_host --bb-worker N` (with `--models`): from frame 1, after the frame's own lists, a
+  worker thread records the block cell N times into the swap chain's back buffer (with a depth view of its size) and N
+  times into the offscreen model target, alternating, on a deferred context of its own; the list is released unexecuted.
+  The back buffer object gets a vtable copy whose Release (slot 2) counts calls per thread. Test
+  `test_model_filter.py::test_back_buffer_target_takes_no_reference_on_a_worker` (N 200, 8 frames).
+- **Failing-first [C]:** on a shell built from fda575a03 (the mode and the test; the composite as main 1da36d726):
+  FAILED, `rel_worker` 2,801 for 1,400 draws into the back buffer (two Releases per target change, the probe's `t2` and
+  `rr`, plus one from `IsBackBuffer`'s first sight), 2.9 s.
+- **With the fix (5a58a9ad4):** PASSED (worker Releases <= 1, `bb_record` >= 1,400, `bb_wait` 0, no exception, the frame's
+  drops and records as without the worker).
+- **Suites on the fix:** plain `test_model_filter.py` + `test_unit_filter.py` 153 passed (369 s); ASan the same 153 passed
+  (458 s), no sanitizer report; `test_fow_models.py` 32 passed and 1 failed, `test_exe_box_is_not_counted_in_the_wait`
+  ("EXE boxes 3394 ms not counted", floor 3500), which **fails on main's composite too** (3,498 ms, the pre-fix build;
+  3,348 ms on a rerun of the fix): a timing bound under the day's machine load, not this path [L, 2026-12-05].
+
+### 9.4a The live smoke (2026-12-05 13:08-13:58, c5h-55-a, account B) [L]
+
+The released 0.1b7 (real installer `132c61b1...44cc`) with the fix's composite laid over it (and the composite manifest
+`shell_composite.sha256` rewritten to its hash: the proxy loads only a composite that file names; both restored by hash
+after); a new Continents Tiny game (cp, vp, eui; 3 AIs, Quick), 20 forced turn ends; MSAASamples 1, window 2554 x 1411.
+**PASS:** no EXCEPTION, filterState 1 / filterState2 0x10001 throughout, 72,134 Presents, frames_unable 0, 2,832,116
+landmark draws dropped (`seen_skinned` 0: no city or animated landmark on screen). **The count:** `modelfilter target
+totals: probes=0 bb_record=8 bb_wait=0`: in this game 0.1b7's probe would have walked the back buffer's reference count
+**8 times, all in the load's first map second, none in 20 turns**; the back-buffer view was listed by the OMSet handler
+2 minutes before the first model draw. So in a game like this the exposure is a few calls per load, at the moment RTSS
+takes its hooks (0877 (a2): its jump back about 1 s after the chain first presents) [I: the coincidence]; the player's game
+(cities, skinned models, 4K, more models in view) may change targets more often (unknown). Record
+`server/evidence/5246/acceptance.txt`. No RTSS repro attempted (MC-B #31265's rule: a few per load, skip).
+
+### 9.5 Commands
+
+The chain `F:/c5-64bit-work/5246/chain.sh` (outside git; run from the worktree root, steps through `quietlock.py run --who
+impl-5246`): (1) shell build of a worktree at fda575a03 (the stand-in and the test, the composite as main) into
+`shell-build-pre`; (2) `pytest shell/tests/test_model_filter.py -k back_buffer_target_takes_no_reference` on it (expected
+to fail); (3) plain shell build of the fix; (4) the new test; (5) `test_model_filter.py` and `test_unit_filter.py`; (6)-(7)
+the fow producer and `test_fow_models.py`; (8)-(9) the ASan build and step 5's files on it. Environment as 7.5. Live
+drivers (copies of 5223's): `server/evidence/5246/live5246.sh` (phases of 5223's plus `comp lay|check|restore`, the fix's
+composite over an installed release by hash, and `tgt`, the counter lines) and `arm5246.sh`.
+
+### 9.6 Not verified
+
+The dxgi function at 0x44462 on the player's dxgi build (Windows 10.0.22621 not disassembled; the +2 signature is 0895's
+[L] one); a live repro with RTSS (only oldpc has RTSS, D309); the fix in the player's game; how often a real game's
+deferred contexts change their model-draw target into the back buffer (the `modelfilter target totals:` line of a live run
+says; until then the rate behind "a few times in a session" is [I]). Player workaround until a build carries the fix: close
+MSI Afterburner / RTSS, or set RTSS's application detection to None for CivilizationV_DX11.exe [I: removes the writer of
+the race].

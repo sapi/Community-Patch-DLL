@@ -465,7 +465,8 @@ void WriteUiDrawReport()
 	in.stage = "uidraw";
 	in.code = g_uidrawCode;
 	in.details.push_back(g_uidrawDetail);
-	in.details.push_back("non-fatal (ticket 0487, D118): the game goes on with the EXE's stock 1 MB / 4,096-command UI "
+	// ticket 0487, D118
+	in.details.push_back("non-fatal: the game goes on with the EXE's stock 1 MB / 4,096-command UI "
 	                     "draw buffers; more than about 450 unit flags in view can crash it");
 	in.d33 = false;
 	in.nonFatal = true;

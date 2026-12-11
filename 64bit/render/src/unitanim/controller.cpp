@@ -6,6 +6,7 @@
 #include "missing_clip.h"                 // 4770: a state's clip missing from the install (unit-controller.md 13.4)
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
@@ -37,6 +38,26 @@ AnimStatus ResolverArtSource::resolve(const UnitInput& u, const units::PlayerInp
     units::UnitStatus s = r_.resolve(row, out);
     if (!s.ok()) return AnimStatus::Fail(AnimCode::UnitFailed, row + ": " + s.str());
     out.unit_type = u.unit_type;
+    return AnimStatus::Ok();
+}
+
+// 5298: resolve()'s steps and statuses; the art is the resolver's cached entry (resolve() copies it), unit_type "" in it
+AnimStatus ResolverArtSource::resolveShared(const UnitInput& u, const units::PlayerInput* owner,
+                                            std::shared_ptr<const units::UnitArt>& out) {
+    static const std::shared_ptr<const units::UnitArt> kNone = std::make_shared<const units::UnitArt>();
+    out = kNone;   // what resolve() leaves in a default UnitArt when it refuses before the row is resolved
+    std::string row = u.art_row;
+    if (row.empty()) {
+        if (!owner)
+            return AnimStatus::Fail(AnimCode::UnitFailed, u.unit_type + ": no player record for its owner " +
+                                                              std::to_string(u.player));
+        units::UnitStatus s = r_.art_row(u.unit_type, owner->art_style, owner->era, row);
+        if (!s.ok()) return AnimStatus::Fail(AnimCode::UnitFailed, u.unit_type + ": " + s.str());
+    }
+    std::shared_ptr<const units::UnitArt> a;
+    units::UnitStatus s = r_.resolve_shared(row, a);
+    if (a) out = a;
+    if (!s.ok()) return AnimStatus::Fail(AnimCode::UnitFailed, row + ": " + s.str());
     return AnimStatus::Ok();
 }
 
@@ -94,6 +115,13 @@ struct Controller::Member {
     // 4738: per entry of `ecs`, its clip's duration (GraphFactory::clipDuration), the threshold of the EXE's ECComplete;
     // empty when the factory knows no durations (then ECComplete is the walk of the current graph, as before)
     std::vector<float> ec_duration;
+    // 5298 (ControllerOptions::fresh_instances): per state index, a fresh instance of the first graph bound for this
+    // member and state (nullptr: none bound yet, or the factory's instances cannot answer fresh()); every later entry
+    // takes its fresh() instead of a bind
+    mutable std::vector<std::unique_ptr<GraphInstance>> proto;
+    // 5347 (Controller::startClips): the clips of the member's start states, computed once
+    mutable bool start_done = false;
+    mutable std::vector<std::string> start_clips;
 };
 
 namespace controller_detail {
@@ -239,7 +267,13 @@ size_t missingClipReverts(const Controller& c) {
 
 struct Controller::Unit {
     UnitInput in;
-    units::UnitArt art;
+    // 5298: the art source's shared entry (ArtSource::resolveShared), never null; create() copied it per unit before
+    std::shared_ptr<const units::UnitArt> art_shared = noArt();
+    const units::UnitArt& art() const { return *art_shared; }
+    static const std::shared_ptr<const units::UnitArt>& noArt() {
+        static const std::shared_ptr<const units::UnitArt> k = std::make_shared<const units::UnitArt>();
+        return k;
+    }
     AnimStatus st;
     UnitClock clock;
     Rng rng;
@@ -257,6 +291,8 @@ struct Controller::Unit {
     // without a bind; cleared when an event's request reaches a figure of the unit (a new occurrence)
     std::vector<std::pair<uint32_t, size_t>> missing;
     uint64_t* instances = nullptr;   // 4782: the controller's clip-instance counter (instance ids unique per controller)
+    BindStats* bind_stats = nullptr;   // 5298: the controller's bind counts
+    bool fresh_instances = false;      // 5298: ControllerOptions::fresh_instances
 };
 
 namespace {
@@ -346,6 +382,10 @@ void Controller::open(c5m::FileProvider& files, ArtSource& art, GraphFactory& gr
     dead_entry_seen_.clear();   // 5102
     dead_entry_lines_.clear();
     dead_entry_total_ = 0;
+    bind_stats_ = BindStats();   // 5298
+    unchecked_.clear();   // 5239
+    statuses_stale_ = true;
+    work_.clear();
 }
 
 // 5102 (ControllerOptions::repair_dead_entry): counted always; one line per (machine, state, path, value) the first time
@@ -444,6 +484,7 @@ AnimStatus Controller::member(const units::MemberArt& ma, const Member*& out) {
     const auto& fsm = m->machine->fsm;
     m->graph.assign(fsm.states.size(), nullptr);
     m->graph_name.assign(fsm.states.size(), std::string());
+    m->proto.resize(fsm.states.size());   // 5298
     for (size_t i = 0; i < fsm.states.size(); ++i) {
         if (fsm.states[i].asset.empty()) continue;
         st = cache_->graph(fsm.states[i].asset, m->graph[i]);
@@ -528,7 +569,17 @@ AnimStatus enterState(const Controller& c, Controller::Unit& u, Fig& f, const Co
             f.ms = prior;
             return AnimStatus::Ok();
         }
-        AnimStatus st = gf.bind(*g, m.ecs, m.graph_name[to], inst);
+        // 5298 (ControllerOptions::fresh_instances): this member and state bound before: its first instance's fresh()
+        const bool memo = u.fresh_instances && to < m.proto.size();
+        if (memo && m.proto[to]) inst = m.proto[to]->fresh();
+        AnimStatus st;
+        if (inst) {
+            if (u.bind_stats) ++u.bind_stats->fresh;
+        } else {
+            st = gf.bind(*g, m.ecs, m.graph_name[to], inst);
+            if (u.bind_stats) ++u.bind_stats->binds;
+            if (st.ok() && inst && memo) m.proto[to] = inst->fresh();   // the prototype (nullptr: bind again next time)
+        }
         if (!st.ok()) {
             std::string list;
             if (st.code == AnimCode::EcNotBound && missingInInstallClips(*g, m, list)) {
@@ -541,7 +592,7 @@ AnimStatus enterState(const Controller& c, Controller::Unit& u, Fig& f, const Co
                 // state of the unit), counted
                 inst.reset();
                 const int32_t fromId = bm.fsm.states[from].id, toId = bm.fsm.states[to].id;
-                const units::MemberArt* ma = f.member < u.art.members.size() ? &u.art.members[f.member] : nullptr;
+                const units::MemberArt* ma = f.member < u.art().members.size() ? &u.art().members[f.member] : nullptr;
                 missingClipLoud(c, std::string("LOUD unitanim: ") + kMissingInInstall + "unit (" +
                                        std::to_string(u.in.player) + ", " + std::to_string(u.in.id) + ") " +
                                        u.in.unit_type + ", member " +
@@ -592,11 +643,16 @@ void Controller::create(const UnitInput& in) {
     std::unique_ptr<Unit> u(new Unit());
     u->in = in;
     u->instances = &instances_;   // 4782
+    u->bind_stats = &bind_stats_;   // 5298
+    u->fresh_instances = opt_.fresh_instances;
     u->rng.reseed(unitSeed(opt_.seed, in.player, in.id));
+    const auto c0 = std::chrono::steady_clock::now();   // 5347: FrameTimes' create parts
     auto po = players_.find(in.player);
-    u->st = art_->resolve(in, po == players_.end() ? nullptr : &po->second, u->art);
+    u->st = art_->resolveShared(in, po == players_.end() ? nullptr : &po->second, u->art_shared);
+    if (!u->art_shared) u->art_shared = Unit::noArt();
+    const auto c1 = std::chrono::steady_clock::now();
     if (u->st.ok()) {
-        for (auto& ma : u->art.members) {
+        for (auto& ma : u->art().members) {
             const Member* m = nullptr;
             AnimStatus st = member(ma, m);
             if (!st.ok()) {
@@ -606,14 +662,15 @@ void Controller::create(const UnitInput& in) {
             u->members.push_back(m);
         }
     }
+    const auto c2 = std::chrono::steady_clock::now();
     if (u->st.ok()) {
-        uint32_t total = u->art.figures();
+        uint32_t total = u->art().figures();
         uint32_t alive = total;
         if (in.flags & units::kFlagDead) alive = 0;
         else if (in.alive >= 0) alive = std::min<uint32_t>(total, static_cast<uint32_t>(in.alive));
         uint32_t index = 0;
-        for (uint32_t mi = 0; mi < u->art.members.size(); ++mi)
-            for (int k = 0; k < u->art.members[mi].count; ++k, ++index) {
+        for (uint32_t mi = 0; mi < u->art().members.size(); ++mi)
+            for (int k = 0; k < u->art().members[mi].count; ++k, ++index) {
                 if (index >= alive) continue;
                 Fig f;
                 f.member = mi;
@@ -628,7 +685,7 @@ void Controller::create(const UnitInput& in) {
             // 4406 round 2 (lead's decision, [I]; 15.8): an air-domain figure is created parked. The unit input has
             // no flying flag; flight is requested by move / attack (1400 / 1100 / 1180). Only where the member's
             // machine tests path 4 = 1000 (the airplane machine; the missile machine does not).
-            if (u->art.members[f.member].domain == "Air" && m.p4.count(1000)) f.start_p4 = 1000;
+            if (u->art().members[f.member].domain == "Air" && m.p4.count(1000)) f.start_p4 = 1000;
             AnimStatus st = enterState(*this, *u, f, m, *graphs_, opt_.fades, SIZE_MAX, f.ms);
             if (!st.ok()) {
                 u->st = st;
@@ -638,7 +695,19 @@ void Controller::create(const UnitInput& in) {
                 if (fi.figure == f.index && fi.t > 0) f.start_t = fi.t;
         }
     }
-    units_[std::make_pair(in.player, in.id)] = std::move(u);
+    {   // 5347
+        const auto c3 = std::chrono::steady_clock::now();
+        using Ms = std::chrono::duration<double, std::milli>;
+        times_.create_art_ms += Ms(c1 - c0).count();
+        times_.create_members_ms += Ms(c2 - c1).count();
+        times_.create_enter_ms += Ms(c3 - c2).count();
+        ++times_.creates;
+    }
+    const UnitKey key = std::make_pair(in.player, in.id);
+    std::unique_ptr<Unit>& slot = units_[key];
+    if (!slot) statuses_stale_ = true;   // 5239: a new key (a replaced unit keeps its status entry's place)
+    slot = std::move(u);
+    touch(key);                          // 5239: checked on the next frame
 }
 
 void Controller::start(const units::UnitScene& scene) {
@@ -658,8 +727,11 @@ void Controller::event(const TimelineEvent& ev, uint64_t seq) {
     Unit& u = *it->second;
     if (ev.kind == EventKind::Remove) {
         units_.erase(it);
+        unchecked_.erase(key);     // 5239
+        statuses_stale_ = true;
         return;
     }
+    touch(key);   // 5239: any event may change the unit (a request, a steer, a queued choice, a damage, a failure)
     if (!u.st.ok()) return;            // a failed unit stays failed until removed or created again
     auto inSet = [&](const FigureSet& s, const Fig& f) {
         if (!f.alive) return false;
@@ -716,7 +788,7 @@ void Controller::event(const TimelineEvent& ev, uint64_t seq) {
     }
     EventBridge* br = opt_.bridge ? opt_.bridge : &basic_;
     std::vector<Request> reqs;
-    AnimStatus st = br->requestsFor(ev, u.in, u.art, reqs);
+    AnimStatus st = br->requestsFor(ev, u.in, u.art(), reqs);
     if (!st.ok()) {
         u.st = st;
         return;
@@ -791,7 +863,7 @@ void Controller::event(const TimelineEvent& ev, uint64_t seq) {
 // healed unit asks the pose source for a figure the controller does not hold (UnitRefused "no pose program", issue
 // 0439, the great war infantry's figure 9 of unit-server-scene.md 3.4).
 void Controller::revive(Unit& u) {
-    const uint32_t total = u.art.figures();
+    const uint32_t total = u.art().figures();
     if (total == 0 || (u.in.flags & units::kFlagDead)) return;
     uint32_t want = 0;
     if (!units::livingFigures(total, u.in.damage, u.in.max_hp, -1, want).ok()) return;
@@ -811,9 +883,9 @@ void Controller::revive(Unit& u) {
     for (uint32_t index = 0; index < total && index < want; ++index) {
         if (held[index]) continue;
         uint32_t mi = 0, first = 0;
-        while (mi < u.art.members.size() && index >= first + static_cast<uint32_t>(u.art.members[mi].count))
-            first += static_cast<uint32_t>(u.art.members[mi++].count);
-        if (mi >= u.art.members.size()) break;
+        while (mi < u.art().members.size() && index >= first + static_cast<uint32_t>(u.art().members[mi].count))
+            first += static_cast<uint32_t>(u.art().members[mi++].count);
+        if (mi >= u.art().members.size()) break;
         controller_detail::Fig f;
         f.member = mi;
         f.index = index;
@@ -1039,7 +1111,19 @@ void Controller::collect(const std::set<UnitKey>* drawn) {
     statuses_.clear();
     for (auto& kv : units_) {
         Unit& u = *kv.second;
-        if (u.st.ok() && drawn && !drawn->count(kv.first)) {
+        collectUnit(u, !drawn || drawn->count(kv.first) != 0);
+        UnitAnimStatus s;
+        s.player = u.in.player;
+        s.id = u.in.id;
+        s.status = u.st;
+        statuses_.push_back(s);
+    }
+}
+
+// The body of collect's loop for one unit (5239: also run on the skipping path's work list)
+void Controller::collectUnit(Unit& u, bool shown) {
+    {
+        if (u.st.ok() && !shown) {
             // 4468: not drawn: no program kept; the failures below are those of the drawn path, found on the same frame
             for (auto& f : u.figs) {
                 const BoundMachine& bm = *u.members[f.member]->machine;
@@ -1108,11 +1192,118 @@ void Controller::collect(const std::set<UnitKey>* drawn) {
             if (u.st.ok())
                 for (auto& fp : mine) programs_.push_back(std::move(fp));
         }
-        UnitAnimStatus s;
-        s.player = u.in.player;
-        s.id = u.in.id;
-        s.status = u.st;
-        statuses_.push_back(s);
+    }
+}
+
+// The body of apply's loop for one unit (5239: also run on the skipping path's work list)
+void Controller::frameUnit(const UnitKey& key, Unit& u, bool shown, const TimelineFrame& frame) {
+    if (!u.st.ok()) return;
+    settle(u);
+    if (!u.st.ok()) return;
+    // 0450 (unit-controller.md 18, settled by 0442 [L]): the EXE does not advance a unit it does not draw; its clock
+    // stands and goes on from there when it is drawn again. A unit not drawn this frame takes the frame's events and
+    // its settle (above) but no clock time, no step and no machine update: as if the frame's dt were 0 for it.
+    if (!shown) return;
+    int steps = 0;
+    double len = opt_.clock.h;
+    AnimStatus st;
+    auto r = rates_.empty() ? rates_.end() : rates_.find(key);
+    if (r == rates_.end()) {
+        st = u.clock.take(frame.dt, opt_.clock, steps, len);
+    } else {
+        // 0796: a unit of a fight played faster takes dt x rate, its per-frame cap scaled the same (the same real
+        // time per frame is dropped on a hitch as at 1x)
+        ClockParams cp = opt_.clock;
+        cp.max_steps = (int)std::ceil(cp.max_steps * r->second);
+        cp.max_dt *= r->second;
+        st = u.clock.take(frame.dt * r->second, cp, steps, len);
+    }
+    if (!st.ok()) {
+        u.st = st;
+        return;
+    }
+    step(u, frame.seq, steps, len);
+}
+
+// 5239 (ControllerOptions::skip_quiet; 0909's cut 3): the frame on the work list only, in key order, which is the held
+// units' map order restricted to the units worked on. A unit left out does nothing on the rule's path either: not drawn,
+// so no clock and no step (0450); no settle pending (its settle is a no-op, 0441); no event; and its quiet check, which
+// passed on an earlier frame against the same figure states and options, would pass again (it failed: a failed unit
+// stays failed until an event replaces or removes it). So every unit that changes runs the same code in the same order
+// as on the rule's path: the clip-instance ids, the random draws, the triggers' order, the programs' order and every
+// count but quiet_programs are the same.
+void Controller::applySkipping(const TimelineFrame& frame, const std::set<UnitKey>* drawn) {
+    work_.clear();
+    if (!drawn) {
+        for (auto& kv : units_) work_.push_back(Work{kv.first, kv.second.get(), true});
+    } else {
+        // the union of the drawn set (held units only) and the unchecked units, merged in key order
+        auto d = drawn->begin();
+        auto c = unchecked_.begin();
+        while (d != drawn->end() || c != unchecked_.end()) {
+            UnitKey key;
+            bool shown = false;
+            if (c == unchecked_.end() || (d != drawn->end() && *d < *c)) {
+                key = *d++;
+                shown = true;
+            } else if (d == drawn->end() || *c < *d) {
+                key = *c++;
+            } else {
+                key = *d++;
+                ++c;
+                shown = true;
+            }
+            auto it = units_.find(key);
+            if (it == units_.end()) continue;   // drawn by the caller, not held (or never held)
+            work_.push_back(Work{key, it->second.get(), shown});
+        }
+    }
+    for (const Work& w : work_)
+        if (w.shown) ++counts_.drawn;
+    counts_.quiet = units_.size() - counts_.drawn;   // the skipped units are quiet too
+    counts_.visited = work_.size();
+    const auto u0 = std::chrono::steady_clock::now();   // 5347 (FrameTimes)
+    for (const Work& w : work_) frameUnit(w.key, *w.u, w.shown, frame);
+    const auto u1 = std::chrono::steady_clock::now();
+    times_.units_ms = std::chrono::duration<double, std::milli>(u1 - u0).count();
+    struct CollectTime {   // 5347: collect_ms from here to every return of this function
+        FrameTimes& t;
+        std::chrono::steady_clock::time_point s;
+        ~CollectTime() { t.collect_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count(); }
+    } collectTime{times_, u1};
+    programs_.clear();
+    for (const Work& w : work_) collectUnit(*w.u, w.shown);
+    // the statuses: every held unit in key order, as collect() lists them; rebuilt when the held set changed or every
+    // unit was worked on, otherwise the entries of the units worked on are written in place (found by key)
+    if (statuses_stale_ || statuses_.size() != units_.size() || work_.size() == units_.size()) {
+        statuses_.clear();
+        statuses_.reserve(units_.size());
+        for (auto& kv : units_) {
+            UnitAnimStatus s;
+            s.player = kv.second->in.player;
+            s.id = kv.second->in.id;
+            s.status = kv.second->st;
+            statuses_.push_back(s);
+        }
+        statuses_stale_ = false;
+    } else {
+        for (const Work& w : work_) {
+            auto it = std::lower_bound(statuses_.begin(), statuses_.end(), w.key,
+                                       [](const UnitAnimStatus& s, const UnitKey& k) {
+                                           return UnitKey(s.player, s.id) < k;
+                                       });
+            if (it == statuses_.end() || UnitKey(it->player, it->id) != w.key) {   // cannot happen: rebuild next frame
+                statuses_stale_ = true;
+                continue;
+            }
+            it->status = w.u->st;
+        }
+    }
+    // checked: every unit worked on but one whose settle is still pending (a figure in a state without a graph draws
+    // its chooser's rolls on every frame, drawn or not)
+    for (const Work& w : work_) {
+        if (w.u->st.ok() && w.u->settle_pending) unchecked_.insert(w.key);
+        else unchecked_.erase(w.key);
     }
 }
 
@@ -1124,39 +1315,39 @@ AnimStatus Controller::apply(const TimelineFrame& frame, const std::set<UnitKey>
     if (!isOpen()) return AnimStatus::Fail(AnimCode::BadEvent, "the controller is not open");
     if (!std::isfinite(frame.dt) || frame.dt < 0)
         return AnimStatus::Fail(AnimCode::BadEvent, "frame " + std::to_string(frame.seq) + ": dt not finite or negative");
-    for (auto& ev : frame.events) event(ev, frame.seq);
+    // 5347 (FrameTimes): the events (the creates' parts are added by create()), the units' frames, collect
+    using Clock = std::chrono::steady_clock;
+    using Ms = std::chrono::duration<double, std::milli>;
+    times_ = FrameTimes();
+    const Clock::time_point e0 = Clock::now();
+    for (auto& ev : frame.events) {
+        if (ev.kind == EventKind::Create) {
+            const Clock::time_point c0 = Clock::now();
+            event(ev, frame.seq);
+            times_.creates_ms += Ms(Clock::now() - c0).count();
+        } else {
+            event(ev, frame.seq);
+        }
+    }
+    times_.events_ms = Ms(Clock::now() - e0).count();
+    if (opt_.skip_quiet) {   // 5239
+        applySkipping(frame, drawn);
+        return AnimStatus::Ok();
+    }
+    const Clock::time_point u0 = Clock::now();
     for (auto& kv : units_) {
         Unit& u = *kv.second;
         const bool shown = !drawn || drawn->count(kv.first) != 0;
         ++(shown ? counts_.drawn : counts_.quiet);
-        if (!u.st.ok()) continue;
-        settle(u);
-        if (!u.st.ok()) continue;
-        // 0450 (unit-controller.md 18, settled by 0442 [L]): the EXE does not advance a unit it does not draw; its clock
-        // stands and goes on from there when it is drawn again. A unit not drawn this frame takes the frame's events and
-        // its settle (above) but no clock time, no step and no machine update: as if the frame's dt were 0 for it.
-        if (!shown) continue;
-        int steps = 0;
-        double len = opt_.clock.h;
-        AnimStatus st;
-        auto r = rates_.empty() ? rates_.end() : rates_.find(kv.first);
-        if (r == rates_.end()) {
-            st = u.clock.take(frame.dt, opt_.clock, steps, len);
-        } else {
-            // 0796: a unit of a fight played faster takes dt x rate, its per-frame cap scaled the same (the same real
-            // time per frame is dropped on a hitch as at 1x)
-            ClockParams cp = opt_.clock;
-            cp.max_steps = (int)std::ceil(cp.max_steps * r->second);
-            cp.max_dt *= r->second;
-            st = u.clock.take(frame.dt * r->second, cp, steps, len);
-        }
-        if (!st.ok()) {
-            u.st = st;
-            continue;
-        }
-        step(u, frame.seq, steps, len);
+        frameUnit(kv.first, u, shown, frame);
     }
+    counts_.visited = units_.size();   // 5239
+    const Clock::time_point u1 = Clock::now();
+    times_.units_ms = Ms(u1 - u0).count();
     collect(drawn);
+    times_.collect_ms = Ms(Clock::now() - u1).count();
+    unchecked_.clear();                // 5239: unused on this path
+    statuses_stale_ = true;
     return AnimStatus::Ok();
 }
 
@@ -1238,6 +1429,200 @@ std::vector<ArtCheck> Controller::precheck(const std::vector<units::UnitArt>& ar
     return out;
 }
 
+// 5298: create()'s member() and the binds of its figures' first entries, ahead of time. Every state with a graph gets its
+// prototype: the default state is often a graphless chooser, and the state settle() enters from it depends on the rolls.
+size_t Controller::warmMembers(const units::UnitArt& art) {
+    if (!isOpen()) return 0;
+    size_t n = 0;
+    for (const auto& ma : art.members) {
+        const Member* m = nullptr;
+        if (!member(ma, m).ok() || !m) continue;
+        ++n;
+        ++bind_stats_.warm_members;
+        if (!opt_.fresh_instances) continue;
+        for (size_t s = 0; s < m->graph.size() && s < m->proto.size(); ++s) {
+            if (!m->graph[s] || m->proto[s]) continue;
+            std::unique_ptr<GraphInstance> inst;
+            const AnimStatus st = graphs_->bind(*m->graph[s], m->ecs, m->graph_name[s], inst);
+            ++bind_stats_.warm_binds;
+            if (st.ok() && inst) m->proto[s] = inst->fresh();   // a failure: the entry binds and fails as before
+        }
+    }
+    return n;
+}
+
+namespace {
+
+// 5347 (Controller::startClips): the state indexes a figure of member machine `bm` can hold when the first frame after
+// its create takes its programs. Walks (state, path options) nodes as create(), settle() and one step() would move
+// them: a group's path tests are evaluated, a state time test passes when its seconds fit in `time` (0 for the
+// creates' settle and for every chooser, which is entered with time 0; `window` for the one step out of a state with a
+// graph), a roll and an ECComplete hold or not (both are followed; an ECComplete of a state without a graph is the
+// previous graph's and is followed too), a random path option takes each value it can draw. The first group that holds
+// for sure ends a state's walk, as updateMachine takes the first group that holds. With `repair`, a transition into a
+// state dead on entry takes 5102's repair. A cap on the nodes keeps a pathological machine bounded (the set is then a
+// subset; the clips not warmed bind on first use as before).
+struct StartNode {
+    size_t state;
+    PathOptions opts;
+    // 0: the create's settle (choosers, time 0); 1: after the step's update (choosers, time 0); 2: final; 3: an air
+    // figure's start request chain (every state, time 0)
+    int phase;
+};
+
+bool sameOpts(const PathOptions& a, const PathOptions& b) {
+    for (int p = 0; p < kPathOptions; ++p)
+        if (a.v[p] != b.v[p]) return false;
+    return true;
+}
+
+void startStates(const BoundMachine& bm, const std::vector<const c5m::DagFile*>& graph, bool airStart, double window,
+                 bool repair, std::set<size_t>& out) {
+    const size_t kCap = 512;
+    std::vector<StartNode> seen, todo;
+    auto push = [&](size_t state, const PathOptions& o, int phase) {
+        for (const StartNode& n : seen)
+            if (n.state == state && n.phase == phase && sameOpts(n.opts, o)) return;
+        if (seen.size() >= kCap) return;
+        seen.push_back(StartNode{state, o, phase});
+        todo.push_back(seen.back());
+    };
+    // every transition out of `n` that can be taken at state time `time`: calls take(target, opts after the events)
+    auto transitions = [&](const StartNode& n, double time, const std::function<void(size_t, const PathOptions&)>& take) {
+        if (n.state >= bm.out.size()) return;
+        for (size_t so : bm.out[n.state]) {
+            const auto& conds = bm.fsm.sockets[so].conditions;
+            for (const auto& g : bm.groups[so]) {
+                bool fails = false, sure = true;
+                for (size_t c = g.first; c < g.second && !fails; ++c) {
+                    const c5m::FsmCondition& k = conds[c];
+                    switch (k.type) {
+                    case c5m::CondType::CheckPathOption: {
+                        if (k.path < 0 || k.path >= kPathOptions) {
+                            fails = true;
+                            break;
+                        }
+                        const bool eq = n.opts.v[k.path] == static_cast<float>(k.value);
+                        fails = k.method == 1 ? !eq : eq;
+                        break;
+                    }
+                    case c5m::CondType::CheckStateTime:
+                        if (!(time + 1e-6 >= k.fvalue)) fails = true;
+                        break;
+                    case c5m::CondType::ECComplete:
+                    case c5m::CondType::RandomRoll:
+                        sure = false;
+                        break;
+                    default:
+                        break;
+                    }
+                }
+                if (fails) continue;
+                // the group's events in file order; a random option branches over the values it can draw
+                std::vector<PathOptions> outs(1, n.opts);
+                for (size_t c = g.first; c < g.second; ++c) {
+                    const c5m::FsmCondition& k = conds[c];
+                    if (k.path < 0 || k.path >= kPathOptions) continue;
+                    if (k.type == c5m::CondType::EventSetPathOption) {
+                        for (PathOptions& o : outs) o.v[k.path] = static_cast<float>(k.value);
+                    } else if (k.type == c5m::CondType::EventRandomPathOption) {
+                        std::vector<int32_t> values;
+                        if (k.use_weights) {
+                            for (const c5m::FsmWeight& w : k.weights)
+                                if (w.weight > 0) values.push_back(w.value);
+                        } else {
+                            for (int32_t v = 0; v <= k.value && v < 64; ++v) values.push_back(v);
+                        }
+                        if (values.empty()) continue;
+                        std::vector<PathOptions> next;
+                        for (const PathOptions& o : outs)
+                            for (int32_t v : values) {
+                                PathOptions x = o;
+                                x.v[k.path] = static_cast<float>(v);
+                                next.push_back(x);
+                            }
+                        outs.swap(next);
+                    }
+                }
+                for (PathOptions& o : outs) {
+                    MachineState ms;
+                    ms.state = bm.to[so];
+                    ms.opts = o;
+                    if (repair) repairDeadEntry(bm, ms, nullptr);
+                    take(ms.state, ms.opts);
+                }
+                if (sure) return;   // the first group that holds for sure is taken: later sockets are not reached
+            }
+        }
+    };
+    auto graphed = [&](size_t s) { return s < graph.size() && graph[s] != nullptr; };
+    for (float p4 : {1000.f, 1500.f}) {
+        PathOptions o;
+        o.v[4] = p4;
+        push(bm.default_state, o, 0);
+    }
+    while (!todo.empty()) {
+        const StartNode n = todo.back();
+        todo.pop_back();
+        if (graphed(n.state)) out.insert(n.state);
+        if (n.phase == 0 || n.phase == 3) {
+            if (n.phase == 0 && !graphed(n.state)) {   // settle: the choosers at time 0, until a state with a graph
+                transitions(n, 0.0, [&](size_t to, const PathOptions& o) { push(to, o, 0); });
+                continue;
+            }
+            if (n.phase == 0 && airStart) {   // settle(): an air figure's start request after the chooser chain
+                PathOptions o = n.opts;
+                o.v[4] = 1000.f;
+                push(n.state, o, 3);
+            }
+            if (n.phase == 3)   // the start request's chain: every state, time 0, until no socket holds
+                transitions(n, 0.0, [&](size_t to, const PathOptions& o) { push(to, o, 3); });
+            if (!graphed(n.state)) continue;
+            // the first step out of the settled state (one update at a state time of at most `window`), or none
+            transitions(n, window, [&](size_t to, const PathOptions& o) { push(to, o, graphed(to) ? 2 : 1); });
+            push(n.state, n.opts, 2);   // the figure may also stay
+            continue;
+        }
+        if (n.phase == 1 && !graphed(n.state))   // the step's chooser chain (time 0)
+            transitions(n, 0.0, [&](size_t to, const PathOptions& o) { push(to, o, graphed(to) ? 2 : 1); });
+    }
+}
+
+}  // namespace
+
+size_t Controller::startClips(const units::UnitArt& art, std::vector<std::vector<std::string>>& out) {
+    out.assign(art.members.size(), std::vector<std::string>());
+    if (!isOpen()) return 0;
+    size_t n = 0;
+    for (size_t i = 0; i < art.members.size(); ++i) {
+        const units::MemberArt& ma = art.members[i];
+        const Member* m = nullptr;
+        if (!member(ma, m).ok() || !m) continue;
+        if (!m->start_done) {
+            std::set<size_t> states;
+            const bool air = ma.domain == "Air" && m->p4.count(1000) != 0;   // create()'s start_p4 rule
+            startStates(*m->machine, m->graph, air, opt_.clock.max_dt, opt_.repair_dead_entry, states);
+            std::set<std::string> clips;
+            for (size_t s : states) {
+                const c5m::DagFile* g = m->graph[s];
+                if (!g) continue;
+                for (const c5m::DagGraph& d : g->dags)
+                    for (int32_t ec : d.source_ecs)
+                        for (size_t k = 0; k < m->ecs.ecs.size() && k < m->ecs.clips.size(); ++k)
+                            if (m->ecs.ecs[k] == ec) {   // the entry EcMap::find gives (the first that names the ec)
+                                if (k >= m->ec_found.size() || m->ec_found[k]) clips.insert(m->ecs.clips[k]);
+                                break;
+                            }
+            }
+            m->start_clips.assign(clips.begin(), clips.end());
+            m->start_done = true;
+        }
+        out[i] = m->start_clips;
+        n += m->start_clips.size();
+    }
+    return n;
+}
+
 // ---------------------------------------------------------------------------------------------- 4775: combat entry
 namespace {
 
@@ -1268,8 +1653,8 @@ AnimStatus Controller::combatFigures(int32_t player, int32_t id, const CombatArt
                                                         u.st.text);
     out.player = player;
     out.id = id;
-    for (size_t mi = 0; mi < u.art.members.size(); ++mi) {
-        const units::MemberArt& ma = u.art.members[mi];
+    for (size_t mi = 0; mi < u.art().members.size(); ++mi) {
+        const units::MemberArt& ma = u.art().members[mi];
         CombatMemberArt m;
         m.member = ma.member;
         m.count = ma.count;
@@ -1295,7 +1680,7 @@ AnimStatus Controller::combatFigures(int32_t player, int32_t id, const CombatArt
     // 4744: the figures the placement draws (0 .. living-1 of the unit's damage; a fighter's damage op waits behind its
     // fight, unit-combat-server.md 6.1, so this is the damage before it); CombatParams::fight_drawn_figures reads it
     uint32_t living = 0;
-    if (units::livingFigures(u.art.figures(), u.in.damage, u.in.max_hp, u.in.alive, living).ok()) out.drawn = living;
+    if (units::livingFigures(u.art().figures(), u.in.damage, u.in.max_hp, u.in.alive, living).ok()) out.drawn = living;
     return AnimStatus::Ok();
 }
 
@@ -1311,8 +1696,8 @@ std::unique_ptr<CombatClips> Controller::combatClips(std::function<float(const s
             }
             const Unit& u = *it->second;
             const Member* m = nullptr;
-            for (size_t mi = 0; mi < u.art.members.size() && !m; ++mi)
-                if (u.art.members[mi].member == cm.member && mi < u.members.size()) m = u.members[mi];
+            for (size_t mi = 0; mi < u.art().members.size() && !m; ++mi)
+                if (u.art().members[mi].member == cm.member && mi < u.members.size()) m = u.members[mi];
             if (!m) {
                 t.why = cm.member + ": not a member of " + std::to_string(player) + "/" + std::to_string(id);
                 return t;

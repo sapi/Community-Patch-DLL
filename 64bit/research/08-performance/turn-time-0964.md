@@ -227,3 +227,117 @@ move (the changed functions would be unmatched in the pin's profile; `speedup-p1
   state between two asks (VP's own hooks were in every window above and the verify runs found 0 differences).
 - The interface thread asking `ScorePolicy` during an AI decision runs the original call (thread_local scope) [C, not
   run live].
+
+## 8. PO1: the policy choice's CountAll answers kept in the same decision (ticket 5328, `VP64_SPEED_PO1`)
+
+Epic 0562's PO1 row (`speedup-second-tier-plan.md` 3.8, `perf/evidence/0562/census-b.md` 4), built on this package's
+decision scope. Evidence and commands: `perf/evidence/0562/5328/` (`share-exactness.md`, `statics.txt`,
+`STATE-5328.md`). Fork branch `perf/speed-po1` from bc9f5dde3 (x64-0960-on-0.1b7, which carries `VP64_SPEED_POLICY`).
+
+### 8.1 The cost `[L, lead-0562's confirmation profile of bc9f5dde3, oldpc job 000f, 2026-12-05]`
+
+`CvPolicyAI::WeightPolicyAttributes` asks `CvPlayer::CountAllImprovement`, `CountAllResource`, `CountAllPlotType`,
+`CountAllFeature` and `CountAllTerrain` for every info type of each kind, for every policy it weighs; each walks every
+city and every plot of the city (`CvPlayer.cpp`:51608-51714, `CvCity.cpp`:35155-35320) `[C]`. The answers take no
+policy argument. Inclusive share of the window's sampled cycles: G (huge, turns 351-354, release-pgo) **1.58 %**
+(`CountAllFeature` 1.26, `CountAllResource` 0.20, `CountAllImprovement` 0.10, `CountAllTerrain` 0.03), all under
+`ChooseNextPolicy`; L (Large, 201-209) 0.03 %. `CountAllFeature` is the heavy one because `CvPlot::HasFeature`
+(`CvPlot.cpp`:15282) looks up `"FEATURE_LAKE"` and `"FEATURE_RIVER"` by string for every plot it tests `[C]`.
+
+Removable share (2026-12-07, impl-5328) `[I]`: 1 - decisions / weighings. Section 5.2's verify totals give G 2
+decisions and 100 weighings in 350-355 (98 % removable), L about 6 decisions and 10 weighings (about 40 %): **G about
+1.55 % of an average turn over 351-354** (concentrated on the two decision turns, 352 and 354), L about 0.01 %. Above
+the 0.3 % floor on G only.
+
+### 8.2 Exactness `[C, fork at bc9f5dde3; share-exactness.md section 2 has every line]`
+
+Exact inside one `ChooseNextPolicy` call: the counts read the player's city list, each city's plot set and blockade
+list, and the plots' feature, improvement, plot type, resource, terrain, owner, working city and yield flag; nothing
+in a decision writes any of them. Between two weighings a decision runs only getters, `CanAdoptPolicy`,
+`CanUnlockPolicyBranch`, `IsBranchEffectiveInGame`, the log, and (first weighing only, with section 3's package) the
+sanity checks' lazy found-value and tactical-zone updates, which write their own caches only. The choice is adopted by
+the caller after the return. Open point as section 7: the three Lua test hooks raised inside a decision
+(`PlayerCanAdoptPolicy`, `PlayerCanAdoptTenet`, `PlayerCanAdoptPolicyBranch`) have no listener in CP/VP (0 matches over
+the fork's `.lua` files); a mod listener that changed the map there would leave a stale count, which `_VERIFY` shows.
+
+### 8.3 The package `[C, fork perf/speed-po1 6a384437d]`
+
+- `VP64_SPEED_PO1` (needs `VP64_SPEED_POLICY`; `#error` otherwise): the decision's `DecisionScope` gets
+  `m_aiCounts[5]` (per kind, per info, -1 until asked); `VP64Policy::CountAll(pPlayer, kind, info)` returns the kept
+  count after the first ask in the decision, which runs the original. A call without a decision of the same player on
+  its thread (the interface's Lua `ScorePolicy`, `DoChooseIdeology`'s `WeighBranch`) runs the original.
+- `CvPolicyAI.cpp`: the five call lines in `#if` / `#else` + `#line` blocks (linecheck55 OK); `VP64SpeedPolicy.h`
+  (declarations, inside `#if` blocks with `#line`), `VP64SpeedPolicy.inl` (implementation at its end),
+  `VP64SpeedVerify.h` (the info lines). `CvPlayer.cpp` untouched. No static or global added (`statics.txt`).
+- `_VERIFY`: every reuse is counted again, compared (package `PO1`, keys player, kind, info) and the fresh count is
+  played; stores = original counts made, checks = reuses. `_SPOIL=<n>` (with `_VERIFY`): at the n-th reuse (row
+  `PO1.reuse`) the kept count turns 1000 too high for the rest of its decision. It spoils a reuse, not a store,
+  because a decision that weighs one policy never asks a stored count again (section 5.2's L spoil found 0 differences
+  for that reason). `_SPOIL_EVERY=<n>` (no `_VERIFY`): every n-th kept count stored 1000 too high.
+
+### 8.4 Checks
+
+**Fast builds** `[L, workstation, 2026-12-07 23:51 to 2026-12-08 00:01 EST]`: GAP on the MC's GO 0136 #35770; five
+fast builds of 6a384437d (base, on, verify, spoil, spoilevery, each with the pin's 7 marker defines) rc 0, the same
+86 warning sites as base (`perf/evidence/0562/5328/builds.txt`).
+
+**Define-off** `[L, workstation, 2026-12-08 03:53-04:07 EST, LTO turn on the MC's word #35956]`
+(`perf/evidence/0562/5328/lto_5328.sh`, `defineoff_control.py --markers-on`; record `defineoff-markers-on.txt`/`.json`):
+fork 6a384437d with no PO1 define against bc9f5dde3 built the same way (release, the pin's 7 marker defines on, the
+r0960 worktree's tools, epoch 1795654662): **IDENTICAL-EXCEPT-BUILD-ID** (FDDBAE72 vs 6D9D76EF, both 16,677,376 B;
+only the PE and debug time stamps and the PDB GUID differ). The same turn built the PGO on:instr arm (6282A271).
+
+**Identity, verify, controls** `[L, laptop, job 20261208-001821-e4d3, 00:18-00:45 EST, grant 0136 #35801]`
+(`job5328.py`, one run per arm, statscmp of every table; `perf/evidence/0562/5328/check-e4d3/`): **job5328: PASS**.
+
+| Window | on vs base | verify: stores / checks / differences | spoil (50th reuse) | spoilevery |
+|---|---|---|---|---|
+| G 350-355 | IDENTICAL (56,752 rows) | 286 / 14,014 / **0** | caught (53 differences) | DIFFERENT |
+| L 200-210 | IDENTICAL (64,693 rows) | 858 / 572 / **0** | caught (1) | IDENTICAL (did not bite) |
+| S 0-50 | IDENTICAL (20,249 rows) | 3,146 / 25,311 / **0** | caught (20) | DIFFERENT |
+| V300 0-300 | (verify only) IDENTICAL, 1,012,228 rows | 23,023 / 326,183 / **0** | - | - |
+
+The counters confirm 8.1's arithmetic `[L]`: a decision asks 143 distinct (kind, info) counts; G holds 2 decisions
+(286 stores) and 98 further weighings of 143 counts (14,014 reuses): 98.0 % of G's count calls are answered from the
+scope; L holds 6 decisions and 4 further weighings (40 %). L's spoilevery game stays the base's because its decisions
+weigh one or two policies; the rule that lets it pass only when G and S changed was accepted by lead-0562 (#35796).
+
+**D24 and memory** `[L, laptop, job 20261208-004615-dfd9, 00:46-01:15 EST, grant #35801]` (`tjob5328.py --mode
+d24mem`, base and on fast builds; `perf/evidence/0562/5328/d24mem-dfd9/`): D24 **PASS** (run_d10 exit 0, tiny and
+standard parts 1-3, against the 32-bit pin 24BD72DF); memory after 10 turns (L 201-212, 3 interleaved runs per arm):
+base 240.8 MB, on 241.6 MB, **+0.30 %** (bound +3 %), on vs base IDENTICAL (78,158 rows). The kept counts are about
+143 ints per decision, freed at its end.
+
+### 8.5 Timing: D178 pair and grade A on PGO arms `[L, oldpc, 2026-12-08, quiet, grant 0136 #35992]`
+
+Arms: **pin** = bc9f5dde3 with the 7 marker defines, release-pgo with its own profile, ADOPTED from impl-5327's kept
+arm (DLL 59D4D815, PDB 49B834D1, profile b020416d; lead-0562 #35796 under #34411's conditions: same commit and defines,
+build tool and stubs trees equal by SHA-256, toolchain equal); **on** = fork 6a384437d + `VP64_SPEED_PO1`, its own
+pgo-instr build (6282A271), its own training (laptop job 20261208-042603-047c, G/L/S as 5327's) and profile
+(617b9b28), release-pgo DLL 1A338397 (PDB 466B7C22). Same server.exe ee255619. Records:
+`perf/evidence/0562/5328/pgo-records/`, `pair-results/`, `grade-results/`.
+
+- D178 pair (job 20261208-070557-7b4e, 3 runs per arm): G -1.07 % (significant), L +0.11 % (not), IDENTICAL.
+- **Grade A** (job 20261208-071309-4151, 12 interleaved runs per arm, PERFORMANCE.md):
+
+| Window | pin s/turn (CV) | on s/turn (CV) | on - pin | 95 % CI | detectable | game |
+|---|---|---|---|---|---|---|
+| G 351-356 (huge) | 3.808 (0.39 %) | 3.762 (0.44 %) | **-0.046 s, -1.21 %** | [-0.0596, -0.0329] s | 0.018 s | IDENTICAL (68,036 rows) |
+| L 201-211 (Large) | 2.111 (0.83 %) | 2.108 (0.62 %) | -0.003 s, -0.14 % (not significant) | [-0.0161, +0.0102] s | 0.018 s | IDENTICAL (71,437 rows) |
+
+**Why the numbers moved.** Per-turn means on G, pin against on: 351 4.032 / 4.057, **352 4.092 / 3.928**, 353 3.500 /
+3.471, **354 3.946 / 3.906**, 355 3.470 / 3.447: the saving sits on 352 and 354, the two policy-decision turns (section
+5.5). The sampled runs (one per arm, attribution only, `grade-results/delta-po1.txt`): stacks through
+`CvCity::CountFeature`/`CountResource`/... under `CvPolicyAI::WeightPolicyAttributes` **1.41 % of G's cycles at the
+pin, 0.00 % with the package**; `WeightPolicyAttributes` inclusive 1.77 -> 0.23 %. L's windows weigh one or two
+policies per decision (8.4's counters: 4 reused weighings in 10 turns), so L does not move, as 8.1 predicted. The
+measured -1.21 % sits below 8.1's 1.55 % estimate for 351-354 because the timed window adds turn 355 (no decision) and
+PGO gives the original counts a cheaper loop than the 000f profile's arm.
+
+### 8.6 Not verified (PO1)
+
+- A whole game: how often decisions weigh many policies (G's do, about 50 weighings each; L's do not).
+- A mod with a Lua listener on `PlayerCanAdoptPolicy` / `PlayerCanAdoptTenet` / `PlayerCanAdoptPolicyBranch` that
+  changes the map (none in CP/VP; `_VERIFY` would show it).
+- The 43-civ build (not built; the change is per player with no player-count limit `[I]`).
+- The interface thread's `ScorePolicy` during an AI decision runs the original (thread_local scope) `[C, not run live]`.

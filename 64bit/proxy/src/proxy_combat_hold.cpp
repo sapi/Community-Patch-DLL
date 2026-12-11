@@ -101,6 +101,10 @@ struct Hold
 	LONG frames;               // frames seen while held
 	LONG epoch;                // 5238: the take gate's epoch at the take (its opening the take was made under)
 	bool notTaken;             // 5238: released because the gate closed or reopened after the take (no watchdog sink)
+	LONG seq;                  // 5257: the take's order (g_takeSeq)
+	bool passed;               // 5257: a hold taken after this one was started while this one was not (the server skipped it)
+	bool stalled;              // 5257: dropped by the stalled-queue bound
+	DWORD stalledMs;           // ... after this long without a start or end of any hold
 };
 
 CRITICAL_SECTION g_cs;  // the table (never held while the EXE's critical section is entered, nor the other way round)
@@ -110,6 +114,7 @@ volatile LONG g_reported = 0;
 LogFn g_log = NULL;
 ReportFn g_report = NULL;
 WatchdogFn g_watchdog = NULL;   // 4783
+WatchdogBoundFn g_watchdogBound = NULL;   // 5257: called instead of g_watchdog when set
 DWORD TickClock() { return GetTickCount(); }
 ClockFn g_clock = TickClock;
 ULONG_PTR g_qbIndex = 0;  // the addresses of queue B's index and buffers in this process (the build table's)
@@ -135,6 +140,12 @@ volatile LONG g_takes = 0, g_notVis = 0, g_misses = 0, g_noSlot = 0, g_dropsEnd 
 volatile LONG g_gateOpen = 1;
 volatile LONG g_epoch = 1;
 volatile LONG g_notTaken = 0, g_releasedNotTaken = 0;
+// 5257 (fork #49): the stalled-queue bound. Under g_cs: the clock of the last start or end of any hold (FightStarted and
+// OwnerEnd of a held fight, and every hold the frame drops, whatever the cause), and the takes' order.
+DWORD g_lastProgress = 0;
+bool g_progressSeen = false;
+LONG g_takeSeq = 0;
+volatile LONG g_dropsStalled = 0;
 void (*g_chained)() = NULL;
 
 void EnsureInit()
@@ -511,8 +522,9 @@ bool ArmChecked(const Target& t)
 		              (unsigned long)t.stamp, (unsigned long)t.sizeOfImage);
 	const char* evidence = LayoutVerified(t.build);
 	if (!evidence)
-		return Refuse("combat-hold-layout", "queue B's and the combat record's layout is not verified on %s "
-		                                    "(MC #7790 condition 2)", BuildLabel(t.build));
+		// MC #7790 condition 2
+		return Refuse("combat-hold-layout", "queue B's and the combat record's layout is not verified on %s",
+		              BuildLabel(t.build));
 	if (t.notCarried && *t.notCarried) return Refuse("combat-hold-symbol", "%s", t.notCarried);
 	if (!t.qbIndex || !t.qbBuf)
 		return Refuse("combat-hold-symbol", "queue B's index (pac_qb_index) or buffers (pac_qb_buf) are not carried to %s",
@@ -542,6 +554,8 @@ void SetSinks(LogFn log, ReportFn report)
 void SetReportSink(ReportFn report) { g_report = report; }
 
 void SetWatchdogSink(WatchdogFn watchdog) { g_watchdog = watchdog; }
+
+void SetWatchdogBoundSink(WatchdogBoundFn watchdog) { g_watchdogBound = watchdog; }
 
 const char* LayoutVerified(int build)
 {
@@ -657,6 +671,7 @@ void AfterCombatCall(uint32_t eventId)
 		h.testEnd = g_testEndMs != 0;
 		h.testEndAt = now + g_testEndMs;
 		h.epoch = epoch;
+		h.seq = ++g_takeSeq;   // 5257: the take's order (a later start passes the holds taken before it)
 		h.phase = kHeld;
 		InterlockedIncrement(&g_held);
 		LeaveCriticalSection(&g_cs);
@@ -688,6 +703,7 @@ void OwnerEnd(uint32_t eventId, bool played)
 {
 	EnsureInit();
 	bool found = false;
+	const DWORD now = g_clock();
 	EnterCriticalSection(&g_cs);
 	// Id 0 is the server's "owner unknown" (4782): it never names a hold (none is taken for id 0); the watchdog drops it.
 	for (int i = 0; i < kMaxHolds && !found && eventId != 0; ++i)
@@ -697,6 +713,11 @@ void OwnerEnd(uint32_t eventId, bool played)
 			g_holds[i].played = played;
 			found = true;
 		}
+	if (found)
+	{
+		g_lastProgress = now;   // 5257: an end of a hold is the queue's progress
+		g_progressSeen = true;
+	}
 	LeaveCriticalSection(&g_cs);
 	if (!found)
 	{
@@ -726,6 +747,14 @@ void FightStarted(uint32_t eventId)
 				g_holds[i].startedAt = now;
 				g_holds[i].due = now + g_limitMs + kGraceMs;
 				position = g_holds[i].position;
+				// 5257: a start is the queue's progress, and it passes every hold taken before it that is not started yet
+				// (the server skipped those: they stay with their outer bound)
+				g_lastProgress = now;
+				g_progressSeen = true;
+				const LONG seq = g_holds[i].seq;
+				for (int j = 0; j < kMaxHolds; ++j)
+					if (g_holds[j].phase == kHeld && !g_holds[j].started && !g_holds[j].ended && g_holds[j].seq < seq)
+						g_holds[j].passed = true;
 			}
 		}
 	LeaveCriticalSection(&g_cs);
@@ -780,6 +809,24 @@ void OnFrame()
 	const LONG epoch = InterlockedCompareExchange(&g_epoch, 0, 0);
 	int n = 0;
 	EnterCriticalSection(&g_cs);
+	// 5257 (fork #49): the stalled-queue bound's one candidate, the queue's head: the oldest hold held, not started, not
+	// ended, not passed by a later start, of the gate's current opening. None while a started fight is still held (its own
+	// bound comes first, also in the frame where it fires).
+	int head = -1;
+	bool startedHeld = false;
+	for (int i = 0; i < kMaxHolds; ++i)
+	{
+		const Hold& h = g_holds[i];
+		if (h.phase != kHeld || h.ended) continue;
+		if (h.started)
+		{
+			startedHeld = true;
+			continue;
+		}
+		if (h.passed || !gateOpen || h.epoch != epoch) continue;
+		if (head < 0 || h.seq < g_holds[head].seq) head = i;
+	}
+	if (startedHeld) head = -1;
 	for (int i = 0; i < kMaxHolds; ++i)
 	{
 		Hold& h = g_holds[i];
@@ -799,12 +846,28 @@ void OnFrame()
 			h.released = true;
 			h.notTaken = true;
 		}
-		if (h.ended || (LONG)(now - h.due) >= 0)
+		// 5257: the head's stalled-queue bound, (limit + grace) after the last start or end of any hold or after its own take,
+		// whichever is later; only when it comes before the outer bound (that one is named when both are due)
+		if (i == head && !h.ended)
+		{
+			const DWORD from = (g_progressSeen && (LONG)(g_lastProgress - h.taken) > 0) ? g_lastProgress : h.taken;
+			if ((LONG)(now - (from + g_limitMs + kGraceMs)) >= 0 && (LONG)(now - h.due) < 0)
+			{
+				h.stalled = true;
+				h.stalledMs = now - from;
+			}
+		}
+		if (h.ended || h.stalled || (LONG)(now - h.due) >= 0)
 		{
 			g_drop[n++] = h;
 			h.phase = kFree;
 			InterlockedDecrement(&g_held);
 		}
+	}
+	if (n)
+	{
+		g_lastProgress = now;   // 5257: a hold ended this frame (any cause): the queue moved
+		g_progressSeen = true;
 	}
 	LeaveCriticalSection(&g_cs);
 	for (int i = 0; i < n; ++i)
@@ -814,12 +877,19 @@ void OnFrame()
 		const char* where = "-";
 		const char* why = "";
 		const DropResult r = Drop(h, &before, &where, &why);
-		const char* cause = h.notTaken ? "route S not taken for the server's current generation (released, route S stays "
+		const char* causeName = h.notTaken ? "route S not taken for the server's current generation (released, route S stays "
 		                                 "armed)"
 		                    : h.released ? "route S's disarm (released)"
 		                    : h.ended  ? (h.testEnd ? "OwnerEnd (TEST)" : "OwnerEnd")
 		                    : h.started ? "the watchdog (started by the server, no OwnerEnd within the fight's bound)"
+		                    : h.stalled ? "the stalled-queue bound (never started by the server"
 		                                : "the outer bound (never started by the server)";
+		char cause[200];   // 5257: the stalled-queue bound's own clause closes its parenthesis
+		if (h.stalled && !h.ended)
+			_snprintf_s(cause, sizeof(cause), _TRUNCATE, "%s; no hold started or ended for %lu ms)", causeName,
+			            (unsigned long)h.stalledMs);
+		else
+			_snprintf_s(cause, sizeof(cause), _TRUNCATE, "%s", causeName);
 		const DWORD after = now - h.taken;
 		if (h.notTaken)
 			InterlockedIncrement(&g_releasedNotTaken);
@@ -830,7 +900,10 @@ void OnFrame()
 		else
 		{
 			InterlockedIncrement(&g_dropsWatchdog);
-			if (!h.started) InterlockedIncrement(&g_dropsOuter);
+			if (h.stalled)
+				InterlockedIncrement(&g_dropsStalled);
+			else if (!h.started)
+				InterlockedIncrement(&g_dropsOuter);
 		}
 		if (h.ended && !h.played && !h.released) InterlockedIncrement(&g_notPlayed);
 		if (r == kDropped)
@@ -862,7 +935,12 @@ void OnFrame()
 			Refuse("combat-hold-counter", "%s at the drop%s: nothing written", why, d);
 		}
 		// 4783: the watchdog is route S's last safety net; the common state disarms as one (proxy_route_s.h)
-		if (!h.ended && g_watchdog) g_watchdog(h.id, after, h.started);
+		// 5257: the bound named when route S's sink takes it
+		if (!h.ended && g_watchdogBound)
+			g_watchdogBound(h.id, after, h.started ? kBoundStarted : h.stalled ? kBoundStalled : kBoundOuter,
+			                h.stalled ? h.stalledMs : 0);
+		else if (!h.ended && g_watchdog)
+			g_watchdog(h.id, after, h.started);
 	}
 }
 
@@ -882,13 +960,13 @@ void CountersLine(char* out, size_t cap)
 	_snprintf_s(out, cap, _TRUNCATE,
 	            "combat hold: state %s, takes %ld (not visualised %ld, misses %ld, no slot %ld, refused %ld), drops %ld "
 	            "(OwnerEnd %ld, watchdog %ld, released %ld, not played %ld), gone %ld, counter refused %ld, unknown OwnerEnd "
-	            "%ld, held now %ld, frames %ld, started by the server %ld (without a hold %ld), outer-bound drops %ld, not held "
-	            "before route S was taken %ld (gate %s, released not taken %ld)",
+	            "%ld, held now %ld, frames %ld, started by the server %ld (without a hold %ld), outer-bound drops %ld, "
+	            "stalled-queue drops %ld, not held before route S was taken %ld (gate %s, released not taken %ld)",
 	            st >= 0 && st <= 2 ? kNames[st] : "?", (long)g_takes, (long)g_notVis, (long)g_misses, (long)g_noSlot,
 	            (long)g_refusedTakes, (long)(g_dropsEnd + g_dropsWatchdog + g_released + g_releasedNotTaken),
 	            (long)g_dropsEnd, (long)g_dropsWatchdog, (long)g_released, (long)g_notPlayed, (long)g_gone,
 	            (long)g_counterRefused, (long)g_unknownEnd, (long)g_held, (long)g_frames, (long)g_starts,
-	            (long)g_unknownStart, (long)g_dropsOuter, (long)g_notTaken, g_gateOpen ? "open" : "closed",
+	            (long)g_unknownStart, (long)g_dropsOuter, (long)g_dropsStalled, (long)g_notTaken, g_gateOpen ? "open" : "closed",
 	            (long)g_releasedNotTaken);
 }
 
@@ -926,6 +1004,10 @@ void Reset()
 	g_gateOpen = 1;
 	g_epoch = 1;
 	g_notTaken = g_releasedNotTaken = 0;
+	g_lastProgress = 0;
+	g_progressSeen = false;
+	g_takeSeq = 0;
+	g_dropsStalled = 0;
 	g_chained = NULL;
 }
 void SetClock(ClockFn clock) { g_clock = clock ? clock : TickClock; }
@@ -944,6 +1026,7 @@ long Released() { return g_released; }
 long Starts() { return g_starts; }
 long UnknownStarts() { return g_unknownStart; }
 long DropsOuter() { return g_dropsOuter; }
+long DropsStalled() { return g_dropsStalled; }
 long NotTaken() { return g_notTaken; }
 long ReleasedNotTaken() { return g_releasedNotTaken; }
 int Held() { return (int)g_held; }
@@ -988,7 +1071,8 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.stage = "combat-hold";
 	in.code = g_reportCheck;
 	in.details.push_back(g_reportLine);
-	in.details.push_back("non-fatal (ticket 4773, D118): the proxy cannot hold the game's combat records on this EXE, so "
+	// ticket 4773, D118
+	in.details.push_back("non-fatal: the proxy cannot hold the game's combat records on this EXE, so "
 	                     "the server must not play its own fights; the game goes on and shows each fight's result at once");
 	in.d33 = false;
 	in.nonFatal = true;

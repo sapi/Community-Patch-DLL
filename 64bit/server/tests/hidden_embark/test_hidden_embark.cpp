@@ -68,7 +68,7 @@ int main()
 	{
 		const Decision r = Decide(1, true, false, 0, true);
 		CHECK(!r.call && r.report && Has(r.line, "LOUD") && Has(r.line, "no export VP64HiddenEmbarkControl") &&
-		      Has(r.line, "writing the D118 report"));
+		      Has(r.line, "writing the error report"));
 		const Decision d = Decide(1, true, false, 0, false);
 		CHECK(!d.call && !d.report && Has(d.line, "LOUD") && !Has(d.line, "D118"));
 	}

@@ -676,6 +676,150 @@ static void testOwnerEnds()
 		printf("  %s\n", r.sink.firstBad.c_str());
 }
 
+// 5378 (W296, lead-0042 #36335): a lasting trigger effect lives by its trigger, as stock's does. Stock's trigger walk
+// re-posts the effect every frame its [time, time + duration] overlaps the playing clip, under one key per (model, trigger
+// index), and the instance ends by its own duration once the posts stop (farm-builder-guard.md 15.1 [C]); so a re-entered
+// clip (the tanks' clip 1400, re-entered about 0.17 s after its instance ended) keeps ONE trail, and a clip change ends it
+// a hold after the last post. effectsByTrigger: the effect is the fight's in its records (instance 0: no ClipEnded of the
+// shell or the divert ends it), a ClipEnded releases it (stopped a hold later), the same trigger of the same figure renews
+// it under its handle, its interval's end is followed by the hold too; a fight end stops it at once. Off: main's rule (a
+// ClipEnded stops the clip instance's lasting effects at once; every clip instance starts its own).
+// Clip 1400 is a Movement clip the emitter sends in a fight (EmitterParams::movementInFight), so the stream checks are
+// told so (checkStream's movementSent; W297: without it every 1400 start is a fault).
+static void testEffectsByTrigger5378()
+{
+	const double hold = 0.1, d = 0.667;
+	auto stopsOf = [](const MemSink& s, uint32_t h) {
+		size_t n = 0;
+		for(auto& x : s.recs)
+			n += x.kind == VPTRIG_EFFECT_STOP && x.handle == h;
+		return n;
+	};
+	EmitterParams on;
+	on.effectsByTrigger = true;
+	on.effectHold = hold;
+	// (1) the tank's re-entered run clip: one start, renewed, stopped d + hold after the renewing trigger
+	{
+		Rig r(on);
+		r.begin();
+		r.em->fightStarted(F(5, 900, 1, 10, 2, 20));
+		r.em->triggers({T(1, 10, 0, 100, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
+		r.em->endFrame();
+		const std::vector<VPTrigRecord> st = r.sink.of(VPTRIG_EFFECT_START);
+		CHECK(st.size() == 1 && (st[0].flags & VPTRIG_FLAG_FOLLOWS_OWNER) && st[0].figure == 0 && st[0].instance == 0);
+		const uint32_t h = st.empty() ? 0 : st[0].handle;
+		r.step();
+		r.step();
+		// the clip instance 100 ends (0.1 s after the start): released, not stopped; its OwnerEnd is written as before
+		r.step({}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 0, 100)});
+		CHECK(stopsOf(r.sink, h) == 0 && r.em->liveEffects() == 1);
+		CHECK(r.sink.recs.back().kind == VPTRIG_OWNER_END && r.sink.recs.back().reason == VPTRIG_END_CLIP_ENDED &&
+		      r.sink.recs.back().instance == 100);
+		// the same clip re-entered one frame later (instance 101), the same trigger: renewed under its handle
+		r.step({T(1, 10, 0, 101, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
+		CHECK(r.sink.of(VPTRIG_EFFECT_START).size() == 1 && r.em->liveEffects() == 1);
+		CHECK(r.em->counters().effectsRenewed == 1 && r.em->counters().effectsReleased == 1);
+		// lives its interval (0.667 s) and the hold (0.1 s) from the renewing trigger: no stop in 22 frames (0.733 s),
+		// stopped by the 24th (0.8 s)
+		int frames = 0;
+		while(r.em->liveEffects() && frames < 60)
+		{
+			r.step();
+			++frames;
+		}
+		CHECK(frames >= 23 && frames <= 24 && stopsOf(r.sink, h) == 1);
+		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
+	}
+	// (2) a clip change with no re-entry: stopped `hold` after the ClipEnded (3 or 4 frames), not at once; the per-effect
+	// hold (the definition's own duration, setEffectHolds) wins over the fallback
+	for(double h2 : {hold, 0.3})
+	{
+		Rig r(on);
+		std::map<std::string, double> holds;
+		if(h2 != hold)
+			holds["FX_TRAIL"] = h2;
+		r.em->setEffectHolds(&holds);
+		r.begin();
+		r.em->fightStarted(F(5, 900, 1, 10, 2, 20));
+		r.em->triggers({T(1, 10, 0, 100, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
+		r.em->endFrame();
+		const uint32_t h = r.sink.of(VPTRIG_EFFECT_START).empty() ? 0 : r.sink.of(VPTRIG_EFFECT_START)[0].handle;
+		r.step({}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 0, 100)});
+		CHECK(stopsOf(r.sink, h) == 0);
+		int frames = 0;
+		while(r.em->liveEffects() && frames < 60)
+		{
+			r.step();
+			++frames;
+		}
+		const int want = (int)(h2 / kDt + 0.5);
+		CHECK(frames >= want - 1 && frames <= want + 1 && stopsOf(r.sink, h) == 1);
+		// another figure's trigger of the same clip does not renew it; nor does another trigger of this figure
+		CHECK(r.em->counters().effectsRenewed == 0);
+	}
+	// (3) the fight's end stops a released (and a renewed) effect at once, before the OwnerEnd
+	{
+		Rig r(on);
+		r.begin();
+		r.em->fightStarted(F(5, 900, 1, 10, 2, 20));
+		r.em->triggers({T(1, 10, 0, 100, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B"),
+		                T(1, 10, 1, 110, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});   // figure 1: its own
+		r.em->endFrame();
+		CHECK(r.sink.of(VPTRIG_EFFECT_START).size() == 2);
+		r.step({}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 0, 100)});
+		// W297: figure 1's clip re-entered (instance 111) renews its effect; figure 1's old instance then ends: no stop
+		r.step({T(1, 10, 1, 111, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 1, 110)});
+		CHECK(r.em->counters().effectsRenewed == 1 && r.em->counters().effectsReleased == 1);
+		CHECK(r.sink.of(VPTRIG_EFFECT_STOP).empty() && r.em->liveEffects() == 2);
+		// the shell's EndOwned (proxy_effect_player.cpp) and 5375's particle divert (srv_particle_divert.cpp, OwnerEnd: the
+		// instance its START record named) on the records: a ClipEnded stops the effects whose records name its (player,
+		// unit, figure, instance); every record of these effects names instance 0, so none of the two ClipEndeds
+		// (instances 100 and 110) would end one there; a fight end (figure -1, instance 0) ends them in both
+		for(const VPTrigRecord& x : r.sink.recs)
+		{
+			if(x.kind == VPTRIG_EFFECT_START || x.kind == VPTRIG_EFFECT_MOVE || x.kind == VPTRIG_EFFECT_STOP)
+				CHECK(x.instance == 0);
+			if(x.kind == VPTRIG_OWNER_END)
+				CHECK(x.reason == VPTRIG_END_CLIP_ENDED && x.instance != 0);
+		}
+		r.step({}, {E(5, 900, FightEnd::Natural)});
+		const size_t n = r.sink.recs.size();
+		CHECK(r.sink.of(VPTRIG_EFFECT_STOP).size() == 2 && r.em->liveEffects() == 0);
+		CHECK(n >= 3 && r.sink.recs[n - 3].kind == VPTRIG_EFFECT_STOP && r.sink.recs[n - 2].kind == VPTRIG_EFFECT_STOP &&
+		      VPTrigIsFightEnd(r.sink.recs[n - 1]));
+		// the fight's end (figure -1, instance 0): the shell's EndOwned would stop every effect of the fight as its guard;
+		// the emitter's own stops come first, in the same frame, both instance 0
+		CHECK(n >= 3 && r.sink.recs[n - 3].instance == 0 && r.sink.recs[n - 2].instance == 0 &&
+		      r.sink.recs[n - 1].instance == 0 && r.sink.recs[n - 1].frameId == r.sink.recs[n - 3].frameId);
+		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
+	}
+	// (4) off: main's rule, byte for byte: the ClipEnded stops at once, the re-entry starts a second effect
+	{
+		EmitterParams off;
+		off.effectsByTrigger = false;
+		Rig r(off);
+		r.begin();
+		r.em->fightStarted(F(5, 900, 1, 10, 2, 20));
+		r.em->triggers({T(1, 10, 0, 100, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
+		r.em->endFrame();
+		CHECK(r.sink.of(VPTRIG_EFFECT_START).size() == 1 && r.sink.of(VPTRIG_EFFECT_START)[0].instance == 100);
+		r.step({}, {E(5, 900, FightEnd::ClipEnded, 1, 10, 0, 100)});
+		const size_t n = r.sink.recs.size();
+		CHECK(n >= 2 && r.sink.recs[n - 2].kind == VPTRIG_EFFECT_STOP && r.sink.recs[n - 1].kind == VPTRIG_OWNER_END);
+		r.step({T(1, 10, 0, 101, TrigType::Effect, 1400, "FX_TRAIL", kDt, d, "B")});
+		CHECK(r.sink.of(VPTRIG_EFFECT_START).size() == 2 && r.em->counters().effectsRenewed == 0);
+		// the interval's end without the hold: d = 0.667 s is 20.01 frames after the start
+		int frames = 0;
+		while(r.em->liveEffects() && frames < 60)
+		{
+			r.step();
+			++frames;
+		}
+		CHECK(frames >= 20 && frames <= 21);
+		CHECK(trigchecks::checkStream(r.sink.recs, true).ok() && r.sink.bad == 0);
+	}
+}
+
 // 4783 (W33 #8801): a fight that started without its EXE event id learns it late (FightClock::setOwner ->
 // AnimTriggerTap::fightOwner): the records after it carry the id, its OwnerEnd too (the shell passes that end to its
 // hold); without it (the negative) every record stays owner 0.
@@ -1735,6 +1879,7 @@ int main(int argc, char** argv)
 	testRouteSGate();
 	testLoopsHeartbeatAndRenew();
 	testOwnerEnds();
+	testEffectsByTrigger5378();   // 5378
 	testLateOwner();   // 4783
 	testVictoryTail();
 	testRunStopTail();   // 5077

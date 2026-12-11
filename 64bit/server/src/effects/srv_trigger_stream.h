@@ -16,12 +16,14 @@
 #include "c5models/art.h"
 #include "c5models/effect_xml.h"
 #include "c5r/effects/effect_routes.h"
+#include "c5r/effects/model_effects.h"
 #include "c5r/gamefs/gamefiles.h"
 #include "c5r/heightfield/heightfield.h"
 #include "c5r/unitanim/combat.h"
 #include "c5r/unitanim/controller.h"
 #include "srv_effect_routes.h"
 #include "srv_fight_geometry.h"
+#include "srv_particle_divert.h"   // 4790: ParticleDivert, its counters
 #include "srv_trigger_emitter.h"
 #include "srv_trigger_logsink.h"
 #include "srv_trigger_tap.h"
@@ -84,6 +86,18 @@ struct TriggerStreamConfig
 	// stays 0 (the shell keeps fallback C).
 	bool props = false;
 	PropParams propParams;
+	// Ticket 4791 (route S stage B, E6; effects-formats.md 17): render_model_effects (default 0, D255). On, with the effect
+	// routes open: the records of a model-only VisEffect (c5r::effects::isModelOnlyEffect: models only, no particles, no
+	// children; the tread prop is one) do not reach the section while route S is taken; they start, move and stop the
+	// instances of modelEffects(), which the units host draws after its units. The offline log keeps every record. With no
+	// section (the offline runs) the records go on to the log and the instances are kept as well. Off: nothing of 4791 runs.
+	bool modelEffects = false;
+	// Ticket 4790 stage 2 (route S stage B, E5; effects-server.md 5.13.1): render_particles (default 0, D255). On, with the
+	// effect routes open: the records of a particle-only VisEffect (c5r::effects::isParticleOnlyEffect: particles, no
+	// model, no child, no sound: D211) go to particles() (srv_particle_divert.h, in front of the ModelDivert) instead of
+	// the section while route S is taken; the units host ticks and draws them. Mixed particle and model VisEffects stay
+	// stage A (counted). The offline log keeps every record. Off: nothing of 4790 runs.
+	bool particles = false;
 };
 
 // Ticket 5052 (T): the Terrains and Features rows' EffectTypeTag by ID. False with why (out then holds what was read).
@@ -106,6 +120,9 @@ struct NameCounters
 using UnitRootFn = std::function<bool(int32_t player, int32_t unit, float out[3])>;
 using UnitTerrainFn = std::function<bool(int32_t player, int32_t unit, std::string& effectTypeTag)>;
 
+class SrvParticleScene;   // 4790 (srv_particle_scene.h)
+class ModelDivert;         // 4791 (srv_model_divert.h; 5376: moved there out of TriggerStream)
+
 class TriggerStream
 {
 public:
@@ -125,6 +142,8 @@ public:
 		grid_ = grid;
 		if(geo_)
 			geo_->setGrid(grid);   // 4728
+		if(pdivert_)
+			particleFogToDivert();   // 4790: the fog's plots on this frame's grid
 	}
 	void setUnitTerrain(UnitTerrainFn f) { terrain_ = std::move(f); }
 	AnimTriggerTap* tap() { return tap_.get(); }
@@ -166,12 +185,36 @@ public:
 	WalkEffects* props() { return props_.get(); }
 	const std::string& propsWhy() const { return propsWhy_; }
 
+	// Ticket 4791: the model effects the server draws (null while cfg.modelEffects is off or the routes did not open;
+	// modelEffectsWhy() says why when they were asked for), the library their names resolve in, and once per frame the
+	// tick (age += the frame's dt, ended instances dropped; nowMs the frame's clock).
+	const c5r::effects::ModelEffectSet* modelEffects() const;
+	const std::string& modelEffectsWhy() const { return modelEffectsWhy_; }
+	const c5m::EffectLibrary& effectLibrary() const { return fxlib_; }
+	void modelEffectsFrame(double nowMs);
+	uint64_t modelEffectsDiverted() const;   // EffectStart records taken from the section so far
+
+	// Ticket 4790 stage 2: the server's particle scene (null while cfg.particles is off, the routes did not open or the
+	// install has no particle-only VisEffect; particlesWhy() says why when they were asked for), the divert's counters, the
+	// fog for FOWMask (the host's table, as setPlotStates; not owned: valid until the next call) and once per frame the
+	// tick (nowMs the frame's clock; the lasting cap after it).
+	SrvParticleScene* particles();
+	const std::string& particlesWhy() const { return particlesWhy_; }
+	ParticleDivertCounters particleDivertCounters() const;
+	void setParticleFog(const uint8_t* states, size_t n, uint32_t mapW, uint32_t mapH);
+	// Stage 4 (the live look's pass words): with lines given, one 'units particles (4790): ...' line of the divert's and
+	// the scene's counters, at most every 10 s and only when one of them changed (0795's props line pattern).
+	void particlesFrame(double nowMs, std::vector<std::string>* lines = nullptr);
+
 	class Subs;
 
 private:
 	std::unique_ptr<SectionSink> sec_;
 	std::unique_ptr<LogSink> log_;
 	std::unique_ptr<TeeSink> tee_;
+	std::unique_ptr<ModelDivert> divert_;         // 4791: between the emitter and the section (outlives em_)
+	std::unique_ptr<SrvParticleScene> pscene_;    // 4790: the particle-only VisEffects (outlives pdivert_)
+	std::unique_ptr<ParticleDivert> pdivert_;     // 4790: in front of divert_ (outlives em_)
 	std::unique_ptr<TriggerEmitter> em_;
 	std::unique_ptr<AnimTriggerTap> tap_;
 	std::unique_ptr<Subs> subs_;
@@ -199,6 +242,18 @@ private:
 	std::vector<PropFigure> propFigs_;
 	double propsLastMs_ = -1, propsLineMs_ = -1;
 	bool propsTaken_ = false;
+	// 4791: why the model effects are off when asked for, their frame clock (the diverter is declared before em_)
+	std::string modelEffectsWhy_;
+	double modelLastMs_ = -1;
+	// 4790: why the particles are off when asked for, their frame clock, the host's fog table (grid_ gives its plots)
+	std::string particlesWhy_;
+	double particleLastMs_ = -1;
+	double particleLineMs_ = -1;   // stage 4: the counters line's last time and the sum it carried
+	uint64_t particleLineSum_ = 0;
+	const uint8_t* pfog_ = nullptr;
+	size_t pfogN_ = 0;
+	uint32_t pfogW_ = 0, pfogH_ = 0;
+	void particleFogToDivert();
 };
 
 // The loop flags of every *3DScripts.xml under <install>\Assets (Assets\Sounds first, then the rest in path order), then

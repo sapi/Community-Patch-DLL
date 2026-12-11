@@ -5,6 +5,9 @@ behind `VP64_SPEED_TRADE` (off in every product build). Define off: byte-identic
 Define on: identical games everywhere tested (M, H, E, D24, a 0-300 game, the 43-civ variant, the stress map, windowed
 S4, a client soak), 0 false reuses in verify mode; on oldpc -1.37 s per H turn (-9.87 %; PGO arms -10.32 %), memory
 +8 MB after 10 turns (the prototype: +35.5 MB). Grade B timing only (section 4.8).
+On VP 5.5 (2026-12-06, ticket 5320, section 5): the same code re-based onto `bc9f5dde3` as fork `perf/speed-trade-55`
+`1ae1b885f`, `#line` numbers reset to that base, the two-thread answers re-checked, define off IDENTICAL-EXCEPT-BUILD-ID
+(control route, with the pin's marker defines off and on), the fast define-on, verify and spoil builds clean; identity, verify runs and timing still to run.
 
 Written by impl-4809 (round 4, item C, for lead-0504 and the MC), 2026-11-19 (committed 19:31 EST). No product code: this is the
 design answer the ticket's acceptance asks for before any code (ticket `tracker/issues/4808-speedups-trade-package.md`).
@@ -437,3 +440,488 @@ c5h-a released 02:45.
 | windowed S4 vs S4 M 151-160 | IDENTICAL |
 | client soak with the HI sweeper's screens | PASS (4807's soak method on the sweeper's action layer, as 4807 did) |
 | not done | grade A timing (6 or more runs per arm; needed before default-on, PERFORMANCE.md); D24 on the release build (done on the fast build); the 43-civ and stress-map runs and the 0-300 game used fast builds; M timing pair (H only); TR7's and TR8's separate shares of the saving |
+
+## 5. Re-base on VP 5.5, ticket 5320
+
+Written by impl-5320 (epic 0562, account B), 2026-12-06 from 01:32 EST. Phase 1 only (code and offline builds; no game,
+no timing). Fork clone `C:/c5-64bit-work/5320/fork`; evidence and every command in `perf/evidence/0562/5320/`
+(`rebase.txt`, `statics.txt`, the scripts). Line numbers in this section are `bc9f5dde3`'s. **`bc9f5dde3` is now main's
+x64 pin** (merged with ticket 0960 at main `add1b58a4`, 2026-12-06 07:4x; `deps/dll.lock`); every "pin" in this section
+means that commit.
+
+### 5.1 What moved, and how each conflict was resolved `[C]`
+
+- **Base.** Fork branch `perf/speed-trade-55` **`1ae1b885f`**, one commit on **`bc9f5dde3`** (`x64-0960-on-0.1b7`, VP 5.5,
+  the coming x64 pin of ticket 0960), from 4808's `1b1871dfe` + `42ca322ec` on `1b87dd185` (cherry-picked, then squashed
+  into one commit for the MC's pin batch). Every line is an addition (numstat: the plan's 4.1 table exactly).
+- **Same code.** `VP64SpeedTrade.h` and `.inl` are 4808's blobs; in each of the 7 edited files the added lines, with
+  the `#line` numbers masked, hash the same as 4808's. Only the hunks' places and the `#line` numbers moved.
+- **Conflicts (2).** `CvGameCoreDLLPCH.h`: `bc9f5dde3` puts the `VP64_DEFER_AI_DIPLOMACY` include where 4808's went;
+  both kept, the trade include after it. `VP64SpeedVerify.h`: the pin's policy and missionary lines (with the pin's own
+  `#line 211`) where 4808's `VP64SpeedInfo.txt` lines went; both kept, the trade lines after the missionary lines,
+  then `#line 235` and the pin's `#line 211`. These are the kit's per-package lines in `Log::WriteInfo`
+  (`perf/speedkit/README.md`, pattern item 2), not a kit change; no other line of the shared header is touched.
+- **`#line` numbers.** 19 of the 24 came over with 1b87dd185's numbers that are wrong on the new base (off by -66 to
+  +376 lines; the 2 in `UpdateTradePathCache` and the 1 at the top of `CvAStar.cpp` still fit, the 2 in the
+  conflicts were set by hand). They now name
+  `bc9f5dde3`'s *logical* line: the base already has `#line` lines of the pinned packages (`CvAStar.cpp` 2271, 2278,
+  3615, 3633, 3639 for SMALLHEAP; `CvMap.cpp` 863, 868; `VP64SpeedVerify.h` 235), so the physical count of 4807's
+  `linecheck.py` would set `CvAStar.cpp`'s numbers 8 to 28 too high and `CvMap.cpp`'s 6 too high. Set and checked by
+  `perf/evidence/0562/5320/linecheck55.py` (4807's check following the base's own `#line` lines): OK, 7 files, 27
+  blocks. **A later package re-based onto a pin that carries `#line` lines should use it.** The define-off byte check
+  is the proof (5.3).
+- **Hook points.** `GetMultiplePaths`: the lookup still sits after `Configure` under the lock and the store after the
+  destination loop before the final release; 5181's two `SMALLHEAP` blocks are inside that loop (`reserve`, then
+  `std::move(path)` into `result`) and the store reads `result`, which holds the same paths either way. 5.5's other
+  path-finder changes (an indexed open-list heap with sift up/down instead of `make_heap`, the `LandUnitSimple`
+  split, `GetPlotsInReachSimple`) touch none of the four trade callbacks (unchanged since 1b87dd185) and add no
+  raise; the reuse argument needs only that the same search code produced the kept result, which holds. TR7's inputs
+  (`GetAllPotentialTradeRoutesFromCity`, `CanCreateTradeRoute`, `GetValidTradeRoutePathLength`) changed only by
+  `size() == 0` -> `empty()` style edits; `EVENTS_TRADE_ROUTES` is still 0 (`NewCustomModOptions.xml`:1109). TR8's
+  invariant holds: `m_buildingsThatExistAtLeastOnce` is still kept by `SetNumRealBuildingTimed` (CvBuildingClasses.cpp
+  5987-6000), `SetNumFreeBuilding` (6236-6250) and `Read` (5468-5470).
+
+### 5.2 Statics and their two-thread answers at `bc9f5dde3` `[C]`
+
+The set is 4.3's (`g_s`, `g_iLockYield`, `g_stats`, `g_pCsv`, `g_bCsvTried`; `vp64speed::Log` in verify and spoil
+builds; nothing for TR7, TR8) and the answers of 4.3 hold. What was re-read for them:
+
+| Question | At `bc9f5dde3` |
+|---|---|
+| where the DLL lets go of a lock it holds | still the seven hooked places: the five `LuaSupport::Call*` and the two tactical-AI `Sleep(1)` hand-overs (12540, 12988). Every other `ReleaseGameCoreLock` releases its own take (`!bHadLock` sites, `CvDllGame`/`CvDllPlayer`, and new in 5.5 `CvPlayerTrade::UpdateTradeStats` 4691-4731, ui thread, `TryGameCoreLock`). |
+| 5.5's deferred hooks (`DeferHook` in `CallHook`, scopes in `CvPlayer::acquireCity` and `CvCity::kill`) | a deferred hook returns before the release, so no other thread runs there; `Flush` raises each one through `CallHook` at depth 0, through the hooked release, which bumps the counter. Exact either way. |
+| the two `Sleep(1)` blocks | text unchanged; their functions gained the no-progress floor and the root slot table (`FindBestUnitAssignments`) and the support-checkpoint test (`AddSupportMoves`), none of which opens a trade scope or touches a trade static |
+| the scope | `Begin`/`End` still wrap `UpdateTradePathCache`'s origin-city loop (unchanged function); `Begin` opens a scope only on `IsGameCoreThread()`; lookup, store and touch check the scope's thread id; the ui thread keeps its own `m_lastTradePathUpdateUi` |
+
+The full list with one answer per static: `perf/evidence/0562/5320/statics.txt`.
+
+### 5.3 Builds and the define-off check
+
+Workstation, 2026-12-06 (held 01:57-02:31 by MC-B's disk hold, #32195/#32206; MC-B's YES #32242). Every run through
+main's `quietlock.py run` (below-normal priority) with `C5_JOB_OWNER=impl-5320`; the tools are those of a read-only
+detached worktree of `origin/task-0960-pins-on-release-line` (`C:/c5-64bit-work/5320/r0960`, HEAD `0a1cffe5f`), whose
+`deps/dll.lock` names `bc9f5dde3`. Records: `perf/evidence/0562/5320/rebase.txt`, `defineoff.txt`, `defineoff.json`.
+
+- **Define-off byte check `[L]`, 02:33-03:11: `IDENTICAL-EXCEPT-BUILD-ID`.** Route: **control**. That lock names the
+  commit, but its `release` line still names the previous pin's layout (`x64-a2627c8a-p957531e`, not on disk), so
+  `defineoff.py` stops at its input check. `perf/evidence/0562/5320/defineoff_control.py` runs `defineoff.py`'s own
+  steps and environment (epoch of tools `957531e59`, offline, `VP64_MARKER_DEFINES=0`, no `CL`), builds `bc9f5dde3`
+  itself the same way and compares with `dllcmp.compare`: branch `2958EA5D...`, pin `C0A2CC53...`, both 16,625,152 B;
+  only the PE and debug time stamps and the PDB GUID differ (the checksum is equal). Release links 307 s and 348 s, peak
+  9.6 GB private; one LTO START/END pair on 0136 (#32283/#32295), after waiting 19 min for 5264's link to end. The next
+  package whose base lock lacks its release layout can use the driver (`--repo <worktree with the lock>`).
+- **Fast builds `[L]`, 03:13-03:22: all three compile and link clean.** `b-on` (`TRADE`, `_TR4`, `_TR7`, `_TR8`)
+  `AEF84B66...`, `b-verify` (+ `_VERIFY`) `FB69D29E...`, `b-spoil` (+ `_VERIFY`, `_SPOIL=1000`) `96AB7AB7...`, 143-166 s
+  each; 0 errors, and the same 86 warning lines (220 occurrences / 84 sites of `-Wdeprecated-declarations`) as the
+  define-off build of the branch (`warncmp.py`): no new warning.
+- **With the pin's marker defines `[L]`, 03:28-03:43: `IDENTICAL-EXCEPT-BUILD-ID` too.** The kit's `build_as_pin.py`
+  sets `VP64_MARKER_DEFINES=0`, so the runs above have every package define off, while the shipped `bc9f5dde3` DLL has
+  seven on (`HIDDEN_EMBARK`, `SPEED_DANGER` + `_DG7`, `DEFER_AI_DIPLOMACY`, `SPEED_SMALLHEAP`, `SPEED_POLICY`,
+  `SPEED_MISSIONARY`; the r0960 `build.py` marker table). The same check with those in `CL` for both builds (`--markers`,
+  as 4808's `defoff.sh` did for the 0.1b pin's three): branch `976B8141...`, pin `6D9D76EF...`, both 16,677,376 B, only
+  the build identity differs; LTO START/END #32316/#32318. The fast builds were repeated with the markers on as well
+  (`MARKERS=1 fastbuilds_5320.sh`, 03:43-03:50): `b-on-m` `A570652D...`, `b-verify-m` `F6E9E5F7...`, `b-spoil-m`
+  `4CC18F4E...`, clean, the same 86 warning lines as the markers-on base. **Use these for phase 2's identity and verify
+  runs**: a candidate without the markers is not the shipped configuration plus the package.
+
+Folder `C:/c5-64bit-work/5320`: 4.7 GB at the end of phase 1 (fork clone, the r0960 worktree, both define-off trees and
+the six fast build trees, source copies deleted), kept until the lead merges (E13).
+
+### 5.4 Not verified yet
+
+Everything after the builds: identity (G/L/S and the fixed-seed game), D24, verify and the negative controls, the 0-300
+verify game, the 43-civ variant, the windowed S4 pair and the client soak, memory after 10 turns, timing. The define-off
+check by the control route compares against a pin DLL built by the same tools in the same hour, not against a laid-out
+release file of the pin, and in the plain `release` configuration, not the shipped `release-pgo`. Whether 5.5's changes to the A* open list change *how often* a reuse hits (a
+statistics question, not one of exactness) is unmeasured.
+
+### 5.5 Phase 2: headless identity and verify on the laptop (prepared 2026-12-06; results below when run)
+
+Prepared by impl-5320 from 2026-12-06 03:58 EST on lead-0562's order (phase 1 accepted, MC-B #32338); runs only on MC-B's
+grant. Job `perf/evidence/0562/5320/job5320.py` (the check mode of 0964's `job0964.py`), submitted by `submit5320.py`
+with the inputs of `inputs.json` (`inputs5320.py`, every source on C: in `C:/c5-64bit-work/5320/in` and the build
+folders, staged by `stage_5320.sh`; nothing on F:). Functional jobs (not quiet, never timed), one run per arm, AI
+logging off, the statistics database compared table by table (`statscmp`, round 1).
+
+| Game | Window | Arms | Pass |
+|---|---|---|---|
+| G | VP55-HUGE_0350-B 350 -> 355 | pin, on, verify, spoil, spoilevery | on, verify, spoil IDENTICAL to pin; verify: TRADE checks > 0, 0 differences (TRADE, TR7, TR8 rows); spoil: spoils >= 1 and differences >= 1 (caught); spoilevery DIFFERENT (the negative bites) |
+| L | HI-0771-LC21B55-T200 200 -> 210 | the same | the same |
+| S | Standard fixed seed 0 -> 50 | the same | the same |
+| V300 | Standard fixed seed 0 -> 300 | pin, verify | verify IDENTICAL, 0 differences |
+| C43 | Large 30 majors fixed seed 0 -> 100 | pin43, on43, verify43 (fast 43-civ builds) | on43, verify43 IDENTICAL, 0 differences |
+| D24 | tiny, standard (`run_d10.py --allow-subset`) | the define-on DLL (fast `b-on-m`; a release one needs an LTO link) in a copy of the pin's bin, against the 32-bit pin 536ab00f1 | PASS; workstation only (needs c5h and the 32-bit pin), when MC-B opens it |
+
+Arms: pin = bc9f5dde3's shipped release-pgo DLL `34333393...` with its `server.exe` `ee255619...`; on / verify / spoil /
+spoilevery = the fast builds with the pin's seven marker defines (`b-<arm>-m`; `_SPOIL=1000`, `_SPOIL_EVERY=1`, every kept result wrong, as 0964); the
+43-civ arms are fast builds of `kb43_5320.sh`. Every arm uses the pin's `server.exe` and libraries. MC-B's GO #32373
+(04:19); D24 waits (the workstation is closed to headless games, MC #32341).
+
+Runs `[L]` (laptop; fetched to `C:/c5-64bit-work/5320/tb-<job>`):
+- **J0 smoke** `20261206-042035-ae7c`, 04:24-04:28: every game to start + 2 ran (G 88 s, L 49 s, S 30 s, V300 12 s, C43
+  26 s); on IDENTICAL to pin in G, L, S and C43; verify and spoil IDENTICAL, the verify catching the spoiled kept result
+  (G: TRADE 1,616 checks, 1 difference = the 1 spoil, TR7 2,494 / 0, TR8 5 / 0; L: 1,396 / 1). Two faults of mine, fixed
+  before J1: the series child joined the out folder twice, so `judge()` found no totals; and `_SPOIL_EVERY=100` gave
+  4 wrong kept results a turn, too few to reach a decision in two turns, so the negative arm is now `_SPOIL_EVERY=1`.
+- **J1 G, L, S** `20261206-043201-b82a`, 04:33-04:42 (`perf/evidence/0562/5320/j1-judge.txt`):
+
+  | Game | on vs pin | verify (IDENTICAL to pin) | spoil (verify on) | spoilevery |
+  |---|---|---|---|---|
+  | G 350-355 | IDENTICAL, 15 tables, 56,752 rows | TRADE 5,262 checks / 0 differences, TR7 7,316 / 0, TR8 12 / 0 | IDENTICAL, caught (1 spoil, 1 difference; 7,254 stores) | DIFFERENT |
+  | L 200-210 | IDENTICAL, 16 tables, 64,693 rows | TRADE 8,112 / 0, TR7 9,590 / 0, TR8 36 / 0 | IDENTICAL, caught (1, 1; 9,530 stores) | DIFFERENT |
+  | S 0-50 | IDENTICAL, 16 tables, 20,249 rows | TRADE 248 / 0, TR7 304 / 0 | not armed: 290 stores, fewer than its n = 1,000, so no spoil happened | DIFFERENT |
+
+  The job's exit 1 comes from the S spoil row only (the rule wants a spoil). The verify catching a spoil is shown on G
+  and L, as the phase asks.
+- **J2 V300, C43** `20261206-043334-b7ae`, 04:34-04:55, exit 0, `job5320: PASS` (`j2-judge.txt`): the Standard fixed-seed
+  game 0 -> 300, verify IDENTICAL to pin (16 tables, 1,012,228 rows), TRADE 88,371 checks / 0 differences, TR7 104,978 / 0,
+  TR8 381 / 0 (865 s for both arms); the 30-major Large game 0 -> 100 with the 43-civ builds, on43 and verify43 IDENTICAL to
+  pin43 (16 tables, 172,259 rows), TRADE 11,113 / 0, TR7 14,590 / 0, TR8 41 / 0 (385 s for three arms).
+
+So on VP 5.5 (bc9f5dde3, shipped release-pgo pin against fast define-on builds with the pin's markers) the package plays
+the pin's games in every window, the verify mode finds 0 false reuses over 113,106 checked searches (TRADE rows of G, L, S, V300, C43), the spoiled
+kept result is caught, and every-result spoiling changes the game. Not yet: D24 (workstation), memory after 10 turns and
+timing (oldpc), the windowed S4 pair and the client soak, a release define-on build in an identity window.
+
+### 5.6 Phase 3: the client on the laptop, S4 pair and soak (prepared 2026-12-06; results below when run)
+
+Prepared by impl-5320 (second run) from 2026-12-06 05:03 EST on lead-0562's order; runs only on MC-B's grant. The
+workstation is closed to game instances (MC #32341) and a client needs a game, so both items run as headed testbed jobs
+on the LAPTOP's VP 5.5 copy `tb1-55` (MC-B #32403); no focus guard there (D63). Driver
+`perf/evidence/0562/5320/client5320.py`, submitted by `subcl5320.py submit` (ship folders staged by `subcl5320.py stage`,
+hashes in `inputs-client.json`). Every game goes through `tools/testbed/jobs/product_path.py` unchanged (the D33 product
+path: proxy, `server.exe`, composite; its prep, the harness launch with the dialog watcher (D155), the stop, the restore by
+SHA-256 and `provision.py verify`). What moved from 4.7's workstation form: the instance (a test machine's copy instead of
+`c5h-a`), the launch (product_path instead of `perf/profilekit/acceptance.py`), the window (L = HI-0771-LC21B55-T200 200 ->
+210 on VP 5.5 instead of M 150-160 on 5.4.8) and, in the soak, the turn loop (4807's soak cycles run inside
+product_path's game in place of `headed_probe.play_turns`; the cycles, screens, hovers and closes are 4807's code).
+
+Inputs (every arm the same `server.exe` `ee255619`, x64 libraries, proxy and composite):
+
+| Part | File | SHA-256 |
+|---|---|---|
+| pin DLL | bc9f5dde3 shipped release-pgo (0960's build) | `34333393...` |
+| on DLL | fast, the pin's 7 markers + TRADE TR4 TR7 TR8 (`b-on-m`, phase 2's) | `A570652D...` |
+| verify DLL | on + `_VERIFY` (`b-verify-m`) | `F6E9E5F7...` |
+| proxy | bc9f5dde3's, built with that `server.exe` by 0960 (`srv-pgo/proxy`) | `0b3af025...` |
+| composite | beta 7's shipped `shell_composite.dll` (take 5083's ship) | `911d82b6...` |
+| save | HI-0771-LC21B55-T200 (Large, 21 majors) | `3a660ea8...` |
+
+Jobs and pass lines (each `out/client5320.json`, the last log line `client5320: PASS`):
+
+| Job | Command after `subcl5320.py submit --grant <G> --name <n> --expect-min <m> --` | Pass |
+|---|---|---|
+| J3-0 | read-only `perf/evidence/5226/cfgpeek.py --instance tb1-55` (the runbook's tb.py line) | `[DisableSystems]` all 0 and verify ok (the 5226 trap) |
+| J3-1 smoke | `--mode pair --turns 2` | both arms played, stats.db found in each, on vs pin IDENTICAL |
+| J3-2 S4 pair | `--mode pair` (10 AI turns per arm, `SQLITE_LOGGING` on for the arm, put back by SHA-256) | on vs pin `statscmp` IDENTICAL, same LOUD count in both arms; if DIFFERENT, a pin2 arm runs and pin2 vs pin says client noise or change |
+| J3-3 soak | `--mode soak` (25 AI turns, verify layout, screen cycles during the AI turns) | 25 turns, no box, TRADE checks > 0, 0 differences in TRADE, TRADE_TR7, TRADE_TR8, no `VP64SpeedDiffs.csv` rows |
+
+Results `[L]` (impl-5320, third run, 2026-12-06, laptop, copy tb1-55, EXE 4390913):
+
+- **J3-0** (job `20261206-054416-9be9`, 05:44-05:45): exit 0. `[DisableSystems]` has 24 keys, all `= 0`; config.ini
+  SHA-256 `d27224db...`; `provision.py verify` ok (rc 0).
+- **Host facts of tb1-55** (read-only `perf/evidence/0562/5320/peek5320.py`, job `20261206-054758-62df`, exit 0): exactly
+  one `NewCustomModOptions.xml` carries `SQLITE_LOGGING` (`MODS/(1) Community Patch/Database Changes/`, value `0`); no
+  `stats.db` anywhere in the copy's user folder before the client jobs (the proxy's server writes its own under the
+  server run's `host/cache/stats.db`, research/03 evidence 0313, which product_path's restore moves into
+  `OUT/vp64-runs`); 26 autosave files.
+- **Trap: a copy that is "not a clean start".** J3-1's first submit (`20261206-055110-36ab`) ended exit 1 with no game
+  started: product_path's prep refused (its exit 2) because `<user>/VP64/reports/20261204-233312/` (6 files of an
+  earlier failed start: server-start, composite-refused) was left on tb1-55. The remedy is product_path's own
+  `--phase clean --instance <copy>` as a granted job (`20261206-055445-4b0e`, exit 0: it moves the folder into the
+  job's `out/cleaned/`, refuses saves, verify rc 0). A client job on a test machine's copy should expect this after any
+  earlier failed product start on that copy.
+- **Trap: `lto_open.py`'s rule A pattern.** Its first form matched `RULE A START 5234` but not `RULE A START: 5234`
+  (with a colon, as 5234 v4 posted it, #32485), so it read 0136 as clear while a rule A ran. Fixed 2026-12-06 05:53
+  (`RULE A (START|END):?\s*(\d{4})`); no build had started on the wrong reading.
+- **J3-1 retry** (job `20261206-055616-4f90`, 05:56-06:02): exit 1, pin arm only. The game ran: 2 AI turns, LOUD 22
+  (server.log 20 "a Unit instance ... is no longer live" (issue 0314), shell_composite.log 2 lockstep `held_skip`),
+  autosaves equal. **Item (b) answered `[L]`:** with `SQLITE_LOGGING = 1` the game writes `stats.db` into the copy's
+  `<user>/cache/`, not into the server's run folder, and leaves a `stats.db-journal` there (zeroed header, held by no
+  process: journal_mode PERSIST after a commit). **Driver bug (client5320.py, fixed 06:1x):** product_path's restore runs
+  `provision.py verify` while the driver still holds `NewCustomModOptions.xml` at `SQLITE_LOGGING = 1`, so verify's
+  only error was that file's hash and product_path exited 7 (its pre-restore code was 5, the LOUD lines). product_path
+  has no pre-restore hook or extra-file option, so the fix is the rule MC-B granted (#32542).
+- **Pass line of J3-1 and J3-2, written before the rerun (2026-12-06 06:1x, lead-0562 #32544, MC-B #32542):** an arm
+  counts as played and restored when product_path exits 0 or 5, or when it exits **7 accepted by rule**: its restore
+  record shows set_ini rc 0, vpproxy.ini back to the recorded hash, set-proxy --original rc 0, frontend restore rc 0 and
+  backup restore ok; its verify's error list is exactly the one line `user: hash Documents\My Games\Sid Meier's
+  Civilization 5\MODS\(1) Community Patch\Database Changes\NewCustomModOptions.xml`; and the driver's own
+  `provision.py verify` after putting the file back gives rc 0. Then the arm's code is product_path's pre-restore one (5
+  with LOUD lines). The job's log prints "ACCEPTED BY RULE (MC-B #32542)" and the final line prints each arm's code with
+  product_path's raw exit beside it; `client5320.json` holds `pp_exit_raw` and `accepted_by_rule`. Any other 7 fails.
+  The arm's own stale `stats.db-journal` (zeroed header, no holder) is copied into the arm's `out/` and removed after the
+  arm, and an orphan one (no `stats.db` beside it) before an arm. The pair passes only when on vs pin `statscmp` is
+  IDENTICAL and the LOUD lines are the same per log file in count and in kinds (first lines with numbers, addresses and
+  times taken out) in both arms. Offline check of the rule on this job's record: `check_client_fix.py` PASS (7 -> 5 with
+  verify rc 0; 7 stays with verify rc 1, with a second verify error, with a failed restore step).
+- **J3-1 PASS** (job `20261206-060800-3b05`, 06:08-06:19, driver @0fd4f9b6b): exit 0, `client5320: PASS`. pin and on, 2 AI
+  turns each (T200 -> 202), 325 s per arm. `statscmp` on vs pin: 14 tables, 14,823 rows, IDENTICAL. LOUD 22 in each
+  arm, the same per log and kind (server.log 20 issue-0314 "Unit instance no longer live", shell_composite.log 2
+  lockstep `held_skip` fog-no-pair fog-install). Arm code (product_path raw exit): pin 5 (7), on 5 (7), both 7s
+  accepted by the rule above with the driver's own verify rc 0. SQLITE_LOGGING put back by SHA-256, autosaves equal (4
+  new ones removed per arm), the orphan journal of the retry and each arm's own journal backed up into `out/` and removed.
+- **J3-2 PASS, the S4 windowed pair** (job `20261206-062035-ce58`, 06:21-06:45): exit 0, `client5320: PASS`. L 200 ->
+  210 windowed, 10 AI turns per arm (pin 698 s, on 722 s, whole arm with load and restore). `statscmp` on vs pin: 16
+  tables, 66,832 rows, IDENTICAL, so no pin2 arm. LOUD 22 = 22, same per log and kind (server.log 20 issue-0314,
+  shell_composite.log 2 `held_skip`). Arm code (raw): pin 5 (7), on 5 (7), both by the rule above with own verify rc 0.
+  Autosaves equal (20 new ones removed per arm). This is the two-thread item of the Architect's review section 2 for
+  the client on VP 5.5: the package's trade-route results in the windowed product equal the pin's.
+- **J3-3 soak** (job `20261206-064618-47fe`, submitted 06:46 by the third run: `subcl5320.py submit --host laptop --grant
+  32448 --name "5320 soak" --expect-min 50 -- --mode soak`, driver with `VP64_SPEED_DIR = OUT/speed` @1774ff965; the
+  verify layout `F6E9E5F7...`, L save from T200, 25 AI turns with 4807's screen cycles). The soak does not touch
+  `SQLITE_LOGGING`, so the exit-7 rule of J3-1/J3-2 does not apply: product_path must end 0 or 5. Pass (MC-B #32448,
+  table above): job exit 0, last line `client5320: PASS`, 25 turns played, no box (dialogwatch marker never exit 8),
+  TRADE checks > 0, differences 0 in TRADE, TRADE_TR7, TRADE_TR8, no `VP64SpeedDiffs.csv` rows, autosaves equal. Item
+  (d), the last host item untested before: where the verify DLL's `VP64SpeedTotals.csv` lands inside product_path (under
+  `out/speed` when the environment reaches the server, else in a server run folder moved to `out/vp64-runs`).
+  **Result: J3-3 PASS** `[L, 2026-12-06 06:47-07:13 EST, laptop, tb1-55, EXE 4390913]`: job exit 0, last line
+  `client5320: PASS`, 1,555 s. product_path exit 5 (LOUD 22: server.log 20 issue-0314 "Unit instance no longer live",
+  shell_composite.log 2, the same kinds as J3-1/J3-2; restore all steps ok: set_ini rc 0, vpproxy.ini back to its
+  recorded hash, set-proxy --original rc 0, frontend restore rc 0, backup restore ok). 25 AI turns (T200 -> 225), 103
+  soak cycles during the AI turns: city 14, military 25, trade route 20, economic 23 screens opened. No box (the job's
+  per-step `dialogwatch.py marker` never exit 8). Verify counts: TRADE 21,558 checks 0 differences, TRADE_TR7 25,534
+  / 0, TRADE_TR8 158 / 0; no `VP64SpeedDiffs.csv`. Autosaves: 26 before, 50 new ones removed, equal. **Item (d)
+  answered `[L]`:** `VP64_SPEED_DIR` set in the driver's environment reaches the server through product_path's launch:
+  the only `VP64SpeedTotals.csv` is `out/speed/VP64SpeedTotals.csv`, none in the run folders. Judged offline by
+  `perf/evidence/0562/5320/judge_soak.py <fetch>` (PASS); fetch in `C:/c5-64bit-work/5320/tb-20261206-064618-47fe`. With
+  J3-1 and J3-2 this closes phase 3: both two-thread items of the Architect's review section 2 hold on VP 5.5 in the
+  windowed product.
+
+### 5.7 Phase 4: PGO arms, training, the oldpc pair and the grade A series (prepared 2026-12-06; results below when run)
+
+The arms of the timing (ticket acceptance: PGO arms, each with its own trained profile), as 4808 did in 4.5 but with the
+training moved off the workstation: **pin** = bc9f5dde3 + the 7 marker defines, **on** = `perf/speed-trade-55`
+`1ae1b885f` + markers + TRADE TR4 TR7 TR8. Both are retrained by the same job, so the harness of the training is the same
+for both arms (the shipped pin's profile `9766958f...` was trained by `train.py` through `server/run_server.py` on the
+workstation; reusing it for one arm only would compare two training harnesses).
+
+1. **Instrumented builds** (workstation, two LTO links, LTO START/END on 0136 by the script, main's quietlock run):
+   `python -I -X utf8 perf/evidence/0562/5320/pgo5320.py build pin instr`, then `... build on instr` (`--config
+   pgo-instr` through r0960's `build_as_pin.py`, stubs of phase 1, out `C:/c5-64bit-work/5320/pgo/instr-<arm>`; obj trees
+   deleted after each, about 9 min each).
+2. **Training** (a functional testbed job, headless, never timed): `pgo5320.py inputs train`, commit, `pgo5320.py submit
+   train --host <H> --grant <G> --name "5320 PGO train" --expect-min 30 -- --mode train` (`tjob5320.py`: per arm the sets
+   of `tools/x64-dll/pgo/runs.py` for Release-5.5, G 350 -> 355, L 200 -> 210, S 0 -> 50, one run each with
+   `LLVM_PROFILE_FILE`; pass per run: series exit 0 and exactly one non-empty raw profile, train.py's rule). Fetch
+   `out/raw/*` to `C:/c5-64bit-work/5320/tb-<job>`, then `pgo5320.py merge pin|on --job-dir <that folder>` (llvm-profdata on
+   the workstation: the test machines have no LLVM).
+3. **Release-pgo builds** (two LTO links): `pgo5320.py build pin rel`, `... build on rel` (`--config release-pgo --profile
+   <its own profile> --profile-unlocked`).
+4. **D178 development pair on oldpc** (quiet): `pgo5320.py inputs time`, commit, `pgo5320.py submit time --host oldpc
+   --quiet --grant <G> --name "5320 PGO pair" --expect-min 10 -- --mode pair` (G timed 351-355, L timed 201-210, 3 runs per
+   arm, interleaved; memory per turn and `memAfter10MB` through `perf/speedkit/tbpair.py`'s install; round 1's statistics
+   on vs pin by statscmp, which is also the release-pgo on build's identity in G and L). Pass: `tjob5320 pair: PASS`.
+5. **Grade A series on oldpc** (quiet): `... --name "5320 PGO grade A" --expect-min 35 -- --mode grade` (12 runs per arm in
+   G and L, then sampled runs G-pin-1, G-on-1, L-pin-1, L-on-1 by job0964's profile_run). Statistics: `python -I
+   perf/tbjobs/analyze.py <fetch>/out/grade-G --ref pin` (and L); the function that moved: `python -I
+   tools/x64-dll/pgo/profile_delta.py <fetch>/out/profile/G-pin-1/report.txt <fetch>/out/profile/G-on-1/report.txt`.
+
+Expected `[I]`: oldpc ran 0964's G and L series of 12 runs per arm in 10.5 and 12 min (4.77 and 2.70 s per turn,
+`perf/evidence/0964/oldpc-01b6/`); this package's share on 5.5 is not known (4808 had -9.9 % of an H turn on 5.4.8; G's
+profile on the pin shows `TradePathWaterValid` 2.5 % and `TradePathLandValid` 2.1 % self, `GetMultiplePaths` 3.0 %).
+
+Results `[L]` (2026-12-06, workstation builds; testbed jobs on the laptop):
+
+- **P4-1** `[C]`: pin pgo-instr rc 0, DLL `87F41FEC...`, 376 s (05:28-05:34, second run); on pgo-instr rc 0, DLL
+  `DBE0E9B5...`, 455 s (vcvars 30, pch 10, compile 48, link 361), 06:26-06:34, repeatability check OK (188 link inputs,
+  none time-stamped), 39,022,080 bytes. Both under r0960's `build_as_pin.py --config pgo-instr`, main's quietlock run.
+- **P4-2** training `[L]`: job `20261206-063800-4353` (laptop, functional slot, headless, beside J3-2), 06:38-06:44,
+  exit 0, `tjob5320 train: PASS`. Six runs (pin and on, each G 350 -> 355, L 200 -> 210, S 0 -> 50), each series exit 0
+  with exactly one raw profile written at the server's exit (11.55-11.60 MB each; item (a) of the grant answered).
+  Merged on the workstation (`pgo5320.py merge <arm> --job-dir C:/c5-64bit-work/5320/tb-20261206-063800-4353`):
+  pin `vp64-5320-pin.profdata` 11,246,032 B `6ad1a277...`, 47,450 functions; on `vp64-5320-on.profdata` 11,256,584 B
+  `79da004e...`, 47,478 functions (the 28 more are the package's own functions). Both under
+  `C:/c5-64bit-work/5320/pgo/profile-<arm>/`.
+- **P4-3** release-pgo `[C]` (2026-12-06, workstation, step (c) of MC-B's order #32851/#32856, each link alone with
+  LTO START/END on 0136, main's quietlock run below normal, r0960's `build_as_pin.py --config release-pgo --profile
+  <own profile> --profile-unlocked`, started by `p43_5320.py --mode afterslot --after 32851`): pin rel rc 0, 338 s
+  (10:58-11:03, #33043/#33046), DLL `425B4C07104CC9EDDBFA316B23C9D399B3BE88C902F9B720EB54827ACC386D26`, profile
+  `6ad1a277...`; on rel rc 0, 331 s (11:04-11:09, #33047/#33048), DLL
+  `31DD3227CA999799012307C677A5FC930DEA52DFB0009A49C831A6FD101ED2A2`, profile `79da004e...`. Records:
+  `C:/c5-64bit-work/5320/pgo/rel-<arm>/pgo5320.json`; the timing inputs `perf/evidence/0562/5320/inputs-time.json`
+  (`pgo5320.py inputs time`, 16 files, both DLL hashes checked against the build records). The on rel DLL's identity
+  against pin is P4-4's round-1 statscmp.
+- **P4-4** D178 development pair `[L]` (2026-12-06, oldpc, quiet place, job `20261206-111245-0c90` under MC-B's grant
+  #33055, 11:14-11:19, exit 0, `tjob5320 pair: PASS`, quiet judge alone=True undisturbed=True foreign_cores 0.06;
+  fetch `C:/c5-64bit-work/5320/tb-20261206-111245-0c90`). Identity of the release-pgo on build against pin, round 1
+  statscmp: **G 351-356 IDENTICAL (15 tables, 68,036 rows), L 201-211 IDENTICAL (16 tables, 71,437 rows)**. Seconds per
+  turn, 3 runs per arm, interleaved (computed from the ledger's `secPerTurn`):
+
+  | game | pin runs | pin mean | on runs | on mean | on vs pin |
+  |---|---|---|---|---|---|
+  | G (huge, T351-355) | 3.8084, 3.7526, 3.7578 | 3.7729 | 3.3856, 3.4062, 3.4212 | 3.4043 | -9.77 % |
+  | L (huge, T201-210) | 2.0845, 2.0814, 2.1069 | 2.0909 | 2.0289, 2.0179, 2.0334 | 2.0267 | -3.07 % |
+
+  In both games every on run is faster than every pin run (G: on max 3.4212 < pin min 3.7526; L: 2.0334 < 2.0814). A
+  pair of 3 runs is a development signal (D178), not a grade: the grade is P4-5. Memory: `memAfter10MB` is empty for
+  these series (G times 5 turns and L 10, the field needs more than 10); peak private bytes, mean of 3: G pin 276.6 MB,
+  on 279.2 MB (+2.6 MB; every on run above every pin run, on min 278.8 > pin max 277.1, so a real small cost of the
+  package's store on G); L pin 245.6 MB, on 244.7 MB (-0.9 MB, inside L's run-to-run spread of 3-5 MB).
+- **P4-5 grade A** `[L]` (2026-12-06, oldpc, quiet place, job `20261206-112036-5035` under grant #33055, 11:21-11:43,
+  exit 0, `tjob5320 grade: PASS`; fetch `C:/c5-64bit-work/5320/tb-20261206-112036-5035`; the statistics files are kept
+  in `perf/evidence/0562/5320/p45/`). In PERFORMANCE.md section 6 form:
+
+  ```
+  Metric / tool:        seconds per AI turn (mean of the server's per-turn times, boot and load apart),
+                        perf/tbjobs/series.py through tjob5320.py --mode grade; statistics perf/tbjobs/analyze.py --ref pin
+  Builds:               pin = release-pgo bc9f5dde3 + the 7 marker defines, own profile 6ad1a277, DLL 425b4c07;
+                        on  = release-pgo fork perf/speed-trade-55 1ae1b885f + markers + TRADE TR4 TR7 TR8, own profile
+                        79da004e, DLL 31dd3227; both with server ee255619 (the pin's), r0960 build_as_pin.py (P4-3)
+  Game / config:        G = huge VP55-HUGE_0350-B, timed 351-355; L = huge HI-0771-LC21B55-T200, timed 201-210;
+                        Release-5.5 databases; AI logging off; statistics logging on in both arms (each run writes
+                        the stats.db that statscmp compares)
+  Series:               12 interleaved runs per arm per game (pin/on order rotated per round), one process at a time,
+                        oldpc quiet place (tb.py --quiet), G 11:21-11:31, L 11:31-11:41
+  Result G:             pin 3.803 s/turn (sd 0.028, 3.764-3.836, 95% CI [3.785, 3.821]); on 3.381 (sd 0.030,
+                        3.355-3.448, CI [3.361, 3.400]); on - pin = -0.4221 s/turn = -11.10 %, 95% CI [-0.4468, -0.3975],
+                        detectable ~0.0331
+  Result L:             pin 2.099 (sd 0.018, 2.080-2.130, CI [2.087, 2.110]); on 2.035 (sd 0.013, 2.016-2.058,
+                        CI [2.026, 2.043]); on - pin = -0.0641 s/turn = -3.05 %, 95% CI [-0.0772, -0.0510], detectable ~0.0176
+  Machine load:         machine CPU mean 15.9 %, max 36.6 % (8 logical cores; the job about 1 core); alone=True, no other
+                        job, foreign CPU mean 0.077 cores (limit 0.10); undisturbed=False: 4 of 43 30-s windows above
+                        the 0.15-core bound (max 0.444 cores 11:33:19-11:33:49: RuntimeBroker, explorer, MsMpEng,
+                        svchost, SearchApp; the logged-on desktop session, D74). Without the runs that overlap those
+                        windows: G -0.4190 (-11.03 %, pin n=10, on n=12), L -0.0581 (-2.78 %, pin n=9, on n=10)
+                        (p45/grade-runs-vs-quiet-windows.txt); the overlapping L pin runs were the slowest pin runs.
+  Profile before/after: one sampled run per arm and game (job0964's profile_run, first round), tools/x64-dll/pgo/
+                        profile_delta.py: G total sampled cycles 61.35 -> 53.08 G (-13.5 %); inclusive
+                        CvGameTrade::HavePotentialTradePath 15.48 -> 7.08 G (-8.40 G = -13.7 % of pin's total),
+                        CvPathFinder::GetMultiplePaths 15.29 -> 7.81 G, CvAStar::FindPathWithCurrentConfiguration 28.65
+                        -> 20.75 G, CvPlayerTrade::UpdateTradeConnectionValues 2.61 G -> not seen. L total 72.03 ->
+                        70.46 G (-2.2 %); HavePotentialTradePath 8.11 -> 4.51 G, GetMultiplePaths 6.14 -> 3.66 G
+                        (p45/profdelta-G.txt, profdelta-L.txt).
+  Why it moved:         the package answers the AI's repeated potential-trade-route searches (HavePotentialTradePath
+                        -> GetMultiplePaths -> the A* trade-path valid and cost functions) from its per-turn store
+                        (TR3) instead of searching again (sections 1 and 4); G is a late huge game with many cities and
+                        routes, so the searches are a larger share there (pin: HavePotentialTradePath 25 % of the turn)
+                        than in L (11 %). The two arms are PGO builds with their own profiles, so inlining differs:
+                        frames that fall to 0 or rise from 0 (PathCost, UpdateTradePathCache, ...) are inlining moves;
+                        the inclusive figures of the callers above are the comparable ones.
+  Correctness:          round-1 statscmp on vs pin IDENTICAL in both series (G 15 tables 68,036 rows; L 16 tables
+                        71,437 rows), as in P4-4 and J3-0..J3-3 (5.6). D24 (tools/d10/run_d10.py, tiny and standard)
+                        of the release-pgo on build: PASS on the laptop, 2026-12-06 12:38 (5.8; corrected 2026-12-06,
+                        was "not yet run, needs a testbed driver").
+  ```
+
+  Against the expectation (4808: -9.9 % of an H turn on 5.4.8): G -11.1 % on 5.5, grade A. Memory: peak working set G
+  211 -> 213 MB, L 185 -> 187 MB (analyze.py means). `memAfter10MB` is empty by `perf/speedkit/tbpair.py`'s design (the
+  10th timed turn, with the last turn dropped as teardown; G times 5 turns, L 10). Nearest `[L]`, private MB, mean of 12
+  runs per arm (series.json memPerTurnMB): L after T209 pin 236.3 (sd 4.6), on 241.1 (sd 2.6), +4.8 MB (+2.0 %); G after
+  T354 pin 268.4 (sd 1.1), on 270.8 (sd 4.5), +2.4 MB; growth per turn L 1.13 -> 1.31 MB, G 2.69 -> 2.82 MB. The true
+  memAfter10MB (L series to turn 212) is in 5.8: +1.08 %, within the +3 % bound.
+
+### 5.8 D24 and the memory after 10 turns on the laptop (sixth run, 2026-12-06): D24 PASS, memory +1.08 % (bound +3 %)
+
+MC #33090 (relayed by MC-B #33092, #33095, #33099) moved D24 off the workstation, which stays closed to games: it runs
+headless and functional on the laptop as a testbed job, on the **release-pgo ON build** (`31DD3227`, profile `79da004e`)
+in the pin's server layout (server `ee255619`, the pin's x64 libraries) against the 32-bit pin i0-vp55 `536ab00f1`
+(`24BD72DF`). In the same job, an L memory series gives the D151 figure the grade A runs could not (5.7, last paragraph).
+
+**The driver** (no run_d10 testbed driver existed: runbook "run_d10 does not run on oldpc"; quiet-testbed.md 14.3):
+`perf/evidence/0562/5320/tjob5320.py --mode d24|mem|d24mem` `[C, the file]`. It runs `tools/d10/run_d10.py --games
+tiny,standard --allow-subset --jobs 4` (defaults for D18 and the order exception: the form of `d24_5320.sh` and of 0960's
+and 0964's 5.5 runs) unchanged, in a child process, made to run on a test machine from outside:
+
+- `C5_RELEASE` names a copy of `tools/release/releases/Release-5.5.json` written to `out/d24-desc/` with `game_dir`,
+  `test_db`, `loc_db` and the huge save's path set to the job's bin. The shipped database (`d27ffe6b`), localization
+  (`1f40f274`) and huge save (`87fbdfec`) are checked against the descriptor's SHA-256 first; the shipped game folder
+  `game55` (7,091 files, digest `07f76e5a`) is byte for byte the descriptor's `game_dir` on the workstation (same digest,
+  `[L]` 2026-12-06 12:0x). run_d10 reads its database, localization and toolkit game folder from that file, and so does
+  every `server/run_server.py` it starts (the environment is inherited).
+- `run_d10.C5H` = `%TESTBED_C5H%` (run_d10 takes `~/Documents/civ5-headless`), and the tiny and standard specs =
+  `server/specs/continents-{tiny,standard}-fixed-seed.json`, which are c5h's `examples/specs` files byte for byte
+  (`11feeac2`, `ecfc156c`, checked by the job).
+- `C5H_CONFIG` = a toml with `workspace`, `exe`, `game_dir`, `db`, `loc_db` (longgames.py's form; without `game_dir`
+  and `loc_db` c5h finds the host's own install, quiet-testbed.md 14.3-14.4).
+- run_d10's out folder is `%TESTBED_WORK%/d24` (saves and stats.db stay on the host); `out/d24/` gets `report.txt`,
+  `report.json`, `run_d10.log` and the part comparison texts.
+- D18 on the host: run_d10's auto mode reads the fork clone, which the host does not have; on the workstation the 5.5
+  runs got "None (git merge-base: 128)" for both arms as well (0960's `d24-v1` report), so the form is the same.
+
+Pass line of the D24 step: `d24: run_d10 exit 0, report PASS, tiny pass/pass/pass; standard pass/pass/pass (parts
+writer/behaviour/cross-load) -> PASS`. Memory step (`mem`): L = HI-0771-LC21B55-T200, start 201, to-turn 212 (so the 10th
+timed turn, 210, is below tbpair's dropped last turn), 3 interleaved runs per arm, arms pin `425B4C07` and on `31DD3227`
+(the grade A arms), statscmp on vs pin; pass = series exit 0, IDENTICAL, every run has a `memAfter10MB`; the line gives
+the per-run values, the means and on - pin. Job pass = `tjob5320 d24mem: PASS` and exit 0; any other exit is a fail.
+
+Inputs: `inputs-d24.json` (17 files: `inputs-time.json`'s plus `x86/CvGameCore_Expansion2.dll`, and the game folder),
+written by `pgo5320.py inputs d24`. Checks before the request `[L, 2026-12-06 12:00]`: `tjob5320.py --mode d24mem
+--dry-run` exit 0 (the child imports run_d10 with the job's descriptor); `test_tjob5320_d24.py` OK (judgements on made-up
+reports, the descriptor parsed by the repository's loader); `stagecheck_d24.py` OK (the 17 sources staged as `tb.py
+submit --file` does: tjob5320's input check and the descriptor's hash checks find nothing, the child's dry run with a
+real c5h folder exit 0). Expected: D24 about 17 min on the workstation at `--jobs 4` (0960: 995 s), so about 25-40 min
+on the laptop; memory about 10 min.
+
+Submit (after MC-B's grant): `python -I -X utf8 perf/evidence/0562/5320/pgo5320.py submit d24 --host laptop --grant
+<entry> --name "5320 D24 + memory" --expect-min 50 -- --mode d24mem`; wait `tools/testbed/tb.py --host laptop wait
+<job>`; fetch `... fetch <job> --out C:/c5-64bit-work/5320/tb-<job>` (out/ holds only reports and series files).
+
+**Trap: on the laptop run_d10 needs `--jobs 1`** `[L, 2026-12-06 12:08, job 20261206-120451-81e9]`. run_d10 checks the
+launch gate before every host start (`Hosts._go` -> `perf/quietlock/gate.py require`, the 8 GB free-commit floor of a
+heavy start, bug 0089). The laptop has about 9.3 GB of free commit idle (quiet-testbed.md, places table); at `--jobs 4`
+with 3-4 hosts up, 8 starts in the first 35 s were refused ("free commit 7.8-7.9 GB is below the floor of 8 GB"), so the
+test cannot pass there at that width. The hosts that did start ended exit 0. The gate was not overridden and its floor
+not lowered (MC-B #33129); the rerun is `--mode d24 --jobs 1` (one host at a time). series.py's runs (the memory step)
+do not pass through this gate.
+
+**Results.** Job 1, laptop `20261206-120451-81e9` (`--mode d24mem`, grant MC-B #33107, 12:07-12:17), exit 1 `[L]`:
+
+- **Memory after 10 turns: PASS, within the bound.** The bound (MC #33134, MC-B #33136): VP64_SPEED_TRADE may be on by
+  default if it adds at most +3 % private memory after 10 turns (memAfter10MB, L series to turn 212, on vs pin); above
+  that it goes back to the MC with the numbers. Measured (L = HI-0771-LC21B55-T200, timed 201-211, the 10th timed turn
+  210; 3 interleaved runs per arm; release-pgo arms pin `425B4C07` and on `31DD3227`, server `ee255619`; AI logging off;
+  laptop, functional slot, not quiet; `memstat.py`, files in `perf/evidence/0562/5320/p58/`):
+
+  ```
+  pin  238.7, 240.0, 242.0 MB   mean 240.23  sd 1.66
+  on   243.8, 243.1, 241.6 MB   mean 242.83  sd 1.12
+  on - pin  +2.60 MB = +1.08 % of pin; Welch 95 % CI [-1.09, +6.29] MB = [-0.45, +2.62] % (df 3.5)
+  ```
+
+  The whole CI is under +3 %. Identity in the same series: statscmp on vs pin IDENTICAL (16 tables, 78,158 rows). It
+  agrees with the grade A runs' nearest figure (L after T209: +4.8 MB = +2.0 %, 12 runs per arm on oldpc, 5.7): the
+  package keeps its per-turn trade-path store (TR3) and the TR7/TR8 caches, so a small rise is expected; growth per turn
+  was 1.13 -> 1.31 MB in the grade A runs. Wall: about 34 s per run (load about 5 s, about 2.5 s a turn).
+- **D24: refused by the launch gate, no comparison failed** (MC-B #33129's wording). At `--jobs 4`, 9 host starts were
+  refused below the 8 GB free-commit floor (the trap above); every one of the report's 14 failures is such a refused
+  host or a run that lacked the refused host's save; no gating comparison was DIFFERENT. What did run: part 2 behaviour
+  identity (x86 pin direct vs x64 on direct) IDENTICAL in tiny (16 tables, 32,901 rows) and standard (16 tables, 364,228
+  rows); standard part 1 x86-T50, x86-T200 and x64-T200 identical under exceptions; part 3 gate "x64 continues x86-T50 vs
+  x86 continues x86-T50" identical (344,548 rows). The non-gating "continuation vs direct play" comparisons are DIFFERENT
+  with their controls, as in 0960's passing pin run (`d24-v1`). Report `p58/81e9-d24-report.txt`.
+
+Job 2, laptop `20261206-121913-2914` (`--mode d24 --jobs 1`, grant MC-B #33129, 12:20:45-12:38:34, wall 1,070 s),
+exit 0, no gate refusal `[L]`: **D24 PASS** (`p58/2914-d24-report.txt`). Builds: x86 `24bd72df` (version string
+"Release-5.5-56-g536ab00f14 Clean"), x64 on `31dd3227` ("0.1b5h3-41-g1ae1b885ff+speed Copy") with the pin's server
+`ee255619`; D18 auto = None for both (no fork clone on the host; the same mode as 0960's workstation runs); AI logging off.
+
+| game | part 1 writer | part 2 behaviour | part 3 cross-load |
+|---|---|---|---|
+| tiny (0 -> 100, early 25) | pass: 4 of 4 resave pairs identical under exceptions (dll-version-string only) | pass: x86 direct = x64 direct, 16 tables, 32,901 rows | pass: gates identical (28,177 and 28,179 rows), 4 of 4 round trips identical |
+| standard (0 -> 200, early 50) | pass: 4 of 4, the same exception only | pass: 16 tables, 364,228 rows | pass: gates identical (344,548 and 343,781 rows), 4 of 4 round trips identical |
+
+All 46 host runs reached their target turn. The A/A controls (one DLL, continuation vs direct play, and the two early
+saves) are DIFFERENT in the same tables as in 0960's passing pin run, so the comparisons they condition are not gating
+there either. Huge is not run on 5.5 (run_d10 needs the fork's mods archive for it; as 0926, 0960, 0964).
+
+With D24 and the memory bound met, the two measured conditions of MC #33090 for default-on are in; the third (the
+MERGE-REQUEST with the grade A table, the profile delta and identity) is lead-0562's.
+
+**The MARKER_DEFINES line for default-on** (lead-0562, MC #33197: the MC's pin batch adds it to `tools/x64-dll/build.py`
+`MARKER_DEFINES`; read-only check, `perf/evidence/0562/5320/markercheck_5320.sh`, 2026-12-06 12:2x `[C]`):
+
+```
+('VP64SpeedTrade.h', ('VP64_SPEED_TRADE', 'VP64_SPEED_TRADE_TR4', 'VP64_SPEED_TRADE_TR7', 'VP64_SPEED_TRADE_TR8')),
+```
+
+- `CvGameCoreDLL_Expansion2/VP64SpeedTrade.h` (and `.inl`) exist at `perf/speed-trade-55` `1ae1b885f`; the PCH includes
+  the header (`CvGameCoreDLLPCH.h:261`).
+- TR4, TR7 and TR8 are **separate** defines, tested on their own (7, 10 and 10 sites); `VP64_SPEED_TRADE` does not imply
+  them, so the line must name all four. Nothing in the tree `#define`s any `VP64_SPEED_TRADE*` name except the include
+  guard `VP64_SPEED_TRADE_H` and the constant `VP64_SPEED_TRADE_CAP_MB` (`.inl:40`).
+- `_VERIFY`, `_SPOIL`, `_SPOIL_EVERY` and `_STATS` are only tested (`VP64SpeedTrade.h:26` and the call sites), never
+  defined by the source: the line above implies none of them.
+- The timed release-pgo on arm (`31DD3227`, 5.7 P4-3) was built with exactly the pin's 7 markers plus these four
+  (`pgo/rel-on/pgo5320.json` `CL`, copied into `inputs-time.json` `builds.on`; `VP64_MARKER_DEFINES=0` so CL was the
+  whole set). The same holds for every 5320 identity, soak, D24 and memory arm named "on".

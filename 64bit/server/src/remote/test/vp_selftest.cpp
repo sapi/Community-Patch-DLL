@@ -140,6 +140,7 @@ int main(int argc, char** argv)
 	vpipc::Writer* w = &s_ch->begin_call(vpw::kRt_Boot);
 	w->u32(GetCurrentProcessId());
 	w->str("");
+	w->u32(vpw::kWireProtocol);   // ticket 5283: the server refuses a client without the matching number
 	if(!Call("kRt_Boot", r))
 		return 1;
 	const uint32_t ok = r.u32();

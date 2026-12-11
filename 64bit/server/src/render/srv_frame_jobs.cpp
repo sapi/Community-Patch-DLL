@@ -116,7 +116,63 @@ uint32_t XorShift(uint32_t& s)
 	return s;
 }
 
+thread_local FrameJob* t_current = nullptr;   // ticket 5250: the job this thread runs (FrameJob::current)
+
 }  // namespace
+
+bool ParseFrameJobsHelpKey(const std::string& value, unsigned physicalCores, int& help, std::string& why)
+{
+	if(value == "auto")
+	{
+		help = physicalCores <= kFrameJobsHelpAutoAllAbove ? kFrameJobsHelpJoin : kFrameJobsHelpAll;
+		return true;
+	}
+	if(value == "0")
+		help = kFrameJobsHelpNone;
+	else if(value == "join")
+		help = kFrameJobsHelpJoin;
+	else if(value == "all")
+		help = kFrameJobsHelpAll;
+	else
+	{
+		why = "auto, 0, join or all";
+		return false;
+	}
+	return true;
+}
+
+const char* FrameJobsHelpName(int help)
+{
+	return help == kFrameJobsHelpJoin ? "join" : help == kFrameJobsHelpAll ? "all" : "0";
+}
+
+unsigned FrameJobsPhysicalCores()
+{
+	DWORD len = 0;
+	GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+	if(!len)
+		return 1;
+	std::vector<char> buf(len);
+	if(!GetLogicalProcessorInformationEx(RelationProcessorCore, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()), &len))
+		return 1;
+	unsigned n = 0;
+	for(DWORD off = 0; off < len;)
+	{
+		const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX* p = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buf.data() + off);
+		if(!p->Size)
+			break;
+		if(p->Relationship == RelationProcessorCore)
+			++n;
+		off += p->Size;
+	}
+	return n ? n : 1u;
+}
+
+void FrameJobsReportViolation(const std::string& line)
+{
+	g_ownerViolations.fetch_add(1);
+	Loud(line, g_ownerFatal.load());
+}
 
 bool ParseFrameJobsKey(const std::string& value, unsigned logicalCores, int& workers, std::string& why)
 {
@@ -315,9 +371,13 @@ bool FrameJobs::start(const Options& o, std::string& why)
 		{
 			why = "frame jobs: worker " + std::to_string(i) + " not started (" + e.what() + "); " + std::to_string(m_threads.size()) +
 			      " workers, every other job runs inline at its join";
+			std::lock_guard<std::mutex> lk(m_mu);
+			m_running = (int)m_threads.size();
 			return false;
 		}
 	}
+	std::lock_guard<std::mutex> lk(m_mu);
+	m_running = (int)m_threads.size();
 	return true;
 }
 
@@ -326,6 +386,7 @@ void FrameJobs::stop()
 	{
 		std::lock_guard<std::mutex> lk(m_mu);
 		m_quit = true;
+		m_running = 0;   // ticket 5250: no new help ticket from here (a range open now finishes with its registered helpers)
 	}
 	m_cvWork.notify_all();
 	for(std::thread& t : m_threads)
@@ -334,6 +395,7 @@ void FrameJobs::stop()
 	m_threads.clear();
 	std::lock_guard<std::mutex> lk(m_mu);
 	m_queue.clear();   // the jobs stay forked (state kQueued): their joins claim them and run them inline
+	m_help.clear();    // ticket 5250: tickets nobody took (their ranges are run by their jobs' threads and the joins)
 	m_quit = false;
 }
 
@@ -360,6 +422,8 @@ void FrameJobs::fork(FrameJob& job, std::function<void(FrameJob&)> fn, std::init
 	job.m_threw = false;
 	job.m_threwWhat.clear();
 	job.m_jobMs = 0;
+	job.m_rangeStats = FrameJobResult();   // ticket 5250
+	job.m_runThread = 0;
 	job.m_ownerCount = 0;
 	for(FrameJobOwner* ow : owners)
 	{
@@ -398,6 +462,22 @@ void FrameJobs::runFn(FrameJob& job)
 		job.m_owners[i]->m_runner.store(self, std::memory_order_release);
 	const double t0 = NowMs();
 	MaybeTestStall();   // ticket 0922: TEST ONLY (disarmed: one relaxed load)
+	FrameJob* const outer = t_current;   // ticket 5250: FrameJob::current() inside the function
+	t_current = &job;
+	job.m_runThread = self;
+	struct Restore
+	{
+		FrameJob* outer;
+		FrameJob& job;
+		Restore(FrameJob* o, FrameJob& j) : outer(o), job(j) {}
+		~Restore()
+		{
+			t_current = outer;
+			job.m_runThread = 0;
+		}
+		Restore(const Restore&) = delete;
+		Restore& operator=(const Restore&) = delete;
+	} restore(outer, job);
 	try
 	{
 		if(job.m_fn)
@@ -434,9 +514,49 @@ void FrameJobs::workerMain(int index, unsigned mxcsr, int priority)
 	std::unique_lock<std::mutex> lk(m_mu);
 	for(;;)
 	{
-		m_cvWork.wait(lk, [this]() { return m_quit || !m_queue.empty(); });
+		m_cvWork.wait(lk, [this]() { return m_quit || !m_queue.empty() || !m_help.empty(); });
 		if(m_quit)
 			break;   // queued jobs stay for their joins (R4)
+		if(m_queue.empty())
+		{
+			// ticket 5250: a help ticket (a job is always taken first). The range is found again by its number under the
+			// lock after any sleep: a ticket whose range closed meanwhile runs nothing (R10)
+			const uint64_t gen = m_help.front().gen;
+			m_help.pop_front();
+			if(m_opt.testHelperDelayMs || m_opt.jitter)
+			{
+				lk.unlock();
+				if(m_opt.testHelperDelayMs)
+					Sleep(m_opt.testHelperDelayMs);
+				if(m_opt.jitter)
+					jitterSleep(rng);   // R8: before the helper registers
+				lk.lock();
+				if(m_quit)
+					break;
+			}
+			FrameJob* j = openRange(gen);
+			const size_t slot = j ? freeSlot(j->m_range) : kFrameJobsRangeSlots;
+			if(!j || slot >= kFrameJobsRangeSlots || j->m_range.stop.load() || j->m_range.next.load() >= j->m_range.n)
+			{
+				m_counts.helpLate++;
+				continue;
+			}
+			FrameJob::Range& r = j->m_range;
+			r.helpers++;
+			r.slotsUsed |= 1u << slot;
+			m_counts.workerHelps++;
+			lk.unlock();
+			const unsigned own = _mm_getcsr();
+			_mm_setcsr(j->m_mxcsr);   // R7: the job's
+			const size_t ran = j->claimItems(slot, m_opt.jitter ? &rng : nullptr);
+			_mm_setcsr(own);
+			lk.lock();
+			j->m_rangeStats.rangeItems[2] += ran;
+			r.slotsUsed &= ~(1u << slot);
+			r.helpers--;   // after this (and the lock's release) the worker does not touch the job
+			m_cvRange.notify_all();
+			continue;
+		}
 		if(m_opt.jitter)
 		{
 			lk.unlock();
@@ -488,6 +608,7 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 	}
 	const double t0 = NowMs();
 	bool here = false;
+	double helped = 0;   // ticket 5250: this thread's time in the job's range items (not asleep)
 	{
 		std::unique_lock<std::mutex> lk(m_mu);
 		if(job.m_state == FrameJob::kQueued)
@@ -501,9 +622,47 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 			here = true;
 		}
 		else
-			m_cvDone.wait(lk, [&job]() { return job.m_state == FrameJob::kDone; });   // R3: no timeout
+		{
+			// R3: no timeout. Ticket 5250: woken also by the opening of the job's range; then this thread takes items
+			// until none is left and waits again (for the job's end: its emit and tail)
+			for(;;)
+			{
+				m_cvDone.wait(lk, [this, &job]() { return job.m_state == FrameJob::kDone || joinMayHelp(job); });
+				if(job.m_state == FrameJob::kDone)
+					break;
+				if(m_opt.jitter)
+				{
+					lk.unlock();
+					jitterSleep(m_forkRng);   // R8: before the helper registers
+					lk.lock();
+					if(job.m_state == FrameJob::kDone)
+						break;
+					if(!joinMayHelp(job))
+						continue;
+				}
+				FrameJob::Range& r = job.m_range;
+				const size_t slot = freeSlot(r);
+				r.helpers++;
+				r.slotsUsed |= 1u << slot;
+				m_counts.joinHelps++;
+				lk.unlock();
+				const double h0 = NowMs();
+				const unsigned own = _mm_getcsr();
+				_mm_setcsr(job.m_mxcsr);   // R7: the job's (the fork's; this thread's unless it changed since)
+				const size_t ran = job.claimItems(slot, m_opt.jitter ? &m_forkRng : nullptr);
+				_mm_setcsr(own);
+				const double hms = NowMs() - h0;
+				helped += hms;
+				lk.lock();
+				job.m_rangeStats.rangeItems[1] += ran;
+				job.m_rangeStats.joinHelpMs += hms;
+				r.slotsUsed &= ~(1u << slot);
+				r.helpers--;
+				m_cvRange.notify_all();
+			}
+		}
 	}
-	const double waited = here ? 0.0 : NowMs() - t0;
+	const double waited = here ? 0.0 : (std::max)(0.0, NowMs() - t0 - helped);
 	if(here)
 		runFn(job);   // the forking thread's MXCSR is this thread's
 	FrameJobResult r;
@@ -511,6 +670,12 @@ const FrameJobResult& FrameJobs::join(FrameJob& job)
 	r.inlineRun = here;
 	r.jobMs = job.m_jobMs;
 	r.joinWaitMs = waited;
+	r.ranges = job.m_rangeStats.ranges;   // ticket 5250 (every helper has left: R10, and the job has ended)
+	for(int k = 0; k < 3; ++k)
+		r.rangeItems[k] = job.m_rangeStats.rangeItems[k];
+	r.joinHelpMs = job.m_rangeStats.joinHelpMs;
+	r.rangeCloseMs = job.m_rangeStats.rangeCloseMs;
+	r.rangeCloseMaxMs = job.m_rangeStats.rangeCloseMaxMs;
 	r.lines.swap(job.m_lines);
 	if(job.m_threw)
 	{
@@ -543,6 +708,167 @@ FrameJobs::Counts FrameJobs::counts() const
 {
 	std::lock_guard<std::mutex> lk(m_mu);
 	return m_counts;
+}
+
+// ---- ticket 5250: the pure range (R5 as amended, R10; srv_frame_jobs.h) ------------------------------------------------
+
+size_t FrameJobs::freeSlot(const FrameJob::Range& r)
+{
+	for(size_t s = 1; s < kFrameJobsRangeSlots; ++s)
+		if(!(r.slotsUsed & (1u << s)))
+			return s;
+	return kFrameJobsRangeSlots;
+}
+
+bool FrameJobs::joinMayHelp(const FrameJob& job) const
+{
+	const FrameJob::Range& r = job.m_range;
+	return m_opt.help >= kFrameJobsHelpJoin && r.open && !r.stop.load() && r.next.load() < r.n &&
+	       freeSlot(r) < kFrameJobsRangeSlots;
+}
+
+FrameJob* FrameJobs::openRange(uint64_t gen) const
+{
+	for(FrameJob* j : m_ranges)
+		if(j->m_range.open && j->m_range.gen == gen)
+			return j;
+	return nullptr;
+}
+
+FrameJob* FrameJob::current()
+{
+	return t_current;
+}
+
+void FrameJob::runRange(size_t n, const RangeFn& fn)
+{
+	if(FrameJob* j = t_current)
+	{
+		j->range(n, fn);
+		return;
+	}
+	for(size_t i = 0; i < n; ++i)
+		fn(i, 0);
+}
+
+size_t FrameJob::claimItems(size_t slot, uint32_t* jitterRng)
+{
+	Range& r = m_range;
+	size_t ran = 0;
+	for(;;)
+	{
+		if(r.stop.load(std::memory_order_relaxed))
+			break;
+		const size_t i = r.next.fetch_add(1, std::memory_order_relaxed);
+		if(i >= r.n)
+			break;
+		try
+		{
+			(*r.fn)(i, slot);
+		}
+		catch(...)
+		{
+			// every index below i was claimed before it and runs to its end, so the lowest failing index is always found
+			std::lock_guard<std::mutex> lk(m_pool->m_mu);
+			if(!r.failure || i < r.failIndex)
+			{
+				r.failIndex = i;
+				r.failure = std::current_exception();
+			}
+			r.stop.store(true);
+		}
+		++ran;
+		if(jitterRng && XorShift(*jitterRng) % 4 == 0)
+			Sleep(XorShift(*jitterRng) % 3);   // R8: now and then between two of a helper's items
+	}
+	return ran;
+}
+
+void FrameJob::range(size_t n, const RangeFn& fn)
+{
+	FrameJobs* const pool = m_pool;
+	const DWORD self = GetCurrentThreadId();
+	if(t_current != this || !pool || m_runThread != self)
+	{
+		if(pool)
+		{
+			std::lock_guard<std::mutex> lk(pool->m_mu);
+			pool->m_counts.misuses++;
+		}
+		Loud(std::string("LOUD: frame jobs: job ") + m_name + " range() called outside its function; run as a plain loop (R10; ticket 5250)",
+		     g_ownerFatal.load());
+		for(size_t i = 0; i < n; ++i)
+			fn(i, 0);
+		return;
+	}
+	const int help = pool->m_opt.help;
+	const bool joinCan = help >= kFrameJobsHelpJoin && self != m_forkThread;   // inline at the join: the render thread is here
+	bool workerCan = false;
+	if(help >= kFrameJobsHelpAll && n >= kFrameJobsRangeMinItems)
+	{
+		std::lock_guard<std::mutex> lk(pool->m_mu);
+		workerCan = pool->m_running > 0 && !pool->m_quit;
+	}
+	if(n < kFrameJobsRangeMinItems || (!joinCan && !workerCan))
+	{
+		for(size_t i = 0; i < n; ++i)
+			fn(i, 0);   // the reference: today's loop on the job's thread
+		std::lock_guard<std::mutex> lk(pool->m_mu);
+		m_rangeStats.rangeItems[0] += n;
+		return;
+	}
+	Range& r = m_range;
+	{
+		std::lock_guard<std::mutex> lk(pool->m_mu);
+		workerCan = workerCan && pool->m_running > 0 && !pool->m_quit;   // stop() may have run since
+		r.fn = &fn;
+		r.n = n;
+		r.next.store(0);
+		r.stop.store(false);
+		r.gen = ++pool->m_rangeGen;
+		r.open = true;
+		r.helpers = 0;
+		r.slotsUsed = 1u;   // slot 0: this thread
+		r.failIndex = 0;
+		r.failure = nullptr;
+		pool->m_ranges.push_back(this);
+		pool->m_counts.ranges++;
+		m_rangeStats.ranges++;
+		if(workerCan)
+		{
+			pool->m_help.push_back(FrameJobs::HelpTicket{r.gen});
+			pool->m_counts.helpTickets++;
+		}
+	}
+	if(joinCan)
+		pool->m_cvDone.notify_all();   // the render thread asleep at the join wakes and helps
+	if(workerCan)
+		pool->m_cvWork.notify_one();
+	const size_t mine = claimItems(0, nullptr);
+	// the close (R10): no new helper from here; wait for those inside an item
+	const double c0 = NowMs();
+	std::exception_ptr failure;
+	{
+		std::unique_lock<std::mutex> lk(pool->m_mu);
+		r.open = false;
+		std::vector<FrameJob*>::iterator it = std::find(pool->m_ranges.begin(), pool->m_ranges.end(), this);
+		if(it != pool->m_ranges.end())
+			pool->m_ranges.erase(it);
+		const uint64_t gen = r.gen;
+		pool->m_help.erase(std::remove_if(pool->m_help.begin(), pool->m_help.end(),
+		                                  [gen](const FrameJobs::HelpTicket& t) { return t.gen == gen; }),
+		                   pool->m_help.end());
+		pool->m_cvRange.wait(lk, [&r]() { return r.helpers == 0; });
+		const double closeMs = NowMs() - c0;
+		m_rangeStats.rangeItems[0] += mine;
+		m_rangeStats.rangeCloseMs += closeMs;
+		m_rangeStats.rangeCloseMaxMs = (std::max)(m_rangeStats.rangeCloseMaxMs, closeMs);
+		failure = r.failure;
+		r.failure = nullptr;
+		r.fn = nullptr;
+	}
+	if(failure)
+		std::rethrow_exception(failure);
 }
 
 // ---- ticket 0922: BusyWatch ---------------------------------------------------------------------------------------

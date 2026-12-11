@@ -90,7 +90,7 @@ void ReportSeedFault(const std::string& line)
 {
 	SrvExeCrash::ServerFailure f;
 	f.stage = "live-terrain-seed";
-	f.title = "the map seed of the loaded game could not be read, ticket 4912";
+	f.title = "the map seed of the loaded game could not be read";   // ticket 4912
 	f.code = 0;
 	f.codeName = "none (not a crash: the game goes on)";
 	f.summary = "The 64-bit server could not read the map's random seed. The game goes on; terrain that changes between "
@@ -102,8 +102,8 @@ void ReportSeedFault(const std::string& line)
 	f.failure = line + "\n";
 	bool on = false;
 	const std::string folder = SrvExeCrash::ReportServerFailure(f, &on);
-	SrvLog("live terrain: %s", on ? ("D118 report: " + (folder.empty() ? std::string("(the folder could not be made)") : folder)).c_str()
-	                              : "the D118 report is off (exe_crash_report)");
+	SrvLog("live terrain: %s", on ? ("error report: " + (folder.empty() ? std::string("(the folder could not be made)") : folder)).c_str()
+	                              : "the error report is off (exe_crash_report)");   // the D118 report
 }
 
 struct Register

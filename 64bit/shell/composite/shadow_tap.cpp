@@ -511,7 +511,7 @@ static void Fail(uint32_t reason, const char* why)
 {
 	if (g_mode != M_FAILED)
 		SLOG("shadow_tap: LOUD: FAILED %s at the install: %s - no shadow map for this process; the server ends the game "
-		     "through D125's route", kFailNames[reason], why);
+		     "through its failure route", kFailNames[reason], why);   // D125's route
 	g_mode = M_FAILED; g_fail = reason;
 	_snprintf_s(g_failText, _TRUNCATE, "%s: %s", kFailNames[reason], why);
 	ReleaseAll();

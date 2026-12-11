@@ -131,6 +131,10 @@ Status FightMotion::build(const CombatResult& r, const CombatUnitFigures& attack
         auto it = figs_.find(std::make_tuple(h.player, h.id, h.figure));
         if (it != figs_.end()) it->second.home = h.place;
     }
+    for (const HomePlace& h : r.stays) {   // 5130: the riders that stayed after a kill without an advance
+        auto it = figs_.find(std::make_tuple(h.player, h.id, h.figure));
+        if (it != figs_.end()) it->second.snap = true;
+    }
     for (auto& kv : figs_)
         std::stable_sort(kv.second.legs.begin(), kv.second.legs.end(),
                          [this](size_t a, size_t b) { return moves_[a].t0 < moves_[b].t0; });
@@ -364,6 +368,7 @@ bool FightMotion::offsets(double t, int32_t player, int32_t id, const units::Uni
         const double span = std::max(d, static_cast<double>(std::max(0.f, e.z)));
         const double walked = (t - end_) * static_cast<double>(alive[i]->rate) * kMoveRateUnits;
         if (walked >= span) continue;   // in its slot: placed as the inner source says
+        if (alive[i]->snap) continue;   // 5130: stock's snap home at the removal (rider_stay_without_advance)
         const double a = walked / span;
         push(*sl, static_cast<float>(e.x + ex * a), static_cast<float>(e.y + ey * a),
              d > 0 ? yawFacing(ex, ey) : e.yaw, static_cast<float>(std::max(0.f, e.z) * (1.0 - a)),

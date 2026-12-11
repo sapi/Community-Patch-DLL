@@ -11,7 +11,11 @@ closed as dropped. The work folder `C:/c5-64bit-work/9087` was removed on 2026-1
 (353 MB, a plain source copy at e11d5b9ef that lead-0042 asked to use for a 5.4.8 live server; it goes on the MC's word).
 The fork's pushed branches `i0-548-backport` (22135340) and `x64-548-backport` (e11d5b9ef) stay as they are.
 
-**Current (2026-12-01, D355: every major beta ships a 5.4.8 installer again):** beta 7's 5.4.8 DLL branches are
+**Current (2026-12-08, beta 8, ticket 5381):** beta 8's 5.4.8 DLL pair is `i0-548-beta8` / `x64-548-beta8` (section 12):
+beta 7's released 5.4.8 DLL commits (the `-beta7c` lines, section 12.1) plus 8 crash fixes from the 5.5 pins of 0.1b7 ->
+beta 8. (Was, 2026-12-01: beta 7's `i0-548-beta7` / `x64-548-beta7`, section 11; the installer shipped from `-beta7c`.)
+
+**Earlier (2026-12-01, D355: every major beta ships a 5.4.8 installer again):** beta 7's 5.4.8 DLL branches are
 `i0-548-beta7` / `x64-548-beta7` (ticket 5097, section 11): 9087's seven picks re-made under D329 (handle committer, no
 cherry-pick lines; the same trees) plus the project's DLL fixes that went into the 5.5 pins since beta 4. Sections 1-10 stay
 the record of 9087's survey of upstream 5.4.8..5.5, which section 11 reuses.
@@ -160,7 +164,7 @@ nothing on the pin. Rows in upstream history order (`git log --reverse`); the da
 | 83 | 912578c4f | 2026-11-16 | #13579 | Use the gift rule for both owners when a gifted plot changes hands | i0 clean; x64 clean | skipped: gameplay rule (gifted plots) |
 | 84 | 1db1abdc8 | 2026-11-16 | #13583 | Judge crash-time address space by the largest free block overall, not below 2 GB | i0 clean; x64 conflict (CvGlobals.cpp) | skipped: crash handler diagnostics only |
 | 85 | 1fb49429f | 2026-11-16 | #13581 | Remove the old Palace model from a captured capital | i0 conflict (Exe/CvExe.cpp, Exe/CvExe.h, Exe/CvExeAddresses.h, Exe/CvExeApi.cpp, Exe/CvExeApi.h); x64 conflict (Exe/CvExe.cpp, Exe/CvExe.h, Exe/CvExeAddresses.h, Exe/CvExeApi.cpp, Exe/CvExeApi.h) | skipped: visual fix through new EXE interop (CvExe.cpp) |
-| 86 | 62c77de6f | 2026-11-17 | #13491 | cleanup | i0 conflict ((1) Community Patch/Community Patch.civ5proj, (1) Community Patch/Database Changes/FixTypeConstraints.sql, (1) Community Patch/LUA/CityView.lua, (2) Vox Populi/Database Changes/AI/BuildingFlavorSweeps.sql, (2) Vox Populi/Database Changes/the owner/ImprovementArtChanges.sql, (2) Vox Populi/Database Changes/the owner/UnitArtChanges.sql, (2) Vox Populi/Database Changes/Beliefs/EnhancerChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges2.sql, (2) Vox Populi/Database Changes/City/Buildings/NewBuildings.xml, (2) Vox Populi/Database Changes/Civilizations/Austria.sql, (2) Vox Populi/Database Changes/Civilizations/Carthage.sql, (2) Vox Populi/Database Changes/Civilizations/Shoshone.sql, (2) Vox Populi/Database Changes/Civilizations/StartBiasSweeps.sql, (2) Vox Populi/Database Changes/Policies/Artistry.sql, (2) Vox Populi/Database Changes/Policies/Tradition.sql, (2) Vox Populi/Database Changes/Text/en_US/Beliefs/NewBeliefText.xml, (2) Vox Populi/Database Changes/Text/en_US/City/NewBuildingText.xml, (2) Vox Populi/Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/PromotionTextChanges.sql, (2) Vox Populi/Database Changes/Text/en_US/WorldMap/ImprovementTextChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PrePromotionChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PromotionDisplaySweeps.sql, (2) Vox Populi/Database Changes/Units/UnitChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/BuildChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/ImprovementChanges.sql, CvTeam.cpp); x64 conflict ((1) Community Patch/Community Patch.civ5proj, (1) Community Patch/Database Changes/FixTypeConstraints.sql, (1) Community Patch/LUA/CityView.lua, (2) Vox Populi/Database Changes/AI/BuildingFlavorSweeps.sql, (2) Vox Populi/Database Changes/the owner/ImprovementArtChanges.sql, (2) Vox Populi/Database Changes/the owner/UnitArtChanges.sql, (2) Vox Populi/Database Changes/Beliefs/EnhancerChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges2.sql, (2) Vox Populi/Database Changes/City/Buildings/NewBuildings.xml, (2) Vox Populi/Database Changes/Civilizations/Austria.sql, (2) Vox Populi/Database Changes/Civilizations/Carthage.sql, (2) Vox Populi/Database Changes/Civilizations/Shoshone.sql, (2) Vox Populi/Database Changes/Civilizations/StartBiasSweeps.sql, (2) Vox Populi/Database Changes/Policies/Artistry.sql, (2) Vox Populi/Database Changes/Policies/Tradition.sql, (2) Vox Populi/Database Changes/Text/en_US/Beliefs/NewBeliefText.xml, (2) Vox Populi/Database Changes/Text/en_US/City/NewBuildingText.xml, (2) Vox Populi/Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/PromotionTextChanges.sql, (2) Vox Populi/Database Changes/Text/en_US/WorldMap/ImprovementTextChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PrePromotionChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PromotionDisplaySweeps.sql, (2) Vox Populi/Database Changes/Units/UnitChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/BuildChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/ImprovementChanges.sql, CvTeam.cpp) | skipped: cleanup |
+| 86 | 62c77de6f | 2026-11-17 | #13491 | cleanup | i0 conflict ((1) Community Patch/Community Patch.civ5proj, (1) Community Patch/Database Changes/FixTypeConstraints.sql, (1) Community Patch/LUA/CityView.lua, (2) Vox Populi/Database Changes/AI/BuildingFlavorSweeps.sql, (2) Vox Populi/Database Changes/Art/ImprovementArtChanges.sql, (2) Vox Populi/Database Changes/Art/UnitArtChanges.sql, (2) Vox Populi/Database Changes/Beliefs/EnhancerChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges2.sql, (2) Vox Populi/Database Changes/City/Buildings/NewBuildings.xml, (2) Vox Populi/Database Changes/Civilizations/Austria.sql, (2) Vox Populi/Database Changes/Civilizations/Carthage.sql, (2) Vox Populi/Database Changes/Civilizations/Shoshone.sql, (2) Vox Populi/Database Changes/Civilizations/StartBiasSweeps.sql, (2) Vox Populi/Database Changes/Policies/Artistry.sql, (2) Vox Populi/Database Changes/Policies/Tradition.sql, (2) Vox Populi/Database Changes/Text/en_US/Beliefs/NewBeliefText.xml, (2) Vox Populi/Database Changes/Text/en_US/City/NewBuildingText.xml, (2) Vox Populi/Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/PromotionTextChanges.sql, (2) Vox Populi/Database Changes/Text/en_US/WorldMap/ImprovementTextChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PrePromotionChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PromotionDisplaySweeps.sql, (2) Vox Populi/Database Changes/Units/UnitChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/BuildChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/ImprovementChanges.sql, CvTeam.cpp); x64 conflict ((1) Community Patch/Community Patch.civ5proj, (1) Community Patch/Database Changes/FixTypeConstraints.sql, (1) Community Patch/LUA/CityView.lua, (2) Vox Populi/Database Changes/AI/BuildingFlavorSweeps.sql, (2) Vox Populi/Database Changes/Art/ImprovementArtChanges.sql, (2) Vox Populi/Database Changes/Art/UnitArtChanges.sql, (2) Vox Populi/Database Changes/Beliefs/EnhancerChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges.sql, (2) Vox Populi/Database Changes/City/Buildings/BuildingChanges2.sql, (2) Vox Populi/Database Changes/City/Buildings/NewBuildings.xml, (2) Vox Populi/Database Changes/Civilizations/Austria.sql, (2) Vox Populi/Database Changes/Civilizations/Carthage.sql, (2) Vox Populi/Database Changes/Civilizations/Shoshone.sql, (2) Vox Populi/Database Changes/Civilizations/StartBiasSweeps.sql, (2) Vox Populi/Database Changes/Policies/Artistry.sql, (2) Vox Populi/Database Changes/Policies/Tradition.sql, (2) Vox Populi/Database Changes/Text/en_US/Beliefs/NewBeliefText.xml, (2) Vox Populi/Database Changes/Text/en_US/City/NewBuildingText.xml, (2) Vox Populi/Database Changes/Text/en_US/Civilizations/NewCivilizationText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/NewPromotionText.xml, (2) Vox Populi/Database Changes/Text/en_US/UnitPromotions/PromotionTextChanges.sql, (2) Vox Populi/Database Changes/Text/en_US/WorldMap/ImprovementTextChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PrePromotionChanges.sql, (2) Vox Populi/Database Changes/UnitPromotions/PromotionDisplaySweeps.sql, (2) Vox Populi/Database Changes/Units/UnitChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/BuildChanges.sql, (2) Vox Populi/Database Changes/WorldMap/Improvements/ImprovementChanges.sql, CvTeam.cpp) | skipped: cleanup |
 | 87 | 499b958b4 | 2026-11-17 | #13582 | clang-tidy fixes | i0 conflict (CvBuilderTaskingAI.cpp, CvDatabaseUtility.cpp, CvGameCoreUtils.cpp, CvReligionClasses.cpp, CvTradeClasses.cpp, Exe/CvExeSymbols.cpp, Lua/CvLuaCity.cpp, Lua/CvLuaGame.cpp, Lua/CvLuaPlayer.cpp); x64 conflict (CvBuilderTaskingAI.cpp, CvDatabaseUtility.cpp, CvGameCoreUtils.cpp, CvReligionClasses.cpp, CvTradeClasses.cpp, Exe/CvExeSymbols.cpp, Lua/CvLuaCity.cpp, Lua/CvLuaGame.cpp, Lua/CvLuaPlayer.cpp) | skipped: clang-tidy cleanup |
 | 88 | c722e8ea2 | 2026-11-17 | #13517 | Stop counting safe plots once a unit has one in the tactsim root prunes | i0 clean; x64 clean | skipped: speed-up |
 | 89 | 46048984f | 2026-11-17 | #13520 | Flood the distance-to-target maps breadth-first instead of with the step finder | i0 clean; x64 clean | skipped: AI speed-up/rework |
@@ -383,3 +387,127 @@ No game run, no release or PGO build, no lock change: `deps/vp-5.4.8/*.lock` sti
 re-pins them at beta 7's cut (then the 5.4.8 purity baseline at the new x64 head, `AUDITED_AT_BY_RELEASE['5.4.8']`, and the
 5.4.8 model check, runbook 1.15). The picks change game results on purpose (9087's section 7), and 0926/0902/0996 change
 only what a Lua call with an out-of-range index returns.
+
+## 12. Beta 8's 5.4.8 pair: `i0-548-beta8` and `x64-548-beta8` (ticket 5381, D355 with D396, 2026-12-08)
+
+Worker impl-5381d (account B), 2026-12-08 17:59-18:2x EST, workstation, offline (git only). Fork clone of its own:
+`C:/c5-64bit-work/5381/vp548/fork` (`--shared --no-checkout` of the local fork clone, `tools/fork/fork_identity.py set`
+before any commit, origin = the fork URL, tags `Release-5.4.8`/`Release-5.5`/`Release-5.5.1` from upstream
+`VoxPopuliTeam/Vox-Populi`). Scripts, the table and survey copies: `tools/release/evidence/5381/vp548/` (`backports.tsv`
+is the list with every commit id and every why-not).
+
+### 12.1 What beta 7's 5.4.8 installer was built from [C, git in the clone]
+
+Not section 11's heads. After step 1, beta 7's step 2 moved on to `x64-548-beta7b` / `i0-548-beta7b` and then
+`x64-548-beta7c` / `i0-548-beta7c`: section 11's 13 commits plus, on both lines in this order, #13757 (missionaries or
+inquisitors a civilization cannot have), #13732 (`City:CanBuyPlot` with no plot left, K59 b), #13747 (`GoodyHutCanResearch`
+for a tech goody), "Refuse net messages whose state is missing instead of stopping" (K51, the handle), then (`-beta7c`)
+"Skip culture bombs when there is no city to receive the tiles" (John Chen). The x64 DLL commit is **f865de9de**; the
+fork's `x64-548-beta7c` head **25a472c8f** is the export commit on top of it (its only parent f865de9de; it changes only
+`64bit/`, 1,852 files). The i0 DLL commit is `i0-548-beta7c`'s head **26ee36738**. `git diff` of `-beta7..` these two has
+the same patch id on both lines (`43a0bcdd...`, 8 files +123/-66). These are the bases of section 12.2.
+(`deps/vp-5.4.8/*.lock` still named 9087's `-backport` heads on 2026-12-08: the beta 7 take named its commits on its own
+command lines; 12.4 moves the locks.)
+
+### 12.2 The range and the verdicts [C]
+
+"Since beta 7" = the 5.5 pins of 0.1b7 (`x64-vp55-0.1b7` 35ed84e90, `i0-vp55-0.1b7` 74b8a6bf1, both ancestors of
+beta 8's) to beta 8's (`x64-0.1b8-pins-h1` 077dc9808, `i0-0.1b8-u2-h1` a30fb45b7): 49 i0 commits and 75 x64 commits, no
+merges; the x64 extra are 28 commits of the 0562 speed packages and their `#line` renumbering (excluded); i0's two extra
+are #13799 and #13680 (crash handler, i0 only on 5.5 too). None of the range is on the 5.4.8 bases by patch id
+(`git cherry`). The 0.1b7h1 hotfix changed no pin (5264), and K66 (5342) and K67-K69 have no DLL part. Every DLL commit
+was read (message and diff, `scripts/dump_548.sh`, `msgs.sh`) and tried alone on each base by `merge-tree`
+(`survey/trymerge.tsv`).
+
+**Taken (8), in pin order; each a crash or a game stop; all clean on both bases:**
+
+| # | 5.5 i0 / x64 | PR | What it fixes | Reach on 5.4.8 | 5.4.8 i0 / x64 |
+|---|---|---|---|---|---|
+| 1 | 3493c8d8d / d56f880ae | #13728 | clear-deal-renewal net message stops the game when its players are not two different majors (K59 a) | any UI or mod Lua that sends it | f03c472de / c2847282d |
+| 2 | 60262fa52 / 9e4405b4c | #13704 | religion list reallocates past 63 entries, cities read freed copies | only with more majors than the standard build; no change at 22 | e3420a1c9 / 17f7e6394 |
+| 3 | 47724960c / 87e864c3e | #13692 | random civ fill erases past the end when human and AI civ lists differ | mods with an AI-only or human-only civ | 0fa24b0e8 / 60b04fb4a |
+| 4 | 582e1e20f / 0e9b8ec00 | #13691 | closed major slot with no unused civ reads a NULL civ info at start | more majors than civilizations; no change at 22 | ef691fdc1 / 6364c9e32 |
+| 5 | c710a6650 / 5ad00b4ea | #13688 | city-state slot without a city-state stops the game at start | CP only with No Religion and No Policies, or mods removing city-states | 9645056b7 / 452ee6b7c |
+| 6 | 1e2926cfd / 98e3fa532 | #13738 | RESOURCE_PAPER looked up unchecked in the AI's diplomat purchase | mods that remove Paper | 58b66fb74 / 48e76f11a |
+| 7 | e873cf49b / 1e9052b37 | #13660 | player sync vars pile up across network games in one process; the EXE's compare indexes past the list | multiplayer after a second game in one session | 6bf838357 / 117d3cdef |
+| 8 | b69f7ae2c / c54ac32c6 | #13767 | a mod's AI-only major civ gets no espionage tables: stop at start | mods with an AI-only civ | e51e80c17 / df02cd6d7 |
+
+Heads after these 8: `i0-548-beta8` e51e80c17844bf4ee4fd2e0b8155274ab9c6b3eb (`VP64-0.1b5-28-ge51e80c178`), `x64-548-beta8`
+df02cd6d7a38f238f207f8e7bc03321da534b2ea (`Release-5.4.8-106-gdf02cd6d7a`); a conditional 9th follows (below). Per row i0 = x64 patch id, and the whole
+ranges (`a801bde8bd50`, 8 files +51/-15, only `CvGameCoreDLL_Expansion2/`). Rows 1 and 3 have other context lines on 5.4.8 than on 5.5, so their patch ids differ from the source's; the changed (+/-) lines are equal
+(`scripts/verify_548.sh`, `pid4.sh`). Author, author date and message of every commit equal the source's; committer the
+handle; 0 cherry-pick lines. None of the eight files holds a `#line` directive on either base, so no renumbering (but the 9th
+pick brings its own `#line`: corrected 2026-12-08, 12.5). No
+save-format touch (no Serialize/Read/Write/stream operator/save version in the changed lines); #13660 changes only the
+network sync archive's lifetime, #13767's espionage tables are saved by count (old saves load). Privacy
+(`scripts/privacy_548.sh`, the private terms read at run time) CLEAN on both; `fork_identity.py check <clone> i0-548-beta8
+x64-548-beta8` clean. TRAP met again: the `--shared` clone's one local branch is the owner's checked-out one, and a plain
+`fork_identity.py check <clone>` refuses for it; check the new branches by name and push only them.
+
+**Left out (41 DLL commits; each with why in `backports.tsv`):** speed (#13737, #13793, #13791, msw1age's two), memory
+(#13522's revised form and the revert of its earlier form: not a crash fix, and the revised form conflicts; the 5.4.8 line
+keeps batch 4's equal-valued earlier form 71381245e), determinism or multiplayer desync only (#13720, the tactical-zone and
+trade-route UI caches, the artifact pick), AI and gameplay (#13674, #13663, #13678, #13656, #13647, #13798, #13811, #13714
+and the four notque bundles #13710-#13713 with upstream's partial revert: they change game results; the two crash-looking
+lines read in them are not crashes on 5.4.8: #13710's `continue` after an upgrade sits in a 5.5-only loop, #13712's
+`GetWonderBuildCity` fallback is an AI choice), diagnostics (#13680; #13799 follows #13754, which the 5.4.8 line lacks),
+logging and validation (#13790, #13800, #13817, #13662, #13658, #13784's DLL part), and the five H1 commits that need VP
+5.5.1's data (#13668, #13648, #13702, #13818, the Worker Planner text keys).
+
+**A 9th pick, conditional (2026-12-08 18:3x, lead-5381 #37106):** impl-5386's fix of upstream issue #13822's stop,
+`acf9ac8cb` "Keep a team with a playing civ out of observer status" (author and committer the handle; made on
+077dc9808 in `C:/c5-64bit-work/5386/fork`, fetched read only by `scripts/fetch5386.sh`): a civ put on the team of an unused
+(observer) major slot by a World Builder map is neither major nor minor, and the first city-state quest given to it stops
+the game at `CvMinorCivQuest::IsComplete`'s `UNREACHABLE` (CvMinorCivAI.cpp 1398-1399 on the 5.4.8 base, the same check;
+`CvTeam::updateTeamStatus` identical on both, read in git) [C]. Picked onto both heads (`APPEND=1 pick_548.sh`), clean,
+patch id ed71c2eb9416 = the source's. Heads with it: **`x64-548-beta8` 23df95f368ad127eeca0117b67d7038756ae659f**
+(`Release-5.4.8-107-g23df95f368`), **`i0-548-beta8` a4287ecc936abeb7addd87df4098115129c083b7** (`VP64-0.1b5-29-ga4287ecc93`);
+ranges patch id 95737fd45267 on both, 9 files +71/-17. It stays only if the MC takes #13822's fix into beta 8.
+`privacy_548.sh` flags its message: the internal-id pattern `\b[1-9][0-9]{3}\b` matches the source line number in
+"CvMinorCivAI.cpp:1400 in Release-5.5" (a false positive of that pattern; the 8 upstream picks are CLEAN).
+
+### 12.3 Compile checks [L, 2026-12-08 18:47-18:52 EST, workstation, desk GAP GO 0136 #37137]
+
+`scripts/compile_548.sh both` from detached worktrees `C:/c5-64bit-work/5381/vp548/wt-x64`, `wt-i0` (`scripts/wt_548.sh`),
+each through `quietlock.py run` (below normal), on the 9-commit heads:
+- x64 **fast** (`C5_VP_RELEASE=5.4.8 tools/x64-dll/build.py --src wt-x64 --unlocked --config fast --shorten --stubs
+  C:/c5-64bit-work/keep/pins-0.1b/deps-x64-release/stubs`): exit 0, 0 errors, 0 unresolved; marker defines
+  VP64_HIDDEN_EMBARK, VP64_SPEED_DANGER, VP64_SPEED_DANGER_DG7; render messages absent; vcvars 10 s, PCH 14 s, compile
+  152 s, link 1.5 s (180 s); version `"Release-5.4.8-107-g23df95f368 Clean"`; DLL 23,551,488 B, SHA-256
+  `923e75228441af8ffc83d21ce7d7b8053b19be1d1451bce25eb477bf9d7bfef3`. **Narrowing gate: 794 unique sites, baseline 809,
+  0 new, 15 gone** (the same 794 as beta 7's ec31af8ae against a baseline that has grown by one 5.5 row since).
+- i0 32-bit **debug** (`server/evidence/0902/build_x86.sh wt-i0 debug`): exit 0, 0 warning lines; PCH 15 s, sources 31 s,
+  link 2 s; DLL 26,643,456 B, SHA-256 `62f23ad26847800657afb829a651e2a871c279b9631fc6fa891110039f10ff3a`.
+Log copy: `tools/release/evidence/5381/vp548/survey/compile.txt`. These are compile checks: STEP 2 builds the shipped DLLs.
+
+### 12.4 Push and locks [L, 2026-12-08 18:59-19:05 EST]
+
+Pushed by `scripts/push_548.sh` on the MC's word (#37080 after the compile; #37173 took the 9th under D223 and ruled the
+'1400' hit a false positive, waived in the script for exactly that line): new branches `x64-548-beta8` 23df95f368ad and
+`i0-548-beta8` a4287ecc936a on the handle's fork, plain push through the clone's pre-push identity check; `ls-remote` shows
+both heads (`survey/push.txt`). `deps/vp-5.4.8/dll.lock` and `i0.lock` moved to them (dated comment, Replaced lines;
+x64 fingerprint v1 8c9e136e...7bc9 480 files, i0 v1 9eee3cb9...200c 476 files, `src_fingerprint.py --git`; i0 describe
+`Release-5.4.8-78-ga4287ecc93` by `describe --match Release-5.4.8`). `tools/x64-dll/tests/test_vp_release.py` 18 passed.
+
+### 12.5 Correction: the 9th pick's `#line`, and the moved heads [C; L for compile and push, 2026-12-08 19:2x-20:0x EST]
+
+The observer-team fix adds `#line 3080` after `CvTeam::updateTeamStatus`, so that the lines after it keep their VP 5.5
+numbers. On the 5.4.8 bases the line after the function (the blank line before `bool CvTeam::isMajorCiv() const`) is
+**2983**, so the pushed 23df95f36 / a4287ecc9 numbered every later line of CvTeam.cpp 97 too high (`__LINE__` in asserts and
+logs only; no behaviour). Found while picking the same fix onto the 5.5 pins (`scripts/h2_5381.sh` checks the number on each
+base). Cause: STEP 1 skipped the #line check because no base file had a `#line`; the runbook (1.15) now says check every
+pick. Fix: one commit on each line, "VP64: #line number in CvTeam.cpp after the observer-team fix" (the handle; patch id
+0ebaefcc4d2c on both; `scripts/line548.sh`, `line548_msg.sh`): **`x64-548-beta8` 40f92d7b64c92b0e7f1fa7836baba1b60cae45bd**
+(`Release-5.4.8-108-g40f92d7b64`, fingerprint v1 611f0907...6230 480 files), **`i0-548-beta8`
+25a8607fc64f87ae8960c99c31439da70c973aa0** (`Release-5.4.8-79-g25a8607fc6`, v1 1c7f0294...d386 476 files). Compile in the
+GAP of 0136 #37264: x64 fast 0 errors, narrowing 794 / baseline 809 / 0 new, DLL `c1ebb726...`; i0 debug rc 0, `e9fe7284...`.
+Plain fast-forward push on the MC's word #37242 (`scripts/push_h2.sh`, `survey/push-h2.txt`); `deps/vp-5.4.8/*.lock` moved.
+The same fix on the 5.5 pins (beta 8): x64 `22a12e2bc` (`x64-0.1b8-pins-h2`), i0 `f8326e6d8` (`i0-0.1b8-u2-h2`), arm
+`c105cee2b` (`x64-0.1b8-u2-h2`), pushed together; there the base's number is 3080, so the fix's own line is right
+(`tools/release/evidence/5381/vp548/acceptance.txt`, "BETA 8 PIN MOVE").
+
+### 12.6 Not done yet
+
+The 5.4.8 purity baseline at the new x64 head (`derive_purity.py` `AUDITED_AT_BY_RELEASE['5.4.8']`, still e11d5b9ef), the
+5.4.8 model check, the release builds, the installer and the 1 h suite: STEP 2, from the cut. No game run: the picks change
+nothing in a game on the shipped data except where a crash was.

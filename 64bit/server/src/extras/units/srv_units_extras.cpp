@@ -36,7 +36,7 @@ const std::vector<UnitExtraMaker>& UnitExtraMakers()
 	    []() { return MakeGarrisonVisible(Vp64Opt::kGarrisonVisible); },
 	    []() { return MakeShipsMoored(Vp64Opt::kShipsMoored); },
 	    []() { return MakeFixAirBases(Vp64Opt::kFixAirBases); },
-	    []() { return MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol); },   // look (a) until the owner picks (4986)
+	    []() { return MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol); },   // the look is the value 1-4 (4986)
 	    []() { return MakePerimeterGarrisons(Vp64Opt::kPerimeterGarrisons); },   // issue 4983 (D243)
 	    []() { return MakeAirRebaseFlight(Vp64Opt::kAirRebaseFlight); },         // issue 4987 (X6c): last, so that its
 	                                                                             // root wins over a patrol's mid-flight

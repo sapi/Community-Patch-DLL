@@ -104,7 +104,7 @@ int main()
 	{
 		const Decision r = Decide(true, "DeferAIDiplomacy: in effect", false, 0, true);
 		CHECK(!r.call && r.report && Has(r.line, "LOUD") && Has(r.line, "no export VP64DeferAIDiplomacyControl") &&
-		      Has(r.line, "writing the D118 report") && Has(r.line, "as in the stock game"));
+		      Has(r.line, "writing the error report") && Has(r.line, "as in the stock game"));
 		const Decision d = Decide(true, "DeferAIDiplomacy: in effect", false, 0, false);
 		CHECK(!d.call && !d.report && Has(d.line, "LOUD") && !Has(d.line, "D118"));
 	}

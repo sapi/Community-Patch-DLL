@@ -575,6 +575,7 @@ C5R_TEST(shared_shapes_controller_byte_equal) {
         GraphShare share;
         Pair own, shared;
         shared.graphs.share = &share;
+        own.opt.fresh_instances = false;   // 5298: `own` binds every figure's graph on its own (fresh() shares a shape)
         own.open();
         shared.open();
         size_t programs = 0, triggers = 0;
@@ -617,6 +618,327 @@ C5R_TEST(shared_shapes_controller_byte_equal) {
         std::printf("  bytes: %zu without the share, %zu with it\n", ownBytes, sharedBytes);
         CHECK(sharedBytes * 2 < ownBytes);
     }
+}
+
+// 5298 (unit-controller.md 22; research/08-performance/auto-cycle-pan-cost.md 13.9): the controller's first frame after
+// a load creates every held unit (980 live), and before 5298 every figure's state entry bound its graph through the
+// factory (the graph's checks, its shape, the shape's interning). A factory that counts its binds and hands out
+// bindGraph's own instances: 300 units of 3 figures created on one frame bind the idle graph once, not 900 times; the
+// later entries take the first instance's fresh(). Fails before 5298 (900 binds).
+class BindCountingFactory : public GraphFactory {
+public:
+    RealFactory inner;
+    size_t binds = 0;
+    AnimStatus bind(const c5m::DagFile& f, const EcMap& ecs, const std::string& name,
+                    std::unique_ptr<GraphInstance>& out) override {
+        ++binds;
+        return inner.bind(f, ecs, name, out);
+    }
+};
+
+C5R_TEST(first_frame_binds_once_per_member_state) {
+    MemFiles files;
+    FakeArt art;
+    BindCountingFactory graphs;
+    Controller c;
+    c5r::units::UnitArt w;
+    w.art_row = "ART_W";
+    w.members.push_back(memberArt("M", 3, "omni.fsmxml", warriorClips()));
+    art.rows["W"] = w;
+    ControllerOptions opt;
+    c.open(files, art, graphs, opt);
+    CHECK_ANIM(c.logic()->putMachine("omni.fsmxml", idleMachine(0.0f)), AnimCode::Ok);
+    c.logic()->putGraph("idle.dge", selGraph(1000, 2000, 0, 0));
+    c.logic()->putGraph("idlecont.dge", selGraph(1000, 2000, 0, 0));
+    c.logic()->putGraph("fidget.dge", fidgetGraph());
+    c.logic()->putGraph("fortify.dge", oneGraph(1520, 0));
+    c.logic()->putGraph("attack.dge", oneGraph(1100, 1));
+    TimelineFrame f;
+    f.seq = 1;
+    f.dt = 0;
+    for (int id = 1; id <= 300; ++id) f.events.push_back(create(0, id, "W"));
+    std::set<Key> d;
+    for (int id = 1; id <= 5; ++id) d.insert(Key(0, id));
+    CHECK_ANIM(c.apply(f, &d), AnimCode::Ok);
+    CHECK_EQ(c.units(), 300u);
+    CHECK_EQ(c.programs().size(), 15u);
+    CHECK_EQ(graphs.binds, 1u);   // the idle graph of member M, once (900 before 5298)
+    for (auto& s : c.statuses()) CHECK(s.status.ok());
+}
+
+// 5298: ControllerOptions::fresh_instances changes no output. Two controllers (fresh off: every entry binds, the rule
+// before 5298; on: the default) take the drawn-set timeline (160 frames: creates, fortify on and off, damage, an attack,
+// a remove + create, a BadEvent move, a unit type whose fortify graph fails, hidden stretches), every unit drawn (A) and
+// the schedule (B): programs, triggers and statuses byte-equal on every frame; the same instances in the census; the
+// fresh controller bound each (member, state) once (its binds equal its census's member-states, which the other bound
+// once per instance).
+C5R_TEST(fresh_instances_byte_equal) {
+    for (int sched = 0; sched < 2; ++sched) {
+        Pair off, on;
+        off.opt.fresh_instances = false;
+        off.open();
+        on.open();
+        size_t programs = 0, triggers = 0;
+        for (uint64_t seq = 1; seq <= 160; ++seq) {
+            TimelineFrame f;
+            f.seq = seq;
+            f.dt = seq == 1 ? 0.0 : kDt[seq % 7];
+            f.events = eventsAt(seq);
+            const std::set<Key> d = drawnAt(seq);
+            CHECK_ANIM(off.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            CHECK_ANIM(on.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            CHECK_EQ(off.c.programs().size(), on.c.programs().size());
+            for (size_t i = 0; i < off.c.programs().size() && i < on.c.programs().size(); ++i) {
+                CHECK_EQ(text(off.c.programs()[i]), text(on.c.programs()[i]));
+                CHECK_EQ(off.c.programs()[i].instance, on.c.programs()[i].instance);
+            }
+            CHECK_EQ(off.c.triggers().size(), on.c.triggers().size());
+            for (size_t i = 0; i < off.c.triggers().size() && i < on.c.triggers().size(); ++i)
+                CHECK_EQ(text(off.c.triggers()[i]), text(on.c.triggers()[i]));
+            CHECK_EQ(off.c.statuses().size(), on.c.statuses().size());
+            for (size_t i = 0; i < off.c.statuses().size() && i < on.c.statuses().size(); ++i)
+                CHECK_EQ(text(off.c.statuses()[i]), text(on.c.statuses()[i]));
+            programs += on.c.programs().size();
+            triggers += on.c.triggers().size();
+        }
+        const Controller::GraphCensus co = off.c.graphCensus(), cn = on.c.graphCensus();
+        const Controller::BindStats bo = off.c.bindStats(), bn = on.c.bindStats();
+        std::printf("  %s: %zu programs, %zu triggers compared; instances %zu / %zu; binds %zu / %zu, fresh %zu / %zu, "
+                    "member-states %zu\n",
+                    sched ? "schedule" : "every unit drawn", programs, triggers, co.instances, cn.instances, bo.binds,
+                    bn.binds, bo.fresh, bn.fresh, cn.member_states);
+        CHECK(programs > 500 && triggers > 5);
+        CHECK_EQ(co.instances, cn.instances);
+        CHECK_EQ(bo.fresh, 0u);
+        CHECK(bn.fresh > 0 && bn.binds < bo.binds);
+        CHECK_EQ(bn.binds + bn.fresh, bo.binds);   // the same entries, each a bind or a fresh instance
+    }
+}
+
+// 5298: Controller::warmMembers changes no output. A controller whose members of both unit types were warmed before the
+// first frame (the server's drawing-renderer worker does it before the controller's first frame after a load) and one
+// that was not take the drawn-set timeline (every unit drawn and the schedule): programs, triggers and statuses
+// byte-equal on every frame; the warmed one's first frame binds less (its default-state entries take the warmed
+// prototypes) and parses no member.
+C5R_TEST(warmed_controller_byte_equal) {
+    for (int sched = 0; sched < 2; ++sched) {
+        Pair cold, warm;
+        cold.open();
+        warm.open();
+        CHECK_EQ(warm.c.warmMembers(warm.art.rows["W"]), 1u);
+        CHECK_EQ(warm.c.warmMembers(warm.art.rows["F"]), 1u);
+        CHECK_EQ(warm.c.warmMembers(warm.art.rows["W"]), 1u);   // again: found, no second bind
+        const Controller::BindStats w0 = warm.c.bindStats();
+        CHECK_EQ(w0.warm_members, 3u);
+        CHECK_EQ(w0.warm_binds, 10u);   // the five states with a graph of M's and of N's machine, once each
+        CHECK_EQ(w0.binds, 0u);
+        size_t programs = 0;
+        for (uint64_t seq = 1; seq <= 160; ++seq) {
+            TimelineFrame f;
+            f.seq = seq;
+            f.dt = seq == 1 ? 0.0 : kDt[seq % 7];
+            f.events = eventsAt(seq);
+            const std::set<Key> d = drawnAt(seq);
+            CHECK_ANIM(cold.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            CHECK_ANIM(warm.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            if (seq == 1) {
+                std::printf("  %s: frame 1 binds cold %zu, warmed %zu\n", sched ? "schedule" : "every unit drawn",
+                            cold.c.bindStats().binds, warm.c.bindStats().binds);
+                CHECK(warm.c.bindStats().binds < cold.c.bindStats().binds);
+            }
+            CHECK_EQ(cold.c.programs().size(), warm.c.programs().size());
+            for (size_t i = 0; i < cold.c.programs().size() && i < warm.c.programs().size(); ++i) {
+                CHECK_EQ(text(cold.c.programs()[i]), text(warm.c.programs()[i]));
+                CHECK_EQ(cold.c.programs()[i].instance, warm.c.programs()[i].instance);
+            }
+            CHECK_EQ(cold.c.triggers().size(), warm.c.triggers().size());
+            for (size_t i = 0; i < cold.c.triggers().size() && i < warm.c.triggers().size(); ++i)
+                CHECK_EQ(text(cold.c.triggers()[i]), text(warm.c.triggers()[i]));
+            CHECK_EQ(cold.c.statuses().size(), warm.c.statuses().size());
+            for (size_t i = 0; i < cold.c.statuses().size() && i < warm.c.statuses().size(); ++i)
+                CHECK_EQ(text(cold.c.statuses()[i]), text(warm.c.statuses()[i]));
+            programs += warm.c.programs().size();
+        }
+        CHECK(programs > 500);
+        CHECK_EQ(cold.c.graphCensus().instances, warm.c.graphCensus().instances);
+    }
+}
+
+namespace {
+std::set<std::string> asSet(const std::vector<std::string>& v) { return std::set<std::string>(v.begin(), v.end()); }
+std::string joined(const std::vector<std::string>& v) {
+    std::string s;
+    for (auto& x : v) s += (s.empty() ? "" : ",") + x;
+    return s;
+}
+}  // namespace
+
+// 5347 (unit-controller.md 23): Controller::startClips on the idle machine. W's member M (omni: chooser 2 -> 1 idle by
+// a random path 0, -> 7 fortify on P4 1500; the step out of 1 may roll into 6, idlecont): states 1, 6 and 7, so the
+// idle A and B clips and the fortify idle; not the fidget (3 follows 6 only on a later update) nor the attack (P4 1100).
+// F's member N (its fortify state's graph names 1520 and 1000): the same three. A clip the art step did not find is
+// left out. Asked again: the same answer, nothing bound. An air member whose machine reads 1000 adds its start
+// request's chain (state 9 after 8 at time 0); the same machine on a land member stops at 8 (one step).
+C5R_TEST(start_clips_of_the_idle_machine) {
+    Pair p;
+    p.open();
+    std::vector<std::vector<std::string>> out;
+    CHECK_EQ(p.c.startClips(p.art.rows["W"], out), 3u);
+    CHECK_EQ(out.size(), 1u);
+    CHECK_EQ(joined(out[0]), std::string("w_fortify_idle.gr2,w_idlea.gr2,w_idleb.gr2"));
+    CHECK_EQ(p.c.startClips(p.art.rows["F"], out), 3u);
+    CHECK_EQ(joined(out[0]), std::string("w_fortify_idle.gr2,w_idlea.gr2,w_idleb.gr2"));
+    const Controller::BindStats b0 = p.c.bindStats();
+    CHECK_EQ(p.c.startClips(p.art.rows["W"], out), 3u);
+    CHECK_EQ(p.c.bindStats().binds, b0.binds);
+    CHECK_EQ(p.c.bindStats().warm_binds, b0.warm_binds);
+    // a clip not found in the install: not named (a second member type, so its member is computed anew)
+    c5r::units::UnitArt g;
+    g.art_row = "ART_G";
+    g.members.push_back(memberArt("G", 1, "omni.fsmxml", warriorClips()));
+    for (auto& a : g.members[0].files.animations)
+        if (a.file.name == "w_idleb.gr2") a.file.found = false;
+    CHECK_EQ(p.c.startClips(g, out), 2u);
+    CHECK_EQ(joined(out[0]), std::string("w_fortify_idle.gr2,w_idlea.gr2"));
+    // a member without a machine: an empty entry, the others answered
+    c5r::units::UnitArt two;
+    two.art_row = "ART_2";
+    two.members.push_back(memberArt("X", 1, "", warriorClips()));
+    two.members.push_back(memberArt("M", 1, "omni.fsmxml", warriorClips()));
+    CHECK_EQ(p.c.startClips(two, out), 3u);
+    CHECK_EQ(out.size(), 2u);
+    CHECK(out[0].empty());
+    CHECK_EQ(out[1].size(), 3u);
+    // the air start chain: 1 chooser -> 5 parked; 5 -> 8 on P4 1000; 8 -> 9 on P4 1000; 9 -> 5 on P4 1500
+    c5m::StateMachine air;
+    air.fsm = "FGrannyStateMachine";
+    air.default_state = 1;
+    air.states = {state(1, ""), state(5, "idle.dge", 1000), state(8, "fortify.dge"), state(9, "attack.dge")};
+    air.sockets = {socket(1, 5, {}), socket(5, 8, {checkPath(4, 1000)}), socket(8, 9, {checkPath(4, 1000)}),
+                   socket(9, 5, {checkPath(4, 1500)})};
+    CHECK_ANIM(p.c.logic()->putMachine("air.fsmxml", air), AnimCode::Ok);
+    c5r::units::UnitArt plane;
+    plane.art_row = "ART_P";
+    plane.members.push_back(memberArt("P", 1, "air.fsmxml", warriorClips()));
+    plane.members[0].domain = "Air";
+    CHECK_EQ(p.c.startClips(plane, out), 4u);   // 5 (1000, 2000), 8 (1520), 9 (1100)
+    CHECK_EQ(joined(out[0]), std::string("w_attacka.gr2,w_fortify_idle.gr2,w_idlea.gr2,w_idleb.gr2"));
+    c5r::units::UnitArt cart;
+    cart.art_row = "ART_C";
+    cart.members.push_back(memberArt("C", 1, "air.fsmxml", warriorClips()));
+    CHECK_EQ(p.c.startClips(cart, out), 3u);    // 5 and, one step on, 8
+    CHECK_EQ(joined(out[0]), std::string("w_fortify_idle.gr2,w_idlea.gr2,w_idleb.gr2"));
+}
+
+// 5347: the clips startClips names cover the first frame after the creates: units of both types, fortified or not, at
+// roll chances 0, 0.05 and 1 and first-frame dts 0, 1/30 and max_dt, every unit drawn: every Sample node of every program
+// names a clip of its member's start clips.
+C5R_TEST(start_clips_cover_the_first_frame) {
+    size_t checked = 0;
+    for (float roll : {0.0f, 0.05f, 1.0f})
+        for (double dt : {0.0, 1.0 / 30.0, 0.2}) {
+            Pair p;
+            p.open(roll);
+            std::map<std::string, std::vector<std::set<std::string>>> start;
+            for (const char* t : {"W", "F"}) {
+                std::vector<std::vector<std::string>> out;
+                p.c.startClips(p.art.rows[t], out);
+                for (auto& v : out) start[t].push_back(asSet(v));
+            }
+            TimelineFrame f;
+            f.seq = 1;
+            f.dt = dt;
+            for (int id = 1; id <= 40; ++id) {
+                TimelineEvent e = create(id % 2, id, id % 3 == 0 ? "F" : "W");
+                if (id % 4 == 1) e.unit.flags = static_cast<uint8_t>(e.unit.flags | c5r::units::kFlagFortified);
+                f.events.push_back(e);
+            }
+            CHECK_ANIM(p.c.apply(f, nullptr), AnimCode::Ok);
+            CHECK(!p.c.programs().empty());
+            for (const FigureProgram& fp : p.c.programs()) {
+                const c5r::units::UnitInput* in = p.c.unitInput(fp.player, fp.id);
+                CHECK(in != nullptr);
+                if (!in) continue;
+                const auto& sets = start[in->unit_type];
+                CHECK(fp.member < sets.size());
+                for (const PoseNode& n : fp.program.nodes) {
+                    if (n.kind != PoseNode::Sample) continue;
+                    if (!sets[fp.member].count(n.clip))
+                        std::printf("  not covered: roll %.2f dt %.3f unit %d,%d state %d clip %s\n", roll, dt, fp.player,
+                                    fp.id, fp.state, n.clip.c_str());
+                    CHECK(sets[fp.member].count(n.clip) == 1);
+                    ++checked;
+                }
+            }
+        }
+    std::printf("  %zu sample nodes checked\n", checked);
+    CHECK(checked > 300u);
+}
+
+// 5347: startClips changes no output. Two controllers warmed by warmMembers, one also asked startClips for both unit
+// types before the first frame, take the drawn-set timeline (every unit drawn and the schedule): programs with their
+// clip instances, triggers and statuses byte-equal on every frame, and the same binds and fresh instances.
+C5R_TEST(start_clips_change_no_output) {
+    for (int sched = 0; sched < 2; ++sched) {
+        Pair a, b;
+        a.open();
+        b.open();
+        for (const char* t : {"W", "F"}) {
+            a.c.warmMembers(a.art.rows[t]);
+            b.c.warmMembers(b.art.rows[t]);
+            std::vector<std::vector<std::string>> out;
+            CHECK(b.c.startClips(b.art.rows[t], out) > 0u);
+        }
+        size_t programs = 0;
+        for (uint64_t seq = 1; seq <= 160; ++seq) {
+            TimelineFrame f;
+            f.seq = seq;
+            f.dt = seq == 1 ? 0.0 : kDt[seq % 7];
+            f.events = eventsAt(seq);
+            const std::set<Key> d = drawnAt(seq);
+            CHECK_ANIM(a.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            CHECK_ANIM(b.c.apply(f, sched ? &d : nullptr), AnimCode::Ok);
+            CHECK_EQ(a.c.programs().size(), b.c.programs().size());
+            for (size_t i = 0; i < a.c.programs().size() && i < b.c.programs().size(); ++i) {
+                CHECK_EQ(text(a.c.programs()[i]), text(b.c.programs()[i]));
+                CHECK_EQ(a.c.programs()[i].instance, b.c.programs()[i].instance);
+            }
+            CHECK_EQ(a.c.triggers().size(), b.c.triggers().size());
+            for (size_t i = 0; i < a.c.triggers().size() && i < b.c.triggers().size(); ++i)
+                CHECK_EQ(text(a.c.triggers()[i]), text(b.c.triggers()[i]));
+            CHECK_EQ(a.c.statuses().size(), b.c.statuses().size());
+            for (size_t i = 0; i < a.c.statuses().size() && i < b.c.statuses().size(); ++i)
+                CHECK_EQ(text(a.c.statuses()[i]), text(b.c.statuses()[i]));
+            programs += a.c.programs().size();
+        }
+        CHECK(programs > 500);
+        CHECK_EQ(a.c.bindStats().binds, b.c.bindStats().binds);
+        CHECK_EQ(a.c.bindStats().fresh, b.c.bindStats().fresh);
+        CHECK_EQ(a.c.graphCensus().instances, b.c.graphCensus().instances);
+    }
+}
+
+// 5347 (unit-controller.md 23.1): FrameTimes counts the frame's creates and its parts add up within the frame.
+C5R_TEST(frame_times_count_the_creates) {
+    Pair p;
+    p.open();
+    TimelineFrame f;
+    f.seq = 1;
+    f.dt = 1.0 / 30.0;
+    for (int id = 1; id <= 50; ++id) f.events.push_back(create(0, id, "W"));
+    f.events.push_back(ev(EventKind::Fortify, 0, 3, 1));
+    CHECK_ANIM(p.c.apply(f, nullptr), AnimCode::Ok);
+    const Controller::FrameTimes& t = p.c.lastTimes();
+    CHECK_EQ(t.creates, 50u);
+    CHECK(t.creates_ms >= 0 && t.events_ms + 1e-9 >= t.creates_ms);
+    CHECK(t.create_art_ms + t.create_members_ms + t.create_enter_ms <= t.creates_ms + 1e-6);
+    CHECK(t.units_ms >= 0 && t.collect_ms >= 0);
+    TimelineFrame g;
+    g.seq = 2;
+    g.dt = 1.0 / 30.0;
+    CHECK_ANIM(p.c.apply(g, nullptr), AnimCode::Ok);
+    CHECK_EQ(p.c.lastTimes().creates, 0u);   // reset per frame
+    CHECK_EQ(p.c.lastTimes().creates_ms, 0.0);
 }
 
 C5R_TEST_MAIN

@@ -86,7 +86,7 @@ class Ctx:
             (out / 'proxy' / 'bin').mkdir(parents=True, exist_ok=True)
             src = deps / 'dll' / DLL if deps else None
             (out / 'bin' / DLL).write_bytes(src.read_bytes() if src else b'MZplain')
-            (out / 'bin' / 'server.exe').write_bytes(b'MZ')
+            (out / 'bin' / 'VP64Server.exe').write_bytes(b'MZ')   # ticket 5135
             if not self.no_fonts_exe:
                 (out / 'bin' / 'vp64fonts.exe').write_bytes(b'MZ')
             if not self.no_uiart_exe:

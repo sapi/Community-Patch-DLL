@@ -1125,6 +1125,273 @@ static void TestConnectionBranch()
 	}
 }
 
+// Ticket 5244 (fork #58; research/05 extras.md X3.22): two road connections on neighbouring rows (route state 6, rows 4
+// and 5, x 2..11), through the producer's path (RoadMapFromTable + RoadStyleFor), RoadLayout 1 and 2 (junction through),
+// every look 1-6: a piece of a connection plot ending on the middle of a rung (an edge between the rows' inner plots,
+// x 4..9) is drawn plain, never in the look; under layout 2 there are such pieces. Against main's roads.cpp every rung
+// piece was in the look.
+static void TestConnectionRungs()
+{
+	namespace rx = c5r::extras::roads;
+	std::vector<SrvFeed::PlotRecord> t(kBW * kBH);
+	for(SrvFeed::PlotRecord& r : t)
+	{
+		memset(&r, 0, sizeof(r));
+		r.terrain = r.feature = r.route = r.owner = -1;
+		r.resource = r.improvement = -1;
+		r.improvementState = r.routeState = -1;
+		r.fow = 3;
+	}
+	for(int y = 4; y <= 5; ++y)
+		for(int x = 2; x <= 11; ++x)
+		{
+			SrvFeed::PlotRecord& r = t[(size_t)(y * (int)kBW + x)];
+			r.route = 0;
+			r.owner = 0;
+			r.routeState = 6;
+		}
+	rx::MapIn m;
+	CHECK(RoadMapFromTable(t, kBW, kBH, false, m));
+	for(int layout = 1; layout <= 2; ++layout)
+		for(int look = 1; look <= 6; ++look)
+		{
+			RoadLayoutChoice c;
+			c.layout = layout;
+			c.roadConn = look;
+			const rx::LayoutOptions o = RoadStyleFor(c);
+			const float w = rx::drawnHalfWidth(rx::kBandRoadTrade, o), plainW = rx::bandLook(rx::kBandRoad).halfWidth;
+			const bool lanes = rx::drawnLanes(rx::kBandRoadTrade, o);
+			rx::Network n;
+			rx::RoadDecals d;
+			CHECK(rx::produce(m, o, n, d).ok());
+			int rungPieces = 0, rungInLook = 0;
+			for(size_t k = 0; k < d.decals.size(); ++k)
+			{
+				const uint32_t i = d.owner[k];
+				const int x = (int)(i % kBW), y = (int)(i / kBW);
+				if(x < 4 || x > 9)
+					continue;
+				// the piece's two ends (iso), against the middles of the plot's edges to the other row's inner plots
+				uint32_t a = d.lineStart[k], b = d.lineStart[k + 1];
+				while(b > a && std::isnan(d.lines[2 * (b - 1)]))
+					--b;
+				if(b - a < 2)
+					continue;
+				const float ends[2][2] = {{d.lines[2 * a], d.lines[2 * a + 1]}, {d.lines[2 * (b - 1)], d.lines[2 * (b - 1) + 1]}};
+				bool rung = false;
+				for(int dir = 0; dir < 6 && !rung; ++dir)
+				{
+					int nx, ny;
+					if(!rx::neighbour(m, x, y, dir, nx, ny) || ny == y || nx < 4 || nx > 9)
+						continue;
+					float ax, ay, bx, by;
+					rx::plotCentre(x, y, ax, ay);
+					rx::plotCentre(nx, ny, bx, by);
+					const float mx = (ax + bx) / 2, my = (ay + by) / 2 * rx::kIsoY;
+					for(const auto& e : ends)
+						if(std::fabs(e[0] - mx) < 0.5f && std::fabs(e[1] - my) < 0.5f)
+							rung = true;
+				}
+				if(!rung)
+					continue;
+				++rungPieces;
+				float lo, hi;
+				PieceSpread(d, k, lo, hi);
+				if(lanes ? lo > 0.5f * (rx::kLaneCentre - rx::kLaneHalf) * w : hi > 0.5f * (w + plainW))
+					++rungInLook;
+			}
+			if(rungInLook)
+				printf("  connection rungs: layout %d look %d: %d of %d rung pieces in the look (want 0)\n", layout, look, rungInLook,
+				       rungPieces);
+			CHECK(rungInLook == 0);
+			if(layout == 2)
+				CHECK(rungPieces > 0);
+		}
+	printf("ok   ticket 5244: rungs between parallel connections drawn plain (%d checks so far)\n", g_pass);
+}
+
+// Ticket 5192 (fork #44; research/05 extras.md X3.21): RoadMapFromTable marks a fort or citadel on a route plot as a hub
+// (PlotIn::city = kHubFort) from the improvement types the feed's snapshot loop published by art define
+// (SrvRoadHubImprovementTagSeen, srv_extra_roads.cpp). Against main this file does not link (no such function): the
+// failing-first of the server side; the generator's own is roads_test.cpp fort_and_citadel_neighbours_join_it.
+void SrvRoadHubImprovementTagSeen(int improvementId, const char* artDefineTag);
+void SrvRoadHubIdsReset();
+
+static void TestFortHubs()
+{
+	namespace rx = c5r::extras::roads;
+	const uint32_t W = 14, H = 12;
+	const int kFort = 7, kCitadel = 9, kFarm = 11;
+	std::vector<SrvFeed::PlotRecord> t(W * H);
+	for(SrvFeed::PlotRecord& r : t)
+	{
+		memset(&r, 0, sizeof(r));
+		r.terrain = r.feature = r.route = r.owner = -1;
+		r.resource = r.improvement = -1;
+		r.improvementState = r.routeState = -1;
+		r.fow = 3;
+	}
+	auto road = [&](int x, int y, int improvement) -> SrvFeed::PlotRecord& {
+		SrvFeed::PlotRecord& r = t[(size_t)y * W + (size_t)x];
+		r.route = 0;
+		r.routeState = 0;
+		r.known = 2;
+		r.improvement = (int16_t)improvement;
+		return r;
+	};
+	// a fort on a road at (8,4) with a road on each of its six neighbours (the 5173 ring)
+	road(8, 4, kFort);
+	rx::MapIn grid;
+	grid.width = W;
+	grid.height = H;
+	grid.plots.resize(W * H);
+	for(int d = 0; d < 6; ++d)
+	{
+		int nx, ny;
+		if(rx::neighbour(grid, 8, 4, d, nx, ny))
+			road(nx, ny, -1);
+	}
+	road(3, 4, kCitadel);                                     // a citadel on a road, roads west and east of it
+	road(2, 4, -1);
+	road(4, 4, -1);
+	road(10, 8, kFort).flags = 2;                             // a pillaged fort on a road (still a fort)
+	road(11, 8, -1);
+	SrvFeed::PlotRecord& noRoad = t[8 * W + 3];               // a citadel without a road of its own, roads around it
+	noRoad.improvement = (int16_t)kCitadel;
+	road(2, 8, -1);
+	road(4, 8, -1);
+	road(6, 10, kFarm);                                       // a farm on a road: not a hub
+	road(5, 10, -1);
+	road(1, 1, -1).flags = 16;                                // a city: kHubCity as before, whatever the ids
+	road(2, 1, -1);
+	SrvFeed::PlotRecord& unseen = road(12, 1, kFort);         // a fort the active team has not revealed
+	unseen.fow = 0;
+	road(11, 1, -1);
+
+	SrvRoadHubIdsReset();
+	rx::MapIn before, after;
+	CHECK(RoadMapFromTable(t, W, H, false, before));
+	// no type published yet (RoadLayout 0 never makes a producer that reads it; or before the first snapshot): the map as
+	// before 5192, the city its only hub
+	int hubsBefore = 0;
+	for(const rx::PlotIn& p : before.plots)
+		hubsBefore += p.city ? 1 : 0;
+	CHECK(hubsBefore == 1 && before.plots[1 * W + 1].city == rx::kHubCity);
+	// the snapshot's loop: every type once, the farm's, an unnamed one, ids out of range, a null tag
+	SrvRoadHubImprovementTagSeen(0, "ART_DEF_IMPROVEMENT_NONE");
+	SrvRoadHubImprovementTagSeen(kFort, "ART_DEF_IMPROVEMENT_FORT");
+	SrvRoadHubImprovementTagSeen(kCitadel, "ART_DEF_IMPROVEMENT_CITADEL");
+	SrvRoadHubImprovementTagSeen(kFarm, "ART_DEF_IMPROVEMENT_FARM");
+	SrvRoadHubImprovementTagSeen(-1, "ART_DEF_IMPROVEMENT_FORT");
+	SrvRoadHubImprovementTagSeen(100000, "ART_DEF_IMPROVEMENT_FORT");
+	SrvRoadHubImprovementTagSeen(4, nullptr);
+	SrvRoadHubImprovementTagSeen(5, "ART_DEF_IMPROVEMENT_FORTRESS");   // a whole-string compare, not a prefix
+	CHECK(RoadMapFromTable(t, W, H, false, after));
+	auto hubAt = [&](int x, int y) { return (int)after.plots[(size_t)y * W + (size_t)x].city; };
+	CHECK(hubAt(8, 4) == rx::kHubFort);
+	CHECK(hubAt(3, 4) == rx::kHubFort);
+	CHECK(hubAt(10, 8) == rx::kHubFort);
+	CHECK(hubAt(3, 8) == rx::kHubNone && after.plots[8 * W + 3].band == rx::kBandNone);   // no road: not joined
+	CHECK(hubAt(6, 10) == rx::kHubNone);
+	CHECK(hubAt(1, 1) == rx::kHubCity);
+	CHECK(hubAt(12, 1) == rx::kHubNone && after.plots[1 * W + 12].band == rx::kBandNone);   // not revealed
+	int changed = 0;
+	for(size_t i = 0; i < after.plots.size(); ++i)
+		changed += (after.plots[i].band != before.plots[i].band || after.plots[i].city != before.plots[i].city) ? 1 : 0;
+	CHECK(changed == 3);   // the three forts and citadels on roads, nothing else
+	// the generator: every road plot next to the fort is joined to it, the citadel on its line joined both ways
+	rx::Network n;
+	CHECK(rx::buildNetwork(after, n).ok());
+	CHECK(n.edges[4 * W + 8] == 0x3F);
+	CHECK(n.edges[4 * W + 3] == 0x09);
+	rx::Network nb;
+	CHECK(rx::buildNetwork(before, nb).ok());
+	if(nb.edges[4 * W + 8] == 0x3F)
+		printf("  fort hubs: without the mark the ring is joined to the fort's plot by every spoke too (hash order)\n");
+	// render_roadlayout_state: the fort as ":2", read back the same; a text of 0 / 1 marks (every bundle before 5192)
+	// reads and writes back byte for byte; 3 is refused
+	const std::string s = RoadSpanText(after);
+	CHECK(s.find(" 64:1:2") != std::string::npos);   // (8,4): index 4 * 14 + 8
+	rx::MapIn back;
+	std::string why;
+	CHECK(ParseRoadSpanText(s, back, why) && RoadSpanText(back) == s);
+	const std::string old = RoadSpanText(before);
+	CHECK(old.find(":2") == std::string::npos && ParseRoadSpanText(old, back, why) && RoadSpanText(back) == old);
+	CHECK(!ParseRoadSpanText("rl1 12 10 0 1 5:1:3", back, why));
+	CHECK(ParseRoadSpanText("rl1 12 10 0 2 5:1:2 6:1:1", back, why) && back.plots[5].city == 2 && back.plots[6].city == 1);
+	SrvRoadHubIdsReset();
+	rx::MapIn reset;
+	CHECK(RoadMapFromTable(t, W, H, false, reset) && RoadSpanText(reset) == old);
+	printf("ok   ticket 5192: fort and citadel hubs (%d checks so far)\n", g_pass);
+}
+
+// Ticket 5241 (fork #57; research/05 extras.md X4c): RoadMapFromTable carries the feed's river edges (riverEdges, only with
+// known bit 2) onto both route plots of each edge (PlotIn::river), so the generator stops the roads at the river's banks;
+// render_roadlayout_state writes them as a fourth field only where there are any, and every older text reads and writes
+// back byte for byte.
+static void TestRiverEdges()
+{
+	namespace rx = c5r::extras::roads;
+	const uint32_t W = 12, H = 10;
+	std::vector<SrvFeed::PlotRecord> t(W * H);
+	for(SrvFeed::PlotRecord& r : t)
+	{
+		memset(&r, 0, sizeof(r));
+		r.terrain = r.feature = r.route = r.owner = -1;
+		r.resource = r.improvement = -1;
+		r.improvementState = r.routeState = -1;
+		r.fow = 3;
+		r.known = 1 | SrvFeed::kPlotKnownRiverEdges;   // getters read, river edges among them
+	}
+	auto at = [&](int x, int y) -> SrvFeed::PlotRecord& { return t[(size_t)y * W + (size_t)x]; };
+	auto road = [&](int x, int y) {
+		at(x, y).route = 0;
+		at(x, y).routeState = 0;
+		at(x, y).known |= 2;
+	};
+	for(int x = 2; x <= 8; ++x)
+		road(x, 4);
+	road(5, 3);                    // (5,4)'s south-east neighbour (row 4 even: SE = (x, y - 1))
+	at(4, 4).riverEdges = 1;       // W of river: the river on (4,4)'s east edge, to (5,4): both route plots
+	at(7, 4).riverEdges = 2 | 4;   // NW and NE of river: its south-east and south-west edges, to (7,3) / (6,3): no route
+	at(2, 6).riverEdges = 7;       // no route on or around it: nothing
+	rx::MapIn m;
+	CHECK(RoadMapFromTable(t, W, H, false, m));
+	auto riv = [&](int x, int y) { return (unsigned)m.plots[(size_t)y * W + (size_t)x].river; };
+	CHECK(riv(4, 4) == (1u << 0) && riv(5, 4) == (1u << 3));   // both sides of the east edge
+	CHECK(rx::riverOn(m, 4, 4, 0) && rx::riverOn(m, 5, 4, 3) && !rx::riverOn(m, 5, 4, 0));
+	CHECK(riv(7, 4) == 0 && riv(2, 6) == 0);
+	int any = 0;
+	for(const rx::PlotIn& p : m.plots)
+		any += p.river ? 1 : 0;
+	CHECK(any == 2);
+	// NW of river on (5,4): its south-east edge, to the route plot (5,3) (row 3 odd: its NW neighbour is (5,4))
+	at(5, 4).riverEdges = 2;
+	CHECK(RoadMapFromTable(t, W, H, false, m));
+	CHECK(riv(5, 4) == ((1u << 3) | (1u << 5)) && riv(5, 3) == (1u << 2));
+	// a record whose river edges were never read (known bit 2 clear, e.g. a bundle recorded before ticket 0631): none
+	for(SrvFeed::PlotRecord& r : t)
+		r.known = (uint8_t)(r.known & ~SrvFeed::kPlotKnownRiverEdges);
+	rx::MapIn old;
+	CHECK(RoadMapFromTable(t, W, H, false, old));
+	for(const rx::PlotIn& p : old.plots)
+		CHECK(p.river == 0);
+	// render_roadlayout_state: the fourth field only where there are river edges; the older form unchanged and read back
+	const std::string s = RoadSpanText(m), so = RoadSpanText(old);
+	CHECK(s.find(" 52:1:0:1") != std::string::npos);   // (4,4): index 4 * 12 + 4
+	CHECK(so.find(":0:") == std::string::npos && so.find(" 52:1:0 ") != std::string::npos);
+	rx::MapIn back;
+	std::string why;
+	CHECK(ParseRoadSpanText(s, back, why) && RoadSpanText(back) == s && back.plots[52].river == 1);
+	CHECK(ParseRoadSpanText(so, back, why) && RoadSpanText(back) == so && back.plots[52].river == 0);
+	CHECK(!ParseRoadSpanText("rl1 12 10 0 1 5:1:0:0", back, why));    // a fourth field of 0 is never written
+	CHECK(!ParseRoadSpanText("rl1 12 10 0 1 5:1:0:64", back, why));   // six edges only
+	CHECK(!ParseRoadSpanText("rl1 12 10 0 1 5:1:0:3x", back, why));
+	CHECK(!ParseRoadSpanText("rl1 12 10 0 1 5:1:0x", back, why));
+	CHECK(ParseRoadSpanText("rl1 12 10 0 2 5:1:0:9 6:2:1", back, why) && back.plots[5].river == 9 && back.plots[6].river == 0);
+	printf("ok   ticket 5241: river edges (%d checks so far)\n", g_pass);
+}
+
 int main()
 {
 	TestBuild();
@@ -1133,6 +1400,9 @@ int main()
 	TestRoadLayoutChoice();
 	TestConnectionAnyOwner();
 	TestConnectionBranch();
+	TestConnectionRungs();
+	TestFortHubs();
+	TestRiverEdges();
 #if defined(EXTRAS_TEST_INJECT_FAIL)
 	CHECK(false);   // the runner's negative: this build must fail
 #endif

@@ -40,12 +40,25 @@ public:
     virtual ~ArtSource() = default;
     // UnitFailed with the art step's message when it refuses.
     virtual AnimStatus resolve(const units::UnitInput& u, const units::PlayerInput* owner, units::UnitArt& out) = 0;
+    // 5298 (additive): the same art, shared (never null; the controller's create() keeps it with the unit). Default: a
+    // copy of resolve()'s. A source with its own cache hands out its entry: no copy per unit (980 at the first frame
+    // after a load). The art's unit_type may be "" (the controller does not read it).
+    virtual AnimStatus resolveShared(const units::UnitInput& u, const units::PlayerInput* owner,
+                                     std::shared_ptr<const units::UnitArt>& out) {
+        std::shared_ptr<units::UnitArt> a = std::make_shared<units::UnitArt>();
+        const AnimStatus s = resolve(u, owner, *a);
+        out = std::move(a);
+        return s;
+    }
 };
 // 0041's ArtResolver as an ArtSource (art_row given, or art_row(unit_type, owner's style and era), then resolve).
 class ResolverArtSource : public ArtSource {
 public:
     explicit ResolverArtSource(units::ArtResolver& r) : r_(r) {}
     AnimStatus resolve(const units::UnitInput& u, const units::PlayerInput* owner, units::UnitArt& out) override;
+    // 5298: the resolver's cached art of the row (ArtResolver::resolve_shared), unit_type "" (resolve() writes the unit's)
+    AnimStatus resolveShared(const units::UnitInput& u, const units::PlayerInput* owner,
+                             std::shared_ptr<const units::UnitArt>& out) override;
 private:
     units::ArtResolver& r_;
 };
@@ -152,6 +165,27 @@ struct ControllerOptions {
     // (ApplyCounts::held_requests, held_written; heldStats()). Off: the rule before 5160, byte for byte.
     bool hold_stranding_request = true;
     double held_request_cap_s = 1.0;
+    // 5239 (U1, 0909's cut 3; research/08-performance/units-stage-cost.md 10): default on, a cost cut that changes
+    // no output (D255: no key; D242: what is drawn and what the interface shows are unchanged). apply(frame, drawn)
+    // works only on the units whose outputs can change on the frame: the drawn ones, those an event of the frame reached
+    // or created, those with a settle pending, and those not checked since they last changed. A held unit that is not
+    // drawn, was checked on an earlier frame (its quiet check or its drawn programs passed, or it failed) and has not
+    // changed since (no event, no settle, no step: a unit not drawn holds its clock, 0450) is skipped: nothing of it is
+    // read, its status entry is kept. Its quiet check would give the same answer again: GraphInstance::program is
+    // const and reads only the figure's graph state and options, which only events, settles and steps change. The
+    // outputs (programs(), triggers(), statuses(), lastApply() but quiet_programs and visited) are byte-equal to the
+    // rule before 5239 on every frame (test_controller_quiet_skip.cpp). Off: every held unit is walked each frame, the
+    // rule before 5239 byte for byte.
+    bool skip_quiet = true;
+    // 5298 (additive; unit-controller.md 22): a figure entering a state of its member whose graph this controller has
+    // bound before takes GraphInstance::fresh() of the first such instance instead of GraphFactory::bind (one kept per
+    // member and state; a factory whose instances answer nullptr is asked to bind each time, as before). The bind is a
+    // function of the graph file, the member's clips and the factory's clip durations and options, none of which
+    // changes once the member is bound, so the instance is the one bind would make again: the outputs are byte-equal
+    // (test_controller_drawn.cpp fresh_instances_byte_equal). It takes the per-figure bind (the graph's checks, its shape and the shape's
+    // interning) out of the controller's first frame after a load (980 creates). Off: every entry binds, the rule
+    // before 5298 byte for byte.
+    bool fresh_instances = true;
 };
 
 // ---------------------------------------------------------------------------------------------- what apply() gives
@@ -240,6 +274,10 @@ public:
         // 5160 (additive): requests held by ControllerOptions::hold_stranding_request, held ones written (by a state that
         // reads them or at the cap)
         size_t held_requests = 0, held_written = 0;
+        // 5239 (additive): the held units the frame worked on (settle, steps, the quiet check or the programs); every
+        // held unit with ControllerOptions::skip_quiet off or without a drawn set. quiet_programs counts the programs
+        // built for the quiet units the frame worked on (with skip_quiet, a checked unit's program is not built again).
+        size_t visited = 0;
     };
     const ApplyCounts& lastApply() const { return counts_; }
     // 5102 (additive): one line per (machine file, state, path, value) the first time the dead-entry repair writes it
@@ -254,6 +292,48 @@ public:
         double max_s = 0;
     };
     const HeldStats& heldStats() const { return held_; }
+    // 5298 (additive): since open(): GraphFactory::bind calls made for a figure's state entry, and entries that took
+    // GraphInstance::fresh() instead (ControllerOptions::fresh_instances); warm_members / warm_binds: warmMembers()'s
+    // members bound and default-state binds
+    struct BindStats {
+        size_t binds = 0, fresh = 0, warm_members = 0, warm_binds = 0;
+    };
+    const BindStats& bindStats() const { return bind_stats_; }
+    // 5298 (additive; unit-controller.md 22): every member of `art` bound as create() binds it (member(): the member's
+    // logic files parsed into this controller's cache, its clips' durations taken from the factory) and, with
+    // fresh_instances, each of its states' graphs bound once (the prototypes the figures' entries take fresh() of), so that
+    // a later create() of a unit with this art parses and binds nothing. No output changes: member() is a function of
+    // the member's art and the files, the bind one of the graph, the member's clips and the factory's durations, so
+    // create() finds the Member and the instance it would have made itself (test_controller_drawn.cpp
+    // warmed_controller_byte_equal). A member that fails is left as it was (create() meets the same failure). For a
+    // caller that runs it while nothing else uses this controller: the server's drawing-renderer worker, before the
+    // controller's first frame after a load (the 980 creates of that frame then find their members bound). Returns how
+    // many of `art`'s members are bound.
+    size_t warmMembers(const units::UnitArt& art);
+    // 5347 (additive; unit-controller.md 23): per member of `art` (out[i] for art.members[i]; empty for a member that
+    // does not bind), the clips the graphs of its start states name: the states a figure of a unit created now can be in
+    // when the first drawn frame after its create takes its programs. They are the member's default state, the states
+    // its create's settle reaches through the choosers (no state time), with path 4 at 1000 or 1500 (fortified) and, for
+    // an air member whose machine reads 1000, the start request's chain; and from each of those, one step of at most
+    // ClockParams::max_dt (a time test passes when its seconds fit in it; a roll, an ECComplete and a random option are
+    // taken both ways) and the choosers after it. A graph's clips are its sources' ec bound by the member's .fxsxml
+    // (EcMap::find), only clips the art step found in the install. The set is wider than one unit's first frame (it
+    // takes every roll both ways), so the clips prepare's pose step asks for at that frame are among them when the
+    // frame's dt is within max_dt, on the Continuous clock (the product's: one step a frame; on the Steps clock, tests
+    // only, a frame of several steps can go further than the set). The same holds for a unit created but not drawn,
+    // at the first frame that draws it (its clock held, 0450). Computed once per member and kept. Reads only the bound member: nothing a later
+    // apply() gives changes (no unit, no random draw, no clip instance). For the server's drawing-renderer worker, before
+    // the controller's first frame (warmMembers first), as warmMembers. Returns the number of clips over the members.
+    size_t startClips(const units::UnitArt& art, std::vector<std::vector<std::string>>& out);
+    // 5347 (additive; unit-controller.md 23.1): where the last apply()'s time went (steady clock, ms). events: the frame's
+    // events, of which creates (and its parts: the art, the members, the first state entries); units: settle, clocks and
+    // steps; collect: programs and statuses. Measured on every apply (a few clock reads per create and per frame).
+    struct FrameTimes {
+        double events_ms = 0, creates_ms = 0, create_art_ms = 0, create_members_ms = 0, create_enter_ms = 0;
+        double units_ms = 0, collect_ms = 0;
+        size_t creates = 0;
+    };
+    const FrameTimes& lastTimes() const { return times_; }
     // 0796 (additive; quick_combat.h): a unit's clip clock runs at `rate` x the frame's dt (a fight played faster); 1, a
     // rate not above 0 or no entry: real time, the rule before 0796. clearRates() drops every entry.
     void setRate(const UnitKey& k, double rate) { if (rate > 0 && rate != 1.0) rates_[k] = rate; else rates_.erase(k); }
@@ -328,6 +408,13 @@ private:
     // h: the step's length (clock.h; 4406); drawn units only (0450)
     void step(Unit& u, uint64_t seq, int steps, double h);
     void collect(const std::set<UnitKey>* drawn);
+    // 5239: one unit's part of the frame (settle, then the clock and the steps when shown) and of collect (the quiet
+    // check, or the programs), the bodies of apply's and collect's loops; both paths run them per unit in key order
+    void frameUnit(const UnitKey& key, Unit& u, bool shown, const TimelineFrame& frame);
+    void collectUnit(Unit& u, bool shown);
+    // 5239 (skip_quiet): the frame on the units that can change (drawn, touched, settle pending, not checked)
+    void applySkipping(const TimelineFrame& frame, const std::set<UnitKey>* drawn);
+    void touch(const UnitKey& key) { unchecked_.insert(key); }
 
     c5m::FileProvider* files_ = nullptr;
     ArtSource* art_ = nullptr;
@@ -350,6 +437,19 @@ private:
     std::vector<std::string> dead_entry_lines_;
     size_t dead_entry_total_ = 0;
     HeldStats held_;   // 5160
+    BindStats bind_stats_;   // 5298
+    FrameTimes times_;       // 5347
+    // 5239 (skip_quiet): the held units whose quiet check must run on the next frame (created, reached by an event,
+    // settle pending; erased once a frame has checked them with no settle pending); whether the held set changed since
+    // statuses_ was built (a unit created on a new key or removed); the frame's work list
+    std::set<UnitKey> unchecked_;
+    bool statuses_stale_ = true;
+    struct Work {
+        UnitKey key;
+        Unit* u;
+        bool shown;
+    };
+    std::vector<Work> work_;
     // 5160: writes a figure's held request when its state reads it or the cap has run (hold_stranding_request)
     void releaseHeld(Unit& u, size_t fig);
     void deadEntryRepaired(const Unit& u, const BoundMachine& m, size_t from, size_t target, const DeadEntryRepair& r);

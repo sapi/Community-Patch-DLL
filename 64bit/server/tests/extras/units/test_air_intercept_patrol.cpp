@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "units/srv_units_core.h"
+#include "units/srv_units_anim.h"   // ticket 5196 (hunk H3): AnimFeed::flying
 #include "extras/units/srv_units_extras.h"
 #include "extras/units/srv_unit_airbases.h"
 #include "extras/units/srv_unit_intercept.h"
@@ -670,6 +671,143 @@ bool CaseFixedRing()
 	return true;
 }
 
+// Ticket 4986 (reopened 2026-12-04, MC #29821, the D250 pattern of ShipsMoored): the option's value is the look. The real
+// extra on its row (kAirInterceptPatrol) as the product's maker makes it, the module configured from an options text: 0
+// (and no line) draws nothing; 1 = look (a) half range at z 90, 2 = (b) the full range at z 90, 3 = (c) half range 40 above
+// the base's ground, 4 = (d) a fixed 1.5-plot ring at z 90. A fighter of range 8 (the database's, hunk H1), 64 units per
+// plot, flat ground at 0: radius 256 / 512 / 256 / 96, lift 90 / 90 / 40 / 90. Each value's look line logged once.
+bool CaseValues()
+{
+	EXPECT(Vp64Opt::Definition(Vp64Opt::kAirInterceptPatrol).minValue == 0 &&
+	       Vp64Opt::Definition(Vp64Opt::kAirInterceptPatrol).maxValue == 4 &&
+	       Vp64Opt::Definition(Vp64Opt::kAirInterceptPatrol).defaultValue == 0);
+	struct V
+	{
+		const char* text;
+		int value;          // <= 0: off
+		float radius, lift;
+		const char* note;   // the look line
+	};
+	const V vs[] = {
+	    {"[Extras]\nEnableVisualAdditions = 1\n", -1, 0, 0, ""},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 0\n", 0, 0, 0, ""},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 1\n", 1, 256, 90,
+	     "units extra AirInterceptPatrol: look (a) half range at z 90 (AirInterceptPatrol = 1)"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 2\n", 2, 512, 90,
+	     "units extra AirInterceptPatrol: look (b) full range at z 90 (AirInterceptPatrol = 2)"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 3\n", 3, 256, 40,
+	     "units extra AirInterceptPatrol: look (c) half range 40 above the base (AirInterceptPatrol = 3)"},
+	    {"[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 4\n", 4, 96, 90,
+	     "units extra AirInterceptPatrol: look (d) 1.5-plot ring at z 90 (AirInterceptPatrol = 4)"},
+	    {"[Extras]\nAirInterceptPatrol = 4\n", -2, 0, 0, ""},   // the visual switch at its default 0
+	};
+	for(const V& v : vs)
+	{
+		g_log.clear();
+		Vp64Opt::Options o;
+		Vp64Opt::Parse(v.text, strlen(v.text), o, [](void*, const char*) {}, nullptr);
+		std::vector<std::unique_ptr<srvextras::UnitExtra>> list;
+		list.push_back(srvextras::MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol));
+		std::unique_ptr<UnitsExtras> m = srvextras::MakeUnitsExtrasWith(std::move(list));
+		m->setLog([](void*, const char* line) { Log(line); }, nullptr);
+		m->configure(o, true);
+		Fixture f;
+		Lookups l = TestLookups();
+		l.airInterceptRange = {{kFighter, 8}, {kBomber, 0}};
+		f.core.setDatabase(l, nullptr);
+		f.core.setExtras(m.get());
+		f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 5, 23)}, 1050);
+		BuiltFrame b;
+		f.core.build(nullptr, &f.grid, 1100, b);
+		const cu::UnitInput* p = Find(b, 0, 4001);
+		if(v.value <= 0)
+		{
+			// off: one line, nothing in effect, the fighter parked as stock draws it
+			EXPECT(!m->anyOn() && LogCount("units AirInterceptPatrol: off: ") == 1);
+			EXPECT(p && !p->has_root && b.xforms.empty());
+			continue;
+		}
+		EXPECT(m->anyOn() && LogCount("units extra AirInterceptPatrol: in effect") == 1);
+		EXPECT(p && p->has_root && Near(DistFrom(*p, kAx, kAy), v.radius, 0.05f));
+		EXPECT(b.xforms.count(UnitKeyOf(0, 4001)) && Near(b.xforms.at(UnitKeyOf(0, 4001)).lift, v.lift, 1e-3f));
+		if(LogCount(v.note) != 1)
+		{
+			printf("  values: no line \"%s\"; the log:\n", v.note);
+			for(const std::string& s : g_log)
+				printf("    %s\n", s.c_str());
+		}
+		EXPECT(LogCount(v.note) == 1);
+		f.core.build(nullptr, &f.grid, 1200, b);   // a second frame: the line is not repeated
+		EXPECT(LogCount(v.note) == 1 && LogCount("LOUD") == 0);
+	}
+	return true;
+}
+
+// InterceptLookOfValue: 1-4 name looks (a)-(d), anything else none (the look untouched); a fixed-look extra keeps its look
+// whatever the value and says no look line; the product's maker list makes the value-driven form
+bool CaseValueNames()
+{
+	using srvextras::InterceptLookOfValue;
+	PatrolLook l;
+	l.speed = 7.0f;   // a marker: untouched by a value that names no look
+	const char* n = "unset";
+	for(int v : {0, -1, 5, 27})
+		EXPECT(!InterceptLookOfValue(v, l, &n) && l.speed == 7.0f && strcmp(n, "unset") == 0);
+	EXPECT(InterceptLookOfValue(1, l, &n) && l.radiusShare == 0.5f && l.radiusPlots == 0 && l.absolute && l.altitude == 90.0f &&
+	       strcmp(n, "look (a) half range at z 90") == 0 && l.speed == 24.0f);
+	EXPECT(InterceptLookOfValue(2, l, &n) && l.radiusShare == 1.0f && l.radiusPlots == 0 && l.absolute &&
+	       strcmp(n, "look (b) full range at z 90") == 0);
+	EXPECT(InterceptLookOfValue(3, l, &n) && l.radiusShare == 0.5f && !l.absolute && l.lift == 40.0f &&
+	       strcmp(n, "look (c) half range 40 above the base") == 0);
+	EXPECT(InterceptLookOfValue(4, l) && l.radiusPlots == 1.5f && l.absolute && l.altitude == 90.0f);
+	// a fixed-look extra on the real row: look (d) with AirInterceptPatrol = 1, no look line
+	{
+		g_log.clear();
+		const char* text = "[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 1\n";
+		Vp64Opt::Options o;
+		Vp64Opt::Parse(text, strlen(text), o, [](void*, const char*) {}, nullptr);
+		std::vector<std::unique_ptr<srvextras::UnitExtra>> list;
+		list.push_back(srvextras::MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol, srvextras::PatrolLookD()));
+		std::unique_ptr<UnitsExtras> m = srvextras::MakeUnitsExtrasWith(std::move(list));
+		m->setLog([](void*, const char* line) { Log(line); }, nullptr);
+		m->configure(o, true);
+		Fixture f;
+		Lookups lk = TestLookups();
+		lk.airInterceptRange = {{kFighter, 8}, {kBomber, 0}};
+		f.core.setDatabase(lk, nullptr);
+		f.core.setExtras(m.get());
+		f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 5, 23)}, 1050);
+		BuiltFrame b;
+		f.core.build(nullptr, &f.grid, 1100, b);
+		const cu::UnitInput* p = Find(b, 0, 4001);
+		EXPECT(m->anyOn() && p && p->has_root && Near(DistFrom(*p, kAx, kAy), 96, 0.05f) && LogCount(": look (") == 0);
+	}
+	// the product's maker list: AirInterceptPatrol made from its row, the look from the value (= 2: look (b))
+	{
+		g_log.clear();
+		const char* text = "[Extras]\nEnableVisualAdditions = 1\nAirInterceptPatrol = 2\nFixAirBases = 0\nFixUnitPlacement = 0\n"
+		                   "GarrisonVisible = 0\nShipsMoored = 0\nPerimeterGarrisons = 0\nAirRebaseFlight = 0\n";
+		Vp64Opt::Options o;
+		Vp64Opt::Parse(text, strlen(text), o, [](void*, const char*) {}, nullptr);
+		std::unique_ptr<UnitsExtras> feat = srvextras::MakeUnitsExtrasImpl();
+		feat->setLog([](void*, const char* line) { Log(line); }, nullptr);
+		feat->configure(o, true);
+		EXPECT(feat->anyOn() && feat->inEffect() == 1 && LogCount("units extra AirInterceptPatrol: in effect") == 1);
+		Fixture f;
+		Lookups lk = TestLookups();
+		lk.airInterceptRange = {{kFighter, 8}, {kBomber, 0}};
+		f.core.setDatabase(lk, nullptr);
+		f.core.setExtras(feat.get());
+		f.feed(feat.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 5, 23)}, 1050);
+		BuiltFrame b;
+		f.core.build(nullptr, &f.grid, 1100, b);
+		const cu::UnitInput* p = Find(b, 0, 4001);
+		EXPECT(p && p->has_root && Near(DistFrom(*p, kAx, kAy), 512, 0.05f));
+		EXPECT(LogCount("units extra AirInterceptPatrol: look (b) full range at z 90 (AirInterceptPatrol = 2)") == 1);
+	}
+	return true;
+}
+
 // A unit held in a fight: no override; on the ring again once released
 bool CaseHeld()
 {
@@ -694,6 +832,116 @@ bool CaseHeld()
 	EXPECT(m->animating());
 	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kLoadBegin, 0, 0)}, 1350);
 	EXPECT(!m->animating());
+	return true;
+}
+
+// Ticket 5196 (hunk H3): the patrol's planes fly the flight clip. The controller's feed (AnimFeed) on the scene: one `move`
+// (1400) at the close of the take-off's first frame, nothing on the ring, one `arrive` (1000) at the close of the first frame
+// after the landing; a patrol held in a fight gets no event and its move again once released; no other unit gets one
+int FlightEvents(const c5r::unitanim::TimelineFrame& tf, int owner, int id, c5r::unitanim::EventKind k)
+{
+	int n = 0;
+	for(const c5r::unitanim::TimelineEvent& ev : tf.events)
+		n += ev.player == owner && ev.id == id && ev.kind == k;
+	return n;
+}
+int FlightEventsAll(const c5r::unitanim::TimelineFrame& tf, c5r::unitanim::EventKind k)
+{
+	int n = 0;
+	for(const c5r::unitanim::TimelineEvent& ev : tf.events)
+		n += ev.kind == k;
+	return n;
+}
+
+bool CaseFlightClip()
+{
+	namespace ca = c5r::unitanim;
+	g_log.clear();
+	Fixture f(38250);
+	ForcedOn* x = new ForcedOn();
+	std::unique_ptr<UnitsExtras> m = Module(x);
+	f.core.setExtras(m.get());
+	AnimFeed feed;
+	f.core.setAnimFeed(&feed);
+	feed.start();
+	ca::TimelineFrame tf;
+	std::vector<cu::PlayerInput> pl;
+	BuiltFrame b;
+	int64_t fid = 1;
+	auto frame = [&](double t) {
+		f.core.build(nullptr, &f.grid, t, b, fid);
+		feed.close(f.core, t, fid, tf, pl);
+		fid++;
+	};
+	frame(1000);   // the start's creates
+	EXPECT(feed.holds(0, 4001) && FlightEventsAll(tf, ca::EventKind::Move) == 0);
+	// the order (0 -> 5): at the take-off's first frame (lift 0, on the ground) the move
+	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 0, 23)}, 9990);
+	frame(10000);
+	EXPECT(FlightEvents(tf, 0, 4001, ca::EventKind::Move) == 1 && FlightEventsAll(tf, ca::EventKind::Move) == 1 &&
+	       FlightEventsAll(tf, ca::EventKind::Arrive) == 0 && feed.givenFlying(0, 4001));
+	// the take-off, the ring, the landing: no further event
+	for(double t : {13000.0, 16000.0, 20000.0, 30000.0})
+	{
+		frame(t);
+		EXPECT(FlightEventsAll(tf, ca::EventKind::Move) == 0 && FlightEventsAll(tf, ca::EventKind::Arrive) == 0);
+	}
+	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 0, 5, 23)}, 30010);
+	for(double t : {30020.0, 33000.0, 36000.0})
+	{
+		frame(t);
+		EXPECT(FlightEventsAll(tf, ca::EventKind::Move) == 0 && FlightEventsAll(tf, ca::EventKind::Arrive) == 0 &&
+		       feed.givenFlying(0, 4001));
+	}
+	frame(36100);   // landed: stock's parked formation, the arrive
+	EXPECT(FlightEvents(tf, 0, 4001, ca::EventKind::Arrive) == 1 && FlightEventsAll(tf, ca::EventKind::Arrive) == 1 &&
+	       FlightEventsAll(tf, ca::EventKind::Move) == 0 && !feed.givenFlying(0, 4001) && feed.flyingUnits() == 0);
+	frame(36200);
+	EXPECT(tf.events.empty());
+	// the ally's patrol (player 3), held in a fight on the ring: no event while held (the fight owns the figures), the move
+	// again once released
+	f.feed(m.get(), {Ev(f.seq++, SrvFeed::kUnitActivityChanged, 3, 1001, 5, 5, 27)}, 40000);
+	frame(40010);
+	EXPECT(FlightEvents(tf, 3, 1001, ca::EventKind::Move) == 1);
+	f.core.setHeldInFight(3, 1001, true);
+	frame(41000);
+	frame(42000);
+	EXPECT(tf.events.empty() && !feed.givenFlying(3, 1001) && feed.counters().flightForgot == 1);
+	f.core.setHeldInFight(3, 1001, false);
+	frame(43000);
+	EXPECT(FlightEvents(tf, 3, 1001, ca::EventKind::Move) == 1 && tf.events.size() == 1);
+	EXPECT(feed.counters().flightMoves == 3 && feed.counters().flightArrives == 1 && feed.counters().flightNoFacing == 0);
+	// E2: the flag off: no flight event, the controller's frames as with no module
+	Fixture g(38250), h(38250);
+	ForcedOn* y = new ForcedOn();
+	y->on = false;
+	std::unique_ptr<UnitsExtras> mg = Module(y);
+	g.core.setExtras(mg.get());
+	AnimFeed fg, fh;
+	g.core.setAnimFeed(&fg);
+	h.core.setAnimFeed(&fh);
+	fg.start();
+	fh.start();
+	for(int i = 0; i < 4; ++i)
+	{
+		if(i == 1)
+		{
+			g.feed(mg.get(), {Ev(g.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 0, 23)}, 9990);
+			h.feed(nullptr, {Ev(h.seq++, SrvFeed::kUnitActivityChanged, 0, 4001, 5, 0, 23)}, 9990);
+		}
+		const double t = 1000 + 3000.0 * i;
+		BuiltFrame bg, bh;
+		ca::TimelineFrame tg, th;
+		g.core.build(nullptr, &g.grid, t, bg, i + 1);
+		fg.close(g.core, t, i + 1, tg, pl);
+		h.core.build(nullptr, &h.grid, t, bh, i + 1);
+		fh.close(h.core, t, i + 1, th, pl);
+		EXPECT(tg.events.size() == th.events.size() && FlightEventsAll(tg, ca::EventKind::Move) == 0);
+		for(size_t k = 0; k < tg.events.size(); ++k)
+			EXPECT(tg.events[k].kind == th.events[k].kind && tg.events[k].player == th.events[k].player &&
+			       tg.events[k].id == th.events[k].id && tg.events[k].a == th.events[k].a);
+	}
+	EXPECT(fg.counters().flightMoves == 0 && fg.flyingUnits() == 0);
 	return true;
 }
 
@@ -754,7 +1002,8 @@ const Case kCases[] = {{"intercept_math", CaseMath},   {"intercept_choice", Case
                        {"intercept_arcs", CaseArcs},   {"intercept_off", CaseOff},       {"intercept_db_ranges", CaseDbRanges},
                        {"intercept_held", CaseHeld},   {"intercept_fixed_ring", CaseFixedRing},
                        {"intercept_promotion_note", CasePromotionNote}, {"intercept_no_activity_note", CaseNoActivityNote},
-                       {"intercept_cost", CaseCost}};
+                       {"intercept_cost", CaseCost},   {"intercept_values", CaseValues},
+                       {"intercept_value_names", CaseValueNames}, {"intercept_flight_clip", CaseFlightClip}};
 
 }  // namespace
 

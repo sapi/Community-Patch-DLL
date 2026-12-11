@@ -5,14 +5,19 @@
 #include "srv_remote.h"
 #include "srv_remote_feed.h"  // issue 3303: the renderer's feed takes its plot snapshot in LeaveUpdate
 #include "srv_budget.h"       // ticket 4652: the turn budget (VP64_TURN_BUDGET=1; off: one bool test per hook)
+#include "srv_save_readahead.h"    // ticket 5252: a save load's read-ahead
+#include "srv_remote_savemods.h"   // ticket 5252: FindSaveBody (the bound)
 #include "vp_ids.gen.h"
 #include "server_hooks.gen.h"
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters
 #include <FireWorks/FMemoryStream.h>
 #include <stdio.h>
 #include <string.h>
+#include <algorithm>
+#include <atomic>
 #include <exception>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -85,6 +90,7 @@ namespace
 		case vpw::kRt_Canon: return "kRt_Canon";
 		case vpw::kRt_LockSync: return "kRt_LockSync";
 		case vpw::kRt_PlotBatch: return "kRt_PlotBatch";
+		case vpw::kRt_LuaSweep: return "kRt_LuaSweep";  // ticket 5242
 		case vpw::kRtE_DbOps: return "kRtE_DbOps";
 		case vpw::kRtE_DbFingerprint: return "kRtE_DbFingerprint";
 		case vpw::kRtE_LuaRunChunk: return "kRtE_LuaRunChunk";
@@ -237,53 +243,146 @@ namespace
 	thread_local std::vector<Frame> t_frames;
 
 	// ---- stream sessions (kRt_StreamOpen) ----
-	// Issue 2500 (live): a pull session's stream fetches exactly the bytes the DLL reads from the engine stream
-	// (kRtE_StreamRead), keeping everything pulled so SetPosition inside it works; never reads ahead.
+	// Issue 2500 (live): a pull session's stream fetches the bytes the DLL reads from the engine stream
+	// (kRtE_StreamRead), keeping everything pulled so SetPosition inside it works. Ticket 5252: a session of a save load
+	// (attached to its SrvReadAhead::Load) may get a block past the DLL's read, bounded by the save file's body; without
+	// a load it pulls exactly as before.
+	// Ticket 5269: a DLL read above vpw::kStreamReadPiece is pulled in pieces; the read-ahead's block is the same size.
+	static_assert(SrvReadAhead::kBlockBytes == vpw::kStreamReadPiece,
+	              "the read-ahead block (srv_save_readahead.h) and the pull piece (vp_wire.h) must be one size");
+	uint32_t s_uLoadMaxRead = 0;    // the largest single DLL read of the load in progress (its thread only)
+	uint64_t s_uLoadPieced = 0;     // DLL reads of that load above a piece (pulled in pieces)
+	long s_lPiecedReads = 0;        // DLL reads above a piece outside any load (pulled in pieces)
+	void NotePiecedRead(unsigned int n, bool bLoad)
+	{
+		if(bLoad)
+		{
+			++s_uLoadPieced;
+			return;
+		}
+		const long c = InterlockedIncrement(&s_lPiecedReads);
+		if(ShouldLog(c))
+			SrvLog("remote: pull session: a %u-byte DLL read pulled in pieces of at most %u bytes (ticket 5269; %ld so far)", n,
+			       vpw::kStreamReadPiece, c);
+	}
 	class PullStream : public FMemoryStream
 	{
 	public:
-		explicit PullStream(uint32_t token) : m_token(token) { FMemoryStream::Init(0, NULL, false); }
+		PullStream(uint32_t token, bool hasPos, uint32_t key, uint32_t abs, uint32_t flags)
+		    : m_token(token), m_hasPos(hasPos), m_key(key), m_abs(abs), m_flags(flags)
+		{
+			FMemoryStream::Init(0, NULL, false);
+		}
 		unsigned int ReadIt(unsigned int byteCount, void* buffer) override
 		{
+			NoteRead(byteCount);
 			Ensure(byteCount);
 			return FMemoryStream::ReadIt(byteCount, buffer);
 		}
 		void Skip(unsigned int delta) override
 		{
+			if(!m_seeking)
+				NoteRead(delta);
 			Ensure(delta);
 			FMemoryStream::Skip(delta);
+		}
+		// Ticket 5269 (2026-12-06, live FIX0): FireWorks' SetPosition moves through the virtual Skip (a seek to the end
+		// of a 12,787,880-byte session showed as a "DLL read" of that size), so a seek is not counted as a read
+		void SetPosition(unsigned int position) override
+		{
+			const bool was = m_seeking;
+			m_seeking = true;
+			FMemoryStream::SetPosition(position);
+			m_seeking = was;
 		}
 		bool AtEnd() const override { return false; }
 		unsigned int GetSizeLeft() const override { return 0x7FFFFFFFu; }
 		uint64_t Pulls() const { return m_pulls; }
-		const std::string& Bytes() const { return m_buf; }   // ticket 5245: every byte pulled so far
+		// ticket 5245: every byte pulled so far (ticket 5252: of a load's session, after each call what it consumed)
+		const std::string& Bytes() const { return m_buf; }
+		// Ticket 5252: the proxy named the engine stream (key) and the session's absolute start (abs); flags bit 0: the
+		// options key [Performance] SaveStreamReadAhead
+		bool HasPos() const { return m_hasPos; }
+		uint32_t Key() const { return m_key; }
+		uint32_t Abs() const { return m_abs; }
+		bool ReadAheadAllowed() const { return (m_flags & vpw::kStreamPullReadAhead) != 0; }
+		void Attach(const std::shared_ptr<SrvReadAhead::Load>& load) { m_load = load; }
+		const std::shared_ptr<SrvReadAhead::Load>& AttachedLoad() const { return m_load; }
+		// Ticket 5252: the end of a served call that read this session: bytes a block brought past its position go to
+		// the load's carry for the next session
+		void AtCallEnd()
+		{
+			if(!m_load)
+				return;
+			const unsigned int pos = GetPosition();
+			m_load->SessionEnd(m_abs, m_buf, pos);
+			FMemoryStream::Init((int)m_buf.size(), m_buf.empty() ? NULL : m_buf.data(), false);
+			SetPosition(pos);  // ticket 5269: the seek is not a DLL read
+		}
 
 	private:
-		void Ensure(unsigned int n)
+		// Ticket 5269: the largest single DLL read of a save load (reported in the load's report line; the load's sessions
+		// are read only on the load's thread)
+		void NoteRead(unsigned int n)
 		{
-			const unsigned int pos = GetPosition();
-			if((uint64_t)pos + n <= m_buf.size())
-				return;
-			const uint32_t want = (uint32_t)((uint64_t)pos + n - m_buf.size());
+			if(m_load && n > s_uLoadMaxRead)
+				s_uLoadMaxRead = n;
+		}
+		// One kRtE_StreamRead: want bytes and up to ahead more (ticket 5252; the field is sent only when ahead > 0, so
+		// an exact pull crosses as before)
+		void Pull(uint32_t want, uint32_t ahead, std::string& out)
+		{
 			vpipc::Channel& ch = SrvRt::Chan();
 			vpipc::Writer& w = SrvRt::Begin(ch, vpw::kRtE_StreamRead);
 			w.u32(m_token);
 			w.u32(want);
+			if(ahead)
+				w.u32(ahead);
 			vpipc::Reader r;
 			if(SrvRt::End(ch, vpw::kRtE_StreamRead, r))
 			{
 				uint32_t got = 0;
 				const uint8_t* p = r.bytes(&got);
 				if(p && got)
-					m_buf.append(reinterpret_cast<const char*>(p), got);
+					out.append(reinterpret_cast<const char*>(p), got);
 			}
 			++m_pulls;
+		}
+		// Ticket 5269: a DLL read above vpw::kStreamReadPiece is fetched in pulls of at most a piece (the load's Fill cuts
+		// it the same way), so the proxy in the 32-bit EXE never holds more than a piece of it; the DLL still gets the
+		// whole read from m_buf in one ReadIt.
+		void Ensure(unsigned int n)
+		{
+			const unsigned int pos = GetPosition();
+			if((uint64_t)pos + n <= m_buf.size())
+				return;
+			if(n > vpw::kStreamReadPiece)
+				NotePiecedRead(n, m_load != nullptr);
+			if(m_load)
+				m_load->Fill(m_abs, m_buf, (size_t)pos + n,
+				             [this](uint32_t want, uint32_t ahead, std::string& out) { Pull(want, ahead, out); });
+			else
+			{
+				const size_t needEnd = (size_t)pos + n;
+				while(m_buf.size() < needEnd)
+				{
+					const size_t at = m_buf.size();
+					const uint32_t want = (uint32_t)std::min<size_t>(needEnd - at, vpw::kStreamReadPiece);
+					Pull(want, 0, m_buf);
+					if(m_buf.size() - at < want)
+						break;  // the engine gave fewer bytes (a failed call): the stream reads what it has, as before
+				}
+			}
 			FMemoryStream::Init((int)m_buf.size(), m_buf.data(), false);
-			FMemoryStream::SetPosition(pos);
+			SetPosition(pos);  // ticket 5269: the seek is not a DLL read
 		}
 		uint32_t m_token;
+		bool m_hasPos;
+		uint32_t m_key, m_abs, m_flags;
+		std::shared_ptr<SrvReadAhead::Load> m_load;
 		std::string m_buf;
 		uint64_t m_pulls = 0;
+		bool m_seeking = false;  // ticket 5269: inside SetPosition (its Skip is not a DLL read)
 	};
 
 	struct Session
@@ -325,6 +424,7 @@ namespace
 	{
 		FDataStream* s;
 		uint32_t start;
+		PullStream* pull;   // ticket 5252: the pull session behind s (NULL for a session over a copy)
 	};
 	thread_local std::vector<StreamUse> t_streamIn;
 	// Ticket 5248: the memory stream of an out parameter and the proxy's push token for its engine stream (0 = none).
@@ -336,6 +436,64 @@ namespace
 	thread_local std::vector<StreamOutUse> t_streamOut;
 	long s_lPushes = 0, s_lPushFails = 0;
 	long s_lStreamProblems = 0;
+
+	// Ticket 5252: the save load in progress (opened by ServerHook_ICvGame2_Read before the save-variant check reads,
+	// closed after ICvGame1::ReadSupportingClassData, by the next load or at the server's end): the pull sessions that
+	// continue it read ahead (srv_save_readahead.h). One line per load in the report.
+	std::shared_ptr<SrvReadAhead::Load> s_load;   // under s_csStreams
+	std::atomic<bool> s_bLoadOpen{false};          // a cheap test for OnCall
+	DWORD s_dwLoadThread = 0;                      // the thread that reads the load (its sessions are read only there)
+
+	// The save whose body begins with the load's first bytes, inflated whole (the search thread; read-only)
+	SrvReadAhead::Found FindForReadAhead(const std::string& prefix)
+	{
+		SrvReadAhead::Found f;
+		f.ok = SrvSaveMods::FindSaveBody(prefix, f.file, f.body, f.why);
+		return f;
+	}
+	// VP_SERVER_TEST_READAHEAD_SYNC=1 (hutest's read-ahead scenarios): the search runs inline, so the counts repeat
+	bool ReadAheadSync()
+	{
+		char sz[8] = "";
+		return GetEnvironmentVariableA("VP_SERVER_TEST_READAHEAD_SYNC", sz, sizeof(sz)) && sz[0] == '1';
+	}
+	// TEST ONLY (MC-B #31627): server.cfg test_save_read_ahead=1 allows the read-ahead whatever the proxy's flag says
+	// (until the options key [Performance] SaveStreamReadAhead lands the proxy sends it 0; a test sets the line through
+	// vpproxy.ini's server_cfg_extra). Read once; one LOUD line when set.
+	bool ReadAheadTestSwitch()
+	{
+		static const bool s_b = SrvCfgStr("test_save_read_ahead", "0") == "1";
+		static bool s_bLogged = false;
+		if(s_b && !s_bLogged)
+		{
+			s_bLogged = true;
+			SrvLog("remote: LOUD: TEST ONLY: test_save_read_ahead=1: save loads read ahead whatever the proxy's flag (ticket 5252)");
+		}
+		return s_b;
+	}
+
+	// Closes the load in progress (under nothing): its line into the report. The load's counters change only on the
+	// thread that reads it; from another thread (a report written while it reads) only a note.
+	void CloseLoad(const char* szWhen)
+	{
+		std::shared_ptr<SrvReadAhead::Load> l;
+		EnterCriticalSection(&s_csStreams);
+		l.swap(s_load);
+		const DWORD dwThread = s_dwLoadThread;
+		s_bLoadOpen.store(false, std::memory_order_relaxed);
+		LeaveCriticalSection(&s_csStreams);
+		if(!l)
+			return;
+		if(dwThread == GetCurrentThreadId())
+		{
+			SrvRemote::Report("%s (%s)", l->Summary().c_str(), szWhen);
+			// ticket 5269: how large the DLL's reads of this load were (above a piece they were pulled in pieces)
+			SrvRemote::Report("save stream reads: largest DLL read %u bytes; %llu reads above %u bytes pulled in pieces (ticket 5269)",
+			                  s_uLoadMaxRead, (unsigned long long)s_uLoadPieced, vpw::kStreamReadPiece);
+		}
+		else
+			SrvRemote::Report("save stream: a load was being read on another thread (%s; ticket 5252)", szWhen);
+	}
 }
 
 // =====================================================================================================================
@@ -485,6 +643,14 @@ void OnCall(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args, vpi
 			throw;
 		SaveReadThrew(method, NULL);
 	}
+	// Ticket 5252: the EXE's last read of a save body is ICvGame1::ReadSupportingClassData: the load's read-ahead ends
+	// (a load is open only between ICvGame1::Read and that call: one relaxed load per served call otherwise)
+	if(s_bLoadOpen.load(std::memory_order_relaxed) && (method >> 16) != vpw::kRtTypeProxyToServer && !IsOutbound(method))
+	{
+		const char* sz = vpk_method_key(method);
+		if(sz && strstr(sz, "::ReadSupportingClassData(FDataStream"))
+			EndLoadReadAhead("after ICvGame1::ReadSupportingClassData");
+	}
 	if(!bKnown)
 	{
 		const long n = InterlockedIncrement(&s_lUnknownMethods);
@@ -513,18 +679,54 @@ void OnPost(void*, vpipc::Channel& ch, uint32_t method, vpipc::Reader& args)
 		SrvLog("remote: unexpected post 0x%08x on channel %u (ignored)", method, ch.index());
 }
 
-uint32_t StreamOpenPull(uint32_t token)
+uint32_t StreamOpenPull(uint32_t token, bool hasPos, uint32_t key, uint32_t abs, uint32_t flags)
 {
 	Session* s = new Session();
-	s->pull = new PullStream(token);
+	s->pull = new PullStream(token, hasPos, key, abs, flags);
 	EnterCriticalSection(&s_csStreams);
 	const uint32_t id = s_uNextSession++;
 	s_sessions[id] = s;
 	TrimSessionsLocked();
+	// Ticket 5252: the next session of the load in progress (the same engine stream, exactly where the load's sessions
+	// stopped) continues its read-ahead
+	const bool attached = hasPos && s_load && s_load->Contiguous(key, abs);
+	if(attached)
+		s->pull->Attach(s_load);
 	LeaveCriticalSection(&s_csStreams);
-	SrvLog("remote: stream session %u: pull session over proxy stream token %u (engine stream of unknown size)", id, token);
+	SrvLog("remote: stream session %u: pull session over proxy stream token %u (engine stream of unknown size)%s", id,
+	       token, attached ? ", continues the save load" : "");
 	return id;
 }
+
+// Ticket 5252: opens the read-ahead of a save load on the pull session the server's ICvGame1::Read hook reads (before the
+// save-variant check's own reads); the load before it, if still open, is closed first.
+void BeginLoadReadAhead(FDataStream& s)
+{
+	PullStream* pull = NULL;
+	EnterCriticalSection(&s_csStreams);
+	for(std::map<uint32_t, Session*>::iterator it = s_sessions.begin(); it != s_sessions.end(); ++it)
+		if(it->second->pull == &s)
+			pull = it->second->pull;
+	LeaveCriticalSection(&s_csStreams);
+	CloseLoad("a new load began before this one's end was seen");
+	if(!pull || !pull->HasPos())
+		return;  // a session over a copy (known size), or a proxy without the 5252 fields: as before
+	std::shared_ptr<SrvReadAhead::Load> l =
+	    std::make_shared<SrvReadAhead::Load>(pull->Key(), pull->Abs(), pull->ReadAheadAllowed() || ReadAheadTestSwitch(), &FindForReadAhead,
+	                                         ReadAheadSync(), pull->Bytes());
+	pull->Attach(l);
+	s_uLoadMaxRead = 0;  // ticket 5269
+	s_uLoadPieced = 0;
+	EnterCriticalSection(&s_csStreams);
+	s_load = l;
+	s_dwLoadThread = GetCurrentThreadId();
+	s_bLoadOpen.store(true, std::memory_order_relaxed);
+	LeaveCriticalSection(&s_csStreams);
+}
+
+// Ticket 5252: the load in progress ends after the served call that read the supporting classes (the EXE's last read of
+// the body), or at the server's end
+void EndLoadReadAhead(const char* szWhen) { CloseLoad(szWhen); }
 
 uint32_t StreamOpen(const uint8_t* p, uint32_t n)
 {
@@ -872,10 +1074,11 @@ FDataStream& StreamIn(vpipc::Reader& args)
 	const uint32_t id = args.u32();
 	const uint32_t off = args.u32();
 	FDataStream* s = NULL;
+	PullStream* pull = NULL;
 	EnterCriticalSection(&s_csStreams);
 	std::map<uint32_t, Session*>::iterator it = s_sessions.find(id);
 	if(it != s_sessions.end() && it->second->pull)
-		s = it->second->pull;
+		s = pull = it->second->pull;
 	else if(it != s_sessions.end() && off <= it->second->bytes.size())
 		s = &it->second->stream;
 	LeaveCriticalSection(&s_csStreams);
@@ -893,6 +1096,7 @@ FDataStream& StreamIn(vpipc::Reader& args)
 	StreamUse u;
 	u.s = s;
 	u.start = s->GetPosition();
+	u.pull = pull;
 	t_streamIn.push_back(u);
 	return *s;
 }
@@ -902,6 +1106,8 @@ void StreamInRet(vpipc::Writer& ret, FDataStream& s)
 	for(size_t i = t_streamIn.size(); i-- > 0;)
 		if(t_streamIn[i].s == &s)
 		{
+			if(t_streamIn[i].pull)
+				t_streamIn[i].pull->AtCallEnd();   // ticket 5252: a block's bytes past the DLL's position go on
 			ret.u32(s.GetPosition() - t_streamIn[i].start);
 			t_streamIn.erase(t_streamIn.begin() + i);
 			return;

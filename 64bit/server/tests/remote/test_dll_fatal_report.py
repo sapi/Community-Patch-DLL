@@ -18,8 +18,10 @@ and a SteamID64 for the scrub). Cases:
              calls (the unit's texts), "still running" in [exe], server.log's last FAILED or LOUD line = the dll-fatal LOUD
              line, the tails, popup-summary.txt "The game stopped on an internal check in the game's DLL (dll-fatal: ...
              at dll_fatal_standin.cpp:<line>)", nothing unscrubbed; the helper once as popup --report "<folder>" --options
-             "<proxy>\\vpproxy.ini"; dll-fatal.txt names the folder; the fail hook ran
-  msg        StandinCheckMsg(-1): the same, message "improvement -1 is out of range"
+             "<proxy>\\vpproxy.ini"; dll-fatal.txt names the folder; the fail hook ran; ticket 5365:
+             shell_composite.log.tail.txt (the last 64 KB of <player>\\Logs\\shell_composite.log, scrubbed) attached and
+             listed under [attachments]
+  msg       StandinCheckMsg(-1): the same, message "improvement -1 is out of range"
   no-lua     unit_lua=0: "the Lua call that led there: none on this thread"
   twice      the check fails on two threads at once: one report, one helper, the filter sees the report
   bare       a ud2 with no call before it: a report that says the text could not be read and why
@@ -90,6 +92,8 @@ def unit_cases(s, unit, standin, fake, tag, env_base=None):
     for name, what, msg, line in (('check', 'check', '(none)', line_a),
                                   ('msg', 'msg', 'improvement -1 is out of range', line_b)):
         c = ecr.Case(root, name, unit, fake)
+        # ticket 5365: the compositor's log in <player>/Logs (the dll-fatal report attaches its last 64 KB too)
+        (c.player / 'Logs' / 'shell_composite.log').write_text(ecr.composite_log(), encoding='utf-8')
         rc, out = run(c, what, standin, E())
         fl = filter_line(out)
         dirs = c.report_dirs()
@@ -124,10 +128,11 @@ def unit_cases(s, unit, standin, fake, tag, env_base=None):
                         r'check', r) is not None, r[:1800])
         check('%s %s: the DLL\'s crashlogs named; title names ticket 0422' % (tag, name),
               'The DLL writes its own crashlogs\\crashes.log and a minidump into ' in r and
-              'the DLL stopped on a failed check, ticket 0422)' in r, '')
+              'the DLL stopped on a failed check)' in r, '')
         names = files(folder)
         for t in ('server.log', 'vpproxy.log', 'render.log', 'Lua.log'):
             check('%s %s: %s.tail.txt attached' % (tag, name, t), (t + '.tail.txt') in names, str(names))
+        ecr.check_composite(tag, name, folder)   # ticket 5365
         summ = text(folder / 'popup-summary.txt')
         check('%s %s: popup-summary.txt names the check and its place' % (tag, name),
               summ.startswith('The game stopped on an internal check in the game\'s DLL (dll-fatal: eImprovementNum > -1 at '

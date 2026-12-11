@@ -44,7 +44,8 @@ Server only; nothing in `shell/`. Files: `server/src/render/landmarks/srv_models
   still turns everything off. A bundle records `render_models_store`; a bundle without it (before 0789) replays with the
   store off (0709's keep, what its live side drew).
 - **Counters** (R3; the Architect's section 9 for 0788): render.log gets a line of its own each second and at the totals
-  (the models line is near the log's 1,536-character body, `srv_render_common.cpp` Emit):
+  (the models line is near the log's 1,536-character body, `srv_render_common.cpp` Emit; 4,096 since ticket 5273,
+  2026-12-06, unit-combat-server.md 18.96.1):
   `models store: on= entries= refl_entries= kb= pool= reentry= absent= cut= refl_kept= bridged= still_bridged= removed=
   evicted= handover frames= recs= inst= taps cut= skipped_cut= gen_changes= latch_changes= passed_not_in_set=
   passed_bit_off= missed checked= inst= known= frames=`. `still_bridged` > 0 is LOUD (at most every 10 s: a fault in the

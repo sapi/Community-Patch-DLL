@@ -65,6 +65,16 @@ from stages.lock import lock_text
 
 DEPENDS = ['survey', 'branches', 'testdata', 'lock']  # testdata: the smoke database (MC #414)
 DLL = 'CvGameCore_Expansion2.dll'
+# Ticket 5135 (D366): server/build_server.py links the server as VP64Server.exe; a layout made before has server.exe
+SERVER_EXE = 'VP64Server.exe'
+SERVER_KEYS = ('bin/VP64Server.exe', 'bin/server.exe')   # x64_hashes keys of the server, new name first
+
+
+def server_hash(xhashes):
+    """Ticket 5135: the server's entry of a layout's x64_hashes under either name ({} when neither is there)."""
+    return next((xhashes[k] for k in SERVER_KEYS if k in (xhashes or {})), {})
+
+
 LLVM_BIN = 'C:\\Program Files\\LLVM\\bin'
 # The instance-aware instruments patches by the upstream base each was resolved on (issue 0310), oldest base first. With
 # no --ia-patch (config ia_patch = BY_BASE) the -ia step takes the patch whose base is the newest of these that the i0
@@ -625,8 +635,8 @@ def build_x64(ctx, commit, src: Path, unlocked: bool, out: Path, major: int = 22
         return StageResult.failed(f'server/build_server.py exit {r.rc}; {r.log}\n{r.tail(10)}'), None
     # bin/vp64fonts.exe and bin/vp64uiart.exe (fonts/ and uiart/, built by server/build_server.py beside civ5save.exe):
     # the installer build refuses a layout without either
-    need = [out / 'bin' / DLL, out / 'bin' / 'server.exe', out / 'proxy' / 'bin' / DLL, out / 'bin' / 'vp64fonts.exe',
-            out / 'bin' / 'vp64uiart.exe']
+    need = [out / 'bin' / DLL, out / 'bin' / SERVER_EXE, out / 'proxy' / 'bin' / DLL,   # ticket 5135: VP64Server.exe
+            out / 'bin' / 'vp64fonts.exe', out / 'bin' / 'vp64uiart.exe']
     missing = [str(p) for p in need if not p.is_file()]
     if missing:
         return StageResult.failed(f'build_server.py exit 0 but missing: {", ".join(missing)}'), None
@@ -944,8 +954,8 @@ def run(ctx):
                                       + (f'; --major-civs {major}, smoke {rec.get("smoke_major_civs")}' if msfx else '')
                                       + (f'; release-pgo, profile {rec.get("profile_sha256")}'
                                          if rec.get('x64_config') == 'release-pgo' else ''),
-        major_key('release', major): f'{xdir} (DLL {xhashes["bin/" + DLL]["sha256"]}, server.exe '
-                                     f'{xhashes.get("bin/server.exe", {}).get("sha256")}, proxy '
+        major_key('release', major): f'{xdir} (DLL {xhashes["bin/" + DLL]["sha256"]}, {SERVER_EXE} '
+                                     f'{server_hash(xhashes).get("sha256")}, proxy '
                                      f'{xhashes["proxy/bin/" + DLL]["sha256"]}'
                                      + (f', compositor {xhashes["proxy/bin/" + COMPOSITE]["sha256"]}' if comp else '')
                                      + ')'}),

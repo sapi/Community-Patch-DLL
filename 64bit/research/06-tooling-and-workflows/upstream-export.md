@@ -1919,3 +1919,240 @@ c5b6e21d1 --require-terms --no-env-terms` PASS (0 new findings); `test_safety_st
 **Not verified**: a real release with it (beta 7's is the first); a pin whose old pin sits more than 1,000 first-parent
 commits back (then `--dll-since`); an outside author whose name contains a private term would be re-authored to the
 handle (none known; the summary shows it).
+
+## 30. 5182's embark replay runner named an unexported evidence file; beta 7's takes do not run this guard (ticket 5220, after 5182, 2026-12-04) [C: export_deps runs on main and on the branch; L: the suite runs on the branch]
+
+5182 (eaf4e4c16, in beta 7's cut f36bffcc2) added `server/tests/effects/run_embark_scenes.py`. Its line 34 sets
+`CASES_JSON = server/evidence/0042/5182/cases5182.json` as the default of `--cases-json`. The script is exported
+(`server/tests/` is [product]); the evidence file is not. impl-5218 found it (MC-B #30413), and lead-0042 read it (#30415).
+The script is a maintainers' runner. Without the cases json, or its fixture, database, arm EXEs or install, it prints
+`run_embark_scenes: INPUT: missing ...` and exits 2. It also needs a game install and recorded fixtures, so an export
+cannot run it anyway. Moving the json under `server/tests/` would change 5182's evidence and the script for no gain.
+
+**Fix**: one line in `tools/export/tests/export_refs_allow.tsv`, in the form of the `render/tools/unitscene/oracle.py`
+lines: the pair, with the reason "default input (--cases-json) of the maintainers' embark replay; exit 2 (input missing)
+without it; it also needs an install and recorded fixtures (5182)".
+
+**Trap: `export_deps.py --rev REV` reads the refs allow-list from the working tree, not from REV** [C]. Only the export
+allow-list (`tools/export/allowlist.txt`) is read from the revision (`ALLOW_REFS = HERE / "export_refs_allow.tsv"`,
+`read_allow()`). A failing-first run of an older revision therefore needs that revision's `export_refs_allow.tsv` in the
+working tree for the run. Measured 2026-12-04, workstation:
+- main fdc9b02c3 with main's list: `1 new, 0 stale (78 listed)`, `NEW-REF server/tests/effects/run_embark_scenes.py
+  server/evidence/0042/5182/cases5182.json`, `FAIL (1)`, exit 1.
+- The branch (f840c36d9): `0 new, 0 stale (79 listed)`, `PASS`. 1,852 exported files, 427 scripts, 157 help runs, 0 failed.
+- Output is in `server/evidence/5220/`.
+
+**Beta 7's takes do not run `test_export_deps`** (the MC's question #30428) [C: evidence of the takes]:
+- The release take's `suites` stage on a same-cut base runs only the always-suites of `tools/suites/areas.json`
+  (`"always": ["safety-static", "export-gate"]`). 5097 step 2's hotfix take recorded "safety-static 55/55, export-gate
+  PASSED".
+- `export-gate`, the cut scripts' export preflight (`tools/release/evidence/5083/cut.sh`) and `package.py`'s export check
+  all run `tools/export/check.py`, the private-content check. That check does not run `export_deps.py`.
+- `test_export_deps` runs only in the `export-tests` suite. That suite is in the intermediate tier, and the suite map picks
+  it only for ranges that touch `tools/export/**` or `tools/tests/**` (area `export`).
+- So a NEW-REF like this one does not block a take. It shows on main's export suites, and in an export it is only a
+  dangling default path.
+- Not read: 5083's own tier report. Its work folder was not under `C:/c5-64bit-work/5083`.
+
+**The `export-tests` suite does not collect on main since 5172 (4142a433b, 2026-12-03)** [L 2026-12-04 17:19, workstation,
+branch f840c36d9 = main fdc9b02c3 plus the tsv line]:
+- Cause: 5172 added `tools/export/tests/test_check.py`. `tools/tests/export/test_check.py` (4700, 2026-11-17) has the
+  same basename, and neither folder has an `__init__.py`.
+- The suite (`tools/suites/areas.json`) runs `pytest tools/export/tests tools/tests` in one session. pytest's default
+  import mode stops with `import file mismatch` and exits 2 after 1 s, before any test runs.
+- Log: `server/evidence/5220/export-tests-collection-error.log`.
+- The folder `tools/export/tests` alone is not hit. A per-folder run, as in `unittest discover -s tools/export/tests` or
+  the runbook's by-hand pytest, still works, so per-folder runs (5218's "export without contributing") would not see it.
+- The last green run of the whole suite: 2026-11-29 (0912, 260 tests).
+- Fixed in 5220 (version 2, MC 2026-12-04 18:2x from MC-B #30507): `git mv tools/export/tests/test_check.py
+  tools/export/tests/test_export_check.py`; its own `Run:` line follows. The suite's targets then collect: 281 of 282
+  (1 deselected) in 0.4 s (`pytest --collect-only`, 2026-12-04). Rule: a test file in `tools/export/tests/` takes a
+  basename no other folder of the `export-tests` suite uses (`tools/tests/**` is in the same pytest session).
+- That 17:19 run was stopped at 17:58 for beta 7's rebuild (MC-B #30471). safety-static passed (55). The
+  export-contributing result was not reached.
+
+**The tools/export test runs after the rename** [L, workstation, branch 995a9a750 (main of 2026-12-04 23:19 merged) with
+5220, 2026-12-04 23:19 to 2026-12-05 01:48]. The machine was busy throughout: 5097's 5.4.8 builds, 5219's, 5222's, 5227's
+and w249's builds and tests. Logs are in `server/evidence/5220/run3..run5/`.
+
+- **The `export-tests` targets in one pytest session** (the suite's own command, run directly under `quietlock.py run`
+  with `--durations=30`):
+  - Result: 280 passed, 1 failed, 1 deselected in 3,028 s.
+  - The failure is `test_package.py::TestRepositoryTexts::test_readme_links_only_exported_files`. It asserts the old
+    upstream issues address, which D378's 1cc432a63 changed in `README.md`. 5218's branch fixes that assert. It is not
+    part of 5220.
+  - Slowest tests: `test_package`'s `TestOnTip` and `test_import_patch`'s `CleanApply` cases, 30 to 97 s each under
+    this load.
+- **The suite's 1800 s `timeout_s` is now too short under load.**
+  - `run_suites.py` takes the map's `timeout_s` over `--timeout`, so `--timeout 5400` did not lift it. Only
+    `timeout_s_by_tier` or a map edit changes it.
+  - With the suite runner it timed out twice: 173 tests done in run 3 (two lanes) and 179 in run 4 (alone). The one-session
+    run above took 3,028 s.
+  - Baseline: 1,059 s for 260 tests on 2026-11-29. Since then 5164 added 7 slow `test_package` cases (268 s).
+- **`export-contributing` hit its inner limit (a load timeout, not a pass)** [L, run 3, 23:20 to 00:20, two lanes beside
+  export-tests]:
+  - `export_suites.SUITE_TIMEOUT_S = 3600` ended the `release` folder inside the export at about 37%, with only
+    passes and skips so far.
+  - All three folders took 1,418 s on 2026-11-29.
+  - Not raised in 5220 (MC-B #30805). The rerun waits for a quiet window:
+    `python -I perf/quietlock/quietlock.py run --who <t> --what "<t> export-contributing" -- python -I tools/suites/run_suites.py --suites export-contributing --tier intermediate --out <dir>`.
+- **The rerun timed out again (run 6)** [L, impl-5220, workstation, 2026-12-05 17:05:30 to 18:07:08 EST, branch
+  c6ddb37a1, TEMP on F:]:
+  - Result: a load timeout, not a pass. The `release` folder hit `SUITE_TIMEOUT_S = 3600` at its 12% mark, with
+    passes and skips only and no failure. safety-static passed (55).
+  - Load: quietlock was empty and no rule A was open at the start. Then W250's 5183 Release render build started in the
+    same second, and impl-5191's rule A ran from 17:08 to past the end. The export and its temp files were on F:, the
+    USB SSD that the rule A runs also use. It got less far than run 3 (37%).
+  - Test count is not the cause [C, 2026-12-05]: `tools/release/tests` now collects 1,075 tests. It has 1,082
+    `def test_` lines, against 1,004 at 11-29's fbf15dd7b (+8%). Load and the drive explain the gap from the 1,418 s
+    baseline [I].
+  - Lesson for the next rerun:
+    - Start only in an hour with no rule A due. The 0136 rule A order (5191, 5239, 0960 on 2026-12-05) shows which runs
+      are coming. A quietlock check at the start does not stop a job from starting a second later.
+    - Keep TEMP on the default C: drive if C: has room above its floor.
+    - The alternative is a higher `SUITE_TIMEOUT_S`, which is the MC's decision. (2026-12-07: not needed; run 8
+      below passed in 1,116 s with the limit unchanged.)
+  - Evidence: `server/evidence/5220/run6/`.
+- **Runs 7 and 7b (impl-5220r, account B, a rule A slot, 2026-12-07 01:12 to 01:29 EST, TEMP on C:)** [L]: run 7 on
+  the branch with main merged (a66926282) failed in 32 s at collection inside the export: `tools/release/tests`
+  imported the unexported quiet lock and tier driver (5292's cause, section 31). Run 7b on a local scratch merge of
+  5220 and 5292 (c6c3ce32d, never pushed) PASSED export-contributing in 857 s. Its result was not posted before account
+  B reached its weekly limit; the console stayed in the work folder.
+- **The pass of record (run 8)** [L, impl-5220a, account A, workstation, 2026-12-07 05:45:58 to 06:05:44 EST]:
+  - Tree: the branch merged with main at 7d0b21fab (5292's fix f79dc9393 and 5293's efc690aa5 included). TEMP on C:.
+    One plain GAP on desk 0136 (#34757 to #34768), beside one other plain GAP (a windowed live game run); no rule A,
+    no LTO, no build.
+  - `quietlock.py run -- run_suites.py --suites export-contributing --tier intermediate` (as a take runs it):
+    export-contributing PASSED in 1,115.6 s (the CONTRIBUTING 5.1 test: 1 passed, 8 deselected), safety-static 55
+    passed, run_suites exit 0. The inner `SUITE_TIMEOUT_S = 3600` was not raised.
+  - `pytest tools/export/tests/test_export_deps.py` under quietlock: 12 passed in 11 s. HEAD's export has no NEW-REF,
+    no stale allow line and no HELP-FAIL, now that 5293 fixed the readahead runner's help.
+  - Why runs 3 and 6 timed out and runs 7b and 8 passed [I]: runs 3 and 6 shared the machine with builds and a rule A,
+    and run 6 had its temp files on F:. Runs 7b and 8 ran with TEMP on C: beside at most one other job. The test count
+    barely moved (5292 left two release test files out of the export).
+  - Evidence: `server/evidence/5220/run8/` (summary, console, logs, results.json, the script).
+
+## 31. Two release tests of 2026-12-05/06 imported the unexported quiet lock and tier driver in an export (ticket 5292, after 5228 and 5253, 2026-12-07) [C: export_deps and pytest collection on scratch exports; L: the suites on the branch]
+
+**Symptom.** `export-contributing` (the CONTRIBUTING 5.1 folders inside an export of HEAD, section 24) failed on main
+from 2026-12-06 (impl-5290's run, MC-B #34555; impl-5135r on main 989720253): inside the export, `tools/release/tests`
+could not import `quietlock` and `take_tier`. `export-tests` also showed the pair
+`tools/release/tests/test_take_release_window.py -> perf/quietlock/quietlock.py` as a `NEW-REF`.
+
+**Causes** [C, read 2026-12-07 on main 01740d305]: two test files in `tools/release/tests/`, exported with that folder's
+`[product]` line, that 0856's rule 3 (section 23) should have left out, because their subjects are not exported:
+
+- `test_tier_liveterrain.py`, added by 5228 (commit 2f11c3920, merged b5c5af45a, 2026-12-05 14:27 EST). It tests the
+  tier stage `tools/release/tiers/stages/liveterrain.py` and runs `import take_tier` with `tools/release/tiers/` on
+  `sys.path`. `tools/release/tiers/` is not exported, like the 15 other `test_tier_*.py` files already left out.
+- `test_take_release_window.py`, added by 5253 (its merge-prep commit 5353f89db, merged 113d95e66, 2026-12-06 04:28
+  EST). Every case drives the take's priority window against the real `perf/quietlock/quietlock.py` (an import at module
+  level, and `QL_TOOL` names it), and `TierDrivers` loads `tiers/take_tier.py`. The subject is the take's use of the
+  quiet lock's windows (5210), which is a maintainers' workstation tool and not exported.
+
+**5220 does not cover it** [C, `git diff main...task-5220-export-deps-allow`, 2026-12-07]: 5220 adds one
+`export_refs_allow.tsv` pair for `server/tests/effects/run_embark_scenes.py` and renames `tools/export/tests/test_check.py`.
+It does not touch `tools/release/` or `allowlist.txt`.
+
+**Choice: leave both files out (allow-list `[unclear]`, rule 3 block), do not export `perf/quietlock/` or
+`tools/release/tiers/`.** Reasons:
+
+- Exporting the quiet lock would add the workstation's machine-coordination tool to the public source: the lock
+  folder, the windows, the queue and the gates. Its only use in an export would be this test. The tiers stay private
+  by 0856's decision.
+- A skip in an export (0857's `export_fixture.skip_without`, the route 0949 took for `arm.py`) would skip every case of
+  `test_take_release_window.py`, so a contributor would gain nothing. That route also edits the test files and
+  `export_refs_allow.tsv`, which are outside 5292's touches.
+- This does not change what the public source holds: both files are newer than the last public export (beta 7,
+  2026-12-04), so no published export ever carried them. Nothing exported imports either file (`git grep`,
+  2026-12-07: only `tools/suites/areas.json`, which is not exported, names `test_tier_liveterrain.py`).
+- In this repository both tests run as before, in the suites `release-intermediate` and `release-tiers`.
+
+`tools/export/export.py` is unchanged: it reads the allow-list.
+
+**Results** (workstation, 2026-12-07, Python 3.11.5):
+
+- `python -I -X utf8 tools/export/tests/export_deps.py --rev HEAD --refs-only` (about 10 s): on main 01740d305, 3 new
+  (`run_embark_scenes.py -> server/evidence/0042/5182/cases5182.json`, 5220's; `server/tests/render/test_run_all.py ->
+  perf/quietlock/quietlock.py`; `test_take_release_window.py -> perf/quietlock/quietlock.py`); on the branch, 2 new (the
+  first two); after the `test_run_all.py` change on main be15dda98829, 1 new (5220's). 1,907 exported files (was
+  1,909).
+- A scratch export of the branch (`--keep C:/c5-64bit-work/5292/exp`), `pytest --collect-only 64bit/tools/release/tests`:
+  573 collected, no error, neither file present.
+- The suites [L] (impl-5292a, account A, 2026-12-07 05:05-05:25 EST, one plain GAP on desk 0136 (#34719-#34728),
+  workstation with no other registered job at the start (impl-5194c's live run and impl-5291a's plain step could open
+  beside it), branch 2c08a7d78 with main 48549a227 merged; each step through `testrun.py` and `quietlock.py run`, driver
+  `C:/c5-64bit-work/5292/gap_5292.sh`, not kept):
+  - `python -I tools/suites/run_suites.py --suites export-contributing --tier intermediate --out <dir>`:
+    **export-contributing PASSED** in 1,062 s (its one test, the three CONTRIBUTING 5.1 folders inside an export of
+    HEAD; 8 deselected), safety-static 55 passed in 54 s, export-gate not run (it needs `--diff`); 1,116 s in all.
+    Before (main, 2026-12-06/07, impl-5290 and impl-5135r): 1 failed. Acceptance (3) met.
+  - `pytest server/tests/render/test_run_all.py` in the worktree: 26 passed, 0 skipped, 14 s.
+  - `export_deps.py --rev HEAD --refs-only --keep <dir>` (1,908 exported files, 440 scripts): 1 NEW-REF, 5220's
+    (`run_embark_scenes.py -> server/evidence/0042/5182/cases5182.json`). From that folder, `pytest
+    64bit/server/tests/render/test_run_all.py`: 11 passed (the 11 test functions without the `ql` fixture: 0800's
+    timeout cases and the rule A selection and window option-parse cases), 15 skipped, each skip naming `perf/quietlock/quietlock.py`; no error. pytest exits 1 there because
+    `server/tests/render/conftest.py` counts any skip as a failure (COMMON 9); that folder is not one of the CONTRIBUTING
+    5.1 folders, and its other tests skip in an export anyway (they need built binaries). Before this change the 15
+    ended in errors there (the fixture loaded a missing file).
+  - `pytest tools/export/tests/test_export_deps.py`: 10 passed, 2 failed, **both main's own**, reproduced by
+    `export_deps.py --rev 48549a227` (main, 1,910 exported files, 442 scripts: 3 NEW-REF and 1 HELP-FAIL, FAIL (4); the
+    other two NEW-REFs are the two this ticket removes):
+    `test_no_reference_to_an_unexported_file` on `server/tests/effects/run_embark_scenes.py ->
+    server/evidence/0042/5182/cases5182.json` (the script from 5182, eaf4e4c16, 2026-12-04; 5220's
+    `export_refs_allow.tsv` line, unmerged, fixes it), and `test_every_exported_script_shows_its_help` on
+    `server/tests/readahead/run_readahead_test.py`: "exit 1: ModuleNotFoundError: No module named 'test_proxy_rt'" (the
+    script came with 5252's squash 83824913b, 2026-12-06; ticket 5293).
+
+**The third reference, `server/tests/render/test_run_all.py -> perf/quietlock/quietlock.py`** (5271, merged
+839a3a6de, 2026-12-06; the MC widened 5292's touches to it, 00:5x). The file stays exported: its first eight tests
+(0800, run_all's scene-bundle timeouts) need no lock and were in beta 7's export. Its `ql` fixture loaded the lock tool
+by a path of its own. It now loads `run_all.QL`, the path `run_all.py` itself uses (that pair is listed in
+`export_refs_allow.tsv` since 0816), and it follows 0857's rule: in an export (no `tracker/` and no tool) it skips,
+naming `perf/quietlock/quietlock.py`, and in this repository a missing tool still fails.
+`test_window_failure_is_one_line_and_the_run_goes_on` now takes the `ql` fixture too. It needs the tool, because without
+it run_all prints "not found" and never "not opened", so in an export it would fail rather than skip. No case is
+dropped. `export_deps --refs-only` on the branch after this change: 1 new reference (5220's).
+
+**Rule for the next test** [I]: before you add a test file to an exported folder, check what it imports. If it uses a
+module from `tools/release/tiers/`, `perf/`, `tools/harness/` or `tools/queue/`, add it to the rule 3 block of
+`tools/export/allowlist.txt` in the same change, or make it skip in an export as 0857 does. Then run `export_deps.py
+--rev HEAD --refs-only` after committing it.
+
+## 32. `server/tests/readahead/run_readahead_test.py` failed its --help in an export (ticket 5293, 2026-12-07) [C: export_deps on origin/main and the branch; L: the runner built and run in this repository and from a scratch export]
+
+**Symptom** [C, `python -I -X utf8 tools/export/tests/export_deps.py --rev origin/main`, main f79dc9393, 2026-12-07
+05:34 EST, about 10 s]: `HELP-FAIL server/tests/readahead/run_readahead_test.py: exit 1: ModuleNotFoundError: No module
+named 'test_proxy_rt'`, beside 5220's NEW-REF; FAIL (2). `test_export_deps.py`'s
+`test_every_exported_script_shows_its_help` failed on it (MC-B #34591, section 31's results).
+
+**Cause.** The runner came with 5252's squash 83824913b (2026-12-06 15:48 EST, merged b295b1d8d). At module level it put
+`proxy/tools/` on `sys.path` and ran `import test_proxy_rt as rt`, so the import ends the script before `argparse`
+sees `--help`. `proxy/tools/test_proxy_rt.py` is not exported (allow-list: the rest of `proxy/tools/` is private by
+omission; the file also imports the harness's `desktops` and `tools/release/descriptor.py`). The runner used only three
+of its helpers: `rt.tc` (which is `proxy/gen/toolchain.py`), `rt.check()` with `RESULTS`/`VERBOSE`, and
+`rt.vcvars_env()`. It needs no hidden desktop: its children are plain `CREATE_NO_WINDOW` processes.
+
+**Fix: the runner takes the toolchain from `proxy/gen/toolchain.py` itself (exported, `[product]`) and keeps `check()`
+and `vcvars_env()` in its own file**, with test_proxy_rt's output and the same vcvarsall path. Unlike 0857's two runners
+(section 24), there is no export path and no warning: the runner behaves the same in both places. It stays exported (it
+is the hermetic unit test of an exported module, `server/src/remote/srv_save_readahead.cpp`), so nothing is
+allow-listed.
+
+**Results** (workstation, 2026-12-07, Python 3.11.5, branch `task-5293-readahead-help` from origin/main f79dc9393):
+
+- [L] `python -I -X utf8 server/tests/readahead/run_readahead_test.py --out <dir outside the repo> --asan`, in this
+  repository: 9/9 checks passed (clang unit RESULT 101/101; ASan canary caught; ASan RESULT 101/101 with no report),
+  18 s.
+- `export_deps.py --rev HEAD --keep <dir>`: 1,908 exported files, 440 scripts; `--help` of 160 scripts: 0 failed;
+  1 NEW-REF (5220's `run_embark_scenes.py -> server/evidence/0042/5182/cases5182.json`); FAIL (1). Before: FAIL (2).
+- [L] From that scratch export (no `proxy/tools/test_proxy_rt.py` there), `python -I -X utf8
+  64bit/server/tests/readahead/run_readahead_test.py --out <dir>`: 2/2 checks passed (built with clang-cl x64, RESULT
+  101/101), 9 s. The shell's `C5_*` settings were set in that run; the toolchain needs none of them for this build.
+- `python -I -X utf8 -m pytest -q tools/export/tests/test_export_deps.py`: 11 passed, 1 failed, 12 s. The failure is
+  `test_no_reference_to_an_unexported_file` on 5220's pair, which 5220's `export_refs_allow.tsv` line fixes when it
+  merges. `test_every_exported_script_shows_its_help` passes.
+
+**Rule for the next runner** [I]: a new runner in an exported folder takes its build helpers from `proxy/gen/toolchain.py`,
+not from `proxy/tools/test_proxy_rt.py`, unless it needs the hidden desktops; if it does, follow 0857's fallback
+(section 24). Then run `export_deps.py --rev HEAD` after committing it.

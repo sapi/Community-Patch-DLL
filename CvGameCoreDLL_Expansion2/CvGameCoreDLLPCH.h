@@ -257,6 +257,10 @@ typedef wchar_t          wchar;
 #if defined(VP64_DEFER_AI_DIPLOMACY)
 #include "VP64DeferAIDiplomacy.h"
 #endif
+#if defined(VP64_SPEED_TRADE) || defined(VP64_SPEED_TRADE_TR7) || defined(VP64_SPEED_TRADE_TR8)
+#include "VP64SpeedTrade.h"
+#endif
+#line 260
 
 using namespace fastdelegate;
 

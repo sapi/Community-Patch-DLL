@@ -34,7 +34,7 @@ BUILDING.md (the repository root) lists the prerequisites. Steps, each logged to
                   C5_LTO_LINK_WAIT_MIN), so the libraries, the compile, the smoke run, the proxy, server.exe, render
                   and the shell build all run with the place free; never wrap the whole clean build in a held place.
 4. composite      shell/build.cmd with C5_SHELL_BUILD=<out>/shell: shell_composite.dll (--no-composite leaves it out).
-5. layout         <out>/release: bin/ (server.exe, civ5save.exe, vp64fonts.exe, vp64uiart.exe, the x64 DLL, lua51_x64.dll, CvGameDatabase_x64.dll,
+5. layout         <out>/release: bin/ (VP64Server.exe, civ5save.exe, vp64fonts.exe, vp64uiart.exe, the x64 DLL, lua51_x64.dll, CvGameDatabase_x64.dll,
                   CvLocalization_x64.dll, their PDBs, build.json), proxy/bin/ (the proxy DLL, vp64helper.exe, PDBs,
                   shell_composite.dll with its .sha256, .ini and MinHook's licence), proxy/build-proxy.json, and
                   SHA256.txt over every .dll and .exe: the file set of the release layout
@@ -65,7 +65,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]   # the folder that holds tools/: `64bit/` in the upstream layout
 
 DLL = 'CvGameCore_Expansion2.dll'
-BIN_FILES = ('server.exe', 'civ5save.exe', DLL, 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll')
+# ticket 5135 (D366): the exported source builds the server as VP64Server.exe (server/build_server.py)
+BIN_FILES = ('VP64Server.exe', 'civ5save.exe', DLL, 'lua51_x64.dll', 'CvGameDatabase_x64.dll', 'CvLocalization_x64.dll')
 PROXY_FILES = (DLL, 'vp64helper.exe')
 COMPOSITE = 'shell_composite.dll'
 COMPOSITE_PDB = 'shell_composite.pdb'

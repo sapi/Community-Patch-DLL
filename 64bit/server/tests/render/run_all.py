@@ -4,6 +4,7 @@
     python -I server/tests/render/run_all.py --out DIR [--asan] [--exe EXE] [--game DIR] [--who ID]
                                              [--only SUITE ...] [--no-build] [--main DIR] [--list]
                                              [--sb-timeout S] [--sb-timeout-scale F]
+                                             [--window-minutes N | --no-window]
 
 What it does, in a fixed order:
 1. Builds every test program the selected suites need, each through its own builder (build_render_tests.py,
@@ -27,6 +28,19 @@ next step (TaskStop does not stop the children of a wrapper). In a copy without 
 (the published `64bit/` folder) every step starts directly, once, after one warning line; with it nothing changes. The
 same copy has no tools/harness/exe_build.py: the start's EXE build check is then skipped with one warning (the suites'
 own checks through gameinstall.py still need it).
+
+The rule A priority window (ticket 5271; COMMON rule 16, quietlock 5210/5254): a rule A selection (no --only, or --only
+naming only rule A's suites: offline-equals-live, render-host, scenebundle-programs, scenebundle-py; runbook 2.4) opens,
+before its first build, `quietlock.py window --who <--who> --what "rule A run_all <variant>" --minutes <N> --by <--who>
+--pid <this process's pid>` and ends it with `window --end` when it ends: a pass, a failed suite, the STOP file, an
+exception. A killed run_all's window closes when its pid ends (5210). While it is open every other owner's heavy
+`quietlock.py run` and gated start (gate.require(), 5254) waits; run_all's own steps pass (same --who, and run_all is
+their ancestor). --window-minutes N sets the planned end (default WINDOW_MINUTES; the pid binding and the end close it
+first); --no-window opens none (a light or partial run). An open window of the same --who bound to another process, or
+opened by hand without --pid, is left alone (one line: neither replaced nor ended). A failure of the window tool is one
+line and the run goes on (other owners are then not held). Without quietlock.py: no window (the one warning above says
+so). The open is one console line; the open and end are also in DIR/logs[-asan]/window.log. MC-B's GO and the RULE A
+START/END posts on desk 0136 stay as they are.
 
 Output: one line per build step, then one summary line per suite
     run_all: SUITE <name> PASS|FAIL|TIMEOUT <passed> passed, <failed> failed, <skipped> skipped[, <errors> errors]
@@ -196,6 +210,17 @@ ASSET_ROOT_VAR = 'C5_SCENE_ASSET_ROOT'
 ASSET_ROOT_SUITES = LIBRARY_SUITES
 SCENELIB = REPO / 'tools' / 'scenelib' / 'scenelib.py'
 SCENELIB_MANIFEST = 'scenelib-manifest.json'
+# ticket 5271: rule A's suites (runbook 2.4); a selection of these only (or no --only) opens the run's priority window
+RULE_A_SUITES = ('offline-equals-live', 'render-host', 'scenebundle-programs', 'scenebundle-py')
+# The window's planned end, minutes after its start. Generous on purpose (as take_release.py's, 5253): the window is
+# bound to run_all's pid and ended at its end, so a long planned end costs nothing, while one that passes during the
+# run lets other owners' heavy starts begin beside it. Rule A's four suites with their builds: about 30-45 min, but
+# sceneshot_test alone ran past 3600 s on a loaded workstation (ticket 0800).
+WINDOW_MINUTES = 120
+WINDOW_MINUTES_MAX = 24 * 60
+# One line of `quietlock.py window` (the open windows, quietlock.describe_window): its owner and the pid it is bound to
+# (the same pattern as take_release.py's WINDOW_LINE_RE).
+WINDOW_LINE_RE = re.compile(r'^\s+(?P<who>\S+) .*\(announced by [^;()]*(?:; closes when pid (?P<pid>\d+) ends)?\)\s*$')
 
 
 def library_copy(env):
@@ -244,6 +269,85 @@ def say(msg, sink=None):
 
 def stopped(c):
     return (c.out / 'STOP').exists()
+
+
+# --- the rule A run's priority window (ticket 5271; quietlock.py window, 5210; take_release.py's 5253 is the model)
+def rule_a_selection(only):
+    """True for a rule A selection: no --only, or --only naming only RULE_A_SUITES."""
+    return not only or set(only) <= set(RULE_A_SUITES)
+
+
+def _window_note(log, line):
+    """A line for DIR/logs[-asan]/window.log (the window's ordinary open and end)."""
+    try:
+        with open(log, 'a', encoding='utf-8') as f:
+            f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {line}\n')
+    except OSError:
+        pass
+
+
+def _window_tool(args, timeout=60):
+    """`quietlock.py window <args>`: (exit code or None, output). Never raises."""
+    try:
+        r = subprocess.run(PY + [str(QL), 'window'] + [str(x) for x in args], cwd=str(REPO), capture_output=True,
+                           text=True, encoding='utf-8', errors='replace', timeout=timeout)
+        return r.returncode, ((r.stdout or '') + (r.stderr or '')).strip()
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return None, f'{type(e).__name__}: {e}'
+
+
+def _window_owner_pids(who):
+    """The pids (str, or None for an unbound window) of `who`'s open windows; None when the listing cannot be read."""
+    rc, text = _window_tool([])
+    if rc != 0:
+        return None
+    return [m['pid'] for m in (WINDOW_LINE_RE.match(ln) for ln in text.splitlines()) if m and m['who'] == who]
+
+
+def open_window(who, minutes, variant, log, lines):
+    """Open the rule A run's window of `who`, bound to this process. Returns {'who', 'pid'} or None. Never raises and
+    never stops the run: a failure, or a window of `who` bound to another process, is one line."""
+    pid = os.getpid()
+    try:
+        others = [x for x in (_window_owner_pids(who) or []) if x != str(pid)]
+        if others:
+            bound = ', '.join(f'pid {x}' if x else 'no process (opened by hand)' for x in others)
+            say(f'run_all: priority window: {who} already has an open window, bound to {bound}; left alone: this run '
+                'neither replaces nor ends it (quietlock.py window lists it)', lines)
+            return None
+        rc, text = _window_tool(['--who', who, '--what', f'rule A run_all {variant}', '--minutes', f'{minutes:g}',
+                                 '--by', who, '--pid', str(pid)])
+    except Exception as e:  # noqa: BLE001 - the window never stops a run
+        rc, text = None, f'{type(e).__name__}: {e}'
+    if rc != 0:
+        last = (text.strip().splitlines() or [''])[-1][:300]
+        say(f'run_all: priority window not opened (quietlock.py window: exit {rc}: {last}); the run goes on without '
+            'it: other owners\' heavy starts are not held', lines)
+        return None
+    say(f'run_all: priority window opened for rule A ({minutes:g} min planned; ended at the run\'s end): {text}', lines)
+    _window_note(log, f'opened ({minutes:g} min planned): {text}')
+    return {'who': who, 'pid': pid}
+
+
+def end_window(w, log):
+    """End the window open_window() opened, if it is still the one bound to this process. Never raises; only a failure
+    is printed (the last line of the run stays its verdict)."""
+    if not w:
+        return
+    try:
+        pids = _window_owner_pids(w['who'])
+        if pids is not None and str(w['pid']) not in pids:
+            _window_note(log, f'{w["who"]}: no longer open or no longer bound to this run; nothing to end')
+            return
+        rc, text = _window_tool(['--end', '--who', w['who'], '--by', w['who']])
+    except Exception as e:  # noqa: BLE001
+        rc, text = None, f'{type(e).__name__}: {e}'
+    if rc != 0:
+        last = (text.strip().splitlines() or [''])[-1][:300]
+        say(f'run_all: priority window not ended (quietlock.py window --end: exit {rc}: {last}); it closes when this '
+            f'run (pid {w["pid"]}) ends')
+        return
+    _window_note(log, f'ended: {text}')
 
 
 def gated(c, who, what, argv, env, log, gate_wait_s):
@@ -374,9 +478,17 @@ def parse_args(argv=None):
     ap.add_argument('--sb-timeout-scale', type=float, default=1.0, metavar='F',
                     help='scenebundle-programs: multiply every program\'s timeout, sceneshot_test\'s included, forwarded '
                          'as --timeout-scale (default 1; e.g. 2 on a loaded workstation; ticket 0800)')
+    ap.add_argument('--window-minutes', type=float, default=WINDOW_MINUTES, metavar='N',
+                    help=f'a rule A selection\'s priority window (ticket 5271): its planned end, N minutes after the '
+                         f'start (default {WINDOW_MINUTES}; it is bound to this process and ended at the run\'s end)')
+    ap.add_argument('--no-window', action='store_true',
+                    help='open no priority window (ticket 5271; a light or partial run): other owners\' heavy starts '
+                         'are then not held')
     a = ap.parse_args(argv)
     if a.list:
         return a
+    if not 0 < a.window_minutes <= WINDOW_MINUTES_MAX:
+        ap.error(f'--window-minutes must be above 0 and at most {WINDOW_MINUTES_MAX}')
     if a.sb_timeout is not None and a.sb_timeout < 1:
         ap.error('--sb-timeout must be at least 1 s')
     if not a.sb_timeout_scale > 0:
@@ -437,12 +549,29 @@ def main(argv=None):
     say(f'run_all: {variant} run of {len(suites)} suite(s) into {c.out}, owner {a.who}, {time.strftime("%Y-%m-%d %H:%M:%S")}',
         lines)
     if not QL.is_file():
-        say('run_all: warning: perf/quietlock/quietlock.py not found; every step starts directly, without the lock',
-            lines)
+        say('run_all: warning: perf/quietlock/quietlock.py not found; every step starts directly, without the lock '
+            'and without a priority window', lines)
     if asset_root:
         say(f'run_all: {ASSET_ROOT_VAR}={asset_root}: passed only to {", ".join(ASSET_ROOT_SUITES)}', lines)
     if not a.main and not a.only:
         say(f'run_all: note: {MAIN_ONLY} is not selected (it needs --main DIR, a plain run of main)', lines)
+    # ticket 5271: a rule A selection holds other owners' heavy starts with its own pid-bound window, before the first
+    # build, and ends it on every path out of the run
+    window = None
+    if QL.is_file() and rule_a_selection(a.only):
+        if a.no_window:
+            say('run_all: --no-window: no priority window for this rule A selection; other owners\' heavy starts are '
+                'not held', lines)
+        else:
+            window = open_window(a.who, a.window_minutes, variant, logs / 'window.log', lines)
+    try:
+        return run_steps(a, c, variant, suites, logs, env0, asset_root, gate_wait_s, lines)
+    finally:
+        end_window(window, logs / 'window.log')
+
+
+def run_steps(a, c, variant, suites, logs, env0, asset_root, gate_wait_s, lines):
+    """The library check, the builds and the suites of main(); returns the exit code."""
     lib_copy = library_copy(env0) if any(s[0] in LIBRARY_SUITES for s in suites) else None
     if lib_copy is not None:
         ok, last = copy_check(lib_copy, env0)

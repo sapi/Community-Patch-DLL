@@ -73,6 +73,18 @@ bool InTri(P2 p, P2 a, P2 b, P2 c)
 
 }  // namespace
 
+// Ticket 5192 (fork #44; research/05 extras.md X3.21): the improvement types drawn as a fort or a citadel, by art define
+// (ICvImprovementInfo1::GetArtDefineTag is the interface's only pure getter of an improvement's name, D30; the pattern of
+// server/src/render/srv_farm_ids.h). Written by the feed's DLL side at every snapshot (::SrvRoadHubImprovementTagSeen,
+// before SrvFeed::EndSnapshot, so the first table the producer reads after a load has them), read by RoadMapFromTable on
+// the render thread. Ids are only added (several types with one art define all count); a server serves one game database
+// [I: a mod set change restarts the EXE and with it the server].
+const char* const kFortArtTag = "ART_DEF_IMPROVEMENT_FORT";
+const char* const kCitadelArtTag = "ART_DEF_IMPROVEMENT_CITADEL";
+static std::mutex g_hubMx;
+static std::vector<uint8_t> g_hubIds;   // index: ImprovementTypes; 1: drawn as a fort or a citadel
+const int kMaxHubImprovementId = 4096;  // a bound on the table, far above any database (VP 5.5: under 200 improvements)
+
 roadsx::LayoutOptions ProductRoadStyle()
 {
 	roadsx::LayoutOptions o;
@@ -144,6 +156,11 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 	bool anyFow = false;
 	for(const SrvFeed::PlotRecord& r : rec)
 		anyFow = anyFow || (r.fow & 1);
+	std::vector<uint8_t> hubIds;   // ticket 5192: the fort and citadel types published so far
+	{
+		std::lock_guard<std::mutex> lk(g_hubMx);
+		hubIds = g_hubIds;
+	}
 	out.width = width;
 	out.height = height;
 	out.wrapX = wrapX;
@@ -160,8 +177,41 @@ bool RoadMapFromTable(const std::vector<SrvFeed::PlotRecord>& rec, uint32_t widt
 		if(r.flags & SrvFeed::kPlotFlagConnectionAnyOwner)
 			band = band == roadsx::kBandRoad ? roadsx::kBandRoadTrade : band == roadsx::kBandRail ? roadsx::kBandRailTrade : band;
 		out.plots[i].band = (uint8_t)band;
-		out.plots[i].city = (r.flags & 16) ? 1 : 0;
+		out.plots[i].city = (r.flags & 16) ? roadsx::kHubCity : roadsx::kHubNone;
+		// ticket 5192 (fork #44): a fort or citadel on a route plot is a hub as a city is (its neighbours' roads join it),
+		// but no connection end, no cityStop. Only on a route plot: the route comes only from GameplayPlotStateChange, and
+		// the same event gives the improvement (srv_feed.h), so it is the improvement the active team has revealed there,
+		// pillaged or not. A fort without its own road is not joined: the game has no route on it to draw.
+		if(band != roadsx::kBandNone && !out.plots[i].city && r.improvement >= 0 && (size_t)r.improvement < hubIds.size() &&
+		   hubIds[(size_t)r.improvement])
+			out.plots[i].city = roadsx::kHubFort;
 	}
+	// ticket 5241 (fork #57): the river crossings, so no road is drawn through a river bed (LayoutOptions::riverGap). The
+	// feed's own edges of each plot (riverEdges, only where it read them: known bit 2; a record without them, as in a scene
+	// bundle recorded before ticket 0631, gives none and the layout stays as before): bit 0 W of river = the east edge
+	// (direction 0), bit 1 NW of river = the south-east edge (5), bit 2 NE of river = the south-west edge (4); each set on
+	// both plots of the edge. Only between two route plots, the only edges the layout draws.
+	for(uint32_t y = 0; y < height; ++y)
+		for(uint32_t x = 0; x < width; ++x)
+		{
+			const size_t i = (size_t)y * width + x;
+			const SrvFeed::PlotRecord& r = rec[i];
+			if(!(r.known & SrvFeed::kPlotKnownRiverEdges) || !(r.riverEdges & 7u) || out.plots[i].band == roadsx::kBandNone)
+				continue;
+			static const int kDirOfBit[3] = {0, 5, 4};
+			for(int b = 0; b < 3; ++b)
+			{
+				int nx, ny;
+				const int d = kDirOfBit[b];
+				if(!(r.riverEdges & (1u << b)) || !roadsx::neighbour(out, (int)x, (int)y, d, nx, ny))
+					continue;
+				roadsx::PlotIn& q = out.plots[(size_t)ny * width + nx];
+				if(q.band == roadsx::kBandNone)
+					continue;
+				out.plots[i].river = (uint8_t)(out.plots[i].river | (1u << d));
+				q.river = (uint8_t)(q.river | (1u << ((d + 3) % 6)));
+			}
+		}
 	return true;
 }
 
@@ -180,7 +230,10 @@ std::string RoadSpanText(const roadsx::MapIn& m)
 		if(p.band == roadsx::kBandNone && !p.city)
 			continue;
 		char b[48];
-		_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u", i, (unsigned)p.band, (unsigned)p.city);
+		if(p.river)   // ticket 5241: the river edges as a fourth field, only where there are any (older texts unchanged)
+			_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u:%u", i, (unsigned)p.band, (unsigned)p.city, (unsigned)p.river);
+		else
+			_snprintf_s(b, sizeof(b), _TRUNCATE, " %zu:%u:%u", i, (unsigned)p.band, (unsigned)p.city);
 		s += b;
 	}
 	return s;
@@ -208,17 +261,22 @@ bool ParseRoadSpanText(const std::string& text, roadsx::MapIn& out, std::string&
 		if(!(in >> tok))
 			return why = "fewer plots than N", false;
 		long long i = -1;
-		unsigned band = 99, city = 99;
-		char c1 = 0, c2 = 0, extra = 0;
-		if(sscanf_s(tok.c_str(), "%lld%c%u%c%u%c", &i, &c1, 1, &band, &c2, 1, &city, &extra, 1) != 5 || c1 != ':' || c2 != ':')
-			return why = "a plot entry is not i:band:city: '" + tok + "'", false;
+		unsigned band = 99, city = 99, river = 0;
+		char c1 = 0, c2 = 0, c3 = 0, extra = 0;
+		// ticket 5241: i:band:city or i:band:city:river (the river edges, 1 .. 63; texts before it have three fields)
+		const int got = sscanf_s(tok.c_str(), "%lld%c%u%c%u%c%u%c", &i, &c1, 1, &band, &c2, 1, &city, &c3, 1, &river, &extra, 1);
+		if(!((got == 5 && c1 == ':' && c2 == ':') || (got == 7 && c1 == ':' && c2 == ':' && c3 == ':')))
+			return why = "a plot entry is not i:band:city[:river]: '" + tok + "'", false;
 		if(i <= last || i >= w * h)
 			return why = "a plot index is outside the map or out of order: '" + tok + "'", false;
-		if(band >= roadsx::kBandCount || city > 1)
+		if(band >= roadsx::kBandCount || city > roadsx::kHubFort)   // ticket 5192: 2 a fort or citadel (bundles before it: 0 / 1)
 			return why = "a band or city mark is out of range: '" + tok + "'", false;
+		if(got == 7 && (river == 0 || river > 63))
+			return why = "a river mark is out of range: '" + tok + "'", false;
 		last = i;
 		m.plots[(size_t)i].band = (uint8_t)band;
 		m.plots[(size_t)i].city = (uint8_t)city;
+		m.plots[(size_t)i].river = (uint8_t)river;
 	}
 	std::string rest;
 	if(in >> rest)
@@ -524,22 +582,37 @@ bool RoadLayoutProducer::readTable(const char* why)
 	latchPillage(now);
 	bool same = now.width == m_in.width && now.height == m_in.height && now.wrapX == m_in.wrapX && now.plots.size() == m_in.plots.size();
 	for(size_t i = 0; same && i < now.plots.size(); ++i)
-		same = now.plots[i].band == m_in.plots[i].band && now.plots[i].city == m_in.plots[i].city;
+		same = now.plots[i].band == m_in.plots[i].band && now.plots[i].city == m_in.plots[i].city &&
+		       now.plots[i].river == m_in.plots[i].river;   // ticket 5241: river edges read after the first table
 	if(same)
 		return false;
-	uint32_t n = 0;
+	uint32_t n = 0, forts = 0, riverSides = 0;
 	for(const roadsx::PlotIn& p : now.plots)
+	{
 		n += p.band != roadsx::kBandNone ? 1 : 0;
+		forts += p.city == roadsx::kHubFort ? 1 : 0;
+		for(int d = 0; d < 6; ++d)
+			riverSides += (p.river >> d) & 1u;
+	}
 	m_in.width = now.width;
 	m_in.height = now.height;
 	m_in.wrapX = now.wrapX;
 	m_in.plots.swap(now.plots);
 	m_dirty = true;
+	char hubs[192] = "";   // ticket 5192: only when there is one (the line as before otherwise)
+	if(forts)
+		_snprintf_s(hubs, sizeof(hubs), _TRUNCATE, "; %u forts and citadels on roads as hubs (ticket 5192)", forts);
+	if(riverSides)   // ticket 5241: only when there is one
+	{
+		char rv[80];
+		_snprintf_s(rv, sizeof(rv), _TRUNCATE, "; %u river edges between route plots (ticket 5241)", riverSides / 2);
+		strncat_s(hubs, sizeof(hubs), rv, _TRUNCATE);
+	}
 	if(pillageHeld)
 		say("roadlayout: plot table read (%s): %ux%u generation %u, %u route plots (changed); %u held at the load's pillaged "
-		    "state (FixPillageAtOnce 0)", why, m_w, m_h, m_tableGen, n, pillageHeld);
+		    "state (FixPillageAtOnce 0)%s", why, m_w, m_h, m_tableGen, n, pillageHeld, hubs);
 	else
-		say("roadlayout: plot table read (%s): %ux%u generation %u, %u route plots (changed)", why, m_w, m_h, m_tableGen, n);
+		say("roadlayout: plot table read (%s): %ux%u generation %u, %u route plots (changed)%s", why, m_w, m_h, m_tableGen, n, hubs);
 	return true;
 }
 
@@ -1709,4 +1782,28 @@ bool SrvRoadCityMarks();
 bool SrvRoadCityMarks()
 {
 	return srvextras::g_cityMarks.load(std::memory_order_relaxed);
+}
+
+// Ticket 5192 (fork #44; extras.md X3.21): an improvement type's art define, as the feed's snapshot loop reads it for the
+// farm (srv_remote_feed.cpp declares and calls it on the DLL's thread; no DLL call of its own): ART_DEF_IMPROVEMENT_FORT and
+// ART_DEF_IMPROVEMENT_CITADEL make the type a hub for RoadMapFromTable. Always taken (a string compare per type and
+// snapshot); only the road layout's producer (RoadLayout 1 or 2) reads it.
+void SrvRoadHubImprovementTagSeen(int improvementId, const char* artDefineTag);
+void SrvRoadHubImprovementTagSeen(int improvementId, const char* artDefineTag)
+{
+	if(improvementId < 0 || improvementId >= srvextras::kMaxHubImprovementId || !artDefineTag ||
+	   (strcmp(artDefineTag, srvextras::kFortArtTag) != 0 && strcmp(artDefineTag, srvextras::kCitadelArtTag) != 0))
+		return;
+	std::lock_guard<std::mutex> lk(srvextras::g_hubMx);
+	if(srvextras::g_hubIds.size() <= (size_t)improvementId)
+		srvextras::g_hubIds.resize((size_t)improvementId + 1, 0);
+	srvextras::g_hubIds[(size_t)improvementId] = 1;
+}
+
+// Ticket 5192: back to no fort or citadel type known (the tests).
+void SrvRoadHubIdsReset();
+void SrvRoadHubIdsReset()
+{
+	std::lock_guard<std::mutex> lk(srvextras::g_hubMx);
+	srvextras::g_hubIds.clear();
 }

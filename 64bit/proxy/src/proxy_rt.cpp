@@ -30,6 +30,7 @@
 #include "vp64_options.h"   // the options file's path for the report
 #include "proxy_u8.h"       // ticket 0920: every path here is UTF-8 and opened with the wide call
 #include "vp_stream_push.h"  // ticket 5248: push sessions of stream-out parameters (fork #59)
+#include "proxy_brief_movement.h"  // ticket 5213: [Extras] ExperimentBriefMovement, switched at the boot
 #include "proxy_uiscale.h"       // Task 33: the interface size's section let go at the unload
 #include "proxy_ui_bridge_rt.h"  // Task 33: the minimap broadcast's section let go at the unload
 #include <tlhelp32.h>
@@ -62,6 +63,12 @@ void SetThreadOption(int value, bool fromFile);
 namespace ProxyWheel  // proxy_wheel.h (ticket 0755, [Extras] FixSmoothWheel); declared here: the fork's headers leave out
 {                     // <windows.h>'s MSG, which proxy_wheel.h's test interface names
 void Install(bool on, const char* offWhy);
+bool OnUnload(char* line, size_t cap);
+}
+
+namespace ProxyMilesGuard  // proxy_miles_guard.h (ticket 5352, K67): the Miles Ogg plug-in's allocations cleared
+{
+void Install();
 bool OnUnload(char* line, size_t cap);
 }
 
@@ -444,6 +451,7 @@ const char* RtName(uint32_t method)
 	case vpw::kRt_Canon: return "rt:Canon";
 	case vpw::kRt_LockSync: return "rt:LockSync";
 	case vpw::kRt_PlotBatch: return "rt:PlotBatch";
+	case vpw::kRt_LuaSweep: return "rt:LuaSweep";  // ticket 5242
 	default: return NULL;
 	}
 }
@@ -523,6 +531,24 @@ void WriteStats();
 // Below the 2,000-ms limit from Fatal to the TerminateProcess (MC #11248).
 const unsigned long kFatalFlushWaitMs = 1500;
 
+// Ticket 0930 (fork #18): the compositor's log copied into this boot's run folder (ProxyReport::CopyCompositeLog), so
+// the folder a player zips holds it; under Wine/Proton vp64helper, which collects it otherwise, does not run. Only while
+// a compositor is loaded in this process: without one, <out>shell_composite.log is an earlier process's log. Fatal copies
+// at most kFatalCompositeCopyMax (its head and tail) to stay inside the 2,000 ms from Fatal to the TerminateProcess.
+const size_t kFatalCompositeCopyMax = 8 * 1024 * 1024;
+void CopyCompositeLogToRun(const char* when, size_t cap)
+{
+	if (g_runDir.empty()) return;  // server_config= (a test's layout): no run folder of the proxy's
+	if (!GetModuleHandleW(L"shell_composite.dll"))
+	{
+		Log("composite log: not copied at %s: no compositor in this process (ticket 0930)", when);
+		return;
+	}
+	std::string line;
+	ProxyReport::CopyCompositeLog(U8::Wide(g_runDir), when, &line, cap);
+	Log("%s (ticket 0930)", line.c_str());
+}
+
 void Fatal(int exitCode, const char* why)
 {
 	LogErr("FATAL: %s: the process ends with exit code %d", why, exitCode);
@@ -532,6 +558,7 @@ void Fatal(int exitCode, const char* why)
 	_snprintf_s(detail, sizeof(detail), _TRUNCATE, "exit=%d stage=%s code=%s: %s", exitCode,
 	            g_failStage.empty() ? "-" : g_failStage.c_str(), g_failCode.empty() ? "-" : g_failCode.c_str(), why ? why : "");
 	ProxyShell::FlushCompositeTotals("fatal", detail, kFatalFlushWaitMs);
+	CopyCompositeLogToRun("the fatal end", kFatalCompositeCopyMax);  // ticket 0930: after the composite's last lines
 	WriteStats();
 	LogFlush();
 	TerminateProcess(GetCurrentProcess(), (UINT)exitCode);
@@ -821,6 +848,11 @@ std::vector<FDataStream*> g_pullStreams;  // issue 2500: engine streams of pull 
 // Ticket 5248 (fork #59): the engine streams of out-stream parameters of calls in flight, by push token (under g_lock).
 vpw::StreamPush::Table<FDataStream> g_pushStreams;
 LONG g_pushLogs = 0;
+// Ticket 5252: per engine stream of pull sessions, the bytes the DLL consumed from it (its logical position: the EXE's
+// save stream reports no position of its own, and with the server's read-ahead the stream itself is ahead of the DLL).
+// Sent as the absolute start of each new pull session (kRt_StreamOpenPull), so the server can tell which session
+// continues a save load exactly. A u32 that may wrap: the server subtracts the load's start.
+std::map<const FDataStream*, uint32_t> g_pullLogical;
 
 // =============================================================================================== failure policy
 // A call that did not return Ok. Returns false (the generated caller returns the default) unless the process ends.
@@ -892,7 +924,7 @@ bool CallFailed(vpipc::Channel& ch, uint32_t method, vpipc::Status st, vpipc::Re
 		       "no second report and no second popup", dllFatal.c_str());
 		std::string sessionWhy;
 		if (ProxySession::SessionKind(ProxySession::ReadMasks(), &sessionWhy) == ProxySession::kD33)
-			Fatal(3, "the server failed a call in a D33 session (no play, D125)");
+			Fatal(3, "the server failed a call in a patch session, so the game was ended");  // D33 session, D125
 	}
 	else if (g_cfg.pack && InterlockedCompareExchange(&g_reported, 1, 0) == 0)
 	{
@@ -924,7 +956,8 @@ bool CallFailed(vpipc::Channel& ch, uint32_t method, vpipc::Status st, vpipc::Re
 			_snprintf_s(d, sizeof(d), _TRUNCATE, "server pid %u: exit code %lu (0x%08lX)", (unsigned)g_serverPid, code, code);
 		g_failDetails.push_back(d);
 		ReportFailure(kind, sessionWhy);
-		if (kind == ProxySession::kD33) Fatal(3, "the server failed a call in a D33 session (no play, D125)");
+		// D33 session: no play (D125)
+		if (kind == ProxySession::kD33) Fatal(3, "the server failed a call in a patch session, so the game was ended");
 	}
 	if (g_cfg.onDeathExit) Fatal(3, "the server failed a call (on_server_death=exit)");
 	if (InterlockedExchange(&g_dead, 1) == 0)
@@ -953,13 +986,55 @@ void ServerHungRoute(const char* reason)
 	}
 	else
 		LogErr("server-hung: no report (%s)", g_cfg.pack ? "this proxy load reported a failure already" : "pack=0");
-	if (kind == ProxySession::kD33) Fatal(3, "the server hung in a D33 session (no play, D125)");
+	// D33 session: no play (D125)
+	if (kind == ProxySession::kD33) Fatal(3, "the server stopped answering in a patch session, so the game was ended");
 	if (g_cfg.onDeathExit) Fatal(3, "the server hung (on_server_death=exit)");
 }
 struct ServerHungRegister  // proxy_shell.cpp's sink reaches the route through ProxyShell::g_serverHung
 {
 	ServerHungRegister() { ProxyShell::g_serverHung = &ProxyRtInt::ServerHung; }
 } g_serverHungRegister;
+
+// Ticket 5367 (K68, fork #68; D118, D223): the EXE asked a DLL object for its sync archive (proxy_sync_archive.cpp's four
+// hooks). It does so only on another machine's out-of-sync check, and a machine on the 64-bit path sends none (the
+// server's send*SyncCheck are not served), so the sender runs the game without the patch (or with it switched off): a
+// mixed lobby. The EXE's compare indexes the returned archive's variable list with the peer's indexes and no bound
+// check, so no archive the proxy could return is safe (an empty one is read past its end too; research/03
+// sync-archives-multiplayer.md 5). The game ends here, on the first call: the line naming the interface and the object,
+// the report with the player's reason, vp64helper failed (whatever the session's kind: the game is ended either way, so
+// the helper waits for the EXE's end and then shows its popup), then the end (exit code 3). Never returns.
+const char* const kMixedLobbyWords =
+    "A player in this multiplayer game is not running the 64-bit patch, and games that mix players with and without the "
+    "patch are not supported yet, so the game was ended. Play with the 64-bit patch on every machine or on none.";
+volatile LONG g_mixedLobby = 0;
+void MixedLobbyRoute(const char* key, const char* what, vpipc::Handle h)
+{
+	if (InterlockedCompareExchange(&g_mixedLobby, 1, 0) != 0)
+		for (;;) Sleep(INFINITE);  // another thread is ending the game: never return to its compare
+	if (g_logFile == INVALID_HANDLE_VALUE) OpenLog();
+	LogErr("multiplayer: %s called for the %s of handle (type 0x%X, id %d): another machine in this network game sent an "
+	       "out-of-sync check, which only a game without the 64-bit patch sends (a mixed lobby); the EXE's compare would "
+	       "index the archive with that machine's variable indexes and the proxy has no archive for it (fork #68): the "
+	       "report, vp64helper failed, then the end of the game (ticket 5367)",
+	       key ? key : "?", what ? what : "object", (unsigned)h.type, (int)h.id);
+	std::string sessionWhy;
+	ProxySession::SessionKind(ProxySession::ReadMasks(), &sessionWhy);
+	if (InterlockedCompareExchange(&g_reported, 1, 0) == 0)
+	{
+		char d[400];
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "the call: %s for the %s of handle type 0x%X id %d: another machine in this "
+		            "network game sent an out-of-sync check (only a game without the 64-bit patch sends one)",
+		            key ? key : "?", what ? what : "object", (unsigned)h.type, (int)h.id);
+		SetFail("multiplayer", "mixed-lobby", d);
+		g_failSummary = kMixedLobbyWords;
+		ReportFailure(ProxySession::kD33, sessionWhy);  // the helper's "failed": the game ends whatever the session
+	}
+	else
+		LogErr("multiplayer: the report of this load of the proxy was written already: not a second one (ticket 5367)");
+	// no play (D118, ticket 5367)
+	Fatal(3, "a player in this multiplayer game is not on the 64-bit patch, so the game was ended");
+	for (;;) Sleep(INFINITE);  // Fatal ends the process; nothing returns to the EXE's compare
+}
 
 void Count(Ctr& c, uint32_t out, uint32_t in, const LARGE_INTEGER& t0)
 {
@@ -1018,18 +1093,26 @@ bool CallsBlocked(uint32_t method, vpipc::Channel& ch, vpipc::Reader& r)
 
 // =============================================================================================== served calls
 // issue 2500: the server pulls exactly n bytes of a pull session's engine stream. The engine stream's ReadIt may throw
-// (the EXE's stream does on a read past its end): the caller, OnCall, catches it (ticket 0359).
+// (the EXE's stream does on a read past its end): the caller, OnCall, catches it (ticket 0359). Ticket 5252: with an
+// `ahead` field the server asks for n + ahead bytes in one ReadIt (a save load's read-ahead, bounded by the save file's
+// body on the server's side; the idea from YANYVDU's fork, fork #47). The answer stays within the channel's data area.
+// Ticket 5269: n + ahead is at most vpw::kStreamReadPiece (240 KiB; was up to 64 MiB each): the server cuts a larger DLL
+// read into pieces, so the read buffer here and the RETURN never hold more than one piece in the 32-bit EXE (a single
+// 21 MB read used to need two blocks of its size: this vector and the RETURN writer's spill). More is refused as bad
+// arguments.
 bool ServeStreamRead(vpipc::Reader& args, vpipc::Writer& ret, vpipc::Channel& ch)
 {
 	const uint32_t token = args.u32();
-	const uint32_t n = args.u32();
+	uint32_t n = args.u32();
+	const uint32_t ahead = args.remaining() >= 4 ? args.u32() : 0;
 	FDataStream* s = NULL;
 	{
 		Lock l(g_lock);
 		if (token >= 1 && token <= g_pullStreams.size()) s = g_pullStreams[token - 1];
 	}
-	if (!args.ok() || !s || n > (64u << 20))
+	if (!args.ok() || !s || (uint64_t)n + ahead > vpw::kStreamReadPiece)
 		return ProxyRt::DispatchFail(ch, ret, vpw::kStatusBadArguments, "kRtE_StreamRead: bad arguments or token");
+	n += ahead;
 	std::vector<uint8_t> buf(n ? n : 1);
 	const uint32_t got = n ? s->ReadIt(n, &buf[0]) : 0;
 	ret.bytes(&buf[0], got <= n ? got : 0);
@@ -1655,18 +1738,20 @@ void OffD33NoPlay(const std::string& sessionWhy)
 	const std::string why = std::string("the patch is switched off (") +
 	                        (g_cfg.modeOn ? "vpproxy.ini failed=1" : (g_cfg.iniFound ? "vpproxy.ini mode=off" : "no vpproxy.ini")) +
 	                        "), but config.ini is in the patch's form: " + sessionWhy;
-	SetFail("off-switch", "config-d33", why);
+	// The code was "config-d33" until ticket 0859 (no decision numbers in what a player reads, report.txt included).
+	SetFail("off-switch", "config-patch-form", why);
 	// The popup's own two paragraphs for this stage are vp64helper.cpp's (CmdFailed, MC #9080); this line follows them
 	// as the details (and is popup-summary.txt).
 	g_failSummary = std::string("Details: the patch was switched off (") +
 	                (g_cfg.modeOn ? "vpproxy.ini failed=1" : "vpproxy.ini mode=off") +
 	                ") while config.ini still switched off the game's own fog of war, forests and other map systems "
-	                "(off-switch: config-d33).";
+	                "(off-switch: config-patch-form).";
 	LogErr("boot: NO PLAY: %s; a 32-bit game with these settings would draw a broken map (a degraded world, D118): the "
 	       "report, vp64helper failed, then the end of the game (ticket 0635)", why.c_str());
 	InterlockedExchange(&g_reported, 1);
 	ReportFailure(ProxySession::kD33, sessionWhy);
-	Fatal(3, "the patch is switched off but config.ini is in the patch's form (no play, D118, ticket 0635)");
+	// no play (D118, ticket 0635)
+	Fatal(3, "the patch is switched off but config.ini still has the patch's settings, so the game was ended");
 }
 
 // Ticket 0721 (K30; D118, D185, D223): the boot has no game context to return. The EXE never checks DllGetGameContext's
@@ -1699,7 +1784,8 @@ void BootNullNoPlay()
 		ReportFailure(kind, sessionWhy, true);
 	else
 		LogErr("boot: the report of this load of the proxy was written already: not a second one (ticket 0721)");
-	Fatal(3, "the boot failed and there is no game context to return (no play, D118, ticket 0721)");
+	// no play (D118, ticket 0721)
+	Fatal(3, "the patch failed to start and the game has nothing to run on, so the game was ended");
 }
 
 // Ticket 0641 (D118): the server's own reason when it ended on purpose, <run>\server-fatal.txt (server/src/remote/
@@ -1998,7 +2084,7 @@ bool ReportFailure(ProxySession::Kind kind, const std::string& sessionWhy, bool 
 		LogErr("%s", ProxyReport::Scrub(helperLine).c_str());
 	Log("report: done in %.1f ms; %s", (Now() - t0) * 1000.0,
 	    bootEnded ? "no game context to return: no play, the game ends now (ticket 0721)"
-	    : d33     ? "a D33 session: no play, the game ends now (D125)"
+	    : d33     ? "a patch session: no play, the game ends now (D125)"
 	              : "a stock session: it goes on as before (the 32-bit DLL at the boot; on_server_death in a game)");
 	LogFlush();
 	return started;
@@ -2239,9 +2325,99 @@ ICvGameContext1* Boot()
 	PROCESS_INFORMATION pi;
 	memset(&pi, 0, sizeof(pi));
 	const std::string cwd = DirOf(g_cfg.serverExe);
+	// Ticket 5235 (K60, fork #53): under Wine/Proton, DXVK's own log of server.exe goes into the run folder
+	// (ProxyLogic::ServerDxvkEnv; the report tails every *.log there). Ticket 5260 (K60 fallback): with [Compatibility]
+	// ProtonDescriptorHeapOff = 1, also DXVK_CONFIG "dxvk.enableDescriptorHeap = False" unless the player's DXVK_CONFIG
+	// names that option. Windows: the environment is inherited unchanged.
+	std::vector<wchar_t> envBlock;
+	DWORD createFlags = CREATE_NO_WINDOW;
+	{
+		const bool underWine = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+		wchar_t lvl[64] = L"", pth[1024] = L"";
+		const DWORD nl = GetEnvironmentVariableW(L"DXVK_LOG_LEVEL", lvl, 64);
+		const DWORD np = GetEnvironmentVariableW(L"DXVK_LOG_PATH", pth, 1024);
+		// DXVK_CONFIG in full, whatever its length (its entries are read and kept; size 0 = unset)
+		std::vector<wchar_t> cfg(1, 0);
+		bool cfgSet = false;
+		for (int tries = 0; tries < 3; ++tries)
+		{
+			const DWORD nc = GetEnvironmentVariableW(L"DXVK_CONFIG", &cfg[0], (DWORD)cfg.size());
+			if (nc == 0) break;   // unset (or empty: then the same as unset)
+			if (nc < cfg.size())
+			{
+				cfgSet = true;
+				break;
+			}
+			cfg.assign(nc + 1, 0);   // nc = the size it needs, its NUL included
+		}
+		const int heapValue = ProxyRtInt::ProxyOptions().ProtonDescriptorHeapOff();
+		// Ticket 5270: value 2 = off only on an NVIDIA adapter. DXVK's DXGI reports NVIDIA as AMD (dxgi.hideNvidiaGpu), so
+		// the vendor comes from Vulkan (ProxyLogic::ReadVulkanGpus); read only under Wine and only for value 2, timed; a
+		// failed read counts as NVIDIA (the safe side) with one line naming why.
+		uint32_t gpuVendor = 0;
+		std::string vendorText = "not read (only for the value 2)";
+		if (underWine && heapValue == 2)
+		{
+			const double tv = Now();
+			std::vector<ProxyLogic::GpuSeen> gpus;
+			std::string src, why;
+			if (ProxyLogic::ReadVulkanGpus(&gpus, &src, &why))
+			{
+				gpuVendor = ProxyLogic::HeapGpuVendor(gpus);
+				vendorText = ProxyLogic::GpuVendorName(gpuVendor) + (gpuVendor == 0 ? " (no device), counted as NVIDIA" : "") +
+				             " (from Vulkan, " + src + ")";
+				Log("boot: under Wine: GPU vendor for the descriptor heap: %s, from Vulkan through %s in %.1f ms; devices: %s "
+				    "(ticket 5270)",
+				    ProxyLogic::GpuVendorName(gpuVendor).c_str(), src.c_str(), (Now() - tv) * 1000.0,
+				    ProxyLogic::GpuListText(gpus).c_str());
+			}
+			else
+			{
+				vendorText = "unread, counted as NVIDIA";
+				Log("boot: under Wine: GPU vendor for the descriptor heap not read (%s) after %.1f ms: counted as NVIDIA, the "
+				    "safe side (ticket 5270)",
+				    why.c_str(), (Now() - tv) * 1000.0);
+			}
+		}
+		const bool heapOff = ProxyLogic::DxvkHeapOffWanted(heapValue, gpuVendor);
+		// a value too long for the buffer is still a value of the player's (kept)
+		const std::vector<ProxyLogic::EnvAssign> set = ProxyLogic::ServerDxvkEnv(
+		    underWine, U8::Wide(g_runDir), nl == 0 ? NULL : (nl < 64 ? lvl : L"(long)"), np == 0 ? NULL : (np < 1024 ? pth : L"(long)"),
+		    cfgSet ? &cfg[0] : NULL, heapValue, gpuVendor);
+		if (!set.empty())
+		{
+			wchar_t* parent = GetEnvironmentStringsW();
+			envBlock = ProxyLogic::MergeEnvBlock(parent, set);
+			if (parent) FreeEnvironmentStringsW(parent);
+			createFlags |= CREATE_UNICODE_ENVIRONMENT;
+			std::string what;
+			for (size_t i = 0; i < set.size(); ++i)
+				what += (i ? ", " : "") + U8::FromWide(set[i].name) + "=" + U8::FromWide(set[i].value);
+			Log("boot: under Wine: server.exe gets %s (DXVK's own log in the run folder, ticket 5235; DXVK_CONFIG: ticket 5260)",
+			    what.c_str());
+		}
+		else if (underWine)
+			Log("boot: under Wine: DXVK_LOG_LEVEL and DXVK_LOG_PATH are the player's (%s, %s); server.exe inherits them (ticket 5235)",
+			    nl ? U8::FromWide(lvl).c_str() : "unset", np ? U8::FromWide(pth).c_str() : "unset");
+		if (underWine)
+		{
+			// ticket 5260: one line on the descriptor heap, whatever was given
+			bool given = false;
+			for (size_t i = 0; i < set.size(); ++i) given = given || set[i].name == L"DXVK_CONFIG";
+			Log("boot: under Wine: DXVK descriptor heap for server.exe: %s (ProtonDescriptorHeapOff = %d%s; GPU vendor %s; player's "
+			    "DXVK_CONFIG %s%s%s; K60, tickets 5260 and 5270)",
+			    given     ? "off (dxvk.enableDescriptorHeap = False given)"
+			    : heapOff ? "the player's own dxvk.enableDescriptorHeap is kept"
+			    : heapValue == 2 ? "DXVK's own choice (the option is 2 and the GPU is not NVIDIA)"
+			                     : "DXVK's own choice (the option is 0)",
+			    heapValue, ProxyRtInt::ProxyOptions().fromFile[Vp64Opt::kProtonDescriptorHeapOff] ? " from the file" : " default",
+			    vendorText.c_str(), cfgSet ? "'" : "", cfgSet ? U8::FromWide(&cfg[0]).c_str() : "unset", cfgSet ? "'" : "");
+		}
+	}
 	// The server's working directory is its own folder (never the EXE's); no console window; no handle inherited.
 	Log("boot: starting %s (cwd %s; CREATE_NO_WINDOW; handles not inherited)", cmd.c_str(), cwd.c_str());
-	if (!CreateProcessW(NULL, &cmdBuf[0], NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, U8::Wide(cwd).c_str(), &si, &pi))
+	if (!CreateProcessW(NULL, &cmdBuf[0], NULL, NULL, FALSE, createFlags, envBlock.empty() ? NULL : &envBlock[0],
+	                    U8::Wide(cwd).c_str(), &si, &pi))
 	{
 		const DWORD err = GetLastError();
 		char d[1024];
@@ -2342,6 +2518,7 @@ ICvGameContext1* Boot()
 	vpipc::Writer& w = ProxyRt::Begin(ch, vpw::kRt_Boot);
 	w.u32((uint32_t)GetCurrentProcessId());
 	w.str("");
+	w.u32(vpw::kWireProtocol);  // ticket 5283: after every older field, so an older server reads what it did
 	vpipc::Reader r;
 	if (!ProxyRt::End(ch, vpw::kRt_Boot, r))
 	{
@@ -2356,6 +2533,25 @@ ICvGameContext1* Boot()
 	const std::string message = msg ? std::string(msg, msgLen) : std::string();
 	const vpipc::Handle h = r.handle();
 	const uint32_t spid = r.u32();
+	// Ticket 5283: the server's wire protocol version (a server older than 5283 sends none: 0). Checked before ok, so
+	// that a server which refused this proxy's number, and an older server whatever its answer, end here.
+	const uint32_t serverWire = r.ok() && r.remaining() >= 4 ? r.u32() : vpw::kWireProtocolNone;
+	if (r.ok() && !vpw::WireProtocolMatch(vpw::kWireProtocol, serverWire))
+	{
+		const std::string mismatch = ProxyLogic::WireMismatchText(vpw::kWireProtocol, serverWire);
+		SetFail("handshake", "protocol-mismatch", mismatch);
+		char d[160];
+		_snprintf_s(d, sizeof(d), _TRUNCATE, "the proxy's wire protocol %u, the server's %u%s", vpw::kWireProtocol,
+		            serverWire, serverWire == vpw::kWireProtocolNone ? " (none sent: a server older than this check)" : "");
+		g_failDetails.push_back(d);
+		g_failDetails.push_back("the server's kRt_Boot answer: ok " + std::string(ok ? "1" : "0") + ", '" + message + "'");
+		g_failSummary = "The 64-bit part of the patch failed (handshake: protocol-mismatch): " + mismatch +
+		                " The game was ended.";
+		LogErr("boot FAILED: kRt_Boot: %s (ok %u, message '%s')", mismatch.c_str(), ok, message.c_str());
+		CloseAfterFailedBoot();
+		return NULL;
+	}
+	Log("boot: wire protocol %u (the proxy's and the server's: match)", vpw::kWireProtocol);
 	if (!r.ok() || !ok)
 	{
 		SetFail("handshake", "dll-boot", "kRt_Boot (the server's load of the x64 DLL): '" + message + "'" +
@@ -2407,6 +2603,12 @@ void Log(const char* fmt, ...)
 void ServerHung(const char* reason)   // ticket 0691
 {
 	ServerHungRoute(reason);
+}
+
+void MixedLobbyStop(const char* key, const char* what, vpipc::Handle h)   // ticket 5367
+{
+	MixedLobbyRoute(key, what, h);
+	for (;;) Sleep(INFINITE);
 }
 
 void LogFlush()
@@ -2559,6 +2761,7 @@ void Shutdown()
 	// again): this image's Lua values are made inert and its persistent engine Lua thread freed, here on the thread of
 	// SetDLLIFace(NULL) while the image is mapped and nothing serves a Lua call any more.
 	ProxyLuaExec::OnShutdown(GetCurrentThreadId() == g_bootThread);
+	CopyCompositeLogToRun("the shutdown", ProxyReport::kCompositeCopyMax);  // ticket 0930: the composite runs on to its exit
 	WriteStats();
 	LogFlush();
 	InterlockedExchange(&g_shutdownDone, 1);
@@ -3132,18 +3335,25 @@ void StreamInArg(vpipc::Writer& w, FDataStream& s)
 			// First live try (2026-11-10 15:08) read it in 1 MB chunks until a short read: ReadIt never came up short,
 			// the buffer grew to the 512 MB cap and the EXE aborted (CRT "Runtime Error!", bad_alloc). So: a pull session.
 			unknown = true;
-			uint32_t token;
+			uint32_t token, logical;
 			{
 				Lock l(g_lock);
 				g_pullStreams.push_back(&s);
 				token = (uint32_t)g_pullStreams.size();
+				logical = g_pullLogical[&s];
 			}
+			// Ticket 5252: the stream's key, the session's absolute start (the DLL's position in it) and the flags (bit 0:
+			// [Performance] SaveStreamReadAhead)
+			const uint32_t flags = ProxyRtInt::ProxyOptions().Get(Vp64Opt::kSaveStreamReadAhead) ? vpw::kStreamPullReadAhead : 0u;
 			vpipc::Writer& cw = ch.begin_call(vpw::kRt_StreamOpenPull);
 			cw.u32(token);
+			cw.u32((uint32_t)(uintptr_t)&s);
+			cw.u32(logical);
+			cw.u32(flags);
 			if (Finish(ch, vpw::kRt_StreamOpenPull, cw.size(), t0, r)) id = r.u32();
 			left = 0xFFFFFFFFu;
-			Log("StreamInArg: engine stream %p reports %u bytes left (no size): pull session (token %u)", &s, s.GetSizeLeft(),
-			    token);
+			Log("StreamInArg: engine stream %p reports %u bytes left (no size): pull session (token %u, at %u, read-ahead %s)",
+			    &s, s.GetSizeLeft(), token, logical, flags ? "allowed" : "off");
 		}
 		else
 		{
@@ -3195,7 +3405,13 @@ void StreamInRet(vpipc::Reader& r, FDataStream& s)
 			if (se.consumed > se.total) se.consumed = se.total;
 			newPos = se.start + se.consumed;
 			found = true;
-			if (se.unknown) return;  // pull session: kRtE_StreamRead read exactly what the DLL consumed (issue 2500)
+			if (se.unknown)
+			{
+				// pull session: the engine stream is never repositioned (issue 2500: kRtE_StreamRead read what the DLL
+				// consumed; ticket 5252: or more, up to the save body's end, kept by the server for the next session)
+				g_pullLogical[&s] += consumed;
+				return;
+			}
 			break;
 		}
 	}
@@ -3445,11 +3661,12 @@ extern "C" ICvGameContext1* DllGetGameContext()
 					ProxySession::RememberNotice(noticeFile, eb.stamp, eb.sizeOfImage, &rl);
 					Log("boot: %s", rl.c_str());
 				}
+				// no play (D125); exe-not-dx11: ticket 0863 (the patch stays on); unsupported build: ticket 0588
 				Fatal(gate.exitCode, gate.stage == "exe-not-dx11"
-				                         ? "not the DirectX 11 EXE and config.ini is in the A'' form (no play, D125, ticket "
-				                           "0863; the patch stays on)"
-				                         : "the EXE build is not supported and config.ini is in the A'' form (no play, D125, "
-				                           "ticket 0588)");
+				                         ? "the game was not started in DirectX 11 and config.ini has the patch's settings, "
+				                           "so the game was ended (the patch stays on)"
+				                         : "this version of the game is not supported and config.ini has the patch's "
+				                           "settings, so the game was ended");
 			}
 			ctx = BootOff(gate.why.c_str(), gate.notice.c_str());
 			Log("boot: %s", gateSessionWhy.c_str());
@@ -3522,7 +3739,8 @@ extern "C" ICvGameContext1* DllGetGameContext()
 				       "then the end of the game", fallbackWhy.c_str(), sessionWhy.c_str());
 				InterlockedExchange(&g_reported, 1);
 				ReportFailure(kind, sessionWhy);
-				Fatal(3, "the 64-bit path failed in a D33 session (no play, D125)");
+				// D33 session: no play (D125)
+				Fatal(3, "the 64-bit path failed in a patch session, so the game was ended");
 			}
 			ctx = BootOff(fallbackWhy.c_str(), notice.c_str());
 			// Issue 3521 (D119): after the fallback (its lines are then in the report's log tail), the report and the
@@ -3550,6 +3768,16 @@ extern "C" ICvGameContext1* DllGetGameContext()
 			{
 				const Vp64Opt::ExtraState wheel = ProxyRtInt::ProxyOptions().Extra(Vp64Opt::kFixSmoothWheel);
 				ProxyWheel::Install(wheel.on, wheel.why == Vp64Opt::kExtraCategoryOff ? "EnableBugfixes = 0" : "FixSmoothWheel = 0");
+			}
+			// Ticket 5352 (K67, fork #66): mssogg.asi's allocator import slot, so a failed Ogg stream open fails cleanly
+			ProxyMilesGuard::Install();
+			// Ticket 5213: [Extras] ExperimentBriefMovement, the cap on GetMoveRate's answer (proxy_brief_movement.h)
+			{
+				const Vp64Opt::ExtraState brief = ProxyRtInt::ProxyOptions().Extra(Vp64Opt::kExperimentBriefMovement);
+				ProxyBriefMovement::Configure(brief.on);
+				char line[256];
+				Vp64Opt::DescribeExtra(ProxyRtInt::ProxyOptions(), Vp64Opt::kExperimentBriefMovement, line, sizeof(line));
+				Log("boot: brief movement: %s%s", line, brief.on ? ": every walk at most 0.5 s, air units at the game's rate" : "");
 			}
 			// Ticket 5109 (K46): the watch of this (main) thread's modal boxes; the server's install waits leave their time out
 			Log("boot: %s", ProxyExeBox::Start(GetCurrentThreadId(), TitleLog));
@@ -3601,6 +3829,10 @@ void DetachOnUnload()
 	{
 		char line[600];  // ticket 0755: the PeekMessageW import slot back to its previous value (nothing when not installed)
 		if (ProxyWheel::OnUnload(line, sizeof(line))) Log("detach: %s", line);
+	}
+	{
+		char line[600];  // ticket 5352: mssogg.asi's allocator slot back (nothing when not installed)
+		if (ProxyMilesGuard::OnUnload(line, sizeof(line))) Log("detach: %s", line);
 	}
 	{
 		char line[600];  // ticket 5109: the watch of the EXE's boxes (nothing left when Shutdown stopped it)

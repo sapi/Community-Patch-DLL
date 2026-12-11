@@ -723,6 +723,78 @@ the first far jump's second, with an identity-set change). (Replaced: "the produ
   2026-11-18 19:43-19:51 EST: `test_tap`, `test_draw`, `test_library` 3 of 3 passed, 0 ASan reports; Release 6 of 6
   again after the fix.
 
+### 7.11 Uluru black at Texture Quality Low: the EXE binds the DX9_Low packs' smaller light cube (ticket 5341, fork #65, 2026-12-07)
+
+impl-5341a, branch `task-5341-uluru-black`. Fork #65 (0.1b7h1, VP 5.5 + EUI, a laptop GTX 1650 Ti + Intel UHD): Uluru is
+right for a few seconds after a fresh start and load, then black; an in-game reload keeps it black; a restart shows it
+right again for a few seconds. Other natural wonders are right.
+
+**Cause [L for the trigger, the counters and the identity; C for the file match and the code]:**
+
+- Live on c5h-55-c (EXE 26577625, VP 5.5 mods form cp,vp,eui, the 0.1b7h1 release installer laid by `run_installer.py`,
+  the player's own save, Huge Pangaea T32, Uluru at (67,51) revealed; `server/evidence/5341/drv5341.sh` and
+  `arm5341.sh`): with the copy's `TextureQuality = 1` Uluru is right over 2 minutes and after an in-game reload (arm P,
+  render.log `env_missing=0`). With **`TextureQuality = 0` (Texture Quality Low) the rock is solid black** from the
+  moment the server takes the landmarks over (`models mode: landmarks bit 1` 16.6 s after the load's first drawn
+  frame), at 57 s and 2 min, and again after the in-game reload (arm T0, Visual Checks DIAGNOSTIC 5341 pictures
+  T0-c-t57, T0-g-reload-t39; render.log `env_missing=1487` after 1,505 drawn frames, `env_unknown=1`: one draw per
+  frame whose t2 identity no install cube has). Before the bit the EXE draws Uluru itself, which is the player's "right
+  for a few seconds"; the server and its tables live through an in-game reload, a restart starts them again.
+- Uluru's rock (`feature_uluru.gr2`, mesh `Plane03`, material `Standard_8`, BuildingShader) is the only natural-wonder
+  material whose maps name an `Irradiance` cube from the terrain textures, `sunlight_europe_terrain.dds` (128 x 128 BC1
+  cube, 8 levels; the only other user is `neuschwanstein_castle.gr2`) [C: the model sweep `D:/c5-64bit-work/3100/sweep/cpp.jsonl`].
+- The server binds t2-t4 by the tap's per-draw identity (`InstallInputs::env`, the identity of the level `VPModelTextureMip`
+  picks: the first at most 64 x 64). An identity no install cube holds leaves t2 unbound; with the irradiance cube
+  unbound the BuildingShader's lit colour is 0 and the rock is black (the t6 colour key maps 0 to black, city-renderer.md
+  11.12). The key (IB, VB, range, t0, t1) does not include t2-t4, so the draw is still dropped from the EXE and drawn by
+  the server [C, `shell/composite/unit_filter.cpp` key build, `render/src/landmarks/draw.cpp`].
+- **What the EXE binds at Low [L, then C]:** a DIAGNOSTIC composite (the 0.1b7h1 release tree's
+  `shell/composite/unit_filter.cpp`, one log line per new t2-t4 texture of a dropped draw: its desc and the tap's
+  identity; built outside git, laid by `drv5341.sh comp lay`, restored by hash) logged Uluru's draw (ic 4332, si 1) at
+  TextureQuality 0: t2 a 64 x 64 cube, 7 levels, BC1_TYPELESS, created without initial data (identity by readback, kind 4).
+  That identity is no level of any face of `TerrainTextures.fpk`'s `sunlight_europe_terrain.dds` (128 x 128, 8 levels:
+  so not the base cube with levels dropped) and is face 0 level 0 of the copy in
+  **`Resource/DX9_Low/TerrainTexturesDX9Low.fpk`** (64 x 64, 7 levels, 16,592 B) [C: `server/evidence/5341/cubehash5341.py`,
+  the identity re-implemented, run on copies]. The EXE mounts the 22 base `DX9_Low` packs above the base file system
+  when its texture-quality global is 0 (`render/include/c5r/gamefs/gamefiles.h` layer 3, `asset-pipeline.md` 1.2), and
+  then reads their smaller textures. The other t2-t4 cubes of that frame resolved (`env_unknown=1`): their names are not in
+  the Low packs, or their Low copies equal identities the index already has. The reference install (pure VP) has 10 Low-pack cube identities no base cube has; `sunlight_america_terrain.dds` is byte-equal to `sunlight_europe_terrain.dds` in both the base and the Low pack, so the index names either [C, the test below, 2026-12-07].
+- The server's `InstallInputs` indexed the cubes of its `GameFiles` opened without `includeDx9Low`, so no cube of the
+  Low packs was known: at Low, any draw whose light cube is a Low copy had t2 (or t3 / t4) unbound. t0 / t1 of Uluru
+  resolved (the draw was dropped from the EXE and drawn by the server): its diffuse and SREF are not in the Low packs.
+- Correction (2026-12-07, same session): a first fix assumed the EXE drops the cube's top levels (the identity of the
+  file's lower levels); the diagnostic disproved it (no level matched; arm F0 with that fix still black,
+  `env_missing=4784`). That fix was replaced before commit.
+
+**Fix (this branch, `render/src/landmarks/inputs.cpp`, `server/src/render/landmarks/srv_model_layer_c5r.cpp`):**
+`InstallInputs::open(files, lowFiles)` also indexes the cubes of a second `GameFiles` of the same install opened with
+`includeDx9Low` (the file system the EXE reads at Low), keeping only names whose origin is a `DX9_Low` pack and only
+identities no base cube has; `env()` makes such a cube from `lowFiles` (so the server draws the same 64 x 64 cube the EXE
+would). The server opens that second view in the models layer's open (a failure is one LOUD line; the base index still
+works). Counters: `Counts::lowIdentities`, `lowMade`; the layer's stats line gains "and %u of the Low packs (5341), %u made
+(%u Low)"; render.log's models line gains `env_low=` (asked identities found only in a Low pack). Test:
+`c5r_landmarks_test_inputs` case `inputs_low_pack_cube_resolves` (on the reference install: the base and Low copies differ;
+without `lowFiles` the Low identity is unknown, the live failure; with it it resolves to the cube, is made from the Low
+pack and counted once; the base identity is not counted Low; an identity of no cube stays unknown).
+
+**Live check of the fix [L, 2026-12-07 12:54-13:00, arm L0]:** the 0.1b7h1 release tree (`tools_commit` 7345445b8) with
+this render change and the layer's open change, built by `server/evidence/5341/buildrel5341.sh` and swapped in as
+`server.exe` over the laid 0.1b7h1 on c5h-55-c, the player's save at `TextureQuality = 0`, RELOAD=1: Uluru right at
+5 s, 20 s, 50 s, 2 min and 30 s after the in-game reload (Visual Checks pictures L0-*), render.log `env_missing=0`,
+`env_unknown=0` over 5,057 drawn frames; stats line "481 cube identities (499 cubes of 577 names) and 10 of the Low
+packs". Cost: the second file-system view and the Low cubes' hashes on the models layer's open worker, about 1 s for the
+view (`fpkscan lookup` on that install, three runs 814-1,046 ms, without the mod folders) and +230 ms for the inputs
+(313 ms against 84-89 ms in arms T0 / D0); the layer's whole open read 22.3 s against 16.2-16.4 s, but L0 ran beside a
+server build and the render suite on the same machine, so that difference is not attributed [I]. One run, not a
+statistic (PERFORMANCE.md): a cost check on a quiet machine is open.
+
+Not covered [I, not seen]: a landmark whose t0 / t1 texture has a Low copy keys differently at Low (the wire index
+hashes the base files), so the EXE keeps drawing it: no black, counted under `not_in_set`. Opening the wire index from
+the Low view too would let the server take those over; not done here.
+
+Workaround for players on a build without the fix [L]: Texture Quality High (the game's video options; it needs a
+restart of the game [I]), with which the arm P run had `env_missing=0`.
+
 ## 8. Bridges: the road and railroad bridge model (4877)
 
 Written 2026-11-18 20:21-20:50 EST by worker-4877 (account B, Opus 5.5), ticket 4877 of epic 0561, step 1 of the

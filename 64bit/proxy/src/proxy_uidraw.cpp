@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Origin (COMMON rule 13, decision D22): the code patterns, the cross-checks, the allocator arguments and the DX11
-// two-step swap are those of upstream pull request LoneGazebo/Community-Patch-DLL#13406 "Grow the engine's UI draw
+// two-step swap are those of upstream pull request VoxPopuliTeam/Vox-Populi#13406 (then LoneGazebo/Community-Patch-DLL,
+// D378) "Grow the engine's UI draw
 // buffers (Prevent crashes)" by vaderkos (GPL-3.0, like this repository), head commit 8cfa46a83 (read 2026-11-17):
 //   CvGameCoreDLL_Expansion2/Exe/CvExeAddresses.h  -> kPatterns, kChecks (the DX11 column only)
 //   CvGameCoreDLL_Expansion2/Exe/CvExeApi.cpp      -> CallAlloc (heap 9, tags 0xC / 0xE, "as CCommandStream calls them")

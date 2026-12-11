@@ -2586,7 +2586,8 @@ again (at most every 500 ms): a hand-over each time, and 0789's store cannot dra
 - render.log's `models store:` line ends with ` geomkeep bound_mb= kept= now= kb= max_kb= returned= evicted=` (kept:
   buffers kept on leaving the section, total; now / kb: kept at this moment and their KB; max_kb: the high-water mark
   after the bound; returned: kept buffers the section named again; evicted: released for the bound, LOUD). On the store's
-  line because the models line is near the log's 1,536-character body. The models line's ` geom ... released=` now
+  line because the models line is near the log's 1,536-character body (4,096 since ticket 5273, 2026-12-06:
+  unit-combat-server.md 18.96.1). The models line's ` geom ... released=` now
   counts only buffers actually released (for the bound, or with the key 0).
 - The models line's ` cpu ...` part, after `notex=` (`nogeom=` is unchanged: the last tap's count): ` nogeom_frames=`
   (accepted taps with any CPU-built draw whose buffers the store lacks; passed draws count: a new mesh before its first

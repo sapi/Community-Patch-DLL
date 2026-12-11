@@ -1207,6 +1207,20 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 		Emit("sceneshot: render_config: frame jobs %d, jitter %d%s", o.frameJobs, o.frameJobsJitter ? 1 : 0,
 		     GetEnvironmentVariableA("C5_SCENESHOT_FRAME_JOBS", ev, sizeof(ev)) || GetEnvironmentVariableA("C5_SCENESHOT_FRAME_JOBS_JITTER", ej, sizeof(ej))
 		         ? " (TEST: C5_SCENESHOT_FRAME_JOBS / _JITTER)" : "");
+		// ticket 5250 (U2 step 2): who helps the units' evaluation range as recorded (render_frame_jobs_help; a bundle
+		// without it: 0); the TEST variable C5_SCENESHOT_FRAME_JOBS_HELP (auto / 0 / join / all) replaces it. The plan is
+		// byte-equal with any value (R5 as amended), so the run stays P1 (rule A with 0, join, all and all + jitter)
+		o.frameJobsHelp = rc.count("render_frame_jobs_help") ? c.frameJobsHelp : kFrameJobsHelpNone;
+		char eh[16] = {};
+		const bool helpEnv = GetEnvironmentVariableA("C5_SCENESHOT_FRAME_JOBS_HELP", eh, sizeof(eh)) && eh[0];
+		if(helpEnv)
+		{
+			std::string hwhy;
+			if(!ParseFrameJobsHelpKey(eh, FrameJobsPhysicalCores(), o.frameJobsHelp, hwhy))
+				return Fail(kUsage, std::string("C5_SCENESHOT_FRAME_JOBS_HELP='") + eh + "': " + hwhy);
+		}
+		Emit("sceneshot: render_config: frame jobs help %s%s", FrameJobsHelpName(o.frameJobsHelp),
+		     helpEnv ? " (TEST: C5_SCENESHOT_FRAME_JOBS_HELP)" : "");
 		// ticket 0753 (J3, A6): record ahead as recorded (render_record_ahead; a bundle without it: 0); the TEST variable
 		// C5_SCENESHOT_RECORD_AHEAD (auto / 0 / 1) replaces it, and the picture is byte-equal with any value (rule A with off,
 		// on and on + jitter)
@@ -1527,7 +1541,9 @@ int OptionsFromBundle(const Args& a, const sb::Manifest& m, SceneOptions& o, std
 	// reads from feed.bin's PLOTS caller 4); a bundle without the key draws none
 	o.forest = get("render_forest") == "1" ? 1 : 0;
 	o.forestIdsWaitMs = 600000;   // the ids come from forest.bin, not from a DLL side
-	Emit("sceneshot: render_config: forest %d", o.forest);
+	// ticket 5243: the decals made ahead as recorded (a record's change makes its decal at once); absent: before 5243, 0
+	o.forestShadowAhead = get("render_forest_shadow_ahead") == "1";
+	Emit("sceneshot: render_config: forest %d shadow ahead %d", o.forest, o.forestShadowAhead ? 1 : 0);
 	// ticket 4852 (epic 0528): the farm fields as recorded (render_farmfields "1": the producer's input from render_config's
 	// render_farmfields_state, farm_types.xml from the given install, every production inside poll() so the first frame
 	// has it); a bundle without the key draws the tap's farm fields as they are

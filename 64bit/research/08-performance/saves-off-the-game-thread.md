@@ -44,7 +44,10 @@ Nothing was built and no game ran. The only new numbers are one offline indicati
 How the EXE saves `[C, knowledge base]`: the DLL's `Write` methods fill the EXE's in-memory stream. In the product,
 the proxy writes the server's body into that stream in 4 KB pieces (`proxy-design.md` 11.6, 18.5). The file is a plain
 header, the pregame, the marker u32 2, then the body as one zlib stream in 64 KiB pieces. Each piece is a u32 length and
-its bytes. The zlib stream is level 6, windowBits 15, memLevel 8, all input with Z_NO_FLUSH, then one Z_SYNC_FLUSH, with
+its bytes. *(Corrected 2026-12-05, ticket 5245, from the EXE's code, `../03-dll-engine-boundary/cut-saves.md` 2: the
+save stream is a compressing stream, not an in-memory one: each write call is deflated at once and each full 64 KiB
+piece goes to the file then; was "fill the EXE's in-memory stream ... all input with Z_NO_FLUSH". The bytes are the
+same.)* The zlib stream is level 6, windowBits 15, memLevel 8, Z_NO_FLUSH per write call, then one Z_SYNC_FLUSH, with
 no final block and no Adler-32 (`research/sources/civ5-headless/saves.md` section 2; `server-host.md` section 9). The
 EXE imports zlib from `zlib1.dll` (1.2.3): `deflateInit_`, `deflate` and `deflateEnd` by name (import list in
 `research/sources/exe-world-subsystems/imports.txt`). For files it imports `CreateFileW`/`A`, `WriteFile`,

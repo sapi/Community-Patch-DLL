@@ -6,10 +6,12 @@ C5_UNIT_SHADOW_ASAN=1): every case must say PASS and the exit code be 0; an unkn
 of four captured ShadowRaw / ShadowBlur pairs of the stock game (3907's exports: L01, S01, c_ancient, L10; the frame-start
 contents of both, as the spike's resample_check.py read them, unit-combat-server.md 9.2 R1) is within 256 / 65535 of the
 captured blur, 97 % of the shaded texels within 64. A missing binary, C5R_EXE or exports folder fails (no skip).
+C5_3907_EXPORTS defaults to the kept copy C:/c5-64bit-work/keep/3907-exports (ticket 5389; it holds the four exports;
+the originals are under F:/c5-64bit-work/0301/3907/exports).
 
     set C5_UNIT_SHADOW_BUILD=C:\\c5-64bit-work\\0042\\w21\\b\\us
     set C5R_EXE=%USERPROFILE%\\tools\\ghidra-projects\\bin\\CivilizationV_DX11.exe
-    set C5_3907_EXPORTS=F:\\c5-64bit-work\\0301\\3907\\exports
+    set C5_3907_EXPORTS=C:\\c5-64bit-work\\keep\\3907-exports
     set PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     python -I -m pytest server/tests/render/shadow/test_unit_shadow.py -q -p no:cacheprovider
 """
@@ -82,7 +84,7 @@ def _desc(export, name):
 
 @pytest.mark.parametrize("pair", PAIRS)
 def test_unit_shadow_gpu_resample_against_captured_pairs(pair):
-    root = Path(os.environ.get("C5_3907_EXPORTS", "F:/c5-64bit-work/0301/3907/exports"))
+    root = Path(os.environ.get("C5_3907_EXPORTS", "C:/c5-64bit-work/keep/3907-exports"))
     export = root / pair
     assert export.is_dir(), "the 3907 export %s is missing (C5_3907_EXPORTS)" % export
     m, b = _pair_files(export)

@@ -18,6 +18,8 @@
 #include "tail_read.h"   // ticket 0758: the tail's streaming-load read
 #include "landmark_box.h"   // ticket 0792: the landmark cull box in the tap's header
 #include "ring_common.h"   // ticket 0943: ring::UnderWine (ntdll's wine_get_version), the frame hand-over's Wine probe
+#include "fork_programs.h"   // ticket 4788: the Fork programs (the particle tap's group)
+#include "particle_tap.h"
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -43,19 +45,25 @@ const char* const kUnitFilterModeNames[3] = { "auto", "on", "off" };
 enum { UF_UNIT_PROGS = VPUNIT_DROP_PROGRAMS + VPUNIT_KEEP_PROGRAMS, UF_MODEL0 = UF_UNIT_PROGS, UF_PROGS = UF_UNIT_PROGS + VPMODEL_PROGRAMS, UF_NONE = 0xFF };
 static_assert(UF_UNIT_PROGS == 12 && UF_PROGS == 22, "the path-2 table below names 12 + 10 programs");
 static_assert(VPMODEL_STAGE_VS == VPUNIT_STAGE_VS && VPMODEL_STAGE_PS == VPUNIT_STAGE_PS, "one stage encoding");
+// Ticket 4788 (effects-server.md 5.1): 22..33 = kVPForkPrograms, the particle tap's group. They are marked only by path 2 and
+// only while particle_tap=1 (never by a creation's hash), and never enter the units' or models' per-program counters (sized
+// UF_PROGS): a bound Fork program takes the tap's path at the top of DrawSlow. Key off: nothing of 22..33 is ever marked.
+enum { UF_FORK0 = UF_PROGS, UF_ALL = UF_PROGS + VPFORK_PROGRAMS };
+static_assert(UF_ALL == 34 && UF_ALL < UF_NONE && VPFORK_STAGE_VS == VPUNIT_STAGE_VS && VPFORK_STAGE_PS == VPUNIT_STAGE_PS, "the Fork group");
 
-static uint8_t g_dig[UF_PROGS][32];        // digests (the table's, or the test table's)
-static uint8_t g_stage[UF_PROGS];          // VPUNIT_STAGE_*
+static uint8_t g_dig[UF_ALL][32];          // digests (the table's, or the test table's)
+static uint8_t g_stage[UF_ALL];            // VPUNIT_STAGE_*
 static uint8_t g_isDropPs[UF_PROGS];       // 1 = a DROP pixel shader (units)
 static uint8_t g_pairVs[UF_PROGS];         // for a DROP PS: the program index of its pair's VS (units)
 static uint8_t g_isMaskPs[UF_PROGS];       // ticket 4785: 1 = a shadow-mask pixel shader (kVPUnitMaskPairs)
 static uint8_t g_maskPairVs[UF_PROGS];     // ... and the program index of its pair's VS
-static char g_short[UF_PROGS][12];         // "29a0b061" (the table's digest, also with a test table)
+static char g_short[UF_ALL][12];           // "29a0b061" (the table's digest, also with a test table)
 
 static inline bool IsModelProg(int i) { return i >= UF_MODEL0 && i < UF_PROGS; }
-static const uint8_t* ProgSha(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].sha256 : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].sha256 : kVPModelPrograms[i - UF_MODEL0].sha256; }
-static uint32_t ProgVa(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].exeVa : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].exeVa : kVPModelPrograms[i - UF_MODEL0].exeVa; }
-static uint8_t ProgStage(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].stage : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].stage : kVPModelPrograms[i - UF_MODEL0].stage; }
+static inline bool IsForkProg(int i) { return i >= UF_FORK0 && i < UF_ALL; }   // ticket 4788
+static const uint8_t* ProgSha(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].sha256 : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].sha256 : i < UF_PROGS ? kVPModelPrograms[i - UF_MODEL0].sha256 : kVPForkPrograms[i - UF_FORK0].sha256; }
+static uint32_t ProgVa(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].exeVa : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].exeVa : i < UF_PROGS ? kVPModelPrograms[i - UF_MODEL0].exeVa : kVPForkPrograms[i - UF_FORK0].exeVa; }
+static uint8_t ProgStage(int i) { return i < VPUNIT_DROP_PROGRAMS ? kVPUnitDrop[i].stage : i < UF_UNIT_PROGS ? kVPUnitKeep[i - VPUNIT_DROP_PROGRAMS].stage : i < UF_PROGS ? kVPModelPrograms[i - UF_MODEL0].stage : kVPForkPrograms[i - UF_FORK0].stage; }
 
 // the model class of a bound (VS, PS) pair of program indices (12..21), or VPMODEL_CLASS_NONE; its kVPModelDropPairs row
 static uint8_t g_mPairCls[VPMODEL_PROGRAMS][VPMODEL_PROGRAMS];
@@ -75,7 +83,7 @@ struct UfSite
 	uint32_t storeOff;    // the handle store's offset from the push
 };
 #define UF_CALL_OFF 0x0Bu     // E8 rel32 -> uf_create_vs (VS) / uf_create_ps (PS), from the push
-static const UfSite kSites[UF_PROGS] = {
+static const UfSite kSites[UF_ALL] = {
 	{ VPX_uf_vs_29a0b061_blob, VPX_uf_vs_29a0b061_push, VPX_uf_vs_29a0b061_handle, 0x25u },   // VS 29a0b061 (89, 90)
 	{ VPX_uf_vs_82e59838_blob, VPX_uf_vs_82e59838_push, VPX_uf_vs_82e59838_handle, 0x15u },   // VS 82e59838 (87)
 	{ VPX_uf_ps_60d270e1_blob, VPX_uf_ps_60d270e1_push, VPX_uf_ps_60d270e1_handle, 0x20u },   // PS 60d270e1 (90)
@@ -100,6 +108,21 @@ static const UfSite kSites[UF_PROGS] = {
 	{ VPX_uf_ps_e12e9eaf_blob, VPX_uf_ps_e12e9eaf_push, VPX_uf_ps_e12e9eaf_handle, 0x20u },   // PS e12e9eaf mask (3, 4, 6)
 	{ VPX_uf_vs_0a3f2230_blob, VPX_uf_vs_0a3f2230_push, VPX_uf_vs_0a3f2230_handle, 0x22u },   // VS 0a3f2230 mask (3)
 	{ VPX_uf_vs_34b98e63_blob, VPX_uf_vs_34b98e63_push, VPX_uf_vs_34b98e63_handle, 0x20u },   // VS 34b98e63 mask (6)
+	// ticket 4788 (effects-server.md 5.1; render/evidence/0042/4788/fork_sites.py): the 12 Fork programs, each with exactly
+	// one create site among the 1,417 of create_sites_table.inc, all in the 5_0 set of the shader init; path 2 reads them
+	// only while particle_tap=1
+	{ VPX_uf_vs_ec8fba0f_blob, VPX_uf_vs_ec8fba0f_push, VPX_uf_vs_ec8fba0f_handle, 0x25u },   // VS ec8fba0f Fork 45 46 47 48 pass 0 1
+	{ VPX_uf_vs_121efb79_blob, VPX_uf_vs_121efb79_push, VPX_uf_vs_121efb79_handle, 0x20u },   // VS 121efb79 Fork 49 pass 0 1
+	{ VPX_uf_ps_70ed01e8_blob, VPX_uf_ps_70ed01e8_push, VPX_uf_ps_70ed01e8_handle, 0x20u },   // PS 70ed01e8 Fork 45 pass 0
+	{ VPX_uf_ps_cb0568e5_blob, VPX_uf_ps_cb0568e5_push, VPX_uf_ps_cb0568e5_handle, 0x20u },   // PS cb0568e5 Fork 45 pass 1
+	{ VPX_uf_ps_882ced9f_blob, VPX_uf_ps_882ced9f_push, VPX_uf_ps_882ced9f_handle, 0x20u },   // PS 882ced9f Fork 46 pass 0
+	{ VPX_uf_ps_7e0f7c34_blob, VPX_uf_ps_7e0f7c34_push, VPX_uf_ps_7e0f7c34_handle, 0x20u },   // PS 7e0f7c34 Fork 46 pass 1
+	{ VPX_uf_ps_74bba6fd_blob, VPX_uf_ps_74bba6fd_push, VPX_uf_ps_74bba6fd_handle, 0x20u },   // PS 74bba6fd Fork 47 pass 0
+	{ VPX_uf_ps_668a37ef_blob, VPX_uf_ps_668a37ef_push, VPX_uf_ps_668a37ef_handle, 0x20u },   // PS 668a37ef Fork 47 pass 1
+	{ VPX_uf_ps_8bd9a0b1_blob, VPX_uf_ps_8bd9a0b1_push, VPX_uf_ps_8bd9a0b1_handle, 0x20u },   // PS 8bd9a0b1 Fork 48 pass 0
+	{ VPX_uf_ps_aead7544_blob, VPX_uf_ps_aead7544_push, VPX_uf_ps_aead7544_handle, 0x20u },   // PS aead7544 Fork 48 pass 1
+	{ VPX_uf_ps_b82dfd25_blob, VPX_uf_ps_b82dfd25_push, VPX_uf_ps_b82dfd25_handle, 0x20u },   // PS b82dfd25 Fork 49 pass 0
+	{ VPX_uf_ps_e1475ac2_blob, VPX_uf_ps_e1475ac2_push, VPX_uf_ps_e1475ac2_handle, 0x22u },   // PS e1475ac2 Fork 49 pass 1
 };
 // uf_create_vs: D3D11Renderer::CreateVertexShader (blob, size, mask), handle = renderer+0x458; uf_create_ps:
 // D3D11Renderer::CreatePixelShader (blob, size), handle = renderer+0x45c; pxw_renderer: the D3D11Renderer* (ecx of every
@@ -148,6 +171,19 @@ static const ShellExePat kUfPats[] = {
 	X(VPX_uf_ps_e12e9eaf_push, "PS e12e9eaf: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_e12e9eaf_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_e12e9eaf_handle)")
 	X(VPX_uf_vs_0a3f2230_push, "VS 0a3f2230: push blob, create call at +0x0B, handle store at +0x22", "68 R(uf_vs_0a3f2230_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_vs_0a3f2230_handle)")
 	X(VPX_uf_vs_34b98e63_push, "VS 34b98e63: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_vs_34b98e63_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_vs_34b98e63_handle)")
+	// ticket 4788: the Fork programs' sites (checked by path 2 only while particle_tap=1)
+	X(VPX_uf_vs_ec8fba0f_push, "VS ec8fba0f: push blob, create call at +0x0B, handle store at +0x25", "68 R(uf_vs_ec8fba0f_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_vs_ec8fba0f_handle)")
+	X(VPX_uf_vs_121efb79_push, "VS 121efb79: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_vs_121efb79_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_vs_121efb79_handle)")
+	X(VPX_uf_ps_70ed01e8_push, "PS 70ed01e8: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_70ed01e8_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_70ed01e8_handle)")
+	X(VPX_uf_ps_cb0568e5_push, "PS cb0568e5: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_cb0568e5_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_cb0568e5_handle)")
+	X(VPX_uf_ps_882ced9f_push, "PS 882ced9f: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_882ced9f_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_882ced9f_handle)")
+	X(VPX_uf_ps_7e0f7c34_push, "PS 7e0f7c34: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_7e0f7c34_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_7e0f7c34_handle)")
+	X(VPX_uf_ps_74bba6fd_push, "PS 74bba6fd: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_74bba6fd_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_74bba6fd_handle)")
+	X(VPX_uf_ps_668a37ef_push, "PS 668a37ef: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_668a37ef_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_668a37ef_handle)")
+	X(VPX_uf_ps_8bd9a0b1_push, "PS 8bd9a0b1: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_8bd9a0b1_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_8bd9a0b1_handle)")
+	X(VPX_uf_ps_aead7544_push, "PS aead7544: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_aead7544_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_aead7544_handle)")
+	X(VPX_uf_ps_b82dfd25_push, "PS b82dfd25: push blob, create call at +0x0B, handle store at +0x20", "68 R(uf_ps_b82dfd25_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_b82dfd25_handle)")
+	X(VPX_uf_ps_e1475ac2_push, "PS e1475ac2: push blob, create call at +0x0B, handle store at +0x22", "68 R(uf_ps_e1475ac2_blob) ?? ?? ?? ?? ?? ?? E8 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 66 A3 R(uf_ps_e1475ac2_handle)")
 };
 #undef X
 #define UF_NPATS ((int)(sizeof(kUfPats) / sizeof(kUfPats[0])))
@@ -385,6 +421,29 @@ static volatile LONG g_copyMoves, g_skinPendReads;
 // ticket 5246: the model draws' target probes (a context's RTV/DSV changed): by GetResource (not the back buffer), answered
 // as the back buffer from the composite's record, and refused while that record was not ready (the draw passed)
 static volatile LONG g_tgtProbe, g_tgtBb, g_tgtBbWait;
+// ticket 5234 (fork #52, an AMD one-frame flicker; research/05-graphics-composition/unit-draw-filter.md section 8), the TEST
+// ONLY key model_palette_route: how the skinned draws' bone palette (the buffer bound at VS t27) is captured.
+//   staging (unset, the default) = as every other DYNAMIC buffer: 0719's cached map (and 0925's route (b) for its tail);
+//   direct = the palette's maps are the EXE's own: no staging is handed out and nothing is written into the driver's memory
+//            (the GPU gets exactly the bytes the EXE wrote); the copy reads the mapped memory at Unmap (0878's read);
+//   exe    = skinned draws are not tapped: never dropped, no record (the EXE draws every animated model, the server none),
+//            and the palette never enters the interest table (its maps untouched, nothing copied).
+// Ticket 5234 v3 (unit-draw-filter.md 8.7): two more cells of the square "who draws an animated model" (the default: the
+// server only; exe: the EXE only), to tell an EXE-side cause from a server-side one on the reporter's card:
+//   drop_only = skinned draws are not tapped: one the set drops is still dropped (after the bound shaders' read-back, as
+//            every drop), none is recorded: nobody draws it (no hold either);
+//   both   = a skinned draw the set drops is passed AND recorded HELD: the EXE and the server both draw it.
+// The draws, the drops and the records of every other class are unchanged. Counters (pal_direct_maps, pal_exe,
+// pal_drop_only, pal_both) in a "modelfilter palette totals:" line, only while the key is set.
+enum { PAL_STAGING = 0, PAL_DIRECT = 1, PAL_EXE = 2, PAL_DROP_ONLY = 3, PAL_BOTH = 4 };
+static int g_palRoute;
+static char g_palRouteNote[176];            // a CONFIG ERROR line for a bad value (logged at the first Present)
+static volatile LONG g_palDirectMaps, g_palExe;
+static volatile LONG g_palDropOnly, g_palBoth;   // ticket 5234 v3: skinned draws dropped unrecorded; passed and recorded HELD
+// ticket 5234 (unit-draw-filter.md 8.2a): deferred skinned draws whose ids and palette come from different contexts' copies:
+// mixed_ids = ids this context's own, palette the immediate context's (resolved with the draw's own ids); mixed_pal = ids the
+// immediate context's, palette this context's own (passed). Logged ("modelfilter skinned totals:") once either is above 0.
+static volatile LONG g_skinMixedIds, g_skinMixedPal;
 static volatile LONG g_mActive;            // any of the three
 static uint32_t g_filterState2 = 0xFFFFFFFFu;
 static volatile LONGLONG g_mDrawQpc, g_mPubQpc;   // the tap's time in the draws and in the publication
@@ -400,6 +459,9 @@ static bool g_mUnableLogged[2];
 static uint32_t g_mFramesUnable[2], g_mFramesSet[2];
 static inline bool ModelsOff() { return g_moff || g_exc; }
 static inline bool BothOff() { return g_off && ModelsOff(); }   // tracking and path 1 go on while either filter is on
+// ticket 4788: the binds and draws are also tracked while the particle tap is on (particle_tap=1 and not refused); key off
+// = BothOff exactly
+static inline bool TrackOff() { return BothOff() && !ParticleTap_Active(); }
 static void MTurnOff(const char* why, LONG reason)
 {
 	InterlockedCompareExchange(&g_moffReason, reason, 0);
@@ -487,14 +549,14 @@ static int HexVal(wchar_t c) { return c >= L'0' && c <= L'9' ? c - L'0' : c >= L
 
 // unit_filter_table (test only): "<index> <64 hex>" per line; every index 0..11 must be given once, else the file is refused.
 // Ticket 4874: indices 12..21 (the model programs) may follow, all ten or none (none: the model programs keep the table's
-// digests); g_testTableModels says which.
-static bool g_testTableModels;
+// digests); g_testTableModels says which. Ticket 4788: indices 22..33 (the Fork programs) likewise, all twelve or none.
+static bool g_testTableModels, g_testTableForks;
 static bool LoadTestTable(const wchar_t* path, char* why, size_t whyN)
 {
 	FILE* f = nullptr;
 	if (_wfopen_s(&f, path, L"rt, ccs=UTF-8") || !f) { _snprintf_s(why, whyN, _TRUNCATE, "cannot be opened"); return false; }
-	uint8_t dig[UF_PROGS][32];
-	bool have[UF_PROGS] = {};
+	uint8_t dig[UF_ALL][32];
+	bool have[UF_ALL] = {};
 	wchar_t line[256];
 	int lineNo = 0;
 	bool ok = true;
@@ -506,7 +568,7 @@ static bool LoadTestTable(const wchar_t* path, char* why, size_t whyN)
 		if (!*p || *p == L'\n' || *p == L'\r' || *p == L'#') continue;
 		wchar_t* end = nullptr;
 		long idx = wcstol(p, &end, 10);
-		if (end == p || idx < 0 || idx >= UF_PROGS || have[idx]) { _snprintf_s(why, whyN, _TRUNCATE, "line %d: bad or repeated index", lineNo); ok = false; break; }
+		if (end == p || idx < 0 || idx >= UF_ALL || have[idx]) { _snprintf_s(why, whyN, _TRUNCATE, "line %d: bad or repeated index", lineNo); ok = false; break; }
 		p = end;
 		while (*p == L' ' || *p == L'\t') ++p;
 		for (int i = 0; i < 32 && ok; ++i)
@@ -528,11 +590,21 @@ static bool LoadTestTable(const wchar_t* path, char* why, size_t whyN)
 			if (!have[i]) { _snprintf_s(why, whyN, _TRUNCATE, "model program %d missing (give all of 12..21 or none)", i); break; }
 		ok = false;
 	}
+	int forks = 0;   // ticket 4788
+	for (int i = UF_FORK0; i < UF_ALL; ++i) forks += have[i] ? 1 : 0;
+	if (ok && forks && forks != VPFORK_PROGRAMS)
+	{
+		for (int i = UF_FORK0; i < UF_ALL; ++i)
+			if (!have[i]) { _snprintf_s(why, whyN, _TRUNCATE, "Fork program %d missing (give all of 22..33 or none)", i); break; }
+		ok = false;
+	}
 	if (ok)
 	{
 		memcpy(g_dig, dig, (size_t)UF_UNIT_PROGS * 32);
 		if (models) memcpy(g_dig[UF_MODEL0], dig[UF_MODEL0], (size_t)VPMODEL_PROGRAMS * 32);
+		if (forks) memcpy(g_dig[UF_FORK0], dig[UF_FORK0], (size_t)VPFORK_PROGRAMS * 32);
 		g_testTableModels = models != 0;
+		g_testTableForks = forks != 0;
 	}
 	return ok;
 }
@@ -540,13 +612,12 @@ static bool LoadTestTable(const wchar_t* path, char* why, size_t whyN)
 static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 {
 	LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_freq = f.QuadPart;
-	for (int i = 0; i < UF_PROGS; ++i)
+	for (int i = 0; i < UF_ALL; ++i)   // ticket 4788: the Fork group's digests, stages and names too (22..33)
 	{
 		const uint8_t* d = ProgSha(i);
 		memcpy(g_dig[i], d, 32);
 		g_stage[i] = ProgStage(i);
-		g_pairVs[i] = UF_NONE;
-		g_maskPairVs[i] = UF_NONE;
+		if (i < UF_PROGS) { g_pairVs[i] = UF_NONE; g_maskPairVs[i] = UF_NONE; }
 		_snprintf_s(g_short[i], _TRUNCATE, "%02x%02x%02x%02x", d[0], d[1], d[2], d[3]);
 	}
 	for (int k = 0; k < VPUNIT_DROP_PAIRS; ++k)
@@ -624,14 +695,25 @@ static BOOL CALLBACK InitOnce(PINIT_ONCE, PVOID, PVOID*)
 	if (!wcscmp(v, L"0")) g_capStage = 0;
 	else if (!v[0] || !wcscmp(v, L"1")) g_capStage = 1;   // ticket 0980 (D340): unset = 1, as the options file's default
 	else { g_capStage = 1; _snprintf_s(g_capStageNote, _TRUNCATE, "CONFIG ERROR model_capture_staging='%ls' (0 or 1): 1", v); }
+	ReadKey(L"model_palette_route", v, 64);   // ticket 5234 (TEST ONLY, see g_palRoute)
+	if (!v[0] || !_wcsicmp(v, L"staging")) g_palRoute = PAL_STAGING;
+	else if (!_wcsicmp(v, L"direct")) g_palRoute = PAL_DIRECT;
+	else if (!_wcsicmp(v, L"exe")) g_palRoute = PAL_EXE;
+	else if (!_wcsicmp(v, L"drop_only")) g_palRoute = PAL_DROP_ONLY;   // ticket 5234 v3
+	else if (!_wcsicmp(v, L"both")) g_palRoute = PAL_BOTH;
+	else { g_palRoute = PAL_STAGING; _snprintf_s(g_palRouteNote, _TRUNCATE, "CONFIG ERROR model_palette_route='%ls' (staging, direct, exe, drop_only or both): staging", v); }
 	ReadKey(L"unit_filter_table", v, MAX_PATH);
 	if (v[0])
 	{
 		wcsncpy_s(g_testTablePath, v, _TRUNCATE);
 		char why[96] = "";
 		g_testTable = LoadTestTable(v, why, sizeof(why));
-		if (g_testTable) _snprintf_s(g_testTableNote, _TRUNCATE, "TEST TABLE %ls (TEST ONLY: the digests of the 12 programs replaced)%s", v,
-		                             g_testTableModels ? " (and the 10 model programs')" : "");
+		if (g_testTable)
+		{
+			_snprintf_s(g_testTableNote, _TRUNCATE, "TEST TABLE %ls (TEST ONLY: the digests of the 12 programs replaced)%s", v,
+			            g_testTableModels ? " (and the 10 model programs')" : "");
+			if (g_testTableForks) strncat_s(g_testTableNote, " (and the 12 Fork programs')", _TRUNCATE);   // ticket 4788
+		}
 		else
 		{
 			_snprintf_s(g_testTableNote, _TRUNCATE, "TEST TABLE %ls REFUSED (%s): the unit filter is off", v, why);
@@ -704,6 +786,7 @@ static void OnException(const char* where, DWORD code)
 	char site[MAX_PATH + 96];
 	ExcSite(site, sizeof(site));   // first: the record is this thread's last
 	InterlockedExchange(&g_exc, 1);
+	ParticleTap_TurnOff("an exception in a unit filter detour");   // ticket 4788: the tap rides on the same hooks (no-op when off)
 	SetOffReason(VPFILTER_R_EXCEPTION);
 	if (InterlockedExchange(&g_off, 1) == 0)
 	{
@@ -820,18 +903,18 @@ static void SafeSetTracked(void* c, void* shader, bool vs)
 void UnitFilter_VSSet(PFN_UfVSSet tr, ID3D11DeviceContext* c, ID3D11VertexShader* sh, ID3D11ClassInstance* const* ci, UINT n)
 {
 	tr(c, sh, ci, n);
-	if (!BothOff()) SafeSetTracked(c, sh, true);
+	if (!TrackOff()) SafeSetTracked(c, sh, true);
 }
 
 void UnitFilter_PSSet(PFN_UfPSSet tr, ID3D11DeviceContext* c, ID3D11PixelShader* sh, ID3D11ClassInstance* const* ci, UINT n)
 {
 	tr(c, sh, ci, n);
-	if (!BothOff()) SafeSetTracked(c, sh, false);
+	if (!TrackOff()) SafeSetTracked(c, sh, false);
 }
 
 void UnitFilter_OnStateReset(ID3D11DeviceContext* c)
 {
-	if (BothOff() || !c) return;
+	if (TrackOff() || !c) return;
 	__try
 	{
 		LONG n = g_nCtx;
@@ -1100,7 +1183,8 @@ static void OnResourceWritten(ID3D11Resource* r)
 // Unmap copies [0, need + need/4 + 1 KB) of the buffer, at most its size (live load 1, 2026-11-18: copying whole
 // buffers read about 440 KB of upload memory per frame at about 158 MB/s, 2.8 ms per frame). A draw past the copy passes
 // (no_shadow) and raises the mark for the next frame: never a drop without its record.
-struct Interest { void* volatile res; uint32_t bytes; volatile LONG need; };
+// pal (ticket 5234): a skinned draw bound this buffer at VS t27 (model_palette_route=direct leaves its maps to the EXE)
+struct Interest { void* volatile res; uint32_t bytes; volatile LONG need; volatile LONG pal; };
 static const unsigned kInterest = 256;
 static Interest g_int[kInterest];
 static volatile LONG g_nInt, g_intFull;
@@ -1156,6 +1240,29 @@ static void InterestNeed(const void* res, uint32_t end)
 		}
 		if (!o) return;
 	}
+}
+
+// ticket 5234: mark res as a skinned draw's palette (VS t27), and ask whether it is one; an entry is never removed, so a
+// mark stays with the buffer's address (as its bytes and mark do)
+static void InterestMarkPal(const void* res)
+{
+	if (!res) return;
+	for (unsigned i = PtrHash8(res, kInterest - 1), k = 0; k < kInterest; ++k, i = (i + 1) & (kInterest - 1))
+	{
+		void* o = g_int[i].res;
+		if (o == res) { if (!g_int[i].pal) InterlockedExchange(&g_int[i].pal, 1); return; }
+		if (!o) return;
+	}
+}
+static bool InterestIsPal(const void* res)
+{
+	for (unsigned i = PtrHash8(res, kInterest - 1), k = 0; k < kInterest; ++k, i = (i + 1) & (kInterest - 1))
+	{
+		void* o = g_int[i].res;
+		if (o == res) return g_int[i].pal != 0;
+		if (!o) return false;
+	}
+	return false;
 }
 
 static void InterestAdd(void* res, uint32_t bytes)
@@ -1453,7 +1560,10 @@ static void OnMap(ID3D11DeviceContext* c, ID3D11Resource* r, D3D11_MAP type, D3D
 	if (at->res == r && at->real) InterlockedDecrement(&g_cachedOpen);   // mapped again without an Unmap: the older one is gone
 	at->res = r; at->data = data; at->bytes = bytes; at->real = nullptr; at->size = 0; at->sh = nullptr; at->need = need; at->whole = 0;
 	if (type != D3D11_MAP_WRITE_DISCARD) InterlockedIncrement(&g_mapNoover);   // ticket 0925
-	if (g_mapCache && type == D3D11_MAP_WRITE_DISCARD)
+	// ticket 5234, model_palette_route=direct (TEST ONLY): a palette's map is the EXE's own (the direct path below)
+	const bool palDirect = g_palRoute == PAL_DIRECT && InterestIsPal(r);
+	if (palDirect) InterlockedIncrement(&g_palDirectMaps);
+	if (g_mapCache && type == D3D11_MAP_WRITE_DISCARD && !palDirect)
 	{
 		bool cb = false;
 		const uint32_t size = CacheableBytes(r, cb);
@@ -1730,7 +1840,9 @@ static void OnUnmap(ID3D11DeviceContext* c, ID3D11Resource* r)
 }
 
 // ---- the records: one list per deferred context while it records, one per command list, the frame's ----
-enum { MREF_COPY = 0, MREF_PALETTE = 1 };
+// MREF_PALETTE_OWNIDS (ticket 5234): the ids were read at the draw from the deferred context's own copy and wait in the first 4
+// bytes of each instance's block of rows; only the palette is the immediate context's
+enum { MREF_COPY = 0, MREF_PALETTE = 1, MREF_PALETTE_OWNIDS = 2 };
 struct MRef { uint32_t kind, row, srcOff, bytes; void* res; void* res2; uint32_t count, first; };   // filled at placement
 struct MList
 {
@@ -2389,6 +2501,18 @@ static __declspec(noinline) bool PendingIds(const Shadow* sh, uint32_t off, uint
 	return ok;
 }
 
+// before a drop the bound shaders are read back (the units' rule: a stale track may pass a draw, never drop one)
+static bool BoundShadersTracked(ID3D11DeviceContext* c, const UfCtx* s)
+{
+	ID3D11PixelShader* bps = nullptr; ID3D11VertexShader* bvs = nullptr;
+	c->PSGetShader(&bps, nullptr, nullptr);
+	c->VSGetShader(&bvs, nullptr, nullptr);
+	const bool same = bps && bvs && MarkLookup(bps) == s->ps && MarkLookup(bvs) == s->vs;
+	if (bps) bps->Release();
+	if (bvs) bvs->Release();
+	return same;
+}
+
 static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uint8_t cls)
 {
 	const LONG dropBits = g_mDropBits, tapBits = g_mTapBits, tapAll = g_mTapAll;
@@ -2512,6 +2636,20 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		if (latched && !inSet) s->mc[unhashed ? MC_UNHASHED : MC_NOTINSET]++;
 		else if (!bit && (dropBits & anyBit)) s->mc[unhashed ? MC_UNHASHED : MC_NOTINSET]++;
 		if (!wantTap) break;
+		// ticket 5234, model_palette_route=exe (TEST ONLY): a skinned draw is not tapped (passed, no record; its palette never
+		// enters the interest table); counted as incomplete for the landmark box (IncompleteSinceLast)
+		if (cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_EXE) { InterlockedIncrement(&g_palExe); wantDrop = false; break; }
+		// ticket 5234 v3, model_palette_route=drop_only (TEST ONLY): a skinned draw is not tapped (no record: the server never
+		// draws it, no hold); one the set drops is still dropped once the bound shaders are read back. Counted (pal_drop_only)
+		// and as incomplete for the landmark box, as exe's
+		if (cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_DROP_ONLY)
+		{
+			InterlockedIncrement(&g_palDropOnly);
+			if (wantDrop && !BoundShadersTracked(c, s)) { s->mc[MC_MISMATCH]++; wantDrop = false; }
+			if (wantDrop) { s->mc[MC_DROP_C + bi]++; drop = true; }
+			wantDrop = false;
+			break;
+		}
 		// 4. the record: its rows and constants must all be available (now, or at placement), else the draw passes
 		MList* l = s->deferred == 1 ? s->list : g_immList;
 		if (!l) { l = ListNew(); if (!l) { s->mc[MC_NOMEM]++; wantDrop = false; break; } if (s->deferred == 1) s->list = l; else g_immList = l; }
@@ -2547,6 +2685,7 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 					palRes = g.t27res; palFirst = vd.Buffer.FirstElement;
 					ID3D11Buffer* pb = nullptr;
 					if (SUCCEEDED(g.t27res->QueryInterface(__uuidof(ID3D11Buffer), (void**)&pb)) && pb) { InterestAdd(g.t27res, BufBytes(pb)); pb->Release(); }
+					InterestMarkPal(g.t27res);   // ticket 5234 (model_palette_route)
 				}
 			}
 		}
@@ -2584,6 +2723,11 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 			palSh = SourceSh(s, palRes, 16, palPend);
 			if (!palSh || palEnd > palSh->bytes) complete = false;
 			else palSrc = palSh->data;
+			// Ticket 5234 (fork #52; research/05-graphics-composition/unit-draw-filter.md 8.2a): the ids pending (the immediate
+			// context's, known only at the list's ExecuteCommandList) and the palette this deferred context's own (its next
+			// Map may rewrite that copy before then): no copy holds this draw's pair, so it passes (no drop without an exact
+			// record, D242). The other mixed case (ids own, palette pending) is resolved below from the right copies.
+			if (complete && instPend && !palPend) { InterlockedIncrement(&g_skinMixedPal); complete = false; }
 		}
 		if (!complete)
 		{
@@ -2603,16 +2747,11 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 		const int target = ListTarget(l, s->lastTarget);
 		if (target < 0) { s->mc[MC_BOUND]++; wantDrop = false; break; }
 		// 5. before a drop the bound shaders are read back (the units' rule: a stale track may pass a draw, never drop one)
-		if (wantDrop)
-		{
-			ID3D11PixelShader* bps = nullptr; ID3D11VertexShader* bvs = nullptr;
-			c->PSGetShader(&bps, nullptr, nullptr);
-			c->VSGetShader(&bvs, nullptr, nullptr);
-			const bool same = bps && bvs && MarkLookup(bps) == s->ps && MarkLookup(bvs) == s->vs;
-			if (bps) bps->Release();
-			if (bvs) bvs->Release();
-			if (!same) { s->mc[MC_MISMATCH]++; wantDrop = false; }
-		}
+		if (wantDrop && !BoundShadersTracked(c, s)) { s->mc[MC_MISMATCH]++; wantDrop = false; }
+		// ticket 5234 v3, model_palette_route=both (TEST ONLY): a skinned draw the set drops is passed and recorded HELD (the
+		// EXE and the server both draw it), counted (pal_both) and as held
+		if (wantDrop && cls == VPMODEL_CLASS_SKINNED && g_palRoute == PAL_BOTH)
+			{ InterlockedIncrement(&g_palBoth); wantDrop = false; held = true; s->mc[MC_HELD]++; }
 		// ticket 0788: the first frame a key is droppable its draw is held (passed, recorded HELD); see HoldSeenBefore
 		if (wantDrop && g_mHold && !HoldSeenBefore(VPModelHash64(&key, sizeof(key)))) { wantDrop = false; held = true; s->mc[MC_HELD]++; }
 		// the record
@@ -2644,9 +2783,19 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 					}
 				}
 			}
+			else if (!instPend)
+			{
+				// ticket 5234: the ids this context's own copy (read now: only this thread writes it), the palette pending.
+				// Each instance's id waits in the first 4 bytes of its block of rows until the placement reads the palette
+				// (was: one MREF_PALETTE, whose ids came from the immediate context's copy: another list's or frame's ids)
+				InterlockedIncrement(&g_skinMixedIds);
+				for (uint32_t i = 0; i < inst; ++i) memcpy(l->r[l->nr + i * VPSHELL_MODELTAP_PALETTE_ROWS], instSrc + instOff + 4 * i, 4);
+				MRef& f = l->ref[l->nref++];
+				f.kind = MREF_PALETTE_OWNIDS; f.row = l->nr; f.srcOff = 0; f.bytes = 0; f.res = nullptr; f.res2 = palRes; f.count = inst; f.first = palFirst;
+			}
 			else
 			{
-				MRef& f = l->ref[l->nref++];   // the ids and the palette are read at placement
+				MRef& f = l->ref[l->nref++];   // the ids and the palette are read at placement (both pending: the immediate context's)
 				f.kind = MREF_PALETTE; f.row = l->nr; f.srcOff = instOff; f.bytes = 0; f.res = instRes; f.res2 = palRes; f.count = inst; f.first = palFirst;
 			}
 		}
@@ -2708,14 +2857,16 @@ static void ResolveRefs(MList* l)
 			continue;
 		}
 		const Shadow* pal = ShadowFind(f.res2, g_immCi);
+		const bool ownIds = f.kind == MREF_PALETTE_OWNIDS;   // ticket 5234
 		for (uint32_t k = 0; k < f.count; ++k)
 		{
 			float (*dst)[4] = &l->r[f.row + k * VPSHELL_MODELTAP_PALETTE_ROWS];
 			uint32_t id = 0;
-			const bool idOk = sh && sh->data && (uint64_t)f.srcOff + 4ull * (k + 1) <= sh->bytes;
-			if (idOk) memcpy(&id, sh->data + f.srcOff + 4 * k, 4);
+			const bool idOk = ownIds || (sh && sh->data && (uint64_t)f.srcOff + 4ull * (k + 1) <= sh->bytes);
+			if (ownIds) memcpy(&id, dst, 4);   // the id the draw read (ticket 5234)
+			else if (idOk) memcpy(&id, sh->data + f.srcOff + 4 * k, 4);
 			const uint64_t at = ((uint64_t)f.first + (uint64_t)VPSHELL_MODELTAP_PALETTE_ROWS * id) * 16;
-			if (idOk && g_mapCache == 2) VerifyRead(sh->data + f.srcOff + 4 * k, 4);   // ticket 0719, TEST ONLY
+			if (idOk && !ownIds && g_mapCache == 2) VerifyRead(sh->data + f.srcOff + 4 * k, 4);   // ticket 0719, TEST ONLY
 			if (idOk && pal && pal->data && at + VPSHELL_MODELTAP_PALETTE_ROWS * 16 <= pal->bytes)
 			{
 				memcpy(dst, pal->data + at, VPSHELL_MODELTAP_PALETTE_ROWS * 16);
@@ -3080,6 +3231,7 @@ void UnitFilter_CopySubresourceRegion(PFN_UfCopySubRegion tr, ID3D11DeviceContex
 
 void UnitFilter_OnFinishList(ID3D11DeviceContext* c, ID3D11CommandList* cl)
 {
+	if (c && cl) ParticleTap_OnFinishList(c, cl);   // ticket 4788: the tap's records go with the list (no-op while off)
 	if (ModelsOff() || !c || !cl) return;
 	__try { OnFinishList(c, cl); }
 	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("FinishCommandList (model records)", GetExceptionCode()); }
@@ -3087,6 +3239,7 @@ void UnitFilter_OnFinishList(ID3D11DeviceContext* c, ID3D11CommandList* cl)
 
 void UnitFilter_OnExecuteList(ID3D11DeviceContext* c, ID3D11CommandList* cl)
 {
+	if (c && cl) ParticleTap_OnExecuteList(c, cl);   // ticket 4788: the list's records take their place in the frame (no-op while off)
 	if (ModelsOff() || !c || !cl) return;
 	__try { OnExecuteList(cl); }
 	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("ExecuteCommandList (model records)", GetExceptionCode()); }
@@ -3101,6 +3254,27 @@ static bool ModelDraw(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a, uin
 static bool DrawSlow(ID3D11DeviceContext* c, UfCtx* s, const UfDrawArgs& a)
 {
 	const uint8_t vs = s->vs, ps = s->ps;
+	// ticket 4788 (effects-server.md 5.1): a Fork program bound (22..33, marked only while particle_tap=1): the particle tap
+	// copies what the draw reads; the draw always passes. A Fork VS with a unit or model PS (or the reverse) is no Fork pair:
+	// passed and counted by the tap. Key off: no Fork program is ever marked, so no draw comes here.
+	if ((vs != UF_NONE && IsForkProg(vs)) || (ps != UF_NONE && IsForkProg(ps)))
+	{
+		if (!ParticleTap_Active()) return false;
+		PtDraw d = { c, a.indexCount, a.instanceCount, a.startIndex, a.startInstance, a.baseVertex, a.indexed,
+			(uint8_t)(vs != UF_NONE && IsForkProg(vs) ? vs - UF_FORK0 : 0xFF), (uint8_t)(ps != UF_NONE && IsForkProg(ps) ? ps - UF_FORK0 : 0xFF), 0 };
+		if (d.vs != 0xFF && d.ps != 0xFF)
+		{
+			// the track is checked against the context, as before a drop: a stale track never records a foreign draw
+			ID3D11PixelShader* bps = nullptr; ID3D11VertexShader* bvs = nullptr;
+			c->PSGetShader(&bps, nullptr, nullptr);
+			c->VSGetShader(&bvs, nullptr, nullptr);
+			d.trackOk = bps && bvs && MarkLookup(bps) == ps && MarkLookup(bvs) == vs;
+			if (bps) bps->Release();
+			if (bvs) bvs->Release();
+		}
+		ParticleTap_OnDraw(d);
+		return false;
+	}
 	// ticket 4874: a model program bound (12..21): the model filter's path; the units' path below is unchanged
 	if ((vs != UF_NONE && IsModelProg(vs)) || (ps != UF_NONE && IsModelProg(ps)))
 	{
@@ -3165,7 +3339,7 @@ static __declspec(noinline) bool SafeDrawSlow(ID3D11DeviceContext* c, UfCtx* s, 
 
 static inline bool Drop(ID3D11DeviceContext* c, int entry, const UfDrawArgs& a)
 {
-	if (BothOff()) return false;
+	if (TrackOff()) return false;
 	UfCtx* s = Slot(c);
 	if (!s) { InterlockedIncrement(&g_untracked); return false; }
 	s->entry[entry]++;
@@ -3375,6 +3549,48 @@ static void RunModelPath2(const UnitFilterEnv& e)
 	     VPMODEL_PROGRAMS, VPMODEL_PROGRAMS, e.exeBase, e.dev, list);
 }
 
+// ticket 4788 (effects-server.md 5.1): path 2 for the twelve Fork programs, the same checks, all or nothing for the group;
+// run only while particle_tap=1. A refusal turns the particle tap off (never the unit or the model filter).
+static void RunForkPath2(const UnitFilterEnv& e)
+{
+	void* objs[UF_ALL] = {};
+	char why[300] = "";
+	int failed = -1;
+	bool ok = false;
+	__try { ok = Path2(e, objs, why, sizeof(why), failed, UF_FORK0, UF_ALL); }
+	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); _snprintf_s(why, _TRUNCATE, "access violation 0x%08X while reading the EXE's renderer", (unsigned)GetExceptionCode()); ok = false; }
+	if (ok)
+		for (int i = UF_FORK0; i < UF_ALL && ok; ++i)
+		{
+			const int had = MarkLookup(objs[i]);
+			if (had != UF_NONE && had != i) { _snprintf_s(why, _TRUNCATE, "object %p of %s is marked as %s by its creation", objs[i], g_short[i], g_short[had]); ok = false; }
+		}
+	if (!ok)
+	{
+		ULOG("particle_tap: LOUD: path 2 REFUSED (EXE image 0x%08X): %s - nothing marked from the EXE, the particle tap is OFF for this "
+		     "process (the unit and model filters are not affected)", e.exeBase, why);
+		ParticleTap_TurnOff("path 2 refused");
+		return;
+	}
+	for (int i = UF_FORK0; i < UF_ALL; ++i)
+		if (MarkLookup(objs[i]) != i && !MarkSet(objs[i], i)) { ULOG("particle_tap: LOUD: the table of marked objects is full"); ParticleTap_TurnOff("mark table full"); return; }
+	char list[400] = "";
+	for (int i = UF_FORK0; i < UF_ALL; ++i) { char one[40]; _snprintf_s(one, _TRUNCATE, "%s%s=%p", i > UF_FORK0 ? " " : "", g_short[i], objs[i]); strncat_s(list, one, _TRUNCATE); }
+	ULOG("particle_tap: path 2: %d of %d Fork programs resolved from the EXE's renderer (image 0x%08X, shader level 10, device %p): %s",
+	     VPFORK_PROGRAMS, VPFORK_PROGRAMS, e.exeBase, e.dev, list);
+	ParticleTap_Resolved();
+}
+
+// ticket 4788: a texture's content hash (the model tap's identity, taken at its creation with initial data), for the particle
+// tap's records; false = none (created before the hooks, without data, or hook_models off)
+bool UnitFilter_TexIdentity(const void* res, uint64_t* h)
+{
+	uint32_t kind = 0; uint64_t h0 = 0, h16 = 0, h32 = 0;
+	if (!res || !ResGet(res, kind, h0, h16, h32) || !(kind & RK_TEX)) return false;
+	*h = h0;
+	return true;
+}
+
 // ===========================================================================
 // Ticket 4874: the model tap's sections, the identity set, the publication, filterState2 (render thread, at Present)
 // ===========================================================================
@@ -3506,6 +3722,7 @@ static bool IncompleteSinceLast()
 		const volatile uint32_t* c = g_ctxs[i].mc;
 		sum += c[MC_NOSHADOW] + c[MC_BUDGET] + c[MC_NOMEM] + c[MC_MISMATCH] + c[MC_BOUND] + c[MC_CPU_NOGEOM];
 	}
+	sum += (uint32_t)g_palExe + (uint32_t)g_palDropOnly;   // ticket 5234: skinned draws untapped by model_palette_route=exe / drop_only
 	const bool moved = sum != g_incompleteSeen;
 	g_incompleteSeen = sum;
 	return moved;
@@ -3919,6 +4136,7 @@ static void OnPresent(const UnitFilterEnv& e)
 		{
 			RunPath2(e);
 			if (!ModelsOff()) RunModelPath2(e);   // ticket 4874: the models' group, on its own
+			if (e.particleTap && ParticleTap_Wanted()) RunForkPath2(e);   // ticket 4788: the Fork group, only while particle_tap=1
 		}
 		else if (e.exeValidated < 0)
 		{
@@ -3929,6 +4147,7 @@ static void OnPresent(const UnitFilterEnv& e)
 			strcpy_s(g_unableWhy, "path 2 not run: the composite refused the EXE image (camera validation)");
 			g_mpath2 = "not-run";
 			strcpy_s(g_mUnableWhy, "model path 2 skipped: the composite refused the EXE image (camera validation)");
+			if (e.particleTap) ParticleTap_TurnOff("path 2 not run (the composite refused the EXE image)");   // ticket 4788
 		}
 	}
 	int reason = UFL_LIVE;
@@ -4113,6 +4332,19 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 				                      "cached maps' tail is forwarded from the staging; nothing is read from the driver's memory there"
 				     : ": constant-buffer maps on write-combined/uncached memory get a cached staging forwarded whole, and the cached maps' "
 				       "tail is forwarded from the staging; nothing is read from the driver's memory there");
+			if (g_palRouteNote[0]) ULOG("model_filter: %s", g_palRouteNote);   // ticket 5234
+			if (g_palRoute == PAL_DIRECT)
+				ULOG("model_filter: model_palette_route=direct - TEST ONLY: the skinned draws' palette maps are the EXE's own (no staging, "
+				     "nothing written into the driver's memory); the copy reads the mapped memory at Unmap");
+			else if (g_palRoute == PAL_EXE)
+				ULOG("model_filter: model_palette_route=exe - TEST ONLY: skinned draws are not tapped (never dropped, no record: the EXE "
+				     "draws every animated model); their palette is not copied");
+			else if (g_palRoute == PAL_DROP_ONLY)   // ticket 5234 v3
+				ULOG("model_filter: model_palette_route=drop_only - TEST ONLY: skinned draws are not tapped (no record: the server never "
+				     "draws them); those the set drops are still dropped (nobody draws them)");
+			else if (g_palRoute == PAL_BOTH)
+				ULOG("model_filter: model_palette_route=both - TEST ONLY: skinned draws the set drops are passed and recorded HELD (the EXE "
+				     "and the server both draw them)");
 		if (g_geomTestFull || g_geomTestMaxBytes || g_geomTestChanged)
 			ULOG("model_filter: LOUD: model_geom_test=%s - TEST ONLY: the geometry section %s", g_geomTestFull ? "full" : g_geomTestChanged ? "changed" : "oversize",
 			     g_geomTestFull ? "never has room" : g_geomTestChanged ? "reads every copy as changed" : "refuses buffers over the test size");
@@ -4121,8 +4353,10 @@ void UnitFilter_OnPresent(const UnitFilterEnv& env)
 			     g_geomDataBytes);
 	}
 	g_pubHanded = false;   // ticket 0876: set again by this Present's hand-off (UnitFilter_TapsDone reads it)
+	ParticleTap_Configure(env.particleTap, env.log);   // ticket 4788: particle_tap (once; no-op while 0)
 	__try { OnPresent(env); }
 	__except (UfExcFilter(GetExceptionInformation())) { UfAsanAfterSeh(); OnException("Present", GetExceptionCode()); }
+	ParticleTap_OnPresent(env.dev, env.presentCount);   // ticket 4788: the staging two frames back, the ring section (no-op while off)
 }
 
 void UnitFilter_ControlTick(void (*log)(const char* fmt, ...))
@@ -4307,6 +4541,22 @@ static void ModelStatsLines(void (*log)(const char*, ...), double el, const UfSu
 	prev = c;
 	if (g_copyMove || g_readSpin)   // ticket 5221 (TEST ONLY keys set)
 		log("modelfilter race totals: skin_pend_reads=%ld copy_moves=%ld", g_skinPendReads, g_copyMoves);
+	{
+		// ticket 5246: the draw detour's target probes, logged only in a stats tick in which they changed
+		static LONG s_tgt[3];
+		const LONG p = g_tgtProbe, b = g_tgtBb, w = g_tgtBbWait;
+		if (p != s_tgt[0] || b != s_tgt[1] || w != s_tgt[2])
+		{
+			log("modelfilter target totals: probes=%ld bb_record=%ld bb_wait=%ld", p, b, w);
+			s_tgt[0] = p; s_tgt[1] = b; s_tgt[2] = w;
+		}
+	}
+	if (g_skinMixedIds || g_skinMixedPal)   // ticket 5234
+		log("modelfilter skinned totals: mixed_ids=%ld mixed_pal=%ld", g_skinMixedIds, g_skinMixedPal);
+	if (g_palRoute != PAL_STAGING)   // ticket 5234 (TEST ONLY key set)
+		log("modelfilter palette totals: route=%s pal_direct_maps=%ld pal_exe=%ld pal_drop_only=%ld pal_both=%ld",
+		    g_palRoute == PAL_DIRECT ? "direct" : g_palRoute == PAL_EXE ? "exe" : g_palRoute == PAL_DROP_ONLY ? "drop_only" : "both",
+		    g_palDirectMaps, g_palExe, g_palDropOnly, g_palBoth);
 	// ticket 4879: the geometry section's totals (only once a CPU-built mesh was seen)
 	if (g_gWanted || g_geomOff)
 	{
@@ -4336,16 +4586,7 @@ void UnitFilter_StatsLine(void (*log)(const char* fmt, ...), double elapsedMs)
 	for (size_t i = 0; i < sizeof(UfSum) / 4; ++i) o[i] = a[i] - b[i];
 	LogSum(log, "1s", d, elapsedMs);
 	LogSum(log, "totals", cur, elapsedMs);
-	{
-		// ticket 5246: the draw detour's target probes, logged only in a stats tick in which they changed
-		static LONG s_tgt[3];
-		const LONG p = g_tgtProbe, b = g_tgtBb, w = g_tgtBbWait;
-		if (p != s_tgt[0] || b != s_tgt[1] || w != s_tgt[2])
-		{
-			log("modelfilter target totals: probes=%ld bb_record=%ld bb_wait=%ld", p, b, w);
-			s_tgt[0] = p; s_tgt[1] = b; s_tgt[2] = w;
-		}
-	}
 	prev = cur;
 	ModelStatsLines(log, elapsedMs, cur, d);
+	ParticleTap_StatsLine(log, elapsedMs);   // ticket 4788: "particletap 1s:" / "particletap totals:" (nothing while off)
 }

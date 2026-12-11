@@ -1126,7 +1126,7 @@ def test_exact_stuck_hold_after_the_strategic_view_stays_fatal(lrun):
     m = re.search(r"server held frame (\d+) for EXE inputs for ([\d.]+) s while the EXE presented (\d+) frames "
                   r"\(hold reasons 0x80000001 fog-no-table test\)", stuck[0])
     assert m and 3.0 <= float(m.group(2)) <= 4.5, stuck[0]
-    w = re.search(r"\(([\d.]+) s wall, (\d+) frames without UpdateViews not counted; ticket 0880\)", stuck[0])
+    w = re.search(r"\(([\d.]+) s wall, (\d+) frames without UpdateViews not counted\)", stuck[0])
     assert w and float(w.group(1)) >= 6.0 + 1.5 and int(w.group(2)) > 100, stuck[0]
     resumed = [ln for ln in lines if RESUMED in ln]
     assert len(resumed) == 1 and lines.index(resumed[0]) < lines.index(stuck[0]), resumed

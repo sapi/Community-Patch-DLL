@@ -785,6 +785,220 @@ def test_capture_staging_bad_value(mf):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Ticket 5234 (fork #52, an AMD one-frame flicker): the TEST ONLY key model_palette_route (unit_filter.cpp g_palRoute;
+# research/05-graphics-composition/unit-draw-filter.md section 8). direct: the skinned draws' palette (the buffer bound at VS
+# t27) is never handed a staging and nothing is written into the driver's memory for it (the GPU gets the host's own bytes);
+# the copy reads the mapped memory. exe: skinned draws are not tapped (cells 3 and 4 pass, no record). Every other buffer
+# and class as without the key.
+# ---------------------------------------------------------------------------------------------------------------------
+def palette_totals(mf):
+    got = [re.search(r"modelfilter palette totals: route=(\w+) pal_direct_maps=(\d+) pal_exe=(\d+)", ln) for ln in mf.lines()]
+    got = [m for m in got if m]
+    return (got[-1].group(1), int(got[-1].group(2)), int(got[-1].group(3))) if got else None
+
+
+SKINNED_CELLS = (3, 4)
+
+
+def expect_exe(bits):
+    """expect(bits) with the skinned cells passed (model_palette_route=exe)."""
+    return "".join("P" if i in SKINNED_CELLS else c for i, c in enumerate(expect(bits)))
+
+
+@pytest.mark.parametrize("cache", ["1", "verify"])
+@pytest.mark.parametrize("mode", ["whole", "split", "pad", "def"])
+def test_palette_route_direct_keeps_buffers_and_records(mf, cache, mode):
+    """direct: the drops and records as with the staging (the default), the driver's buffers hold what the host wrote; the
+    palette's WRITE_DISCARD maps are counted as its own and none of them is cached, the other dynamic buffers still are."""
+    mf.run.set_ini(model_map_cache=cache, model_palette_route="direct")
+    mf.go("--frames", "8", "--word", "0:6", "--map-check", *MAP_MODES[mode])
+    check_drops(mf.mframes(), 6, 3)
+    b = map_lines(mf)
+    assert [x["f"] for x in b] == list(range(8)), b
+    assert all(x["inst"] == "ok" and x["ids"] == "ok" and x["pal"] == "ok" for x in b), b
+    t = mf.mtotals()
+    assert t["stage_fail"] == 0 and t["ww_fail"] == 0 and t["place_miss"] == 0 and t["map_cached"] > 0, t
+    route, direct_maps, exe = palette_totals(mf)
+    assert route == "direct" and direct_maps > 0 and exe == 0, (route, direct_maps, exe)
+    assert t["map_direct"] >= direct_maps and t["direct_kb"] > 0, t   # the palette copied from the mapped memory
+    if cache == "verify":
+        assert t["verify_bad"] == 0 and t["rec_diff"] == 0 and t["late_pages"] == 0, t
+    ln = [x for x in mf.lines() if "model_filter: model_palette_route=direct - TEST ONLY" in x]
+    assert len(ln) == 1 and "CONFIG ERROR" not in "".join(mf.lines()), ln
+
+
+def test_palette_route_staging_is_the_default(mf):
+    """Key unset or 'staging': no palette line, no route line, the palette's maps cached as every DYNAMIC buffer's."""
+    mf.run.set_ini(model_map_cache="1", model_palette_route="staging")
+    mf.go("--frames", "8", "--word", "0:6", "--map-check")
+    check_drops(mf.mframes(), 6, 3)
+    assert all(x["pal"] == "ok" for x in map_lines(mf))
+    assert palette_totals(mf) is None
+    assert not any("model_palette_route" in ln for ln in mf.lines())
+    assert mf.mtotals()["map_cached"] > 0
+
+
+@pytest.mark.parametrize("word", [CITIES, LANDMARKS, CITIES | LANDMARKS])
+def test_palette_route_exe_passes_the_skinned_cells(mf, word):
+    """exe: the skinned cells (3 landmarks, 4 cities) are passed on both contexts, the others drop as without the key, every
+    record checks; the skinned draws are counted, nothing of the palette is mapped through the capture."""
+    mf.run.set_ini(model_palette_route="exe")
+    mf.go("--frames", "8", "--word", "0:%d" % word, "--map-check")
+    fr = mf.mframes()
+    assert [x["f"] for x in fr] == list(range(8))
+    for x in fr:
+        for got in (x["imm"], x["def_"]):
+            if x["f"] >= 3:
+                assert got == expect_exe(word), (x, expect_exe(word))
+            else:
+                assert warmup_ok(got, word) and got[3] == "P" and got[4] == "P", x
+        if x["seq"]:
+            assert x["check"] == "ok", x
+    assert all(x["pal"] == "ok" for x in map_lines(mf))
+    route, direct_maps, exe = palette_totals(mf)
+    assert route == "exe" and exe > 0 and direct_maps == 0, (route, direct_maps, exe)
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["seen_skinned"] > 0 and t["mismatch"] == 0 and t["place_miss"] == 0, t
+    ln = [x for x in mf.lines() if "model_filter: model_palette_route=exe - TEST ONLY" in x]
+    assert len(ln) == 1, ln
+
+
+def skinned_totals(mf):
+    got = [re.search(r"modelfilter skinned totals: mixed_ids=(\d+) mixed_pal=(\d+)", ln) for ln in mf.lines()]
+    got = [m for m in got if m]
+    return (int(got[-1].group(1)), int(got[-1].group(2))) if got else (0, 0)
+
+
+@pytest.mark.parametrize("cache", ["0", "1"])
+def test_skinned_ids_own_palette_immediate_records_the_drawn_bones(mf, cache):
+    """Ticket 5234 (fork #52; unit-draw-filter.md 8.2a): the deferred context maps only the skinned ids, with ids of its own
+    (2, 1, 0 where the immediate context's are 1, 0, 2); the palette stays the immediate context's. The deferred skinned cells
+    drop and their records hold the bone rows of the ids THEY read (before 5234 the placement took the immediate context's
+    ids: another instance's bones, the reader's 'palette rows' failure)."""
+    mf.run.set_ini(model_map_cache=cache)
+    mf.go("--frames", "8", "--word", "0:6", "--map-check", "--map-def-one", "ids")
+    check_drops(mf.mframes(), 6, 3)
+    assert all(x["inst"] == "ok" and x["ids"] == "ok" and x["pal"] == "ok" for x in map_lines(mf)), map_lines(mf)
+    t = mf.mtotals()
+    assert t["place_miss"] == 0 and t["mismatch"] == 0, t
+    mixed_ids, mixed_pal = skinned_totals(mf)
+    assert mixed_ids > 0 and mixed_pal == 0, (mixed_ids, mixed_pal)
+
+
+@pytest.mark.parametrize("cache", ["0", "1"])
+def test_skinned_palette_own_ids_immediate_passes(mf, cache):
+    """Ticket 5234: the deferred context maps only the palette, with values of its own; the ids stay the immediate
+    context's. No copy holds that draw's pair at its placement, so the deferred skinned cells pass (never a drop with
+    another frame's or context's bones: before 5234 they dropped with the immediate context's palette); everything else
+    drops as without the option, every record checks."""
+    mf.run.set_ini(model_map_cache=cache)
+    mf.go("--frames", "8", "--word", "0:6", "--map-check", "--map-def-one", "pal")
+    fr = mf.mframes()
+    check_drops(fr, 6, 3, deferred=False)
+    for x in fr:
+        if x["f"] >= 3:
+            assert x["def_"] == expect_exe(6), (x, expect_exe(6))
+        else:
+            assert warmup_ok(x["def_"], 6) and x["def_"][3] == "P" and x["def_"][4] == "P", x
+        if x["seq"]:
+            assert x["check"] == "ok", x
+    assert all(x["pal"] == "ok" and x["ids"] == "ok" for x in map_lines(mf)), map_lines(mf)
+    mixed_ids, mixed_pal = skinned_totals(mf)
+    assert mixed_pal > 0 and mixed_ids == 0, (mixed_ids, mixed_pal)
+    assert mf.mtotals()["no_shadow"] > 0
+
+
+def test_skinned_both_immediate_logs_no_mixed_line(mf):
+    """Without --map-def-one (both buffers the immediate context's, the EXE's form seen in the captures): no mixed case, no
+    'skinned totals' line."""
+    mf.go("--frames", "6", "--word", "0:6", "--map-check")
+    check_drops(mf.mframes(), 6, 3)
+    assert skinned_totals(mf) == (0, 0)
+    assert not any("modelfilter skinned totals:" in ln for ln in mf.lines())
+
+
+def test_map_def_one_refuses_a_bad_value(mf):
+    """The host's own option: a value other than ids or pal is refused with exit 2 (the option parser)."""
+    mf.go("--frames", "2", "--word", "0:6", "--map-def-one", "both", expect_code=2)
+
+
+def test_palette_route_bad_value(mf):
+    """A value that is not staging, direct, exe, drop_only or both: a CONFIG ERROR line, the default (staging), no palette
+    line."""
+    mf.run.set_ini(model_palette_route="copy")
+    mf.go("--frames", "6", "--word", "0:6", "--map-check")
+    check_drops(mf.mframes(), 6, 3)
+    assert any("CONFIG ERROR model_palette_route='copy' (staging, direct, exe, drop_only or both): staging" in ln for ln in mf.lines())
+    assert palette_totals(mf) is None
+    assert not any("model_palette_route=" in ln and "TEST ONLY" in ln for ln in mf.lines())
+
+
+# Ticket 5234 v3 (unit-draw-filter.md 8.7): the two other cells of "who draws an animated model". drop_only: the skinned
+# cells the set drops are dropped and have no record (nobody draws them); both: they pass and are recorded HELD (the EXE
+# and the server both draw them). Every other cell and record as without the key.
+def palette_counts(mf):
+    got = [re.search(r"modelfilter palette totals: route=(\w+) .* pal_drop_only=(\d+) pal_both=(\d+)", ln) for ln in mf.lines()]
+    got = [m for m in got if m]
+    return (got[-1].group(1), int(got[-1].group(2)), int(got[-1].group(3))) if got else None
+
+
+@pytest.mark.parametrize("word", [CITIES, LANDMARKS, CITIES | LANDMARKS])
+def test_palette_route_drop_only_drops_skinned_cells_unrecorded(mf, word):
+    """drop_only: from frame 3 the cells are as without the key (the latched skinned cells dropped on both contexts), and
+    the reader finds exactly the latched skinned cells without a DROPPED record (its count line), every other record exact."""
+    mf.run.set_ini(model_palette_route="drop_only")
+    mf.go("--frames", "8", "--word", "0:%d" % word, "--map-check")
+    fr = mf.mframes()
+    assert [x["f"] for x in fr] == list(range(8))
+    skin = sum(1 for i in SKINNED_CELLS if CELL_BITS[i] & word)
+    assert skin > 0
+    for x in fr:
+        if x["f"] < 3:
+            assert warmup_ok(x["imm"], word) and warmup_ok(x["def_"], word), x
+            continue
+        assert x["imm"] == expect(word) and x["def_"] == expect(word), (x, expect(word))
+        if x["seq"]:
+            drops = sum(c == "D" for c in x["imm"] + x["def_"])
+            assert x["check"] == "%d dropped records for %d dropped cells" % (drops - 2 * skin, drops), (x, skin)
+    assert all(x["pal"] == "ok" for x in map_lines(mf))
+    route, drop_only, both = palette_counts(mf)
+    assert route == "drop_only" and drop_only > 0 and both == 0, (route, drop_only, both)
+    assert palette_totals(mf)[2] == 0   # pal_exe
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["mismatch"] == 0 and t["place_miss"] == 0 and t["held"] == 0, t
+    assert t["dropped_landmarks" if word & LANDMARKS else "dropped_cities"] > 0, t
+    ln = [x for x in mf.lines() if "model_filter: model_palette_route=drop_only - TEST ONLY" in x]
+    assert len(ln) == 1, ln
+
+
+@pytest.mark.parametrize("word", [CITIES, LANDMARKS, CITIES | LANDMARKS])
+def test_palette_route_both_passes_skinned_cells_recorded_held(mf, word):
+    """both: from frame 3 the latched skinned cells pass on both contexts (the others drop as without the key), each
+    frame's tap holds one HELD record per such cell and context (the host's H line), and every record checks."""
+    mf.run.set_ini(model_palette_route="both")
+    mf.go("--frames", "8", "--word", "0:%d" % word, "--map-check")
+    fr, h = mf.mframes(), hframes(mf)
+    assert [x["f"] for x in fr] == list(range(8))
+    skin = sum(1 for i in SKINNED_CELLS if CELL_BITS[i] & word)
+    for x in fr:
+        for got in (x["imm"], x["def_"]):
+            if x["f"] >= 3:
+                assert got == expect_exe(word), (x, expect_exe(word))
+            else:
+                assert warmup_ok(got, word) and got[3] == "P" and got[4] == "P", x
+        if x["seq"]:
+            assert x["check"] == "ok", x
+    assert h and max(h.values()) == 2 * skin and all(v in (0, 2 * skin) for v in h.values()), (h, skin)
+    assert all(h.get(f, 0) == 2 * skin for f in range(4, 8)), (h, skin)
+    route, drop_only, both = palette_counts(mf)
+    assert route == "both" and both > 0 and drop_only == 0, (route, drop_only, both)
+    t = mf.mtotals()
+    assert t["off"] == 0 and t["mismatch"] == 0 and t["place_miss"] == 0 and t["held"] == both, (t, both)
+    ln = [x for x in mf.lines() if "model_filter: model_palette_route=both - TEST ONLY" in x]
+    assert len(ln) == 1, ln
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Ticket 0788: the one-frame hold of a newly droppable key (research/05-graphics-composition/lategame-model-flash.md).
 # The server draws frame P from the tap of Present P-1; a draw passed in frame P-1 and dropped in frame P was drawn by
 # nobody in P. So the first frame a key is droppable its draws pass once more and are recorded HELD (the server draws

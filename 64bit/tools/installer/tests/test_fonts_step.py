@@ -162,12 +162,12 @@ class StagingTests(unittest.TestCase):
             notices.licence_texts = saved
         text = text.decode('utf-8') if isinstance(text, bytes) else text
         licence = text[text.index('Licence: the patch'):].split('is free', 1)[0]
-        for name in ('CvGameCore_Expansion2.dll', 'vp64helper.exe', 'vp64fonts.exe', 'server.exe'):
+        for name in ('CvGameCore_Expansion2.dll', 'vp64helper.exe', 'vp64fonts.exe', 'VP64Server.exe'):
             self.assertIn(name, licence)
 
     def test_cleanbuild_layout_names_the_generator(self):
         text = (REPO / 'tools' / 'export' / 'cleanbuild.py').read_text(encoding='utf-8')
-        self.assertIn('bin/ (server.exe, civ5save.exe, vp64fonts.exe,', text)
+        self.assertIn('bin/ (VP64Server.exe, civ5save.exe, vp64fonts.exe,', text)   # ticket 5135: VP64Server.exe
 
     def test_work_requires_it(self):
         text = (INST / 'build_installer.py').read_text(encoding='utf-8')

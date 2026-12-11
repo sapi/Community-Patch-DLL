@@ -56,9 +56,24 @@ Band bandFromFeed(int route, int routeState, unsigned flags);
 
 struct PlotIn {
     uint8_t band = kBandNone;   // Band
-    uint8_t city = 0;           // 1: a city stands on the plot (a hub: its edges rank first). The feed has no city mark yet
-                                // (PlotRecord flags bit 4 is never set): 0 everywhere is valid and loses only that rule.
+    uint8_t city = 0;           // the hub mark (kHub*): 0 none (valid everywhere; loses only the hub rule), 1 a city stands
+                                // on the plot (PlotRecord flags bit 4, set by the feed under RoadLayout 1 / 2 since ticket
+                                // 5173), 2 a fort or citadel (ticket 5192: srv_extra_roads.cpp RoadMapFromTable)
+    uint8_t river = 0;          // ticket 5241: bit d (0 E .. 5 SE, kDirs) = a river runs along the plot's edge in direction
+                                // d. Either plot of an edge may carry the bit (riverOn reads both); the producer sets it on
+                                // both from the feed's riverEdges (only where the feed has read them, PlotRecord known bit
+                                // 2). 0 everywhere: the layout byte for byte as before.
 };
+// Ticket 5241: whether a river runs along the edge of (x, y) in direction d (its own bit d or the neighbour's opposite
+// bit); false off the map.
+struct MapIn;
+bool riverOn(const MapIn& m, int x, int y, int d);
+// Ticket 5192 (fork #44): the values of PlotIn::city. Both marks make the plot a hub: its edges rank first in a cluster
+// (every route plot next to it keeps its spoke), no through piece and no junction treatment (every edge a spoke to its
+// centre), no leaf curve. Only a city (1) also ends a city connection (ticket 5169: the DLL's connection set holds no city
+// plot, while a fort on a connection is in it with its own band), takes cityStop and is left alone by the clearance rule
+// (its blocks are kHullCity; a fort's or citadel's model is an improvement, kept clear of as before).
+const uint8_t kHubNone = 0, kHubCity = 1, kHubFort = 2;
 
 struct MapIn {
     uint32_t width = 0, height = 0;   // plots; at most kMaxPlotsPerAxis each
@@ -158,14 +173,26 @@ struct LayoutOptions {
     // empty: the layout byte for byte as without it. On a route plot (not a city) whose pieces come within the drawn half
     // width + clearanceMargin of a footprint, the plot's pass point moves (at most clearanceMaxShift iso samples) to where
     // they clear it, or come nearest to it. Styles Straight and Line only (the product's); the edges' middles never move, so
-    // a neighbour's half of each edge stays as it is.
+    // a neighbour's half of each edge stays as it is. Ticket 5236: a moved plot's pieces leave each edge's middle along the
+    // edge's line (a straight lead of about the drawn half width, then a blend into the moved leg), so its strips (and two
+    // lanes) meet the neighbour's square on the seam.
     std::shared_ptr<const Clearance> clearance;
     float clearanceMargin = 1.0f;     // iso samples beyond the strip's drawn half width (0 .. 8)
     float clearanceMaxShift = 22.0f;  // the farthest a pass point moves (iso samples, 2 .. 24; the edges' middles are 32 out)
     // The moves found by earlier layOuts (ClearanceMemo, below): the same output, found again without the search. Null:
     // none. Changed by layOut: one caller at a time (the producer's worker).
     std::shared_ptr<ClearanceMemo> clearanceMemo;
+    // Ticket 5241 (fork #57): at a river crossing (a drawn edge with riverOn) every piece ending on the edge's middle stops
+    // riverGap iso samples short of it, along the piece, so no road or rail is drawn through the river bed; the bridge
+    // (placeBridge: its deck +-5.8 along the crossing, centred on the middle) spans the gap and rests on both ends. Two
+    // lanes (connectionLanes) close into one track towards such an end (kLaneMergeHold, kLaneMergeLength), so they run onto
+    // the deck instead of past both sides of it. 0: off (the pieces run on to the middle, as stock's curves do). 0 .. 16.
+    float riverGap = 5.0f;
 };
+// Ticket 5241: two lanes ending at a river crossing are one track (both lane centres on the centre line) over the last
+// kLaneMergeHold iso samples before the cut, then open to kLaneCentre over the next kLaneMergeLength (a smoothstep).
+const float kLaneMergeHold = 2.0f;
+const float kLaneMergeLength = 12.0f;
 
 // Ticket 0807: the two-lane look. Each lane is the band's strip (its three v rows) of kLaneHalf x the drawn half width,
 // centred kLaneCentre x the drawn half width either side of the centre line: the lanes' outer edges lie where the one
@@ -423,7 +450,10 @@ struct LineCheck {
                                 // curveMax
     float maxCurve = 0;         // the longest curved stretch (iso samples)
     float straightShare = 0;    // share of the centre lines' length that is straight
+    uint32_t riverEnds = 0;     // ticket 5241: ends that stop at a river crossing (within kRiverEndReach of the middle of a
+                                // river edge of their plot): a bank, not an overshoot
 };
+const float kRiverEndReach = 24.0f;   // riverGap (at most 16) + lineJitter's move of the middle (at most 7) + 1
 LineCheck checkLines(const MapIn& m, const RoadDecals& r, float tol = 1.0f, const Network* net = nullptr,
                      float curveMax = 40.0f);
 

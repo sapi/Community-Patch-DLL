@@ -72,6 +72,8 @@ else:
             return {k: v for k, sep, v in (ln.partition('=') for ln in out.stdout.splitlines()) if sep and k}
 import jobcap  # noqa: E402
 
+SERVER_EXE_NAMES = ('VP64Server.exe', 'server.exe')   # ticket 5135 (D366): the new name first, then a build before it
+
 def check(name, ok, detail=''):
     return rt.check(name, ok, detail if isinstance(detail, str) else repr(detail))
 
@@ -193,7 +195,8 @@ def start_server(tag, binp, run, cap, gate, timeout=600):
     logs = []
     t0 = time.time()
     with open(run / 'console.txt', 'w', encoding='utf-8', errors='replace') as con:
-        p = jobcap.popen([str(binp / 'server.exe'), '--config', str(run / 'server.cfg')], cap, grace_s=10.0,
+        srv = next((binp / n for n in SERVER_EXE_NAMES if (binp / n).is_file()), binp / SERVER_EXE_NAMES[0])   # 5135
+        p = jobcap.popen([str(srv), '--config', str(run / 'server.cfg')], cap, grace_s=10.0,
                          log=logs.append, cwd=str(run), stdout=con, stderr=subprocess.STDOUT, creationflags=NOWIN)
         try:
             rc = p.wait(timeout)
@@ -287,7 +290,7 @@ def live(out, fixed, pin, saves):
           i['report'][-1500:])
     check('L2: the report names the failed create and stops the load',
           re.search(r'load: FIFileSystem::Create\(".*Civ5SavedGameDatabase\.db"\) failed: CreateFileW error \d+; .*'
-                    r'the load stops here \(ticket 0488\)', i['report']) is not None and
+                    r'the load stops here', i['report']) is not None and
           'FAILED: the save could not be read' in i['report'] and 'result: FAILED' in i['report'],
           i['report'][-2000:])
     check('L2: no exception, no map read (no InitPlots allocation)', 'EXCEPTION' not in i['log'], i['log'][-1500:])
@@ -314,7 +317,7 @@ def live(out, fixed, pin, saves):
         check('L3: held at the cap: job peak process commit %.0f MB <= 4096' % (i['peak'] / 1048576.0),
               0 < i['peak'] <= 4 * gb)
         check('L3: the cap was reached (a jobcap event for server.exe)',
-              any(e['image'].lower() == 'server.exe' for e in i['events']), i['events'])
+              any(e['image'].lower() in ('vp64server.exe', 'server.exe') for e in i['events']), i['events'])
         check('L3: the failing allocation is in CvMap::InitPlots (symbolized frames)',
               'CvMap::InitPlots' in sym or any('ended by jobcap' in e['action'] for e in i['events']),
               sym[-2500:] or i['events'])

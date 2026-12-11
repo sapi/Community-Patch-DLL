@@ -68,7 +68,8 @@ type
   // gets a 'saved' entry for VP64Options.ini too, for the rollback),
   // vpfix (ticket 0638: a file of Vox Populi replaced by Vox Populi's own fixed version; H1 Vox Populi's file = its
   // backup's name, H2 the fixed file. Not counted by P64RecordLive, and put back only while the proxy still holds the
-  // place of the recorded VP DLL: after a Vox Populi update the new VP's file is never replaced by the old one).
+  // place of the recorded VP DLL: after a Vox Populi update the new VP's file is never replaced by the old one;
+  // ticket 5295: H1 '-' for a file the install ADDED where Vox Populi has none, deleted again only on H2, same rule).
   TP64Entry = record
     Kind: String;
     Path: String;
@@ -839,6 +840,23 @@ begin
   for i := GetArrayLength(E) - 1 downto 0 do begin
     if Mode = 2 then begin
       // stale: nothing of the patch is in CpDir any more; only our own files under MyGames go
+    end else if (E[i].Kind = 'vpfix') and (E[i].H1 = '') then begin
+      // ticket 5295 (MC #34915): a file the install ADDED (VPUI\FrontEnd\LoadMenu.lua, which Vox Populi 5.5 does not
+      // have): deleted only while it is ours (H2) and the proxy holds the recorded place (as a replaced file below:
+      // after a Vox Populi update a file of that name is the new VP's)
+      Cur := P64Sha(E[i].Path);
+      if Cur = '' then
+        P64Log('already gone: ' + E[i].Path)
+      else if Cur <> E[i].H2 then
+        P64Note('left as it is (changed since the install, SHA-256 ' + Cur + '): ' + E[i].Path)
+      else if not DllLive then
+        P64Note('left as it is: ' + E[i].Path + ' (the patch''s DLL is not in Vox Populi''s place any more: Vox ' +
+          'Populi was changed after the install)')
+      else if not P64DeleteOwn(E[i].Path) then begin
+        P64Note('cannot delete ' + E[i].Path);
+        Result := False;
+      end else
+        P64Log('removed the added file ' + E[i].Path);
     end else if E[i].Kind = 'vpfix' then begin
       // ticket 0638: Vox Populi's file back only while the proxy holds the recorded place and the file is ours
       Cur := P64Sha(E[i].Path);
@@ -1289,6 +1307,75 @@ begin
     P64Log('removed the folder ' + AddBackslash(MyGames) + 'VP64');
 end;
 
+// Ticket 5199 (fork #15 / upstream #13717): with the logs box unticked the compositor's files of 0623's rule stayed
+// directly in Logs, where the game never clears a file it does not write, so a Logs folder zipped for a bug report after
+// the removal showed the last patched session's shell_composite.log (whose first line names MODS\(1) Community Patch)
+// and read as the patch being loaded. They are moved (not deleted: D240 keeps diagnostics) into a new folder
+// Logs\VP64\old\<yyyymmdd-hhnnss>\ (a suffix -2, -3, ... when it exists) beside a note that says so; nothing is made
+// when there is nothing to move. A file that cannot be moved stays and is named in the notes.
+const
+  P64OldNote = 'VP64-removed.txt';
+
+procedure P64MoveCompositeLogs(const MyGames: String);
+var
+  F: TFindRec;
+  Logs, Old, Dest, P, Stamp, Moved: String;
+  N, Count, Code: Integer;
+begin
+  Logs := AddBackslash(MyGames) + 'Logs';
+  if not DirExists(Logs) then Exit;
+  Dest := '';
+  Moved := '';
+  Count := 0;
+  if FindFirst(AddBackslash(Logs) + '*', F) then begin
+    try
+      repeat
+        P := AddBackslash(Logs) + F.Name;
+        if ((F.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and ((F.Attributes and P64AttrReparse) = 0)
+           and P64IsCompositeLog(F.Name) then begin
+          if Dest = '' then begin
+            Old := AddBackslash(Logs) + 'VP64\old';
+            Stamp := GetDateTimeString('yyyymmdd-hhnnss', '-', ':');
+            Dest := AddBackslash(Old) + Stamp;
+            N := 1;
+            while DirExists(Dest) or FileExists(Dest) do begin
+              N := N + 1;
+              Dest := AddBackslash(Old) + Stamp + '-' + IntToStr(N);
+            end;
+            if not ForceDirectories(Dest) then begin
+              P64Note('the compositor''s logs were left in ' + Logs + ': cannot make the folder ' + Dest);
+              Dest := '';
+              Break;
+            end;
+          end;
+          if P64MoveFileRetry(P, AddBackslash(Dest) + F.Name, P64MoveWriteThrough, Code) then begin
+            Count := Count + 1;
+            Moved := Moved + F.Name + #13#10;
+          end else
+            P64Note('cannot move ' + P + ' to ' + Dest + ' (error ' + IntToStr(Code) + ')');
+        end;
+      until not FindNext(F);
+    finally
+      FindClose(F);
+    end;
+  end;
+  if Dest = '' then Exit;
+  SaveStringToFile(AddBackslash(Dest) + P64OldNote,
+    'The 64-bit patch (VP64) was removed on ' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '.' + #13#10 +
+    'These logs of its compositor (shell_composite.dll) were moved here from the Logs folder at that removal.' + #13#10 +
+    'They are from patched sessions before it; they do not mean that the patch is still installed.' + #13#10 + #13#10 +
+    Moved, False);
+  P64Log('moved ' + IntToStr(Count) + ' of the compositor''s logs from ' + Logs + ' to ' + Dest);
+end;
+
+// The logs after a removal: RemoveLogs deletes the patch's logs, reports and options file; without it the compositor's
+// files are moved out of Logs (ticket 5199), except for an update, whose install goes on with the patch in place.
+procedure P64RemovalLogs(const MyGames: String; RemoveLogs: Boolean);
+begin
+  if RemoveLogs then P64RemoveLogs(MyGames)
+  else if not P64ForUpdate then P64MoveCompositeLogs(MyGames);
+end;
+
 // ---------------------------------------------------------------------------------------------------------------
 // Finding an install
 
@@ -1435,7 +1522,7 @@ begin
   if not P64ReadRecord(MG, H, E, Err) then Exit;
   if not P64RecordLive(H, E) then begin
     P64CleanStale(MG);
-    if RemoveLogs then P64RemoveLogs(MG);
+    P64RemovalLogs(MG, RemoveLogs);   // ticket 5199
     Err := P64Notes;
     if Err <> '' then Err := Err + '; ';
     Err := Err + 'the patch''s files were already gone (Vox Populi reinstalled?); its record was removed';
@@ -1446,7 +1533,7 @@ begin
   HelperSha := '';
   DllLive := P64DllLive(H, E);
   for i := 0 to GetArrayLength(E) - 1 do begin
-    if (E[i].Kind = 'vpfix') and DllLive and (P64Sha(E[i].Path) = E[i].H2) then begin
+    if (E[i].Kind = 'vpfix') and (E[i].H1 <> '') and DllLive and (P64Sha(E[i].Path) = E[i].H2) then begin
       // ticket 0638: a Vox Populi file that will be put back
       B := AddBackslash(P64BackupDir(MG)) + E[i].H1;
       if P64Sha(B) <> E[i].H1 then begin
@@ -1513,7 +1600,7 @@ begin
     Err := 'the removal could not put everything back: ' + P64Notes;
     Exit;
   end;
-  if RemoveLogs then P64RemoveLogs(MG);
+  P64RemovalLogs(MG, RemoveLogs);   // ticket 5199
   Err := P64Notes;
   P64Log('remove: done');
   Result := True;
@@ -1576,7 +1663,7 @@ begin
     end;
     if not RemoveDir(AddBackslash(Cp) + 'VP64') then P64Note('folder not empty, left: ' + AddBackslash(Cp) + 'VP64');
   end;
-  if RemoveLogs then P64RemoveLogs(MG);
+  P64RemovalLogs(MG, RemoveLogs);   // ticket 5199
   Err := P64Notes;
   Result := True;
 end;
@@ -2073,7 +2160,11 @@ end;
 // form a file the Modpack Maker also copied into <pack>\UI\ is replaced in both places or in neither. Any other hash is
 // left and named. The VP DLL must be one the table names, else nothing is touched (MC #9044 (b)-(d)). Ticket 5158 (MC
 // #28561, a narrow exception to #9044 (2)): the one row UI_bc1\GameSetup\PopulateUniques.lua goes to the game folder's
-// Assets\DLC (P64VpFixGameDir), on the same rules; any other UI_bc1 row is left and named.
+// Assets\DLC (P64VpFixGameDir), on the same rules; any other UI_bc1 row is left and named. Ticket 5295 (MC #34915, the
+// same exception widened by one file): the row VPUI\FrontEnd\LoadMenu.lua, sha VP's "-" (Vox Populi 5.5 has no such
+// file), is ADDED to the game folder's Assets\DLC\VPUI\FrontEnd only where no file is there yet; one with the fixed
+// hash counts as already fixed, any other file there is left and named; the removal deletes it only on the fixed hash.
+// Any other VPUI row, or a "-" on any other row, is not understood or left.
 
 procedure P64VpFixLine(const S: String);
 var
@@ -2088,7 +2179,7 @@ end;
 procedure P64PlaceVpFixes(const Cp, Form, VpSha: String);
 var
   L, Dlls: TArrayOfString;
-  i, k, Total, Placed, Already, Absent, Left: Integer;
+  i, k, Total, Placed, Already, Absent, Left, Added: Integer;
   Line, Rel, Orig, Fixed, Ui, Prs, AllPrs, ModsRoot, P, U, Src, Sp, Su, E2, LeftNames: String;
   HasU, HasOwn: Boolean;
 begin
@@ -2118,7 +2209,7 @@ begin
     Exit;
   end;
   ModsRoot := ExtractFileDir(Cp);    // <My Games>\MODS, or <pack>\Mods in the modpack form
-  Total := 0; Placed := 0; Already := 0; Absent := 0; Left := 0;
+  Total := 0; Placed := 0; Already := 0; Absent := 0; Left := 0; Added := 0;
   AllPrs := '';
   LeftNames := '';
   for i := 0 to GetArrayLength(L) - 1 do begin
@@ -2130,7 +2221,8 @@ begin
     Fixed := Lowercase(P64Field(Line, 3));
     Ui := P64Field(Line, 4);
     Prs := P64Field(Line, 5);
-    if (Pos('..', Rel) > 0) or (Pos(':', Rel) > 0) or P64StartsText(Rel, '\') or not P64IsHex64(Orig) or
+    if (Pos('..', Rel) > 0) or (Pos(':', Rel) > 0) or P64StartsText(Rel, '\') or
+       not (P64IsHex64(Orig) or ((Orig = '-') and P64SameText(Rel, 'VPUI\FrontEnd\LoadMenu.lua'))) or
        not P64IsHex64(Fixed) then
       RaiseException(P64VpFixTable + ': a line not understood: ' + Line);
     Prs := Prs + ',';
@@ -2146,6 +2238,49 @@ begin
     end;
     Src := AddBackslash(P64VpFixDir) + Rel;
     if P64Sha(Src) <> Fixed then RaiseException('the fixed file ' + Src + ' is not the one the table names');
+    if P64StartsText(Rel, 'VPUI\') then begin
+      // ticket 5295 (MC #34915): Vox Populi's interface folder in the game install (VP's installer puts it into
+      // Assets\DLC in both forms; the front end loads its FrontEnd folder before any mod is active). Exactly ONE file
+      // may be ADDED there, upstream #13809's VPUI\FrontEnd\LoadMenu.lua, and only where none is; nothing is replaced.
+      if not P64SameText(Rel, 'VPUI\FrontEnd\LoadMenu.lua') or (Orig <> '-') then begin
+        Left := Left + 1;
+        if LeftNames <> '' then LeftNames := LeftNames + '; ';
+        LeftNames := LeftNames + Rel;
+        P64VpFixLine('vpfix left (a file of the game folder that the installer does not change): ' + Rel);
+        continue;
+      end;
+      if P64VpFixGameDir = '' then begin
+        Absent := Absent + 1;
+        P64Log('vpfix: not placed (the game folder is not known): ' + Rel);
+        continue;
+      end;
+      P := AddBackslash(P64VpFixGameDir) + 'Assets\DLC\' + Rel;
+      if not DirExists(ExtractFileDir(P)) then begin
+        Absent := Absent + 1;
+        P64Log('vpfix: not installed (no folder ' + ExtractFileDir(P) + ': Vox Populi''s interface files are not ' +
+          'there): ' + P);
+        continue;
+      end;
+      if not FileExists(P) then begin
+        if not P64PlaceFile(Src, P, Fixed, E2) then RaiseException('Vox Populi''s fix ' + Rel + ': ' + E2);
+        P64Step('vpfix', P, '', Fixed);
+        Placed := Placed + 1;
+        Added := Added + 1;
+      end else begin
+        Sp := P64Sha(P);
+        if Sp = Fixed then begin
+          Already := Already + 1;
+          P64Log('vpfix: already the fixed file: ' + P);
+        end else begin
+          Left := Left + 1;
+          if LeftNames <> '' then LeftNames := LeftNames + '; ';
+          LeftNames := LeftNames + Rel;
+          P64VpFixLine('vpfix left (a file the installer did not put there: another mod''s or a newer Vox ' +
+            'Populi''s): ' + Rel + ' SHA-256 ' + Sp);
+        end;
+      end;
+      continue;
+    end;
     if P64StartsText(Rel, 'UI_bc1\') then begin
       // ticket 5158: EUI's own folder in the game install (Vox Populi's installer puts it into Assets\DLC in both forms;
       // the front end runs it before any mod is active); never a modpack UI copy. The MC's narrow exception to #9044 (2)
@@ -2206,6 +2341,8 @@ begin
     P64VpFixSummary := IntToStr(Placed) + ' of ' + IntToStr(Total) + ' files replaced by the changed versions'
   else
     P64VpFixSummary := IntToStr(Placed) + ' of ' + IntToStr(Total) + ' files replaced by Vox Populi''s fixed versions';
+  if Added > 0 then   // ticket 5295: placed files that Vox Populi did not have
+    P64VpFixSummary := P64VpFixSummary + ' (' + IntToStr(Added) + ' of them added: Vox Populi has no such file)';
   if Already > 0 then P64VpFixSummary := P64VpFixSummary + ', ' + IntToStr(Already) + ' already fixed';
   if Absent > 0 then P64VpFixSummary := P64VpFixSummary + ', ' + IntToStr(Absent) + ' not installed (not used by ' +
     'this Vox Populi)';

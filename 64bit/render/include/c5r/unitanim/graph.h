@@ -103,6 +103,11 @@ public:
     }
     // 0470 (additive): this instance's memory (GraphFootprint). Default: nothing known (every part 0).
     virtual void footprint(GraphFootprint& out) const { out = GraphFootprint(); }
+    // 5298 (additive; unit-controller.md 22): a new instance of the same bound graph (the same shape and options),
+    // restarted: what the bind that made this instance makes again for the same file, member and clip durations, with
+    // none of this instance's times. nullptr when the class cannot say (the default: the caller binds). bindGraph's
+    // graphs answer; the controller keeps one per member and state and makes each later figure's instance from it.
+    virtual std::unique_ptr<GraphInstance> fresh() const { return nullptr; }
 };
 
 // 4409 (additive): the BlockCurve as read (unit-controller.md 6.3, 13.2). Blocks are laid end to end over the input

@@ -424,6 +424,7 @@ public:
 		if(lift > srvunits::kMaxUnitExtraLift)
 			lift = srvunits::kMaxUnitExtraLift;
 		io.lift = lift;   // 4986's hunk H2: the height above the ground under the root (4777's FigurePose::z)
+		io.flying = true;   // ticket 5196 (hunk H3): the flight clip (1400) from the take-off to the landing's end
 		m_c.lastLift = lift;
 		m_c.flying++;
 		return true;

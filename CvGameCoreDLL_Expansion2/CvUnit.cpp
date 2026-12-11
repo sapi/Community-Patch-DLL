@@ -4820,6 +4820,131 @@ bool CvUnit::canEnterTerrain(const CvPlot& enterPlot, int iMoveFlags) const
 	}
 }
 
+#if defined(VP64_SPEED_P5)
+//	--------------------------------------------------------------------------------
+// PF2 (VP64SpeedP5.h, ticket 5322): canEnterTerrain above with and without MOVEFLAG_DESTINATION in one evaluation. The
+// tests are canEnterTerrain's, in its order, each evaluated once; the two answers differ only at the three places that
+// read MOVEFLAG_DESTINATION (high seas for sea units, ice, passable ocean), where bDest is the first call's own flag.
+void CvUnit::VP64CanEnterTerrainBoth(const CvPlot& enterPlot, int iMoveFlags, bool& bWithoutDestination, bool& bWithDestination) const
+{
+	VALIDATE_OBJECT();
+	const bool bDest = (iMoveFlags & CvUnit::MOVEFLAG_DESTINATION) != 0;
+	DomainTypes eDomain = getDomainType();
+
+	bWithoutDestination = false;
+	bWithDestination = false;
+
+	if (!isHuman(ISHUMAN_AI_UNITS) && !enterPlot.isRevealed(getTeam()) && (iMoveFlags & CvUnit::MOVEFLAG_PRETEND_ALL_REVEALED) == 0 && AI_getUnitAIType() != UNITAI_EXPLORE)
+		return;
+
+	if (eDomain==DOMAIN_AIR)
+	{
+		bWithoutDestination = bWithDestination = (enterPlot.isCity() && enterPlot.getPlotCity()->getOwner()==getOwner()) || canLoad(enterPlot);
+		return;
+	}
+
+	if (eDomain==DOMAIN_IMMOBILE || m_bImmobile)
+		if (!at(enterPlot.getX(),enterPlot.getY()) && !enterPlot.isCity())
+			return;
+
+	if (eDomain==DOMAIN_SEA)
+	{
+		if (!enterPlot.isWater() && !enterPlot.isCoastalCityOrPassableImprovement(getOwner(), false, !isTrade()))
+			return;
+	}
+
+	if (!CanEverEmbark() || (iMoveFlags & MOVEFLAG_NO_EMBARK))
+	{
+		if (enterPlot.needsEmbarkation(this))
+			return;
+	}
+
+	CvPlayer& kPlayer = GET_PLAYER(getOwner());
+
+	if(enterPlot.isImpassable(getTeam()))
+	{
+		if(canMoveImpassable() || canMoveAllTerrain() || isTrade())
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+
+		if(enterPlot.isRoute() && !enterPlot.IsRoutePillaged())
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+
+		if (enterPlot.isDeepWater() && enterPlot.getFeatureType()==NO_FEATURE)
+		{
+			if(eDomain == DOMAIN_SEA)
+			{
+				const bool bCrossOceans = canCrossOceans();
+				bWithoutDestination = !bDest || bCrossOceans;
+				bWithDestination = bCrossOceans;
+				return;
+			}
+			else if(eDomain == DOMAIN_LAND)
+			{
+				bWithoutDestination = bWithDestination = IsEmbarkAllWater() || IsEmbarkDeepWater() || kPlayer.CanCrossOcean();
+				return;
+			}
+		}
+
+		if (enterPlot.isIce())
+		{
+			const bool bCanCross = canCrossIce() || kPlayer.CanCrossIce();
+			bWithoutDestination = bCanCross || (eDomain==DOMAIN_SEA && enterPlot.isOwned() && !bDest);
+			bWithDestination = bCanCross;
+			return;
+		}
+
+		if (enterPlot.isMountain())
+		{
+			bWithoutDestination = bWithDestination = canCrossMountains() || kPlayer.CanCrossMountain();
+			return;
+		}
+
+		if(enterPlot.getFeatureType() != NO_FEATURE && m_Promotions.HasAllowFeaturePassable() && m_Promotions.GetAllowFeaturePassable(enterPlot.getFeatureType(), getTeam()))
+		{
+			bWithoutDestination = bWithDestination = true;
+			return;
+		}
+		else if(enterPlot.getTerrainType() != NO_TERRAIN && m_Promotions.HasAllowTerrainPassable())
+		{
+			bWithoutDestination = bWithDestination = m_Promotions.GetAllowTerrainPassable(enterPlot.getTerrainType(), getTeam());
+			return;
+		}
+
+		return;
+	}
+	else
+	{
+		if (enterPlot.isDeepWater() && enterPlot.getFeatureType()==NO_FEATURE)
+		{
+			const bool bStay = CanStayInOcean();
+			bWithDestination = bStay;
+			bWithoutDestination = (bDest || enterPlot.needsEmbarkation(this)) ? bStay : true;
+			return;
+		}
+		else if(enterPlot.getFeatureType() != NO_FEATURE && isFeatureImpassable(enterPlot.getFeatureType()))
+		{
+			return;
+		}
+		else if(enterPlot.getTerrainType() != NO_TERRAIN && isTerrainImpassable(enterPlot.getTerrainType()))
+		{
+			return;
+		}
+		else if (MOD_BALANCE_MINORS_CANNOT_ENTER_ENCAMPMENTS && kPlayer.isMinorCiv() && enterPlot.getRevealedImprovementType(getTeam()) == GD_INT_GET(BARBARIAN_CAMP_IMPROVEMENT))
+		{
+			return;
+		}
+
+		bWithoutDestination = bWithDestination = true;
+	}
+}
+#endif
+#line 4823
 bool CvUnit::CanStayInOcean() const
 {
 	//this promotion overrides the exception ...
@@ -17251,10 +17376,10 @@ int CvUnit::GetMaxRangedCombatStrength(const CvUnit* pOtherUnit, const CvCity* p
 
 				// Attacking into Open Terrain
 				if (pTargetPlot->isOpenGround())
-					iModifier += openRangedAttackModifier();
+					iModifier += openAttackModifier() + openRangedAttackModifier();
 				// Attacking into Rough Terrain
 				else if (pTargetPlot->isRoughGround())
-					iModifier += roughRangedAttackModifier();
+					iModifier += roughAttackModifier() + roughRangedAttackModifier();
 
 				// Attacking into a Feature
 				if (pTargetPlot->getFeatureType() != NO_FEATURE)
@@ -20459,22 +20584,10 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 
 	//sanity check
 	CvPlot* pNewPlot = GC.getMap().plot(iX, iY);
-	if (pNewPlot)
-	{
-		bool bFlipEmbarked = (!pNewPlot->needsEmbarkation(this) && isEmbarked() && !isCargo()) ||
-			(pNewPlot->needsEmbarkation(this) && CanEverEmbark() && !isEmbarked() && !isCargo());
-		if (bFlipEmbarked)
-		{
-			// sight range depends on the embarked state; re-apply it at the old plot so it is removed below with the range it was added with
-			CvPlot* pCurrentPlot = plot();
-			const bool bRefreshSight = pCurrentPlot != NULL && canChangeVisibility();
-			if (bRefreshSight)
-				pCurrentPlot->changeAdjacentSight(getTeam(), visibilityRange(), false, getSeeInvisibleType(), getFacingDirection(true), this);
-			setEmbarked(!isEmbarked());
-			if (bRefreshSight)
-				pCurrentPlot->changeAdjacentSight(getTeam(), visibilityRange(), true, getSeeInvisibleType(), getFacingDirection(true), this);
-		}
-	}
+	const bool bFlipEmbarked = pNewPlot && !isCargo() && (isEmbarked()
+		? !pNewPlot->needsEmbarkation(this)
+		: CanEverEmbark() && pNewPlot->needsEmbarkation(this));
+	const bool bDestinationEmbarked = bFlipEmbarked ? !isEmbarked() : isEmbarked();
 
 	if(pNewPlot != NULL && !bNoMove)
 	{
@@ -20551,7 +20664,8 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 									{
 										bool bDoCapture = false;
 										bool bDoEvade = false;
-										if (pLoopUnit->IsCivilianUnit() && pLoopUnit->CheckWithdrawal(*this) && pLoopUnit->DoFallBack(*this, true))
+										// Community Patch compares withdrawal speed with the attacker's movement on arrival.
+										if (pLoopUnit->IsCivilianUnit() && pLoopUnit->CheckWithdrawal(*this, bFlipEmbarked ? baseMoves(bDestinationEmbarked) : -1) && pLoopUnit->DoFallBack(*this, true))
 										{
 											bDoEvade = true;
 											CvNotifications* pNotification = GET_PLAYER(pLoopUnit->getOwner()).GetNotifications();
@@ -20676,6 +20790,10 @@ void CvUnit::setXY(int iX, int iY, bool bGroup, bool bUpdate, bool bShow, bool b
 			setLastMoveTurn(GC.getGame().getGameTurn());
 		}
 	}
+
+	// capture callbacks can change sight. Flip only after removing sight from the old plot.
+	if (bFlipEmbarked)
+		setEmbarked(bDestinationEmbarked);
 
 	if(pNewPlot != NULL)
 	{
@@ -22081,8 +22199,7 @@ void CvUnit::changeExperienceTimes100(int iChangeTimes100, int iMax, bool bFromC
 					{
 						setHasPromotion(eNewPromotion, true);
 
-						if (MOD_EVENTS_UNIT_UPGRADES)
-							GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitPromoted, getOwner(), GetID(), eNewPromotion);
+						GAMEEVENTINVOKE_HOOK(GAMEEVENT_UnitPromoted, getOwner(), GetID(), eNewPromotion);
 
 						if (kPlayer.GetID() == GC.getGame().getActivePlayer())
 						{
@@ -27765,107 +27882,40 @@ bool CvUnit::canAcquirePromotion(PromotionTypes ePromotion) const
 		}
 	}
 
-	// OR prereqs
-	bool bLacksOrPrereq = false;
-
-	PromotionTypes ePromotion1 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion1();
-	if(ePromotion1 != NO_PROMOTION)
+	// OR prerequisites
+	bool bHasOrPrereq = false;
+	bool bMeetsOrPrereq = false;
+	
+	PromotionTypes eOrPromotions[] =
 	{
-		if(!isHasPromotion(ePromotion1))
-			bLacksOrPrereq = true;
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion1(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion2(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion3(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion4(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion5(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion6(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion7(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion8(),
+	    (PromotionTypes)pkPromotionInfo->GetPrereqOrPromotion9()
+	};
+	
+	for(int i = 0; i < 9; i++)
+	{
+	    if(eOrPromotions[i] != NO_PROMOTION)
+	    {
+	        bHasOrPrereq = true;
+	
+	        if(isHasPromotion(eOrPromotions[i]))
+	        {
+	            bMeetsOrPrereq = true;
+	            break;
+	        }
+	    }
 	}
-
-	// OR Promotion 2
-	if(bLacksOrPrereq)
+	
+	if(bHasOrPrereq && !bMeetsOrPrereq)
 	{
-		PromotionTypes ePromotion2 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion2();
-		if(ePromotion2 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion2))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 3
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion3 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion3();
-		if(ePromotion3 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion3))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 4
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion4 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion4();
-		if(ePromotion4 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion4))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 5
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion5 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion5();
-		if(ePromotion5 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion5))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 6
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion6 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion6();
-		if(ePromotion6 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion6))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 7
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion7 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion7();
-		if(ePromotion7 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion7))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 8
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion8 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion8();
-		if(ePromotion8 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion8))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	// OR Promotion 9
-	if(bLacksOrPrereq)
-	{
-		PromotionTypes ePromotion9 = (PromotionTypes) pkPromotionInfo->GetPrereqOrPromotion9();
-		if(ePromotion9 != NO_PROMOTION)
-		{
-			if(isHasPromotion(ePromotion9))
-				bLacksOrPrereq = false;
-		}
-	}
-
-	if(bLacksOrPrereq)
-	{
-		return false;
+	    return false;
 	}
 
 	if(pkPromotionInfo->GetTechPrereq() != NO_TECH)
@@ -32106,7 +32156,7 @@ int CvUnit::GetNumFallBackPlotsAvailable(const CvUnit& attacker) const
 	return iFreeHexes;
 }
 
-int CvUnit::GetWithdrawChance(const CvUnit& attacker) const
+int CvUnit::GetWithdrawChance(const CvUnit& attacker, int iAttackerMoves) const
 {
 	VALIDATE_OBJECT();
 	int iWithdrawChance = getExtraWithdrawal();
@@ -32126,7 +32176,7 @@ int CvUnit::GetWithdrawChance(const CvUnit& attacker) const
 	{
 		// Does attacker have a greater speed than defender? Reduce withdrawal chance for each point the attacker is faster
 		int iDefenderMovementRange = baseMoves(isEmbarked());
-		int iAttackerMovementRange = attacker.baseMoves(attacker.isEmbarked());
+		int iAttackerMovementRange = iAttackerMoves >= 0 ? iAttackerMoves : attacker.baseMoves(attacker.isEmbarked());
 		if (iAttackerMovementRange > iDefenderMovementRange)
 			iWithdrawChance += (/*-20*/ GD_INT_GET(WITHDRAW_MOD_ENEMY_MOVES) * (iAttackerMovementRange - iDefenderMovementRange));
 
@@ -32136,10 +32186,10 @@ int CvUnit::GetWithdrawChance(const CvUnit& attacker) const
 }
 
 // returns true if the unit should withdraw from a melee attack
-bool CvUnit::CheckWithdrawal(const CvUnit& attacker) const
+bool CvUnit::CheckWithdrawal(const CvUnit& attacker, int iAttackerMoves) const
 {
 	VALIDATE_OBJECT();
-	int iWithdrawChance = GetWithdrawChance(attacker);
+	int iWithdrawChance = GetWithdrawChance(attacker, iAttackerMoves);
 	if (iWithdrawChance == 0)
 		return false;
 

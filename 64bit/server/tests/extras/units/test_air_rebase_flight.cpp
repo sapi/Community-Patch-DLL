@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "units/srv_units_core.h"
+#include "units/srv_units_anim.h"   // ticket 5196 (hunk H3): AnimFeed::flying
 #include "extras/units/srv_units_extras.h"
 #include "extras/units/srv_unit_airbases.h"
 #include "extras/units/srv_unit_rebase.h"
@@ -682,6 +683,113 @@ bool CaseEvents()
 	return true;
 }
 
+// Ticket 5196 (hunk H3): the rebase flight's planes fly the flight clip. The controller's feed (AnimFeed) on the scene: one
+// `move` (1400) at the close of the flight's first frame, after the rebase's own events (the teleport's place, the
+// visibility); nothing in the cruise; one `arrive` (1000) at the close of the first frame after the landing; held in a
+// fight: no event, the move again once released; the flag off: the controller's frames as with no module
+int EventsOfKind(const ca::TimelineFrame& tf, int owner, int id, ca::EventKind k)
+{
+	int n = 0;
+	for(const ca::TimelineEvent& ev : tf.events)
+		n += (owner < 0 || (ev.player == owner && ev.id == id)) && ev.kind == k;
+	return n;
+}
+
+bool CaseFlightClip()
+{
+	g_log.clear();
+	Fixture f;
+	ForcedOn* x = new ForcedOn();
+	std::unique_ptr<UnitsExtras> m = Module(x);
+	f.core.setExtras(m.get());
+	AnimFeed feed;
+	f.core.setAnimFeed(&feed);
+	feed.start();
+	ca::TimelineFrame tf;
+	std::vector<cu::PlayerInput> pl;
+	BuiltFrame b;
+	int64_t fid = 1;
+	auto frame = [&](double t) {
+		f.core.build(nullptr, &f.grid, t, b, fid);
+		feed.close(f.core, t, fid, tf, pl);
+		fid++;
+	};
+	frame(9000);   // the start's creates
+	EXPECT(feed.holds(0, 4001) && EventsOfKind(tf, -1, -1, ca::EventKind::Move) == 0);
+	f.rebase(0, 4001, 23, 27, 9990);
+	f.rebase(1, 2001, 26, 22, 9990);   // another team's: no flight, no flight clip
+	frame(10000);
+	EXPECT(EventsOfKind(tf, 0, 4001, ca::EventKind::Move) == 1 && EventsOfKind(tf, -1, -1, ca::EventKind::Move) == 1 &&
+	       EventsOfKind(tf, -1, -1, ca::EventKind::Arrive) == 0 && feed.givenFlying(0, 4001));
+	// the move comes after the rebase's own events of the unit in that close
+	size_t lastOther = 0, moveAt = 0;
+	for(size_t i = 0; i < tf.events.size(); ++i)
+	{
+		const ca::TimelineEvent& ev = tf.events[i];
+		if(ev.player != 0 || ev.id != 4001)
+			continue;
+		if(ev.kind == ca::EventKind::Move)
+			moveAt = i;
+		else
+			lastOther = i;
+	}
+	EXPECT(moveAt >= lastOther);
+	for(double t : {10400.0, 10800.0})   // the cruise, the landing arc
+	{
+		frame(t);
+		EXPECT(EventsOfKind(tf, -1, -1, ca::EventKind::Move) == 0 && EventsOfKind(tf, -1, -1, ca::EventKind::Arrive) == 0 &&
+		       feed.givenFlying(0, 4001));
+	}
+	frame(10834);   // landed (0.833 s): stock's drawing at B, the arrive
+	EXPECT(EventsOfKind(tf, 0, 4001, ca::EventKind::Arrive) == 1 && EventsOfKind(tf, -1, -1, ca::EventKind::Arrive) == 1 &&
+	       EventsOfKind(tf, -1, -1, ca::EventKind::Move) == 0 && !feed.givenFlying(0, 4001) && feed.flyingUnits() == 0);
+	frame(11000);
+	EXPECT(tf.events.empty());
+	// held in a fight from the flight's start: no event while held; released mid-flight: the move; landed: the arrive
+	f.rebase(3, 1001, 63, 23, 20000);
+	f.core.setHeldInFight(3, 1001, true);
+	frame(20010);
+	EXPECT(EventsOfKind(tf, 3, 1001, ca::EventKind::Move) == 0 && !feed.givenFlying(3, 1001));
+	f.core.setHeldInFight(3, 1001, false);
+	frame(20100);
+	EXPECT(EventsOfKind(tf, 3, 1001, ca::EventKind::Move) == 1 && feed.givenFlying(3, 1001));
+	frame(21000);   // 221.7 units: landed
+	EXPECT(EventsOfKind(tf, 3, 1001, ca::EventKind::Arrive) == 1 && feed.flyingUnits() == 0);
+	EXPECT(feed.counters().flightMoves == 2 && feed.counters().flightArrives == 2 && feed.counters().flightNoFacing == 0);
+	// E2: the flag off: no flight event, the controller's frames as with no module
+	Fixture g, h;
+	ForcedOn* y = new ForcedOn();
+	y->on = false;
+	std::unique_ptr<UnitsExtras> mg = Module(y);
+	g.core.setExtras(mg.get());
+	AnimFeed fg, fh;
+	g.core.setAnimFeed(&fg);
+	h.core.setAnimFeed(&fh);
+	fg.start();
+	fh.start();
+	for(int i = 0; i < 4; ++i)
+	{
+		if(i == 1)
+		{
+			g.rebase(0, 4001, 23, 27, 9990);
+			h.rebase(0, 4001, 23, 27, 9990);
+		}
+		const double t = 9000 + 500.0 * i;
+		BuiltFrame bg, bh;
+		ca::TimelineFrame tg, th;
+		g.core.build(nullptr, &g.grid, t, bg, i + 1);
+		fg.close(g.core, t, i + 1, tg, pl);
+		h.core.build(nullptr, &h.grid, t, bh, i + 1);
+		fh.close(h.core, t, i + 1, th, pl);
+		EXPECT(tg.events.size() == th.events.size() && EventsOfKind(tg, -1, -1, ca::EventKind::Move) == 0);
+		for(size_t k = 0; k < tg.events.size(); ++k)
+			EXPECT(tg.events[k].kind == th.events[k].kind && tg.events[k].player == th.events[k].player &&
+			       tg.events[k].id == th.events[k].id && tg.events[k].a == th.events[k].a);
+	}
+	EXPECT(fg.counters().flightMoves == 0 && fg.flyingUnits() == 0 && Loud() == 0);
+	return true;
+}
+
 // E8 indication only (not a result, PERFORMANCE.md): a 2,000-unit build with 200 own fighters on a flight, without a
 // module and with the extra on
 bool CaseCost()
@@ -742,7 +850,8 @@ struct Case
 };
 const Case kCases[] = {{"rebase_legs", CaseLegs},          {"rebase_flight_pose", CaseFlightPose}, {"rebase_choice", CaseChoice},
                        {"rebase_scene", CaseRebaseScene},  {"rebase_no_route", CaseNoRoute},       {"rebase_off", CaseOff},
-                       {"rebase_events", CaseEvents},      {"rebase_cost", CaseCost}};
+                       {"rebase_events", CaseEvents},      {"rebase_cost", CaseCost},
+                       {"rebase_flight_clip", CaseFlightClip}};   // ticket 5196 (hunk H3)
 
 }  // namespace
 

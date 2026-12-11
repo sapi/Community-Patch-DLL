@@ -689,6 +689,20 @@ MARKER_DEFINES = (
     ('VP64SpeedDanger.h', ('VP64_SPEED_DANGER', 'VP64_SPEED_DANGER_DG7')),    # epic 0504's danger package
     ('VP64DeferAIDiplomacy.h', ('VP64_DEFER_AI_DIPLOMACY',)),                 # tickets 0786/0835 (deferred AI
     # diplomacy: the export VP64DeferAIDiplomacyControl; the feature stays off unless the server tells it on, 0787)
+    ('VP64SpeedSmallHeap.h', ('VP64_SPEED_SMALLHEAP',)),    # ticket 5181's small heap package, shipped by 0960
+    ('VP64SpeedPolicy.h', ('VP64_SPEED_POLICY', 'VP64_SPEED_PO1')),  # ticket 0964's policy package, shipped by 0960;
+    # VP64_SPEED_PO1 (ticket 5328's PO1, epic 0562) lives in the policy package's files, shipped by 5381 (beta 8)
+    ('VP64SpeedMissionary.h', ('VP64_SPEED_MISSIONARY',)),  # tickets 0965/0976's missionary package, shipped by 0960
+    ('VP64SpeedTrade.h', ('VP64_SPEED_TRADE', 'VP64_SPEED_TRADE_TR4', 'VP64_SPEED_TRADE_TR7',
+                          'VP64_SPEED_TRADE_TR8')),         # ticket 5320's trade package (epic 0562), shipped by 5277
+    ('VP64SpeedP4.h', ('VP64_SPEED_P4',)),                  # ticket 5323's P4 package (epic 0562), shipped by 5277
+    # epic 0562's packages shipped by 5381 (beta 8); P3's TA11 and TA17 stay off (no row: VP64_SPEED_P3_TA11/_TA17)
+    ('VP64SpeedP3.h', ('VP64_SPEED_P3',)),                  # tickets 5321/5362's P3 (tactical AI)
+    ('VP64SpeedP5.h', ('VP64_SPEED_P5',)),                  # ticket 5322's P5 (path finder quick items)
+    ('VP64SpeedP6.h', ('VP64_SPEED_P6',)),                  # ticket 5325's P6 (path finder kept values, needs P5)
+    ('VP64SpeedP7.h', ('VP64_SPEED_P7',)),                  # ticket 5324's P7 (homeland, builder tasking, military)
+    ('VP64SpeedP11.h', ('VP64_SPEED_P11',)),                # ticket 5327's P11 (city-state bonus passes)
+    ('VP64SpeedP14.h', ('VP64_SPEED_P14',)),                # ticket 5326's P14 (path finder neighbour fills deferred)
 )
 MARKER_OPT_OUT_ENV = 'VP64_MARKER_DEFINES'
 

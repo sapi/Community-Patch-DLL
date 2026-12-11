@@ -3,6 +3,7 @@
 # file	release	mod folder	path in the mod	sha256 installed	sha256 fixed	size fixed	commits	pull requests	modpack UI copy
 # (a fix of the patch's own, ticket 0917: commits own:<fix id> of vp_own_fixes.py, pull requests -)
 # (ticket 5131: a commit apply:<commit> is made on top of the fixes before it by a 3-way merge)
+# (ticket 5295: sha256 installed - for a file the fixes add to the game folder, GAME_ADDED)
 # left	release	mod folder or -	path	why
 dll	Release-5.4.8	22	262aee88c5312c4bd4e899da1d8b413c000bc996fa57abfe8d04b87fd37df16e
 dll	Release-5.4.8	43	01451bd73d0baf8eb2a25112f6381831db8966a85f9b984ef4a452198d635808
@@ -30,6 +31,7 @@ file	Release-5.4.8	(2) Vox Populi	Mapscripts/Lakes.lua	fef241647acdb236a63f6eb6c
 file	Release-5.4.8	(2) Vox Populi	Core Files/Overrides/ChooseTradeUnitNewHome.lua	e8e0dc3e8faacd8590c0ad209c9f3091c2b78d999dfffe5f8ca96646fbf6df02	8ce8fd7c4db469e47df492ba78784f27536f73ec795628256e4a67aee25d0597	11664	535048bf124e1183d160023d5ba1e3675ff041b6	13756	-
 file	Release-5.4.8	(1) Community Patch	LUA/ProductionPopup.lua	2886aaa27971df0546f15de854e42d87933da4565c85d60096b02e63bc5a5293	6a0ad21f0fd8a5af5a4ca39b747d87a90a587eae2fe93d1696e1cd051c47a5d7	37290	37332f26208fd4b5c4c5d9734574a7b799261abe	13723	-
 file	Release-5.4.8	(2) Vox Populi	Mapscripts/Communitu_79a.lua	99b2b4063c689101b60e7b08f5aa7dde475f8cadd7fed742490532927134eb5d	79f7f4e4b658a88a1844fd6b30c83c8594b7cff6f581eef3c490f3fa6854c43b	267820	7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987	13760	-
+left	Release-5.4.8	VPUI	FrontEnd/LoadMenu.lua	MC #34915, #37589: added to the game folder for Release-5.5 and Release-5.5.1 only
 file	Release-5.4.8	UI_bc1	GameSetup/PopulateUniques.lua	2fd31481d1612302bace5043e65d7a07a17e1ca46b0bcd07de2e39b59f650603	21096d55937b7698a1ddf5f90533b39bd3ad8842969494cd42e6cfaf3f82b7bc	7819	own:eui-traits-query	-	-
 dll	Release-5.5	22	fd2fc01f337df5f0f3b0ad839e6cf270d229cb1a3062a7bd22370216052715e7
 dll	Release-5.5	43	b65231d5f205c1dd3bdfd0ec80f35d93d145fc2d93fff1be4a6b351e082d0271
@@ -42,5 +44,17 @@ file	Release-5.5	(1) Community Patch	LUA/ProductionPopup.lua	2886aaa27971df0546f
 file	Release-5.5	(1) Community Patch	LUA/DiploCorner.lua	3b4e75affd3deff612fed6f8a2108bbf1c8d284c4b94ea363a12da6694b75e97	cbdad104f2771f0d9136df5ee8a071fa764df9fdd6e49cbf8ed7c55f8d37072b	26225	8cbddf877f5c9d289cf8d1559005a06d7c197732	13706	-
 file	Release-5.5	(3a) VP - EUI Compatibility Files	LUA/DiploCorner.lua	dc5441ec8dc0e59f79e7632595a2249136a357a6213f890f0fe9e52be11d6534	143c1da53c7d3ef8cb43a37ea2d23286af9618ae7bcfc9ab1806c21f5fbb6d3c	26051	8cbddf877f5c9d289cf8d1559005a06d7c197732	13706	-
 file	Release-5.5	(2) Vox Populi	Mapscripts/Communitu_79a.lua	99b2b4063c689101b60e7b08f5aa7dde475f8cadd7fed742490532927134eb5d	79f7f4e4b658a88a1844fd6b30c83c8594b7cff6f581eef3c490f3fa6854c43b	267820	7c07a9a27ba9fdb7177ebd9d6f0b83ef83028987	13760	-
+file	Release-5.5	(2) Vox Populi	LUA/LoadScreen.lua	f0e7272cdceba421d66befffc36c1b73d156972f358e990371ae542f7545a368	3c6af670dfaf12d5f5ee187f802563e433b355dce2a013264990c2195a4ad9e9	7558	e1297faf3f4ca4301be167341e8d7dd2a325a43d	13803	-
+file	Release-5.5	(3a) VP - EUI Compatibility Files	LUA/LoadScreen.lua	846b2520b440db7458a2f6fed1536ef8fba83162b91424a2e7b84d6b3ad94c34	69cb02aa3d0289a098fdd60b55c81e03f58dc1433aa8f14f802fec2897fdbdcd	6176	e1297faf3f4ca4301be167341e8d7dd2a325a43d	13803	-
+file	Release-5.5	(1) Community Patch	Core Files/Overrides/Includes/InfoTooltipInclude.lua	be7c49d2d158971bdbeaf1e8f74b7aa60e772f59c395e52def6b96c1a821d1b0	e6b47bf1c469111cb109d9229c3a0da6b49de4c33a322c325f69548da0db0c94	243370	b057c941145438d263bb6869e59a0a7e2454e840,e61b7008ae4428eb1d6ba8d096c9d1a347fbc94a,5aa50b6f689d8ca86590fbb184402caf8de5423a	13672,13735,13805	-
+file	Release-5.5	VPUI	FrontEnd/LoadMenu.lua	-	cb4ee6287133ad1b10a6850580734a92f536029c3f0cdf5f0868dcce682d0319	27718	c629229e82fce4f59f08226f00247f65e16752f1,5b596238ae2ae6370b9526dabec5ed8c849f7d46	13809	-
 file	Release-5.5	(3a) VP - EUI Compatibility Files	LUA/UnitPanel.lua	fbf8cab08e0a30c3c786fc731bb50d7c6084180504ff760a4cab3902f9997e51	d7a0f1715081425a94c8b52629e23544f969d8c0ce65587c1e40cd1a08ab908f	96500	own:unitpanel-sort+unitpanel-actions	-	-
 file	Release-5.5	UI_bc1	GameSetup/PopulateUniques.lua	2fd31481d1612302bace5043e65d7a07a17e1ca46b0bcd07de2e39b59f650603	21096d55937b7698a1ddf5f90533b39bd3ad8842969494cd42e6cfaf3f82b7bc	7819	own:eui-traits-query	-	-
+dll	Release-5.5.1	22	68737006f15cc86f8a5f322f6ca0bbee999162a87837379d2d60d59228645d62
+dll	Release-5.5.1	43	892d0763de867d10809ff4682272c305103811880cfad9ba8c32a19b0ed528f9
+file	Release-5.5.1	VPUI	FrontEnd/LoadMenu.lua	-	092e7a0166b5fe7239f4f723dcccf0a1e7186603be08e5d0a60cd128b40c90e1	27554	ac4708618a2f3834a45ef8f704a6989ed90c1712,cdc69f1a41873d920b0946cec0052e172a61cd59,7151a94ebc7dca65c2cfb286aa404ae72c87ce89	13827	-
+left	Release-5.5.1	-	.luacheckrc	ticket 5381: the luacheck settings of upstream's repository (#13827's 7151a94eb adds one global name), not part of any mod: nothing to install
+left	Release-5.5.1	(1) Community Patch	Core Files/Overrides/Includes/MapmakerUtilities.lua	ticket 5384: #13759 (open) was made on files 5.5.1 does not have (#13748 is squash-merged in 5.5.1); its commits cannot be placed on 5.5.1's bytes by 5131's rule, so it is left out until upstream merges or rebases it
+left	Release-5.5.1	(2) Vox Populi	Core Files/Overrides/AssignStartingPlots.lua	ticket 5384: #13759 (open) was made on files 5.5.1 does not have (#13748 is squash-merged in 5.5.1); its commits cannot be placed on 5.5.1's bytes by 5131's rule, so it is left out until upstream merges or rebases it
+file	Release-5.5.1	(3a) VP - EUI Compatibility Files	LUA/UnitPanel.lua	fbf8cab08e0a30c3c786fc731bb50d7c6084180504ff760a4cab3902f9997e51	d7a0f1715081425a94c8b52629e23544f969d8c0ce65587c1e40cd1a08ab908f	96500	own:unitpanel-sort+unitpanel-actions	-	-
+file	Release-5.5.1	UI_bc1	GameSetup/PopulateUniques.lua	2fd31481d1612302bace5043e65d7a07a17e1ca46b0bcd07de2e39b59f650603	21096d55937b7698a1ddf5f90533b39bd3ad8842969494cd42e6cfaf3f82b7bc	7819	own:eui-traits-query	-	-

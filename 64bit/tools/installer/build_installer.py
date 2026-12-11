@@ -62,6 +62,10 @@ One-off 9081: the options page. After staging, each variant's STAGED VP64/server
 the two files stay); options_schema.py checks them against each other and derives the page, written into payload.iss
 as procedure P64OptData; build-record.json gets `options_page`. A server.exe without the verbs, or outputs that do not
 agree, refuse the build (exit 4). No option is listed by hand here.
+Ticket 5388 (D392): an i3 manifest may carry "option_offers" {section: {key: int}} (pack.py --option-offers, from the
+descriptor's "option_offers"): the value an "a to b" radio button's number box shows when the option's value lies
+outside that range; an offer outside every such range of its option, or on a checkbox or text option, refuses the
+build (exit 4); the variants must carry the same offers.
 
 Every staged file gets the fixed modification time FIXED_MTIME, so that the same work folders give the same payload
 and installer bytes (installer-notes 12). <out> must not exist or be empty.
@@ -121,11 +125,19 @@ VPFIX = 'vpfix'                           # the payload folder of the fixes (bes
 SAVE_NOTES = {
     '5.5': ('5.4.8', 'Games saved under Vox Populi 5.4.8 do not load under Vox Populi 5.5 (a change in Vox Populi '
                      'itself, not in the patch).'),
+    # Ticket 5384 (D396): a 5.5.1 build refuses 5.4.8 too, and 5.4.8's saves do not load under 5.5.1 either (it
+    # descends from 5.5). A 5.5 player gets no sentence: no DLL change from Release-5.5 to Release-5.5.1 touches what a
+    # save writes or reads (5381's upstream-table.md H2; 5384's loads of the 5.5 saves G and L on a 5.5.1 copy).
+    '5.5.1': ('5.4.8', 'Games saved under Vox Populi 5.4.8 do not load under Vox Populi 5.5.1 (a change in Vox Populi '
+                       'itself, not in the patch).'),
 }
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
-UPSTREAM = 'https://github.com/LoneGazebo/Community-Patch-DLL/releases/tag/'
+UPSTREAM = 'https://github.com/VoxPopuliTeam/Vox-Populi/releases/tag/'   # D378 (was LoneGazebo/Community-Patch-DLL)
 VARIANTS = (('std', 22), ('m43', 43))
-SERVER_EXE = 'VP64/server.exe'           # one-off 9081: run at build time with the options verbs (srv_write_options.h)
+# one-off 9081: run at build time with the options verbs (srv_write_options.h). Ticket 5135 (D366): VP64Server.exe; a
+# pack made before 5135 has server.exe; a pack with both is refused (the old name would ship beside the new one)
+SERVER_EXE = 'VP64/VP64Server.exe'
+SERVER_EXE_OLD = 'VP64/server.exe'
 SERVER_TIMEOUT_S = 60
 CREATE_NO_WINDOW = 0x08000000
 
@@ -241,6 +253,17 @@ class Work:
                               '(else it is i2)')
         elif self.options is not None:
             raise Refused(f'{mp}: an "options" set, but shell_config {self.config!r} (only i3 has one)')
+        # ticket 5388 (D392): the option offers, {section: {key: int}}: the number box values of the options page
+        # (options_schema.build_page checks them against the schema); i3 only, absent = none
+        self.offers = self.manifest.get('option_offers')
+        if self.offers is not None:
+            if self.config != 'i3':
+                raise Refused(f'{mp}: "option_offers", but shell_config {self.config!r} (only i3 has them)')
+            rd = release_descriptor()
+            try:
+                rd.parse_options(str(mp), 'option_offers', self.offers)
+            except rd.DescriptorError as e:
+                raise Refused(f'{mp}: {e}')
         self.check_pack()
         self.proxy = Path(self.build.get('proxy_dll') or '')
         if not self.proxy.is_file():
@@ -551,6 +574,14 @@ def stage_vpfix(dst: Path, clone: Path, release: str, dlls, files):
     for f in files:
         repo_path = f"{f['mod']}/{f['path']}"
         for rev, want, what in ((release, f['sha_installed'], 'installed'), (f['commits'][-1], f['sha_fixed'], 'fixed')):
+            if what == 'installed' and want == vp_lua_fixes_mod().ABSENT:
+                # ticket 5295 (MC #34915): a file the fixes ADD to the game folder (GAME_ADDED): the release has none
+                if repo_path not in vp_lua_fixes_mod().GAME_ADDED or f.get('own'):
+                    raise Refused(f'the fix table row {repo_path} has no installed hash but is not a file the fixes add')
+                if subprocess.run(['git', '-C', str(clone), 'cat-file', '-e', f'{release}:{repo_path}'],
+                                  capture_output=True).returncode == 0:
+                    raise Refused(f'{release}:{repo_path} exists; the fix table row says the fixes add it')
+                continue
             if f.get('own') and what == 'fixed':   # ticket 0917: the release's file with the patch's own edits
                 own_fix = _own_fix(f['own'], release, repo_path)
                 ofm = own_fixes_mod()
@@ -591,9 +622,13 @@ def run_options_verbs(variant_dir: Path, run_dir: Path):
     """One-off 9081: runs the STAGED variant's VP64/server.exe --write-options <ini> --write-options-schema <tsv> in
     run_dir (its working folder; timeout 60 s, no window). Returns (ini text, schema text, server.exe SHA-256); Refused
     (exit 4) when it does not start, times out, exits non-zero or leaves a file missing or not UTF-8."""
-    exe = variant_dir / SERVER_EXE
+    exe, old = variant_dir / SERVER_EXE, variant_dir / SERVER_EXE_OLD
+    if exe.is_file() and old.is_file():
+        raise Refused(f'{variant_dir / "VP64"} holds both {exe.name} and {old.name}: a pack has one server (ticket 5135)')
+    if not exe.is_file() and old.is_file():
+        exe = old   # ticket 5135: a pack made before the rename
     if not exe.is_file():
-        raise Refused(f'{exe} is missing: the options page is made by the staged server.exe')
+        raise Refused(f'{exe} is missing: the options page is made by the staged server')
     run_dir.mkdir(parents=True)
     ini, tsv = run_dir / 'VP64Options.default.ini', run_dir / 'options-schema.tsv'
     try:
@@ -613,11 +648,18 @@ def run_options_verbs(variant_dir: Path, run_dir: Path):
         raise Refused(f'{exe} --write-options exit 0 but its files are missing or not UTF-8 ({e})')
 
 
+def offer_keys(offers) -> dict:
+    """Ticket 5388: the manifest's "option_offers" {section: {key: int}} as options_schema.build_page takes them,
+    {(section, key) lower case: int} ({} for None)."""
+    return {(s.lower(), k.lower()): int(v) for s, keys in (offers or {}).items() for k, v in keys.items()}
+
+
 def options_page(payload: Path, works, out: Path, config: str):
     """One-off 9081: (the lines of procedure P64OptData, the build record's entry). Each variant's staged server.exe
     writes the default file and the schema into <out>/options/<variant>/; they must be equal across the variants and
     agree with each other (options_schema.build_page); the starting values take the release's option set from the
-    staged VP64/release-options.txt."""
+    staged VP64/release-options.txt; ticket 5388: the number boxes take the release's option offers (the first
+    variant's manifest "option_offers"; main() refuses variants that differ)."""
     texts = {v: run_options_verbs(payload / v, out / 'options' / v) for v in works}
     first = next(iter(works))
     for v in works:
@@ -626,15 +668,18 @@ def options_page(payload: Path, works, out: Path, config: str):
                           f'{first} variant\'s (both in {out / "options"})')
     ini, schema, _sha = texts[first]
     set_file = payload / first / 'VP64' / OPTION_SET
+    offers = offer_keys(getattr(works[first], 'offers', None))
     try:
         opt_set = options_schema.parse_option_set(set_file.read_text(encoding='utf-8')) if set_file.is_file() else {}
-        page = options_schema.build_page(schema, ini, opt_set, config)
+        page = options_schema.build_page(schema, ini, opt_set, config, offers)
     except options_schema.SchemaError as e:
         raise Refused(f'the options page cannot be made from the staged server.exe\'s option table: {e}')
     rec = {'server_exe_sha256': {v: t[2] for v, t in texts.items()},
            'schema_sha256': hashlib.sha256(schema.encode('utf-8')).hexdigest(),
            'default_file_sha256': hashlib.sha256(ini.encode('utf-8')).hexdigest(),
            'option_set': OPTION_SET if set_file.is_file() else None,
+           **({'option_offers': {f'{o.section}.{o.key}': o.offer for o in page.opts if o.offer is not None}}
+              if offers else {}),   # ticket 5388
            'options': len(page.opts), 'tree': options_schema.summary(page)}
     return options_schema.pascal(page), rec
 
@@ -697,6 +742,9 @@ def payload_iss(*, release, vp_version, vp_link, config, has_m43, mvc, test_buil
              f'#define P64HasVpFix {int(bool(vpfix))}',
              f'#define P64VpFixCount {vpfix["count"] if vpfix else 0}',
              f'#define P64VpFixPRs "{iss_define(vpfix["prs"]) if vpfix else ""}"',
+             # ticket 5384: 1 when a row ADDS a game-folder file (GAME_ADDED, 5.5's and, ticket 5381, 5.5.1's
+             # LoadMenu.lua); the VPUI text names it
+             f'#define P64VpFixAddsFile {int(bool((vpfix or {}).get("adds")))}',
              # ticket 5096: Assets\DLC\VPUI\Core\Highlights.xml of the Vox Populi found (0 styles: not checked)
              f'#define P64VpuiStyles {int(vpui["styles"])}',
              f'#define P64VpuiMarker "{iss_define(pas(vpui["marker"]))}"',
@@ -839,6 +887,8 @@ def build(a):
             raise Refused(f'{w.path} is configuration {w.config}, {std.path} is {std.config}')
         if w.options != std.options:   # ticket 0574
             raise Refused(f'{w.path} has the option set {w.options}, {std.path} has {std.options}')
+        if w.offers != std.offers:   # ticket 5388
+            raise Refused(f'{w.path} has the option offers {w.offers}, {std.path} has {std.offers}')
     config = std.config
     # ticket 0837: an installer for players carries the compositor; a thin pack (no shell_config i2/i3 in its manifest,
     # beta 5's first take) is the product of no release since increment 2: only a --test-build may be made from it
@@ -931,12 +981,14 @@ def build(a):
                                has_m43='m43' in works, mvc=mvc, test_build=a.test_build, output_base=base,
                                notice_file=notice_file, payload=payload, x86=x86, rows=rows, files=files,
                                vpfix={'count': len(fix_files), 'prs': pr_words(fix_prs) if fix_prs else '',
-                                      'dlls': fix_dlls, 'texts': fix_texts}
+                                      'dlls': fix_dlls, 'texts': fix_texts,
+                                      'adds': any(f['sha_installed'] == '-' for f in fix_files)}
                                if fixes else None, optdata=optdata, vpui=vpui),
                    encoding='utf-8', newline='')
     record = {
         'format': 1, 'issue': '2602', 'release': release, 'vp_version': vp_version, 'vp_link': vp_link,
         'shell_config': config, **({'options': std.options} if config == 'i3' else {}),
+        **({'option_offers': std.offers} if std.offers is not None else {}),   # ticket 5388
         'test_build': bool(a.test_build), 'install_inc': install_inc,
         'min_vc_runtime': {'version': mvc, 'source': mvc_src, 'grade': mvc_grade},
         'works': {v: {'path': str(w.path), 'tag': w.tag, 'state_sha256': w.state_sha,

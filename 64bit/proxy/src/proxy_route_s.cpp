@@ -65,7 +65,8 @@ bool g_combatOff = false;   // combat(true) succeeded while armed (set back at t
 volatile LONG g_reported = 0;
 uint32_t g_wdIds[kMaxIds];
 DWORD g_wdMs[kMaxIds];
-bool g_wdStarted[kMaxIds];
+int g_wdBound[kMaxIds];       // ProxyCombatHold::WatchdogBound (5257: the stalled-queue bound named)
+DWORD g_wdStallMs[kMaxIds];   // ... for the stalled-queue bound: the time without a start or end of any hold
 int g_wdN = 0;
 volatile LONG g_wdPending = 0;
 long g_asks = 0, g_gens = 0, g_watchdogs = 0, g_faults = 0, g_notTaken = 0, g_reports = 0, g_disarms = 0;
@@ -314,9 +315,17 @@ void StepArmed()
 		size_t at = 0;
 		for (int i = 0; i < g_wdN && at < sizeof(ids); ++i)
 		{
+			char bound[120];
+			if (g_wdBound[i] == kWdStalled)
+				_snprintf_s(bound, sizeof(bound), _TRUNCATE,
+				            "never started, the stalled-queue bound: no hold started or ended for %lu ms",
+				            (unsigned long)g_wdStallMs[i]);
+			else
+				_snprintf_s(bound, sizeof(bound), _TRUNCATE, "%s",
+				            g_wdBound[i] == kWdStarted ? "started by the server, its 22 s bound"
+				                                       : "never started, the outer bound");
 			const int n = _snprintf_s(ids + at, sizeof(ids) - at, _TRUNCATE, "%s%lu after %lu ms (%s)", i ? ", " : "",
-			                          (unsigned long)g_wdIds[i], (unsigned long)g_wdMs[i],
-			                          g_wdStarted[i] ? "started by the server, its 22 s bound" : "never started, the outer bound");
+			                          (unsigned long)g_wdIds[i], (unsigned long)g_wdMs[i], bound);
 			if (n < 0) break;
 			at += (size_t)n;
 		}
@@ -601,17 +610,23 @@ void ServerDecision(uint32_t taken)
 		DisarmAsOne("route-s-not-taken", cause);
 }
 
-void HoldWatchdog(uint32_t eventId, DWORD afterMs, bool started)
+void HoldWatchdogBound(uint32_t eventId, DWORD afterMs, int bound, DWORD stalledMs)
 {
 	++g_watchdogs;
 	if (g_wdN < kMaxIds)
 	{
 		g_wdIds[g_wdN] = eventId;
 		g_wdMs[g_wdN] = afterMs;
-		g_wdStarted[g_wdN] = started;
+		g_wdBound[g_wdN] = bound;
+		g_wdStallMs[g_wdN] = stalledMs;
 		++g_wdN;
 	}
 	InterlockedExchange(&g_wdPending, 1);
+}
+
+void HoldWatchdog(uint32_t eventId, DWORD afterMs, bool started)
+{
+	HoldWatchdogBound(eventId, afterMs, started ? kWdStarted : kWdOuter, 0);
 }
 
 void PartReport(int part, const char* check, const char* line)
@@ -762,8 +777,9 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.stage = "route-s";
 	in.code = g_reportCheck;
 	in.details.push_back(g_reportLine);
-	in.details.push_back("non-fatal (ticket 4783, D118, MC #8543): route S's three parts (the combat hold, the sound "
-	                     "executor, the effect player) arm as one; one of them refused, did not answer, or stopped, so none "
+	// ticket 4783, D118, MC #8543
+	in.details.push_back("non-fatal: the server's fight playback has three parts (the combat hold, the sound "
+	                     "executor, the effect player) that arm as one; one of them refused, did not answer, or stopped, so none "
 	                     "is armed for this game session and the fights play the EXE's own way");
 	for (int p = 0; p < kPartCount; ++p)
 		if (g_why[p][0]) in.details.push_back(std::string(kPartName[p]) + ": " + g_why[p]);
@@ -1019,6 +1035,10 @@ void Init(void (*existingFrameHook)())
 	}
 	ProxyCombatHold::SetReportSink(HoldReport);
 	ProxyCombatHold::SetWatchdogSink(HoldWatchdog);
+	// 5257: the line names the bound that fired (route S's kWd* values are ProxyCombatHold::WatchdogBound's)
+	typedef char WdBoundValuesMatch[(kWdOuter == ProxyCombatHold::kBoundOuter && kWdStarted == ProxyCombatHold::kBoundStarted &&
+	                                 kWdStalled == ProxyCombatHold::kBoundStalled) ? 1 : -1];
+	ProxyCombatHold::SetWatchdogBoundSink(HoldWatchdogBound);
 	ProxySoundExec::SetReportSink(SoundReport);
 	ProxyEffectPlayer::SetReportSink(EffectReport);
 #ifdef VP64_ROUTE_S_TEST_REFUSE_BUILD

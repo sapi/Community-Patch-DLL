@@ -29,6 +29,7 @@ REPO = HERE.parents[2]
 SRC = [REPO / 'server' / 'src' / 'effects' / 'srv_effect_routes.cpp',
        REPO / 'server' / 'src' / 'effects' / 'srv_trigger_emitter.cpp',
        REPO / 'server' / 'src' / 'effects' / 'srv_trigger_logsink.cpp',
+       REPO / 'server' / 'src' / 'effects' / 'srv_fight_geometry.cpp',   # 5358: FightGeometry::hitHeight
        REPO / 'server' / 'src' / 'units' / 'srv_units_fights.cpp',
        HERE / 'test_effect_routes.cpp']
 INC = ['/I' + str(p) for p in (REPO / 'server' / 'src', REPO / 'shell' / 'common', REPO / 'render' / 'include',

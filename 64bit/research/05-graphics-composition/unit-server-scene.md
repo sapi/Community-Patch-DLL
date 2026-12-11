@@ -5137,3 +5137,482 @@ route S at 1x) and `20261128-005021-bcaa` (q1, V2), both rc 0, 10 min each; stoc
 - ServerCombat = 0 and the units-only server path are not pictured.
 - The updateCenterUnit one-frame dip is inferred.
 
+## 22. A unit clip the server cannot decode is dropped, not a game end (ticket 5215, D377, 2026-12-04)
+
+impl-5215 (account B), 2026-12-04 14:57-16:20 EST, branch `task-5215-drop-undecodable-unit-clip` from main 9bbe82cc3
+(after 5211). `[C]` the code and its tests, synthetic and install-backed (the fixture's warrior and trireme read from a
+local install at test time); no game run, no game file in git.
+
+### 22.1 Why
+
+Before 5215 the units pre-check (`render/src/units/precheck.cpp`, the clip check `ModulePose::bindAll`) refused an art
+row when any clip its members name failed to read, decode or bind, and the server ends the game on any refused row
+(`UnitsHost::evaluate`, D118/D125's route). Ticket 5211 (K57) removed the case that reached a player (a mod's curve
+formats); the owner decided for what is left (D377, 2026-12-04: "Yes, drop the clip"): a clip the server cannot decode
+(damaged data, or a curve format beyond the reader) is left out of that one unit with one LOUD line, the unit draws its
+other clips and the game goes on. D118 stays for failures of the 64-bit path as a whole.
+
+### 22.2 The rule as built `[C]`
+
+- **What is dropped.** A clip whose file is found (shipped by a package or mod) but that the module cannot use: the
+  reader refuses the file (`read_gr2`, e.g. `BadMagic`), the file has no animation, its ArtToolInfo axes are not
+  invertible, a curve on a bone track fails (`UnsupportedFormat`, `BadDegree`: code `CurveUnsupported`; broken data:
+  `BadModel`), or the bound duration is not finite. `ClipCache::get` marks such an entry `CachedClip::undecodable`
+  (`render/src/units/clipcache.cpp`). Not dropped: a file in no source (`ModelNotFound`; the pre-check strips those first as
+  `ClipMissingInInstall`, 4460, and the controller keeps the state, 4770), a clip the `.fxsxml` does not name
+  (`ClipNotFound`), a cache without a loader.
+- **The pre-check (`ModulePose::bindAll`, `render/src/units/pose.cpp`).** Every clip of the member against every skeleton
+  its meshes use, as before; a dropped clip ends that clip's binding (one entry per file) and the check goes on. The status
+  stays Ok with one warning per dropped file:
+  `ClipUndecodable: clip <file> (ec <ec>): <code>: <model key>: clip <file>: <reader's reason>; the clip is dropped: its
+  states draw the idle clip <idle file> (the fortify idle when fortified)`. `UnitRenderer::precheck` puts the art row and
+  the member after the kind (`ClipUndecodable: <art row>: member <member>: clip ...`), as for `ClipMissingInInstall`, and
+  keeps it on the row when the row is Ok. **Still a failure** (the row refused, the game ends by D118 with the text): the
+  model cannot be read (`loadUnit`, or `the model has no parsed .gr2`), a mesh binds bones no skeleton has, a clip file in
+  no source reaching bindAll, and a member with no usable clip, said which of three: `no usable clip: every clip the
+  .fxsxml names cannot be decoded (N files; first: ...)`; `clip <file> cannot be decoded and the member has no idle clip
+  (ec 1000) to draw in its place`; `the idle clip (ec 1000) <file>, drawn in place of every dropped clip, cannot be
+  decoded`. The code of these failures is the dropped clip's (`CurveUnsupported` or `BadModel`).
+- **The LOUD line (`server/src/units/srv_units_scene.cpp`, `UnitsHost::evaluate`).** A `ClipUndecodable` warning is
+  logged as `LOUD: units: pre-check: a unit clip cannot be decoded and is dropped (the unit draws its other clips): <art
+  row>: ClipUndecodable: <art row>: member <m>: clip <file> (ec <ec>): <reason>; ...` (every other warning keeps
+  `units: pre-check warning (the unit is drawn): ...`); it counts in the summary line's warnings by kind
+  (`ClipUndecodable N`). One line per art row and member that use the file.
+- **At run time (`ModulePose::rows`, `rowsProgram`; private `usableClip`).** A request whose clip is dropped is posed with
+  the member's default clip: the fortify idle (ec 1520) for a fortified unit, else the idle A (ec 1000); the idle A when the
+  fortify idle is dropped too. In `rows` (and a one-Sample program) the stand-in loops, as the default clip does; in a
+  program's Sample it is clamped, as every Sample. The rows are byte-equal to a request for the default clip at the same
+  time (test). `ModulePose::droppedRequests()` counts them (per mesh request). No LOUD line per request: the pre-check's
+  line names every dropped clip once per load.
+- **The controller (MC #30303, Q2).** The controller binds a state's graph only with a positive duration for every clip
+  it names (`ClipGraphFactory::bind`; a clip without one is `EcNotBound`, the unit not drawn). bindAll notes each dropped
+  file in the clip cache with a duration (`ClipCache::noteDropped`): the file's own (animation 0's, read even when its
+  curves do not decode) when the reader read it, else the member's idle's. `ClipCache::durations` hands these on with the
+  bound clips' durations, so the server's `PrecheckRun::readDurations` (`ClipGraphFactory::takeFromCache`, issue 0441)
+  seeds the controller with them and its later read skips them: the state that names a dropped clip binds, runs for that
+  duration, and the pose step draws the default clip during it. A file two members drop gets the first note.
+- **Limits `[I]`.** A clip that fails on one skeleton of a member and binds on another is dropped for the whole member at
+  the pre-check, but at run time only the failing skeleton's requests are swapped. The stand-in is the default clip, not
+  the clip the EXE would draw (the EXE's behaviour with an undecodable clip is not known: it never meets one, its reader
+  being the reference). A fight's timing still follows the dropped clip's duration (its own when read).
+
+### 22.3 Tests `[C]`
+
+Failing-first (`server/evidence/5215/failing_first.out.txt`): the new and changed tests (commit 5054664dd) against the
+pre-5215 `precheck.cpp`, `clipcache.cpp`, `pose.cpp`: `c5r_units_test_pose` 13 run, 43 failed checks (4 tests),
+`c5r_units_test_precheck` 5 run, 4 failed checks (2 tests).
+
+- `render/tests/units/test_pose.cpp` `dropped_clip_member_draws_its_other_clips`: a synthetic member (idle A, fortify
+  idle, fidget, `Unit_Bad.gr2` with a curve of format 19 on bone Spine, `Unit_Broken.gr2` that the loader refuses as
+  `BadMagic`): bindAll Ok with exactly two warnings (code, ec, reason, "dropped", the idle's file); the cache's durations
+  hold `unit_bad.gr2` 2 s (its own) and `unit_broken.gr2` 6 s (the idle's); the fidget draws byte-equal to the reference;
+  each dropped clip, by name, file or `ec:3002`, unfortified and fortified, draws byte-equal to clip "" at t 7.25 (looped
+  past the idle's 6 s); a one-Sample program and a masked blend with a dropped clip equal the same with the idle; a clip
+  the `.fxsxml` does not name is still `ClipNotFound`.
+- `dropped_clip_no_usable_clip_still_fails`: the idle dropped (`CurveUnsupported`, "the idle clip (ec 1000)"), no idle
+  (`BadModel`, "no idle clip (ec 1000)"), every clip dropped ("no usable clip"), a file in no source (`ModelNotFound`),
+  and a model with no parsed `.gr2` (`BadModel`), each without warnings.
+- `module_pose_source` and `memo_errors_as_before` changed: bindAll over a member with a bad and a missing clip now
+  refuses on the missing one (`ModelNotFound`); `rows` for `Unit_Bad` / `Unit_Broken` is the default clip's rows (the
+  pre-4466 reference `poseFigure` still refuses the clip itself); `Unit_Missing` still `ModelNotFound`.
+- `render/tests/units/test_precheck.cpp` `precheck_dropped_clip_is_a_warning` (a pose source whose clip check returns
+  one warning: three warrior members, each warning with row and member, the row Ok; `UNIT_BADMODEL` still
+  `ModelNotFound`) and `precheck_undecodable_real_clip_is_dropped` (the module's own pose step over the install's warrior
+  with one clip file made undecodable as it is read, every curve set to format 19: the first non-idle, non-fortify clip,
+  `warrior_fidgeta.gr2` on the test install, gives an Ok row with one `ClipUndecodable ... UnsupportedFormat` warning per
+  member; the idle made undecodable instead refuses the row `CurveUnsupported` with "the idle clip (ec 1000)").
+
+- `render/tests/unitanim/test_pose_program.cpp` `refusals` (outside the touches, MC #30321): a program with
+  `Unit_Bad.gr2` in a blend is no longer refused and equals the same program with the idle; a new refusal stays: a member
+  whose idle and fortify idle are both undecodable refuses a Sample of the dropped clip (`CurveUnsupported`).
+
+### 22.4 Builders `[L]` (workstation, 2026-12-04, each start after no 5083/5097 heavy job was listed)
+
+- render plain: `python -I render/build.py --build-dir <W>/rb --test -R "c5r_units_|c5r_unitanim_"`: 44 of 44, 0 skipped
+  (15:31-15:32; the first run, before the `test_pose_program` change, 43 of 44).
+- server units (plain): `build_units_tests.py --out <W>/units --c5render <W>/rb`, then `test_scene_units.exe` 141 of 141
+  cases and `test_units_missing_art.exe` 6 of 6 (`C5R_GAME_DIR`, `C5R_EXE` from the settings), 15:47-15:51.
+- render ASan: `render/build.py --asan --mem-cap-mb 8192 --build-dir <W>/rb-asan --test -R "c5r_units_|c5r_unitanim_"`:
+  44 of 44, 0 skipped, 0 ASan reports (15:51-16:18, cold tree, under another ticket's LTO link).
+- Rule A: not run (MC-B's GO).
+
+### 22.5 Not verified
+
+- The LOUD line in a running server: `evaluate()`'s branch is read, not run (no server test reaches a `ClipUndecodable`
+  warning; `test_scene_units` passes unchanged). No live game, no mod with a damaged clip.
+- A controller-driven state on a dropped clip end to end in the server (the duration hand-over is tested at the cache;
+  the server's `readDurations` path is unchanged code).
+
+## 23. A second move order given during a walk glided: each kind 12 is its own EXE walk with its own arrival (ticket 5225, 2026-12-05)
+
+Written 2026-12-05 from 00:05 EST by impl-5225 (account B), branch `task-5225-second-move-glides` from main 5b2daf8f2.
+PLAN #30809, accepted by MC-B #30811 and the MC #30812. Marks: `[C]` code or a unit test read on the workstation, `[L]`
+counters of recorded live runs, `[I]` reading. Evidence: `server/evidence/5225/`.
+
+### 23.1 The report and the cause
+
+**The report** (the owner, 2026-12-04 23:0x, playing 0.1b7 with ServerUnits = 1): "If a movement order is issued while
+a unit is already in a movement animation, for that second movement order no movement animation plays and the unit
+glides."
+
+**The cause** `[C code; L counters]`. In mode exe `UnitsCore::posEvent` opens a walk at a kind 12 and, when the unit's
+walk is already open, only counts the kind 12 into it (`PosCounters::moves`; the ledger's `moves`). Its arrival record
+(`UnitMoveQueueChanged` false, the bridge's kind-6 arrival) ends the walk: `endWalk` gives `AnimFeed::arrive` (request
+1000) and the root snaps to the table's plot. The EXE, though, plays every kind 12 as its own walk
+(`SerialEventUnitMoveToHexes`) and posts one arrival at the end of each. When the player orders a unit on while it walks,
+the DLL's unit is already on the first destination and posts the second kind 12 at once. So:
+- the first walk's arrival ended the server's one walk: the figures stood (1000), and the root jumped to the table's plot,
+  which is already the second walk's end;
+- the second walk's EXE positions came with no walk open (`noWalk`): the root followed them while the figures stood, which
+  is the glide; its arrival then came as an idle arrival (`arrivalsIdle`).
+
+**The evidence** `[L]` (the units totals line's `pos exe ... w= mv= arr= idle= quiet= place=`):
+- The owner's own run of 0.1b7, 2026-12-04 22:41-23:03 (the VP64 log folder in the owner's My Games, read only under
+  D380; nothing copied): `w=53 mv=69 arr=53 idle=16 quiet=0 place=0`. 16 kind 12s continued an open walk, and exactly 16
+  arrival records came with no walk open.
+- The recorded runs under `C:/c5-64bit-work` and `F:/c5-64bit-work` with walks (`scan_legs.py`, `legs-scan.tsv`, 9 runs):
+  in every run but one, `idle = (mv - w) + quiet + place`. That is: one arrival per kind 12, and the walks ended early by
+  F9 or by a teleport still get their arrival later, as an idle one. Examples: 834 walks, 937 kind 12s, 155 idle = 103 + 32
+  + 20; 415 / 491, 89 = 76 + 1 + 12; 333 / 346, 14 = 13 + 0 + 1.
+- The exception: 0687's run of 2026-11-22 15:22 (`w=2 mv=3 a=2 arr=2 idle=0`). Two units opened walks with no position
+  yet, three kind 12s, and two arrivals ended both walks. So once the EXE played two kind 12s as one walk with one
+  arrival. What decides this is not known [I: two kind 12s queued before the walk started]. The rule below keeps that case
+  right by where the arrival is (23.2).
+
+### 23.2 The rule as built `[C]`
+
+`srv_units_core.{h,cpp}`, mode exe only, default on; `UnitsCore::setWalkLegs(false)` is main's rule byte for byte. A
+fault fix (D255): no player key, no host key, no options-file key. D242: only the EXE's own records drive it, no timer.
+- **The legs.** `PosState::legs` counts the open walk's kind 12s whose arrival has not come: 1 at the walk's kind 12, +1
+  for each kind 12 taken while it is open; `endWalk` sets it to 0. 5171's arrival on an embark plot with the walk going on
+  (`embarkArrival`) takes one off (it is the end of the hops before the embark).
+- **A leg's end.** An arrival record of a walking unit with `legs > 1` whose position is not on the table's plot ends
+  that leg only (`legEnd`, counted `PosCounters::legEnds`):
+  - no arrive: the controller keeps the move (1400), and the figures run on into the next leg;
+  - the root is kept where the EXE has the unit (no snap to the table's plot);
+  - `walkHasPos` is reset and `moveTurn` set to -1, so F9's frame bound covers the gap before the next leg's first
+    position. That is `kWalkStartQuietFrames` (120), or `kWalkQuietFrames` (30) once the one position the EXE posts right
+    after an arrival record (unit-feed-contract.md F7's answer) has come. A leg that never starts is ended by F9 within
+    frames, never after 0974's game turns.
+  - a later leg's first position is not the walk's (`PosState::legGap`). The ledger's `firstPosSeq` / `firstPosFrame`
+    and F7's `firstPosFramesMax` / `firstPosOver2` keep leg 1's.
+  The last leg's arrival, F9, a place, a removal, a creation or a load end the walk as before (arrive, place, ...).
+- **No leg across a fight** (added 2026-12-05 08:1x after main's 5219 merged). The EXE's queue keeps the DLL's order
+  (walk, fight, walk), so it plays a fight that names the unit between the walk before it and the walk after it. A combat
+  record (kind 25 or 28) naming a walking unit (attacker, defender or a unit member) sets `PosState::legFought`; a kind 12
+  taken after it is counted in the ledger's moves but is not a leg, so the walk ends at the arrival of the walk before
+  the fight, as on main, and 5219's coreless walk end (`AnimFeed::setCorelessWalkEnds`) takes the walk after it. Without
+  this the legs rule held the fight behind a walk whose last leg the EXE plays only after that fight: 5219's eight
+  `walkopen_second_walk*` cases failed on the first merged build ("walksOpen() == 0 && arrived == 1" after W1's arrival),
+  the deadlock 5219 fixed (route S's watchdog). A fight after both kind 12s (walk, walk, fight) keeps the legs: the
+  fight waits for the last leg's arrival, which is the EXE's order too.
+- **One walk for several kind 12s** (0687's case). When the grid's geometry is known (`noteGeometry`, now also taken
+  when only this switch is on), an arrival whose position is within `kEmbarkReachUnits` (4 world units) of the centre of
+  the plot the table holds (the last kind 12's end; `cu::plotCentre`, x by the wrap) ends the walk whatever the count,
+  counted `legsMerged`. The EXE's unit is on a plot's centre at its arrival (17.7.6: 0.00 from it). Without the geometry
+  (unit tests, a frame before the first build with a grid) the count alone decides.
+- **What it does not change.** `srv_units_anim.*` is unchanged. A kind 12 taken while the walk has positions gives its
+  move at once (5176), a second 1400 the controller ignores. One taken in a gap between legs waits for that leg's first
+  position (5176's rule, as `walkHasPos` is false). 5065's work and fortify, and 5066 (a)'s combats, wait behind the
+  whole walk, as the EXE's queue keeps them behind the last leg. The ledger keeps one record per walk (its `moves` counts
+  the legs). Neither counter is printed in the units totals line (`srv_units_scene.cpp` is outside the touches). Live,
+  the fix shows as `idle=` falling to the F9 and teleport ends, and `a - arr - idle` = the leg ends.
+
+### 23.3 Between the legs: stock stops; the product cannot show that stop at the arrival record (2026-12-05)
+
+*(Replaced 2026-12-05 06:0x by the live result of 23.5. Was: "What stock draws at a leg end ... is not measured yet".)*
+
+**Stock stops between the legs `[L]`** (23.5, arm S): the EXE's root decelerates over 3 frames to leg 1's plot centre and
+then **stands 14 frames** (about 0.45 s at 30 frames/s) before leg 1's arrival record. The second order's
+`SerialEventUnitMoveToHexes` comes in the arrival's frame, and leg 2's first moving position 2 frames later. That is
+exactly a whole walk's end followed by a new walk: leg 2's own end is the same (decelerate, stand 14 frames, arrival).
+
+**Why the built rule stays (the figures run on) `[C code; I visual]`.** In mode exe the server gives a walk's `arrive`
+(request 1000) only at the EXE's arrival record (4755), so at every walk's end the figures keep the move's 1400 for the 14
+frames the root already stands. The variant the plan named (the leg end gives the arrive, the next leg's move waits for
+its first position) would therefore show the 1000 for 0 to 2 frames between the legs (0 if the trailing position in the
+arrival's frame counts as leg 2's first, 2 if only a moving one does): no visible stop. It would also need
+`srv_units_anim` changes: the arrive gives 5065's work and fortify ops back before leg 2 (stock plays them after the last
+leg), and leg 2's move, already given while leg 1 walked (5176), would have to be given again with its path. So the fix
+keeps the figures running through the leg end, which removes the glide; the stock-like stop at the leg end and at every
+walk end needs one change: **a walk's figures stop when the EXE's root stops, not at the arrival record** (D242-clean:
+the positions are EXE records). The MC agreed (#31078 on 0136, 2026-12-05) and filed it as ticket 5237 (p6, after 5225). *(2026-12-05: built by 5237,
+23.7: the figures now stop at the root's second standing frame, 12 drawn frames before the arrival record, at every walk
+end and leg end.)* What stock's figures play
+in the 14 standing frames (an idle, or the tail of a stop clip) is not seen: the harness shots take about 3 s each, too
+slow for a 2-second walk `[I: they stand]`.
+
+### 23.4 Tests and builders `[C]`
+
+`server/tests/units/test_scene_units_moveend.inc`, cases `legs_*`, at feed level with the 5065 rig and 5176's switch on
+(the product). The cases:
+- `legs_second_order` (the failing-first case): the walk 23 -> 25, a position, the second order 25 -> 27, leg 1's arrival
+  and the EXE's position after it, the gap, four leg-2 positions, leg 2's arrival. Expected: no arrive at leg 1's
+  arrival, 1400 throughout leg 2 with the root following, no `noWalk` position, the arrive (facing 2) at leg 2's
+  arrival. Counters `walks 1, moves 2, arrivals 2, arrived 1, arrivalsIdle 0, legEnds 1`.
+- `legs_off`: main's rule, the glide (the switch off; a new core's default is on).
+- `legs_gap_bound`: a leg that never starts: F9 ends the walk after 120 drawn frames, or after 30 with the trailing
+  position; the late arrival is idle.
+- `legs_same_batch`: two kind 12s before the first position.
+- `legs_fortify`: a fortify waits for the last leg.
+- `legs_merged_at_plot`: with `Grid()`, leg 1 arriving on plot 25 with the table on 27 is a leg end. One arrival on 27's
+  centre ends the walk (`legsMerged`), and nothing runs on after it.
+- `legs_teleport_resets`.
+
+Builders and runs: `server/evidence/5225/allb5225.sh` (5176's script with this switch; phases u, off, a, q, 2, x, m, r,
+e, ra) run by `chain5225.sh` on F: (C: had 40-43 GB free); results in `server/evidence/5225/results.txt`. So far
+(2026-12-05):
+- `test_scene_units` 148 of 148, plain and under MSVC ASan (0 reports, peak 1,675 MB).
+- **Failing first:** the OFF build (`m_walkLegs = false`, main's rule) fails `legs_second_order` with "leg 1's arrival
+  gave 'arrive:1001', the last request 1000, walking no".
+- Only the six legs cases that run on the build's default fail there; every older case passes.
+- One older case, `afterwalk_feed` (two kind 12s, one arrival, no grid), now sets the switch off in its rig: it tests
+  5065's order at main's walk rule.
+- On the merged head (main f15d0d3c3, 2026-12-05 06:04-07:35, trees `F:/c5-64bit-work/5225/b2`): the OFF build fails
+  `legs_second_order` again (and only the six legs cases); units 148 of 148 plain and under ASan (peak 1,681 MB, 0
+  reports); the units sources' other builders (farm, unit shadow, forest, fow, overlay scene, scene shadow, scene bundle
+  tests, sceneshot, server.exe at 35ed84e90) build; unitfeed on 13 fixture bundles and 19 trigger scenes give 0
+  differing files A-OFF and A-B (no fixture has a second kind 12 with its own arrival); 5182's walk embarks 12/12.
+- After main's 5219 and 5222 and the `legFought` rule (2026-12-05 08:04-09:52): units 162 of 162 plain and under ASan
+  (0 reports); OFF fails only the six legs cases; the queue test plain and ASan OK; unitfeed and trigger scenes 28 of 28
+  comparisons with 0 differing files against main 0f0aeabab; embarks 12/12; rule A PASS (render-host 321,
+  scenebundle-programs 5, scenebundle-py 42, offline-equals-live 17). `server/evidence/5225/results.txt`.
+
+### 23.5 Live: the two-order case on stock and on 0.1b7 (2026-12-05, the MC's GO #31062) `[L]`
+
+**Setup.** Pool copy c5h-55-d (C:, VP 5.5 mods form, EXE build 26577625, stamp 0x6AF3837D), claim impl-5225. The released
+0.1b7 installer (`VP64-Patch-0.1b7-for-VP5.5.exe`, SHA-256 132c61b1...) laid by `run_installer.py`; the copy's DLL
+(fd2fc01f...) and the absent VP64Options.ini recorded first, the autosave folders snapshotted by SHA-256
+(`drv5225.sh rest`, `snap take`). A new Tiny Continents game per arm (cp, vp, eui; Quick Movement and Quick Combat off,
+read back `qc=false qm=false`). The case (`e5225.py case`, `case5225.lua`): a human Warrior with extra-move promotions
+(420 moves) on a line of 5 land plots, revealed round the start (radius 14); order 1 two plots along the line; once the
+EXE's first position of that walk is logged (+0.25 s) order 2 two plots further. 5182's logger records
+`LocalMachineUnitPositionChanged`, `UnitMoveQueueChanged` with its arguments and `SerialEventUnitMoveToHexes` per EXE
+frame. Arms: **S** = ServerUnits 0 (the EXE draws the units: stock's picture), **R** = the released 0.1b7 as installed
+(ServerUnits 1, main's rule), **P** = ServerUnits 1 with this branch's server.exe (below). Case files and logs:
+`C:/c5-64bit-work/5225/run/` (cases/S1.json, cases/R1.json; `speed5225.py` prints the root's step per frame).
+
+**Results.**
+- **One arrival per leg** (S and R): two `SerialEventUnitMoveToHexes` and two `UnitMoveQueueChanged(...,false)`, 52
+  frames apart (S: MoveToHexes 11278 and 11330, arrivals 11330 and 11382; R: 427 / 479, 479 / 531). This confirms 23.1's
+  reading live: the EXE plays each kind 12 as its own walk with its own arrival record.
+- **Leg 2 starts in leg 1's arrival frame:** the second `SerialEventUnitMoveToHexes` comes in the same frame as leg 1's
+  arrival record, one more standing position follows in that frame (F7's trailing position) and one in the next, and the
+  first moving position is 2 frames after the arrival (`gap_frames` 1 to the first position of any kind).
+- **The root between the legs (S):** about 3.63 world units per frame while walking; 3.49, 2.89, 1.92, 0.05 over the last
+  4 frames to the plot centre; then 0.00 for 14 frames (11316-11329) up to the arrival record; leg 2 starts at 3.65 at
+  11332 (23.3).
+- The DLL's moves (`G.UnitSetXY`, the logger's DLL hook): order 1's two plots in one frame (11278), order 2's two plots
+  15 frames later (11293), while leg 1 walks; the EXE holds leg 2 until leg 1's arrival.
+- **The server's walk, main against the fix** (the units totals line after an in-game exit, `UI.ExitGame()`; the same
+  case, the same EXE sequence in both: two MoveToHexes, two arrivals 52 frames apart):
+
+  | arm | server.exe | `p` | `a` | `in` | `out` | `w` | `mv` | `arr` | `idle` | `arrives` |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | R3: released 0.1b7 (main's rule) | 65035121... (installed) | 105 | 2 | 52 | **53** | 1 | 2 | 1 | **1** | 1 |
+  | P2: this branch (`setWalkLegs` on) | 7f740a8f... (b2/srv, pin 35ed84e90) | 104 | 2 | 103 | **1** | 1 | 2 | 1 | **0** | 1 |
+
+  On 0.1b7 leg 1's arrival ended the walk (`arr=1`) and leg 2's 52 positions came outside any walk (`out=53`, with the
+  trailing one): the figures stood while the root moved, the glide the owner reported. With the fix leg 1's arrival was a
+  leg end (`a - arr - idle` = 1), all of leg 2's positions came inside the walk (`in=103`; `out=1` is the position the
+  EXE posts after the last arrival), and the one arrive came at leg 2's arrival. The 1 s line (`walks=1 arrivals=2
+  arrived=1`) is the same in both arms: only the totals line tells them apart.
+- The leader screen of a first contact (the reveal met the AI) holds `CvGame::update`, and with it the Lua channel: the
+  first case of each game timed out (S at 05:53, P at 06:50, R at 06:56); Escape closed it and the next case ran.
+- The units totals line is written only when the server ends in order: after `cli.py stop` it ends on "the engine is
+  gone" and the line is missing (arms S and R1). The in-game exit through the Lua channel writes it (runbook 3.7).
+- The copy was restored at the end: the installer removed (tree outside Logs, cache and the saves equal to before), the
+  autosave folders back to the snapshot by hash, the DLL equal to the rest record (fd2fc01f...), VP64Options.ini absent
+  again, server.exe back by hash before arm R2; `provision.py verify --quick` ok; claim released 06:59.
+- Not seen: the figures themselves. The harness shots take about 3 s each, so no picture shows the leg boundary; the
+  shots S1-00..05, R1-00..01 and P2-00..01 (Visual Checks, "info") show the units after the walk.
+
+### 23.6 Not verified
+
+- A picture of the leg boundary: the live look (23.5) is read from the EXE's per-frame log and the server's counters; no
+  frame shows the figures through the leg end (stock's or the product's). 5237 (the figures stop with the root) needs a
+  per-frame capture for its own acceptance. *(2026-12-05, 5237: its acceptance was taken from the EXE's per-frame log
+  and the server's counters too (23.7); the picture is still open, 23.8.)*
+- What makes the EXE play two kind 12s as one walk (0687's case).
+- An AI unit's legs under AiSkipVisualDrain.
+- A second order whose path ends back on the first leg's plot (the geometric test would end the walk at leg 1) [I: rare].
+
+### 23.7 Ticket 5237: the figures stop when the EXE's root stops (impl-5237, account A, 2026-12-05)
+
+Branch `task-5237-a` from main 39d9eea83; PLAN #31221 on the ticket's thread; GOs #31225 (the MC). Marks as in 23.
+Evidence: `server/evidence/5237/` (`allb5237.sh`, `run5237.sh`, `chain5237.sh` the builders; `drv5237.sh`, `e5237.py`
+the live arms; `results.txt` the numbers).
+
+**The defect** `[L 23.5; C code]`. Stock's root decelerates over about 3 EXE frames to the plot centre and then stands
+about 14 frames (0.45 s at 30 frames/s) before the EXE's arrival record, at every walk's end and at each leg end of a
+re-ordered walk (5225). In mode exe the server gave a walk's `arrive` (request 1000) only at that arrival record, so its
+figures kept the move's run (1400) through the 14 frames in which the root already stood: a run in place at every stop.
+
+**The rule as built** `[C]` (`srv_units_core.{h,cpp}`, `srv_units_anim.{h,cpp}`; mode exe only; a fault fix under D255:
+no player, host or options-file key; D242: only the EXE's position records decide, no timer):
+- **The stop.** `UnitsCore::rootStep` follows each open walk's positions. Once the root has moved in the current leg (a
+  step of more than `kRootStillUnits` = 0.01 world units from the position before), `kRootStillPositions` = 2 positions
+  in a row within 0.01 of the one before, each in an EXE frame of its own (the bridge's frame mark, kind 7; a second
+  position in the same frame does not count; without marks, as in a test feed, every position counts), are the root's
+  stop. The stop is therefore given at stock's second standing frame, 13 frames before the arrival record when stock
+  stands 14.
+- **What the stop gives.** `AnimFeed::rootStopped` asks for the figures' `arrive` (1000) at the end of that close
+  (`walkStops`, before 4772's turns): on the last leg with the record's end facing (the arrival's), on an earlier leg of a
+  re-ordered walk (5225's legs > 1, the root not on the table's plot) with the facing the walk has now. **The walk stays
+  open:** 5065's work and fortify ops, 5066 (a)'s combats behind the walk and 5225's leg count still wait for the EXE's
+  arrival record, as stock's queue plays them after it. That record then ends the walk as before and gives no second
+  arrive event when the facing is the stand's (`arrivesStood`).
+- **Moving on.** A step of more than 0.01 in the same open walk after a stop (the next leg of a re-ordered walk, or the
+  walk going on after a pause inside one leg, such as 5171's embark pause) gives the move (1400) again
+  (`AnimFeed::rootMoved`). A kind 12 taken while the walk stands (a second order given in the standing frames) keeps its
+  move until the root moves (`movesWhileStood`), so the figures do not run in place before the EXE plays it.
+- **Not given** (`standsDropped`): no open walk in the feed, a fight names the unit, the unit walks back after a fight
+  (4724), its move is still kept by 5176, no facing.
+- **Counters.** `PosCounters::rootStops`, `rootStopsLeg`, `rootResumes`, `stopArrivals`, `stopFramesSum`,
+  `stopFramesMax` (drawn frames from a stop to the arrival record that ended its walk or leg); `AnimCounters::stands`,
+  `standsDropped`, `resumes`, `arrivesStood`, `movesWhileStood`. The units totals line gains
+  ` stops=<rootStops>/<rootStopsLeg>/<rootResumes> stands=<stands>/<standsDropped>/<resumes>/<arrivesStood>
+  stop_frames=<stopArrivals>/<sum>/<max>` while the rule is on; unitfeed prints `unitfeed: stops (5237): ...`.
+- **Off** (`UnitsCore::setWalkStops(false)`): main's rule byte for byte.
+
+**Tests** `[C]`: `server/tests/units/test_scene_units_moveend.inc`, cases `stop_*` (feed level, the 5065 rig, 5176's
+switch on; each batch one EXE frame with its mark):
+- `stop_walk_end` (the failing-first case): one walk; the second standing position gives `arrive` (facing 1) with the
+  walk still open; 12 more standing frames give nothing; the arrival record ends the walk with no event; `stopFramesMax`
+  13; the unit's events `create,move,arrive`.
+- `stop_same_frame`: a second position in the same EXE frame is not a standing frame.
+- `stop_legs`: the re-ordered walk: leg 1 stands with the walk's facing (1, not leg 2's end facing 2), its arrival ends
+  the leg only, leg 2's first step gives `move`, leg 2 stands with facing 2, its arrival ends the walk:
+  `create,move,move,arrive,move,arrive`.
+- `stop_order_while_stood`: the second order given while the root stands: no 1400 until leg 2's first step, then the
+  kept move once.
+- `stop_fortify`: 5065's fortify waits for the arrival record, not for the stop.
+- `stop_pause_resume`: a pause inside one leg: stand, then `move` at the next step, the arrival gives its arrive.
+- `stop_off`: the switch off is main's rule; a new core's default is on.
+
+**Builders and offline runs** `[C]` (`server/evidence/5237/results.txt`; trees on `F:/c5-64bit-work/5237/b`):
+- Units 169 of 169 plain (bd62e582f) and under MSVC ASan (peak 1,704 MB, 0 reports); 174 of 174 on the head merged with
+  main 4ef15e842 (5117's `fightend_*` cases). The OFF build (`m_walkStops = false`): `stop_walk_end` FAILS "the second
+  standing position gave '', the last request 1400 (events create,move,turn): the figures run on until the arrival
+  record"; 162 of 169, the seven failures exactly the `stop_*` cases; no older case fails.
+- Phase 2 (fights, queue, records, seed, missing art, the pytest runner 7, the six units extras tests, unitfeed's 25,
+  effect routes, trigger emitter), the queue test plain and ASan, and every other builder of the units sources (farm,
+  unit shadow, forest, fow, overlay scene, scene shadow, scene bundle tests, sceneshot, server.exe): all pass.
+- **Recorded EXE walks** `[C on 5182's live records]`: unitfeed on the 13 fixture bundles and the 19 trigger scenes,
+  main against OFF: 0 files differ anywhere. Main against the branch: 0 in the nine mode-own fixtures and the trigger
+  scenes; the four walk embarks 5182 recorded live (real EXE positions, two kind 12s with an embark between) differ only
+  by the stands (`compare_anim.py timelines`): a stand at the embark plot's pause (leg 1, the walk's facing; the swap's
+  remove + create and the next move then come as on main, frames 167 / 134) and the final stand, 13 drawn frames before
+  the arrival record on the land arrivals (in0 / in1: frame 166 against 179) and 3 frames before it on the boat arrivals
+  (out0 / out1: 199 against 202; the boat's root stands only about 4 frames). No stop anywhere but at a pause or a walk's
+  end. 5182's embark check (`run_embark_scenes.py`) 12 of 12 with the swap frame equal to the EXE's in every arm.
+- **Rule A** `[L]` (the MC's GO #31361, 2026-12-05 14:08-17:02, head 0f1f03f34): scenebundle-py 42 and offline-equals-live
+  17 passed; render-host 321 and scenebundle-programs 5 passed, two of them only when run again alone on the same builds
+  (`rerun5237.sh`): `test_decal_wiring.py::test_decal_loader_modes_draw_the_same_frame` (its 60 s wait for a frame dump
+  ran out while other agents' builds loaded the machine; alone 54 s) and `bundle_format_test.exe` (no verdict at 1200 s;
+  alone about 1 min). Neither touches the units code.
+
+**Live A/B** `[L]` (2026-12-05 13:51-14:06 EST, the MC's GO #31225, c5h-55-d, the released 0.1b7 laid by its installer;
+a new Tiny game per arm; Quick Movement off; `drv5237.sh`, `e5237.py`). Arm S = ServerUnits 0 (stock's picture); arm P =
+this branch's server.exe (ae733f7c..., head 4215e1ec9, pin 35ed84e90) swapped in, the walk log on. The EXE's root per walk
+(5182's logger per EXE frame: the last step, the first standing frame, the arrival record; standing frames):
+
+| arm | one walk | two orders: leg 1 | leg 2 |
+|---|---|---|---|
+| S (stock) | 3101 / 3102 / 3116: **14** | 3573 / 3574 / 3587: **13** | 3625 / 3626 / 3639: **13** |
+| P (this branch) | 1402 / 1403 / 1416: **13** | 4675 / 4676 / 4689: **13** | 4727 / 4728 / 4741: **13** |
+
+P's server, units totals after the in-game exit: `stops=3/1/1 stands=3/0/1/2 stop_frames=3/36/12`: three stops (one
+before leg 2), one resume; three stands given, none dropped; two arrival records whose arrive the stand had already given;
+**12 drawn frames from each stop to its arrival record**, i.e. the figures stop at the root's second standing frame
+(lockstep, D242). The walk log shows the order: move, the second order's move, leg 1's stand (arrive, facing 1), the move
+again at leg 2's first step (0.47 s later), leg 2's stand; no arrive event at the arrival records. Before (main's rule, the
+released 0.1b7's R3 run in 23.5 and the OFF build): the arrive at the arrival record, 0 frames before it. So the run in
+place of 13-14 frames at every walk end and leg end is gone; the figures stop one frame after stock's root.
+
+### 23.8 Not verified (5237)
+
+- **What stock's figures do in the standing frames** `[I: they stand]`: the workstation's game window is hidden (D63), so
+  no per-frame picture shows stock's figures (or the product's) through a stop. The route for pixels: the laptop's
+  every-frame walk capture (runbook 4.15 with 0685's walk cases, `arrive0685.py`'s "settle at C"), stock against a product
+  ship with this server.exe.
+- The stop's one frame of lateness (the second standing frame, chosen so that one repeated position does not stop a
+  walk) against stock's figures, which may stop with the root's deceleration.
+- An AI unit's stops under AiSkipVisualDrain (its positions come in lockstep too; not run live).
+- A unit whose root stands two frames mid-leg for another reason than a pause or a walk's end: none in the recorded
+  walks; it would stand and move on (`stop_pause_resume`).
+### 23.9 Boats "drift" on a second move order: the same cause, seen in the heading (ticket 5249, fork #61, 2026-12-05)
+
+Written 2026-12-05 by impl-5249 (account B), branch `task-5249-boats-drift` from main dfbb1abf8. Evidence and scripts:
+`server/evidence/5249/`. The fork item (0.1b7, VP 5.5, EUI) names two orders in a row: "the second move starts with the
+facing the boat will end with, and doesn't change. This makes it look like it is strafing." It has no report zip; its two
+gifs were not downloaded (D308).
+
+**The cause `[C code; C test]`.** On 0.1b7 (23.1's main rule) leg 1's arrival ended the walk with `arrive`, whose facing
+is the record's. The DLL's unit already stands at leg 2's end, so that is **leg 2's end facing**. `WalkFacings::follow`
+then sets `walking` false and drops 0783's tangent (19.13), and `advance` turns the drawn yaw to that end facing in 60-120
+ms (0685's rate) while the unit stands. Leg 2's positions then move a unit that does not walk, so no tangent is taken and
+the yaw stays on the end heading for the whole leg: the strafe of the report. A ship is one figure whose run clip looks much
+like its idle, so on a ship the heading shows where on a foot unit the missing walk clip (23.1's glide) shows. With 5225's
+legs (main, 0.1b7h1) leg 1's arrival is a leg end: WalkFacings stays walking, `track` keeps sampling the root, and leg 2's
+yaw follows its tangent; the end facing comes only with leg 2's arrival. No naval branch exists in the walk, legs or
+facing code (`srv_units_core.cpp`, `srv_units_anim.cpp`); ShipsMoored (5247) touches only ships in a city.
+With 5237 (23.7, merged after this section's first runs) leg 1's root stop gives an `arrive` before the arrival record,
+but with **the walk's facing** (leg 1's), not the record's end facing, and leg 2's first step gives the move again, which
+starts a fresh tangent sample in WalkFacings: the heading still follows leg 2 (the test's stand variant below).
+
+**The test `[C]`** (`test_scene_units_moveend.inc`, case `legs_facing`, its own block after 5225's): UnitsCore + AnimFeed
+(the 5065 rig, 5176's switch on) and a `WalkFacings` fed in `AnimRunner::apply`'s order (follow, track on
+`UnitsCore::rootOf`, advance at the default rate, dt 33 ms). Leg 1 east, the second order's record with end facing 2
+(south-east), leg 2 one plot east then one south-east. Two variants: leg 1 arriving while still moving, and leg 1's root
+standing 14 EXE frames before its arrival record as stock's does (23.5; 5237's stop then fires). The 0.1b7 run turns
+off both 5225's legs and 5237's stops. The drawn yaw (placement yaw = heading + 90 degrees), first variant, before the
+merge of 5237:
+
+| rule | 2 frames after leg 1's arrival | leg 2, east plot | leg 2, south-east plot | after leg 2's arrival | frames walking in leg 2 | `noWalk` |
+|---|---|---|---|---|---|---|
+| main (legs on) | 90 | 90 90 90 90 | 56 30 30 30 | 30 | 8 of 8 | 0 |
+| 0.1b7 (`setWalkLegs(false)`) | 30 | 30 30 30 30 (60 degrees off the motion) | 30 30 30 30 | 30 | 0 | 9 |
+
+Builders (2026-12-05, workstation, `server/evidence/5249/b5249.sh` through quietlock, trees `F:/c5-64bit-work/5249/b`):
+units 168 of 168 plain; the OFF build (`m_walkLegs` default false, 0.1b7's rule) fails `legs_facing` on
+"on.walkingInLeg2 == 8 && on.noWalk == 0" and fails only the seven default-led legs cases (161 of 168). Trap: `sed -i` on
+the header leaves LF endings, which `git status` lists although `git diff` is empty; the script now restores it from git.
+After main's 5237 merged (head 8b88eb6d7, 18:47-19:2x): the stand variant gives the same yaws as the table (on: gap 90,
+east 90 90 90 90, south-east 56 30 30 30, walking 8; off: 30 throughout, walking 0); units 175 of 175 plain and under
+MSVC ASan (`memcap` 8192 MB, peak 1,720 MB, 0 AddressSanitizer reports, 1,787 s under load); the OFF
+build fails `legs_facing` and the legs-led cases, now nine (5225's six, 5237's `stop_legs` and `stop_order_while_stood`,
+which also run on the legs default, and `legs_facing`), 166 of 175.
+
+**Live `[L]`** (2026-12-05 18:48-19:28 EST, MC-B's GO #31408, pool copy c5h-55-d, VP 5.5 mods form, EXE build 26577625;
+the released 0.1b7 laid by its installer, SHA-256 132c61b1...; `drv5249.sh`, `e5249.py`, `case5249.lua`, read-out
+`ana5249.py`; case files and logs under `F:/c5-64bit-work/5249/run/`). A new Tiny Continents game per arm, Quick
+Movement and Quick Combat off (read back). The case: a human trireme (or a Warrior placed on the water, embarked, with
+the embarking techs) on coast plots, ordered two plots along a line; once the EXE logs its first position, ordered on to a
+plot one further along the line and one diagonally (a 60-degree bend; the line ran east in arms R and M, west in S).
+Arms: **S** ServerUnits 0 (the EXE draws the units, stock's picture), **R** 0.1b7 as installed, **M** 0.1b7 with 5237's
+live server.exe swapped in (ae733f7c..., 5225's legs and 5237's stops: main's walk rules; put back by hash). Arms R and M
+with the walk log (`C5_RENDER_UNITS_WALK_LOG=1`, 19.9).
+- **Ships and embarked units get one arrival per leg, as land units do** (all six cases): two `SerialEventUnitMoveToHexes`
+  and two `UnitMoveQueueChanged(...,false)`, about 49 EXE frames apart for the trireme and 38-43 for the embarked warrior;
+  leg 2's first position 1 frame after leg 1's arrival. So 5225's legs rule applies to them unchanged.
+- **R (0.1b7) drifts:** leg 1's arrival gives `arrive` with facing 1 (east: the record's end facing; leg 2 went one plot
+  south-east, then one east), the walk ends, and no walk line follows until the unit's removal: leg 2 is drawn at yaw 90
+  while the EXE's heading starts at 30, **up to 59-60 degrees sideways** (median 28-30 over leg 2) for both the trireme and
+  the embarked warrior; totals `in=90 out=94 idle=2` (leg 2's positions outside a walk).
+- **M (main's rules) follows the path:** the trireme walks through leg 2 (no stand at leg 1's end: its root does not stand
+  two frames there), the walk log gives `turn 2 right` (tan 39.4) on the south-east plot and `turn 1 left` (tan 60.3) at the
+  second bend, the arrive only at leg 2's end; the embarked warrior's leg 1 ends with 5237's stand (`arrive`, facing 1,
+  leg 1's), then `move` at leg 2's first step and the same turns. On every walk line of leg 2 (42 trireme, 30 warrior) the
+  drawn yaw equals the EXE's heading at that root (largest difference 0.0 degrees); totals `in=179 out=2 idle=0`,
+  `stops=2/1/1`.
+- The first case of each game timed out on the Lua channel (the reveal's first contact opens a leader screen, 23.5); an
+  Escape key closed it, the case's unit was removed (`e5249.py kill`) and the case ran again.
+- The copy was restored: the installer removed (outside Logs and cache the tree equal to before), the autosave folders
+  back to the snapshot by hash, the DLL equal to the rest record (fd2fc01f...), VP64Options.ini absent again, the front end
+  restored, `provision.py verify --quick` ok, claim released 19:28.
+
+**Not verified (5249):** a picture of a ship through the bend (the workstation's game window is hidden, D63); an AI ship's
+legs under AiSkipVisualDrain; a second order whose leg 2 is a straight line (no visible drift on 0.1b7 then: the end facing
+is the leg's direction).
+

@@ -75,11 +75,22 @@ target_compile_definitions(c5r_testkit PRIVATE "C5R_DEFAULT_WORK=\"${CMAKE_BINAR
 
 # c5r_add_test(name src...): one test executable, registered with ctest. Tests that need the game files read
 # C5R_GAME_DIR and C5R_EXE from the environment (build.py passes them) and report SKIP when they are absent.
+# Every test runs through c5r_test_launcher (cmake/c5r_test_launcher.cpp, ticket 5216): ctest starts tests with the default
+# error mode, so a test that cannot start would raise a Windows error box on the desktop; the launcher sets
+# SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX for the test and runs it in a kill-on-close job.
+# The launcher is built once, without the directory's options (no ASan, static CRT): it imports KERNEL32 only.
 function(c5r_add_test name)
     add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE c5r_testkit)
     target_compile_options(${name} PRIVATE ${C5R_WARN})
-    add_test(NAME ${name} COMMAND ${name})
+    if(NOT TARGET c5r_test_launcher)
+        add_executable(c5r_test_launcher ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cmake/c5r_test_launcher.cpp)
+        set_property(TARGET c5r_test_launcher PROPERTY COMPILE_OPTIONS "")
+        set_property(TARGET c5r_test_launcher PROPERTY LINK_OPTIONS "")
+        set_property(TARGET c5r_test_launcher PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(c5r_test_launcher PRIVATE ${C5R_WARN})
+    endif()
+    add_test(NAME ${name} COMMAND c5r_test_launcher $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
 endfunction()
 

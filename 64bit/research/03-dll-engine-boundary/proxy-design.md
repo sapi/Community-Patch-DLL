@@ -2014,6 +2014,59 @@ plain build passes again.**
   new pin>` and `test_purity_drops.py` before the lock change is merged. `regen_model.py` and `gen_pure_list.py --check`
   passing do not show that the purity step passes: neither derives at the new source.
 
+### 17.5d `ICvGame1::IsOption` and `CountNumHumanGameTurnActive` re-audited at ticket 0960's pin 1e0c8d013 (2026-12-04)
+
+Ticket 0960 moves the x64 pin to `x64-0960-pin-move` 1e0c8d013 (`upstream-13522-address-space.md` 6.11). **Verdict: both
+rows stay `pure`; no cited text changed; re-baselined.**
+- [C] `derive_purity.py --src <plain copy of 1e0c8d013>` (2026-12-04 12:34): 167 kept, 2 dropped, each for `callee
+  GetGameOption changed (5 definition(s) at the audit, 5 now; a body or macro differs)`. The callee check counts the five
+  `GetGameOption` overloads by name; upstream #13737 (799a725c3) changed one line of the `const char*` overload
+  (`CvPreGame.cpp:920-953`): a never-set option's database default is now also kept in `s_GameOptions` on turn 0 once
+  the game is final-initialised (`getGameTurn() > 0 || isFinalInitialized()`), not only from turn 1.
+- [C] `IsOption(GameOptionTypes)`: `CvDllGame.cpp:359` -> `CvGame::isOption(GameOptionTypes)` (`CvGame.cpp:8211`) ->
+  `CvPreGame::GetGameOption(GameOptionTypes, int&)` (`CvPreGame.cpp:955-998`, unchanged), which reads
+  `s_EnumBasedGameOptions`, `s_GameOptionsHash`/`s_GameOptions` and the database and never calls the `const char*`
+  overload. Not reached by the change.
+- [C] `CountNumHumanGameTurnActive()` reaches the changed overload: `isHuman` (`CvPreGame.cpp:1119-1138`) -> for an
+  `SS_OPEN` slot `isPitBoss()` (`:1172-1177`) -> `GetGameOption(GAMEOPTION_PITBOSS, ...)`, and `GAMEOPTION_PITBOSS` is a
+  string macro (`CvGameCoreDLLUtil/include/CvEnums.h:1306`), so the `const char*` overload. (The row's evidence text says
+  "isPitBoss/GetGameOption 955", the line of the enum overload: a wrong pointer in prose since the first audit, left as
+  written; this note is the correction.) The overload returns the stored value or the database default; the change only
+  widens when it stores that default. The store is idempotent: one `push_back` per option name, after which the loop at
+  the top finds it, so the server's state after a mirrored repeat equals its state after the first crossing (a mirror
+  entry is filled only from a crossing). The same reasoning already covered turns above 0 at every earlier audit.
+  Note outside purity [I]: `s_GameOptions` is written into the save (`CvPreGame.cpp:3675`), so the kept default makes a
+  turn-0 save hold the options read before it; that is upstream's behaviour from turn 1 on already.
+- [L] `--make-baseline --fork C:/c5-64bit-work/0960/fork`: 169 entries (140 method, 29 lua), 427 citations, 414 callee
+  names, 0 unresolved; `evidence/0923/cmp_baselines.py` against the d351d20b3 baseline: 167 entries identical (68 with
+  moved lines only), the two rows above differ only in `definitions of GetGameOption changed 5 -> 5`. A second derive at
+  the pin: 169 kept, 0 dropped. `gen_pure_list.py --check`: the lists hold. `AUDITED_AT` = 1e0c8d013.
+- [C/L] **Carried to the rebuilt pin bc9f5dde3 (2026-12-05, 0960's rebuild on beta 7's release line,
+  `upstream-13522-address-space.md` 6.12).** The derivation against beta 7's baseline (35ed84e90) drops the same two
+  rows for the same callee; `CvPreGame.cpp/.h`, `CvGame.cpp` and `CvDllGame.cpp` are byte-equal between 1e0c8d013's
+  successor e52cc6540 and bc9f5dde3, and no hunk of the release line touches `isHuman`, `isPitBoss` or
+  `GetGameOption`, so the audit above holds unchanged. Re-baselined: 169 / 0 unresolved; `cmp_baselines.py` 167
+  identical (66 with moved lines), the two rows differ as above; derive again 169 kept. `AUDITED_AT` = bc9f5dde3.
+
+### 17.5e 19 rows re-audited at beta 8's pin batch 249aac2a2 (ticket 5381, 2026-12-08)
+
+Beta 8's x64 pin `x64-0.1b8-pins` 249aac2a2 = b2690b0e1 + upstream master's DLL changes to aca3e581e (D395) + 5294's
+takes + epic 0562's P3, P5, P6, P7, P11, PO1 (`upstream-dll-takes.md` 18). **Verdict: all 19 rows stay `pure`; no cited
+text changed; re-baselined.** By impl-5381a, record `tools/release/evidence/5381/purity-reaudit.md`.
+- [C] `derive_purity.py --src <plain copy of 249aac2a2>` (2026-12-08 14:0x): 151 kept, 19 dropped, each only for a
+  callee-name definition count: `begin`/`end` 16 -> 17, `size` 12 -> 13, `empty` 9 -> 10, `find` 3 -> 4 (P3's sorted map
+  `VP64P3PlotScores` in `VP64SpeedP3.h`), `Get` 8 -> 9 (the verify-only `vp64speed::Log::Get`), `Key` 1 -> 3
+  (`P7PlotIndex::Key` in CvHomelandAI.cpp and TA11's in CvTacticalAI.cpp). The new definitions are members of the
+  packages' own types; no audited definition changed or went away.
+- Rows: ICvGameContext1 GetCivilizationInfo, GetColorInfo, GetFeatureInfo, GetNumResourceInfos, GetPlayerColorInfo,
+  GetResourceInfo, GetTerrainInfo; ICvGameDeals1::HasMadeProposal; ICvPlayer1::GetUnit; ICvPlayer2::IsOptionKey;
+  ICvUnit1::GetFacingDirection, IsInvisible; ICvGame1::IsOption; Lua City.IsFranchised, Game.GetCorporationFounder,
+  Player.IsMinorCivDisplayedQuestForPlayer, Plot.GetPlotCity, Plot.CalculateYield, Player.GetCapitalCity.
+- [L] Re-baselined (MC #36618): make-baseline 0 unresolved; cmp_baselines 151 identical, the 19 differ only in those
+  counts; a second derive 170 kept, 0 dropped; gen_pure_list holds; test_purity_drops passes. `AUDITED_AT` = 249aac2a2.
+- Lesson: a speed package that defines common member names (`begin`, `find`, `Get`, `Key`) drops every row whose callee
+  shares the name at the next pin move, though nothing audited changed; expect it and re-audit by hand.
+
 ### 17.6 UI-Lua traffic per function, and the UI-Lua epoch mirror (issue 2805)
 
 - The server counts every `kRt_LuaCall` and `kRt_LuaIndex` per DLL Lua function, channel and phase and writes
@@ -5125,6 +5178,48 @@ install or an antivirus quarantine of `CvGameCore_Expansion2_x86.dll`, also with
 - Why the EXE took about 12 s to end after the proxy's `TerminateProcess` on the boot thread [I: not traced].
 - Build 26577625's addresses of 34.1 are recomputable but not recorded (D202); the ticket text and 0720's note on its
   branch name that build's RVA as written by them (redacted on main, D202).
+
+### 34.7 A file of VP64 gone, changed or blocked: the cause and the remedy in the popup (ticket 5212, 2026-12-04, account B)
+
+The case (a player's report via the owner, 2026-12-04 13:23 local; 0.1b6h2, Release-5.5, EXE 26577625): stage
+`server-start`, code `server-missing`, `VP64\server.exe: no such file`, the x64 DLL and `purity.tsv` present with matching
+hashes; the same install had run that program at 10:12 (its first report). So the file went between the two sessions:
+most likely an antivirus quarantine of the unsigned program, or a manual removal `[I]`. The popup said only
+"The 64-bit part of the patch failed (server-start: server-missing)". Now `[C]`:
+
+- `ProxyReport::PackFileState(path, expected)`: `gone` when `GetFileAttributesW` fails with FILE_NOT_FOUND or
+  PATH_NOT_FOUND; `changed` when the file is readable and its SHA-256 is not the expected one (or a folder stands there);
+  `unknown` when it cannot be hashed (locked, access denied) or no hash is known; `ok`. A locked file is never `gone`.
+- The expected hashes: the pack manifest's `files` object (pack.py writes the server and the three libraries there; the
+  proxy now parses it, `ProxyPack::Manifest::fileNames/fileShas` and `FileSha`, any case, optional, never a reason to
+  refuse a pack), looked up by the file name of `server_exe` (so `VP64Server.exe` after ticket 5135 and `server.exe`
+  before it both work); `x64_dll.sha256` and `purity.sha256` for the pack stage. report.txt's `[hashes]` row of the server
+  now shows that expected hash and `[match]` / `[MISMATCH]`.
+- `ReportFailure` checks the server's program for `server-start` codes `server-missing`, `create-process`, `server-exit`,
+  `attach-timeout`, and the x64 DLL, then the purity file, for `pack` codes `file-missing` and `hash-mismatch`. A
+  CreateProcess error 225 (ERROR_VIRUS_INFECTED) or 226 (ERROR_VIRUS_DELETED) makes the server `blocked`. For `gone`,
+  `changed` and `blocked` the advice (`PackFileAdvice`, one line, no internal ids) is appended to the popup's summary
+  after the usual "(stage: code); the game was ended." / "goes on as the stock game.", written as report.txt's
+  "What to do: ..." line under the opening paragraph, and named in `[failure]` as `file check: VP64\<file> <state> (the
+  manifest's SHA-256 ...)`, plus one LOUD log line. The words: "VP64\server.exe is missing. Antivirus programs sometimes
+  remove it: check Windows Security > Virus & threat protection > Protection history (or your antivirus program's
+  quarantine), restore the file and allow it, or run the VP64 patch installer again."
+- A `server_exe=` that names a file outside the manifest (test layouts) has no expected hash: `gone` still gives the
+  advice, a present file gives none.
+- Whether our program is a known Defender false positive (2026-12-04, public sources only, nothing uploaded): no public
+  report names VP64's program (web search; the fork's issues for "antivirus", "defender", "server.exe": only fork #33,
+  the rename request). Microsoft's own pages say machine-learning detections (`...!ml`, e.g. `Wacatac.B!ml`) hit new,
+  unsigned, low-reputation programs, and that the remedy is a submission at the Microsoft Security Intelligence portal
+  (https://learn.microsoft.com/en-us/defender-endpoint/defender-endpoint-false-positives-negatives) `[I]` for us. The
+  player sent no detection name; a submission of our files needs the owner's word.
+- Tests `[C]`, offline: `session_unit.cpp` `TestPackFile` (states, names, words, manifest `files`, report.txt's line) and
+  `test_proxy_session.py` loader cases `srv-changed` (the pack's own server program replaced by a text file:
+  create-process, `changed`) and `pack-gone` (the x64 DLL removed: `file-missing`, `gone`), and the advice or its absence
+  checked on every boot case in both session kinds. Results (2026-12-04 14:0x-14:2x, workstation, a release server +
+  proxy built against the lock pin d351d20b3): session_unit 225/225 plain and under MSVC ASan, pack_unit 128/128 both,
+  `test_proxy_session` 247/247, `test_proxy_pack` 74/74 (`server/evidence/5212/acceptance.txt`).
+- Not verified: the popup as drawn (the helper shows the summary's first line, as for every summary; `--no-ui` cases
+  only), a real quarantine, a real 225/226 from CreateProcess.
 
 ## 35. Upstream master's instances cross as instances; the stale server-value stub (ticket 0314, 2026-11-24, account A)
 

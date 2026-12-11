@@ -24,8 +24,10 @@ MINHOOK_LICENSE = REPO / 'shell' / 'third_party' / 'minhook' / 'LICENSE.txt'
 # outside pull requests go to; x64 is kept in lockstep with it until it is retired, so a notice naming master stays
 # true after that). It was x64 from D261 to 5114; no upstream merge is coming (D344).
 DEFAULT_SOURCE_BRANCH = 'master'
-# where players report: ticket 0574 (D195) named the fork; D260 (ticket 0767, 2026-11-25): upstream's issues
-REPORT_URL = 'https://github.com/artemigkh/Community-Patch-DLL/issues/new'
+# where players report: ticket 0574 (D195) named the fork; D260 (ticket 0767, 2026-11-25) upstream's issues; D337 the
+# fork again; D393/D394 (ticket 5382, 2026-12-08): the patch's repository in the VoxPopuliTeam organisation
+PATCH_REPO = 'https://github.com/VoxPopuliTeam/VP64'
+REPORT_URL = PATCH_REPO + '/issues/new'
 COMPOSITE_CONFIGS = ('i2', 'i3')     # the configurations that ship the compositor (i3: ticket 0574)
 # The folders of the export's 64bit/ that the notice names as the patch's source (source_text). The build record keeps
 # this list ('notice_paths', ticket 0993), and tools/release/publish_check.py requires each of them at the release's
@@ -78,7 +80,7 @@ def licence_bytes():
     return lic.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
 
 
-UPSTREAM_REPO = 'https://github.com/LoneGazebo/Community-Patch-DLL'
+UPSTREAM_REPO = 'https://github.com/VoxPopuliTeam/Vox-Populi'   # D378 (was LoneGazebo/Community-Patch-DLL)
 
 
 def vp_fixes_text(vp_version, vp_fixes):
@@ -192,14 +194,14 @@ def notice(*, release_name, vp_version, tools_commit, fork_commit, fork_commit_4
 {'=' * (len('Vox Populi 64-bit patch ') + len(release_name) + len(', for Vox Populi ') + len(vp_version))}
 
 {test}What this is: an add-on to an installed Vox Populi {vp_version}. The game's own 32-bit EXE stays as it is and draws
-the game; Vox Populi's game DLL runs in a separate 64-bit program (server.exe), so the game's 32-bit address space no
-longer holds the DLL's game state. The installer keeps your own Vox Populi DLL beside the patch and can remove the
+the game; Vox Populi's game DLL runs in a separate 64-bit program (VP64Server.exe), so the game's 32-bit address space
+no longer holds the DLL's game state. The installer keeps your own Vox Populi DLL beside the patch and can remove the
 patch again, putting back every file it replaced.
 
 Reporting problems: {REPORT_URL} (say what you did just before, and attach the report folder the patch names when
 it shows its error window).
 
-Licence: the patch (the proxy CvGameCore_Expansion2.dll, vp64helper.exe, vp64fonts.exe, vp64uiart.exe, server.exe,
+Licence: the patch (the proxy CvGameCore_Expansion2.dll, vp64helper.exe, vp64fonts.exe, vp64uiart.exe, VP64Server.exe,
 CvGameDatabase_x64.dll, CvLocalization_x64.dll{', shell_composite.dll' if shell_config in COMPOSITE_CONFIGS else ''} and the tools that made them) is free
 software under the GNU General Public License, version 3 or (at your option) any later version; the text is
 VP64-LICENSE.txt. There is NO WARRANTY, to the extent permitted by law.
@@ -214,11 +216,11 @@ Third-party code compiled into the patch's files
 Lua 5.1.4 (lua51_x64.dll, built from the unmodified lua.org source archive):
 
 {lua_txt}
-zlib 1.2.3 (linked into server.exe):
+zlib 1.2.3 (linked into VP64Server.exe):
 
 {zlib_txt}
 SQLite 3.7.17 (linked into CvGameDatabase_x64.dll) is in the public domain (https://www.sqlite.org/copyright.html).
-SQLite 3.54.1 (linked into server.exe; the amalgamation in the patch's source, deps/sqlite/) is in the public domain
+SQLite 3.54.1 (linked into VP64Server.exe; the amalgamation in the patch's source, deps/sqlite/) is in the public domain
 (https://www.sqlite.org/copyright.html).
 {mh}
 The installer program

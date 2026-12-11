@@ -901,7 +901,7 @@ static void CaseModeStaleAndHold()
 	CHECK(!m.w.failed(why));
 	for(int k = 0; k < 6; ++k)   // 2.1 s of steps: fatal (the rig's bound is 2000 ms)
 		m.poll(false, false, true, 100);
-	CHECK(m.w.failed(why) && why.find("cities") != std::string::npos && why.find("D118") != std::string::npos &&
+	CHECK(m.w.failed(why) && why.find("cities") != std::string::npos && why.find("D118") == std::string::npos /* no ids in the reason, ticket 0859 */ &&
 	      why.find("of frames that ran") != std::string::npos);
 	CHECK(m.w.counters(0).fatal == 1 && m.w.phase(0) == ModelModeWriter::kFailed && m.block.word == 0);
 	// after the failure nothing more is written
@@ -1008,7 +1008,7 @@ static void CaseModeStallSteps()
 		const double lost = m.w.stepMs();
 		CHECK(m.w.failed(why) && why.find("models: cities: the readiness or the tap frames were lost in play for") == 0 &&
 		      why.find("of frames that ran") != std::string::npos &&
-		      why.find("beyond render_models_hold_ms=30000") != std::string::npos && why.find("D118") != std::string::npos);
+		      why.find("beyond render_models_hold_ms=30000") != std::string::npos && why.find("D118") == std::string::npos /* no ids in the reason, ticket 0859 */);
 		CHECK(k >= 899 && k <= 902 && m.w.counters(0).fatal == 1 && m.w.phase(0) == ModelModeWriter::kFailed &&
 		      m.block.word == VPMODE_LANDMARKS);   // the failed bit cleared (the server ends next)
 		printf("  a lasting loss: fatal after %d iterations of 33.3 ms (step clock %.0f ms)\n", k, lost);
@@ -1205,7 +1205,7 @@ static void CaseModeOpenBounds()
 		CHECK(!m.w.failed(why));
 		m.poll(false, false, true, 1001);
 		CHECK(m.w.failed(why) && why.find("model layer's open") != std::string::npos &&
-		      why.find("render_models_open_stall_ms=60000") != std::string::npos && why.find("D118") != std::string::npos);
+		      why.find("render_models_open_stall_ms=60000") != std::string::npos && why.find("D118") == std::string::npos /* no ids in the reason, ticket 0859 */);
 		CHECK(m.w.openCounters().stallFatal == 1 && m.w.phase(0) == ModelModeWriter::kFailed && m.block.word == 0 &&
 		      m.w.counters(0).installFatal == 0 && m.w.counters(1).installFatal == 0);
 		const uint32_t ch = m.block.changes;
@@ -1331,7 +1331,7 @@ static void CaseModeInstallBound()
 static const char* const kInstallText =
     "models: cities: the option is on but the module was not ready within render_models_install_ms=30000 of the later of "
     "the load's first drawn frame and the model layer's open (open after 11440 ms; then the identity set, the compositor's "
-    "verdict, tap frames, renderer): the server cannot draw them (D118)";
+    "verdict, tap frames, renderer): the server cannot draw them";
 
 static void OpenLayer(ModeRig& m, double openMs)
 {

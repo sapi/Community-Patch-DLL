@@ -18,6 +18,10 @@ field since 0464.
 Ticket 0574 (D195, release 0.1b): shell_config "i3" (the i2 build and an option set). The descriptor's options are
 written to <work>/inputs/options.json and pack.py gets --options with it; the set is part of the stage's inputs and
 outputs. thin and i2 runs are unchanged.
+
+Ticket 5388 (D392): the descriptor's option_offers (i3 only) are written to <work>/inputs/option_offers.json and
+pack.py gets --option-offers with it; part of the inputs and outputs only when present (a run without them keeps its
+inputs hash).
 """
 from __future__ import annotations
 
@@ -48,6 +52,14 @@ def options_of(ctx):
     return getattr(ctx.desc, 'options', None) or {}
 
 
+def offers_of(ctx):
+    """Ticket 5388: the descriptor's option_offers for shell_config 'i3' (None when it has none or another
+    configuration)."""
+    if shell_config_of(ctx) != 'i3':
+        return None
+    return getattr(ctx.desc, 'option_offers', None) or None
+
+
 def inputs(ctx):
     inp = {'player_dll_sha256': getattr(ctx.desc, 'player_dll_sha256', None)}
     if major_of(ctx) != 22:   # absent for 22: the inputs hash of a 22 run is unchanged
@@ -57,6 +69,8 @@ def inputs(ctx):
         inp['shell_config'] = shell_config_of(ctx)
     if options_of(ctx) is not None:   # ticket 0574; i3 only
         inp['options'] = options_of(ctx)
+    if offers_of(ctx):   # ticket 5388; absent: the inputs hash of a run without offers is unchanged
+        inp['option_offers'] = offers_of(ctx)
     return inp
 
 
@@ -96,6 +110,11 @@ def run(ctx):
         of = ctx.dir('inputs') / 'options.json'
         of.write_bytes((json.dumps(opts, indent=1, sort_keys=True) + chr(10)).encode('utf-8'))
         opt_args = ['--options', of]
+    offers = offers_of(ctx)
+    if offers:   # ticket 5388: the options page's number-box offers, as a file for pack.py --option-offers
+        ff = ctx.dir('inputs') / 'option_offers.json'
+        ff.write_bytes((json.dumps(offers, indent=1, sort_keys=True) + chr(10)).encode('utf-8'))
+        opt_args += ['--option-offers', ff]
     out = _common.fresh_dir(ctx.work / 'pack')
     res, r = _common.call_entry(ctx, 'pack', '3504',
                                 ['--layout', b['x64_layout'], '--purity', pu['purity_tsv'], '--x86-dll',
@@ -113,4 +132,5 @@ def run(ctx):
     return StageResult.ok(pack=str(out / 'vp64pack'), manifest=str(manifest), player_dll_sha256=got,
                           **({'major_civs': major, 'player_dll': PLAYER_DLL} if major != 22 else {}),
                           **({'shell_config': shell_config_of(ctx)} if shell_config_of(ctx) else {}),
-                          **({'options': opts} if opts is not None else {}))
+                          **({'options': opts} if opts is not None else {}),
+                          **({'option_offers': offers} if offers else {}))

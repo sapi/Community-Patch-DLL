@@ -233,6 +233,10 @@ With Quick Combat off:
 - `setVisualizeCombat(isActiveVisible)` uses the active team, which is a watching human. So the defender is never held back
   at a visualised combat: its plot is visible, and the reveal hook has already flushed it.
 - The attacker can be held back, for example a ranged attack from a hidden plot. The combat flush handles it.
+- With ServerUnits = 1 (route S), a flushed Embark of a unit the server still listed with its old art (its hide waiting
+  behind 0971's teleport hold) re-created the controller's figures while the fight's view kept the old row: the 4780 soak's
+  embarked refusals for whole fights. Fixed on the server's side by ticket 5118 (2026-12-05, `[C]` offline; the drawn art
+  follows the controller's bound art): research/05 unit-combat-server.md 18.100. Nothing changes in the DLL's flush.
 
 Test in step 2:
 

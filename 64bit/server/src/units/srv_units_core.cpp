@@ -2416,6 +2416,11 @@ void UnitsCore::buildList(const CullCamera* cam, const c5r::heightfield::HeightG
 		UnitOverride ov;
 		if(xOn && (ghost || !extraOverride(u, key, stockListed, ov)))
 			ov = UnitOverride();   // ticket 0973: a ghost gets no extra (the extras read the table, which no longer holds it)
+		// ticket 5196 (hunk H3): the flight level of every table unit, before the cull, to the controller's feed, which gives
+		// a move (1400) or an arrive (1000) on a change at this frame's close; held in a fight: forgotten, no event. With no
+		// extra in effect only while a unit still flies (the module dropped: each one lands)
+		if(m_anim && !ghost && (xOn || m_anim->flyingUnits()))
+			m_anim->flying(u.owner, u.id, ov.flying, m_fightHeld.count(key) != 0);
 		if(!stockListed && !ov.show)
 			continue;
 		if(ov.show)

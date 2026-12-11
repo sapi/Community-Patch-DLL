@@ -7,6 +7,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -29,18 +30,41 @@ public:
     const PoseProgram* program(int32_t player, int32_t id, uint32_t figure) const;
     size_t programCount() const { return count_; }
     units::UnitStatus rows(const units::PoseRequest& req, units::Float4 out[units::kPaletteBones * 3]) override;
+    // 5240 (units.h PoseSource::resolve): rows()'s look-ups and mask resolve, then ModulePose::resolveProgram. A program
+    // whose masks are resolved here is kept per (model file, skeleton) for the frame and never overwritten while the
+    // frame lasts (rows() keeps one resolved copy and overwrites it when the pair changes), so a pose item resolved for
+    // one skeleton still points at its own program when a later mesh of the figure resolves for another.
+    bool splits() const override { return true; }
+    units::UnitStatus resolve(const units::PoseRequest& req, units::PoseResolve& ctx) override;
     units::UnitStatus checkClips(const units::MemberArt& member, const units::UnitModel& model) override {
         return module_.bindAll(member, model);
     }
+    // 5250 (units.h FrozenCaches): setProgram, clearPrograms, rows and resolve ask the renderer's frozen check (the
+    // evaluation points into the programs: the design's risk 3); the module's caches are watched too.
+    void watchFrozen(const units::FrozenCaches* frozen) override {
+        frozen_ = frozen;
+        module_.watchFrozen(frozen);
+    }
 
 private:
+    bool mayChange(const char* what) const { return !frozen_ || frozen_->check(what); }
+    const units::FrozenCaches* frozen_ = nullptr;
     units::ModulePose& module_;
+    struct Resolved {                              // 5240: a program with its masks resolved for (file, skel)
+        const c5m::FileInfo* file = nullptr;
+        int32_t skel = -1;
+        PoseProgram program;
+    };
     struct Entry {
         PoseProgram program;
         uint64_t gen = 0;                          // the frame it was set in
         const c5m::FileInfo* rfile = nullptr;      // `resolved` is the program with its masks resolved for (rfile,
         int32_t rskel = -1;                        // rskel); rfile null: none this frame
         PoseProgram resolved;
+        // 5240: resolve()'s copies, the first `nsplit` of this frame valid (setProgram sets it to 0); the objects stay
+        // (their storage is reused) and do not move when the list grows
+        std::vector<std::unique_ptr<Resolved>> split;
+        size_t nsplit = 0;
     };
     std::map<std::tuple<int32_t, int32_t, uint32_t>, Entry> programs_;
     uint64_t gen_ = 1;

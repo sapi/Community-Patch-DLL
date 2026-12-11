@@ -290,7 +290,7 @@ namespace
 	void FailClosed(unsigned long code, const char* szWhy)
 	{
 		char line[600];
-		_snprintf_s(line, sizeof(line), _TRUNCATE, "server: FAILED: window guard: %s; exit 0x%08lX (issue 2703)", szWhy, code);
+		_snprintf_s(line, sizeof(line), _TRUNCATE, "server: FAILED: window guard: %s; exit 0x%08lX", szWhy, code);   // issue 2703
 		glog("%s", line);
 		fprintf(stderr, "%s\n", line);
 		if(g_sink)

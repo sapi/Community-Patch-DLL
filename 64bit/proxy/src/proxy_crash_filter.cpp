@@ -339,6 +339,52 @@ void SlotText(Out& o, const char* reg, ULONG_PTR off)
 	o.s(": ");
 }
 
+// Ticket 5352 (fork #66): the line "address space: " from one VirtualQuery walk of the process (no memory is read):
+// committed MB (of it private), free MB, the largest free block in KB, the top of the user range and the regions. A
+// 32-bit EXE that runs out of address space fails allocations far from their cause; this says whether it had.
+void AppendAddressSpace(Out& o)
+{
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	unsigned long long committed = 0, priv = 0, freeBytes = 0, largest = 0, regions = 0;
+	ULONG_PTR at = reinterpret_cast<ULONG_PTR>(si.lpMinimumApplicationAddress);
+	const ULONG_PTR top = reinterpret_cast<ULONG_PTR>(si.lpMaximumApplicationAddress);
+	while (at < top && regions < 1000000)
+	{
+		MEMORY_BASIC_INFORMATION mbi;
+		if (VirtualQuery(reinterpret_cast<LPCVOID>(at), &mbi, sizeof(mbi)) != sizeof(mbi) || mbi.RegionSize == 0) break;
+		++regions;
+		if (mbi.State == MEM_FREE)
+		{
+			freeBytes += mbi.RegionSize;
+			if (mbi.RegionSize > largest) largest = mbi.RegionSize;
+		}
+		else if (mbi.State == MEM_COMMIT)
+		{
+			committed += mbi.RegionSize;
+			if (mbi.Type == MEM_PRIVATE) priv += mbi.RegionSize;
+		}
+		const ULONG_PTR next = reinterpret_cast<ULONG_PTR>(mbi.BaseAddress) + mbi.RegionSize;
+		if (next <= at) break;
+		at = next;
+	}
+	const unsigned long long mb = 1024ull * 1024ull;
+	o.s("address space: committed ");
+	o.dec(committed / mb);
+	o.s(" MB (private ");
+	o.dec(priv / mb);
+	o.s(" MB), free ");
+	o.dec(freeBytes / mb);
+	o.s(" MB, largest free block ");
+	o.dec(largest / 1024ull);
+	o.s(" KB, top ");
+	o.hex(top, 8);
+	o.s(", ");
+	o.dec(regions);
+	o.s(" regions");
+	o.nl();
+}
+
 // The lines "stack: ", "return: " (up to kMaxReturns) and "frame: " for one context.
 void AppendStack(Out& o, const CONTEXT* ctx)
 {
@@ -720,6 +766,7 @@ size_t FormatRecord(const EXCEPTION_RECORD* er, DWORD threadId, DWORD bootThread
 	o.s((er->ExceptionFlags & EXCEPTION_NONCONTINUABLE) ? " (noncontinuable)" : "");
 	if (er->ExceptionRecord) o.s("; a nested exception record follows (not read)");
 	o.nl();
+	AppendAddressSpace(o);  // ticket 5352
 	AppendStack(o, ctx);  // ticket 5142
 	o.s("written by: the proxy's chained unhandled-exception filter (tickets 0419, 5142); no code bytes and no memory "
 	    "content of the process: of its stack only addresses inside the code of the EXE, the proxy, shell_composite.dll "

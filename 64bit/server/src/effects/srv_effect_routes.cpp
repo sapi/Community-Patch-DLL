@@ -385,6 +385,22 @@ void EffectRoutes::applyHit(const Pending& p)
 	}
 	const double late = std::max(0.0, now_ - p.at);
 	std::string why;
+	// 5358 (RouteParams::hitOnGround, effects-server.md 6): a one-shot hit lands at the EXE's landing height; the core
+	// gives no z for a target on the ground (0), which put the impact about 12 units under flat land
+	float landing[3] = {h.pos[0], h.pos[1], h.pos[2]};
+	if(p.plan.route == HitRoute::OneShot)
+	{
+		memcpy(landing, p.plan.pos, sizeof(landing));
+		float z = 0;
+		if(p_.hitOnGround && pos_ &&
+		   pos_->hitHeight(h.target_player, h.target_id, h.target_figure, landing[0], landing[1], z) && std::isfinite(z))
+		{
+			landing[2] = z;
+			++c_.hitOnGround;
+		}
+		else
+			++c_.hitHeightKept;
+	}
 	// the hit's sound (4777's CombatHit::sound): a city's strike names a script (the caller's city sound); a unit's
 	// weapon names its sound tag, which is a $(WEAPON) value of the clips' own Sound triggers, not a script: not sent
 	if(!h.sound.empty())
@@ -397,7 +413,7 @@ void EffectRoutes::applyHit(const Pending& p)
 			s.unit = unit;
 			s.figure = figure;
 			s.name = h.sound;
-			const float* at = p.plan.route == HitRoute::CityVolley && h.has_origin ? h.origin : h.pos;
+			const float* at = p.plan.route == HitRoute::CityVolley && h.has_origin ? h.origin : landing;
 			memcpy(s.pos, at, sizeof(s.pos));
 			s.ec = h.code;
 			s.trigger = h.trigger;
@@ -422,7 +438,7 @@ void EffectRoutes::applyHit(const Pending& p)
 		s.unit = unit;
 		s.figure = figure;
 		s.name = p.plan.effect;
-		memcpy(s.pos, p.plan.pos, sizeof(s.pos));
+		memcpy(s.pos, landing, sizeof(s.pos));
 		// HitEffectScale when the weapon sets it, else the striking figure's member scale as the EXE takes it
 		// (effects-server.md 1.1 item 1); 1.0 only when neither is known (effects-formats.md 15.7.8)
 		s.scale = p.plan.scale > 0 ? p.plan.scale : hitMemberScale(h);

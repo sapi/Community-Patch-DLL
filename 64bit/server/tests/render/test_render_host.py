@@ -427,6 +427,37 @@ def test_record_ahead_keys_refused(rig, key, value):
     assert "result: config refused: %s=%s: " % (key, value) in rig.stdout(), rig.stdout()
 
 
+@pytest.mark.parametrize("value", ["0", "join", "all"])
+def test_frame_jobs_help_key(rig, value):
+    """Ticket 5250: render_frame_jobs_help = 0 | join | all is taken and the pool's note names it (auto, the default, resolves
+    by the machine's physical cores: join at 4 or fewer, all above)."""
+    rig.sec.write_camera(fx.synth_camera(frame=1))
+    rig.tap(load_seq=1)
+    p = rig.start(seconds=3, render_frame_jobs_help=value)
+    rig.wait_log(r"tap load seq 1 read", timeout=90)
+    assert rig.finish(p, timeout=120) == 0, rig.stdout()[-2000:]
+    assert re.search(r"frame jobs: help %s \(render_frame_jobs_help, ticket 5250\)" % value, rig.text()), rig.text()[-2000:]
+
+
+@pytest.mark.parametrize("value", ["1", "2", "Join", "none", "ALL"])
+def test_frame_jobs_help_key_refused(rig, value):
+    """Negative (ticket 5250): render_frame_jobs_help takes only auto, 0, join or all; anything else refuses the configuration
+    (exit 2, the host's result line names the key)."""
+    p = rig.start(seconds=1, render_frame_jobs_help=value)
+    assert rig.finish(p) == 2
+    assert "result: config refused: render_frame_jobs_help=%s: " % value in rig.stdout(), rig.stdout()
+
+
+@pytest.mark.parametrize("value,code", [("own", 0), ("rows", 0), ("Own", 2), ("1", 2), ("both", 2)])
+def test_models_palette_buffer_key(rig, value, code):
+    """Ticket 5234: render_models_palette_buffer takes own (the default) or rows (TEST ONLY); anything else refuses the
+    configuration (exit 2, the host's result line names the key)."""
+    p = rig.start(seconds=1, render_models_palette_buffer=value)
+    assert rig.finish(p) == code, rig.stdout()[-2000:]
+    refused = "result: config refused: render_models_palette_buffer=%s: " % value in rig.stdout()
+    assert refused == (code == 2), rig.stdout()[-2000:]
+
+
 def test_prepare_phase_a_newer_tap_polls_at_the_camera(rig):
     """A tap number written with no <base>.Tap (the event lost, or the camera came first): the camera sees a number it did not
     prepare and drains and polls first, as before 0713; no pass prepares. A camera may still go straight to decide when the
@@ -541,12 +572,12 @@ def test_camera_hit_drains_the_records_posted_after_the_prepare(rig, monkeypatch
     assert pl and "cam_drains" in pl[-1], pl[-1:]
     if drain:
         assert "camera drain: a camera hit drains the feed once more before decide; the polls stay in the prepare " \
-               "(%s, ticket 0970)" % src in t, t[:3000]
+               "(%s)" % src in t, t[:3000]
         assert 5 <= s["camera drains"] <= s["camera hits"], line
         assert pos["cam"]["records"] > 0 and pos["cam"]["marks"] > 0, pos
         assert pl[-1]["cam_drains"] > 0 and pl[-1]["cam_drain_events"] >= pl[-1]["cam_drains"], pl[-1]
     else:
-        assert "camera drain: off: a camera hit goes to decide without a drain (%s, ticket 0970)" % src in t, t[:3000]
+        assert "camera drain: off: a camera hit goes to decide without a drain (%s)" % src in t, t[:3000]
         assert s["camera drains"] == 0, line
         assert pos["cam"] == {"records": 0, "marks": 0}, pos
         assert pl[-1]["cam_drains"] == 0 and pl[-1]["cam_drain_events"] == 0, pl[-1]
@@ -1040,7 +1071,7 @@ def test_init_failure_takes_d125_route(rig, value, reason, code):
     out = run_until_fatal(rig, render_test_init_fail=value)
     t = rig.text()
     assert re.search(r"LOUD: renderer FAILED \(%s\): .*at init: the 64-bit path cannot draw the world, the server ends" % reason, t), t[-2000:]
-    assert "LOUD: D125 route: the server's renderer FAILED at init" in t, t[-2000:]
+    assert "LOUD: the game is ended: the server's renderer FAILED at init" in t, t[-2000:]
     why = assert_one_fatal(out, "at init", reason, "draws 0", "lost devices 0")
     assert ("render_test_init_fail=%s (TEST ONLY)" % reason if value != "exception"
             else "C++ exception: render_test_init_fail=exception (TEST ONLY)") in why, why
@@ -1056,7 +1087,7 @@ def test_init_failure_without_hook_is_loud_only(rig):
     p = rig.start(seconds=2, render_test_init_fail="device")
     assert rig.finish(p) == 0, rig.stdout()[-2000:]
     assert re.search(r"LOUD: renderer FAILED \(DEVICE\): .*no fatal hook \(a test host\): the process goes on", rig.text()), rig.text()[-2000:]
-    assert "fatal hook code" not in rig.stdout() and "D125 route" not in rig.text()
+    assert "fatal hook code" not in rig.stdout() and "LOUD: the game is ended" not in rig.text()
 
 
 def test_init_fail_key_refused(rig):
@@ -1256,6 +1287,8 @@ def test_bad_options_file_is_no_renderer_failure(rig, tmp_path):
                                        ("render_units_hitless_city_strike", "on"),
                                        ("render_farm_fields_under_routes", "2"),   # ticket 5175 (rule A)
                                        ("render_farm_fields_under_routes", "on"),
+                                       ("render_forest_shadow_ahead", "2"),   # ticket 5243 (rule A)
+                                       ("render_forest_shadow_ahead", "on"),
                                        ("render_units_orders_after_walk", "2"),   # ticket 5065 (rule A)
                                        ("render_units_orders_after_walk", "on"),
                                        ("render_test_units_trigger_striker_weapon", "2"),   # ticket 5052 (rule A)

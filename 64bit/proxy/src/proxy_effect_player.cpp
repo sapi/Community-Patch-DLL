@@ -802,7 +802,8 @@ DWORD WINAPI ReportThread(LPVOID)
 	in.stage = "effect-player";
 	in.code = g_reportCheck;
 	in.details.push_back(g_reportLine);
-	in.details.push_back("non-fatal (ticket 4727, D118): the proxy cannot play the server's fight effects (projectiles, "
+	// ticket 4727, D118
+	in.details.push_back("non-fatal: the proxy cannot play the server's fight effects (projectiles, "
 	                     "hits) through this EXE's effect system; the game goes on, the fights show no particles");
 	in.d33 = false;
 	in.nonFatal = true;

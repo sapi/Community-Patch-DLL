@@ -225,3 +225,5 @@ the behaviour they describe holds for the new library unless noted): `server/src
 busy handler's 30 x 2 ms retries: the new library has the same, `Connection.cpp`), `research/03-dll-engine-boundary/
 proxy-design.md` 20a (the 0165 lock: the new library keeps the guarantee with per-connection locks),
 `research/03-dll-engine-boundary/upstream-fix-batch-2.md`, `research/06-tooling-and-workflows/d10-save-identity-test.md`.
+
+Correction (2026-12-06 03:25, MC): the scratch folder `C:/c5-64bit-work/0931-specwork/` named above (old sources, `REPLACES.txt`, `old-d3/`) was deleted by the MC's disk cleanup of 2026-12-06 while C: was under its floor; the clean-room spec and kit under `cleanroom/0931/` are unaffected. A later harness check of the old sources needs a fresh scratch copy.

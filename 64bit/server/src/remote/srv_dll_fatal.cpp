@@ -199,13 +199,13 @@ void OnStop(EXCEPTION_POINTERS* p)
 	const std::string checkText =
 	    c.decoded ? Fmt("%s (%s:%u)", c.expr.c_str(), ShortFile(c.file).c_str(), c.line) : std::string("(text not read)");
 	SrvLog("%s", SrvExeCrash::ScrubText(Fmt("remote: LOUD: dll-fatal: the DLL stopped on a failed check (exception "
-	                                        "0xC000001D at a ud2, %s): %s; Lua call: %s; thread %lu (ticket 0422)",
+	                                        "0xC000001D at a ud2, %s): %s; Lua call: %s; thread %lu",   // ticket 0422
 	                                        where.c_str(), checkText.c_str(), lua.empty() ? "none" : lua.c_str(),
 	                                        GetCurrentThreadId())).c_str());
 
 	SrvExeCrash::ServerFailure f;
 	f.stage = "dll-fatal";
-	f.title = "the DLL stopped on a failed check, ticket 0422";
+	f.title = "the DLL stopped on a failed check";   // ticket 0422
 	f.code = 0xC000001Du;
 	f.codeName = "EXCEPTION_ILLEGAL_INSTRUCTION (a ud2: the DLL's deliberate stop after a failed check)";
 	f.summary = c.decoded ? Fmt("The game stopped on an internal check in the game's DLL (dll-fatal: %s at %s:%u); the game "
@@ -284,7 +284,7 @@ LONG CALLBACK Handler(EXCEPTION_POINTERS* p)
 	}
 	catch(...)
 	{
-		SrvLog("dll-fatal: LOUD: an exception while writing the report (ticket 0422)");
+		SrvLog("dll-fatal: LOUD: an exception while writing the report");   // ticket 0422
 	}
 	SrvExeCrash::LogSync(2000);   // ticket 5054: the DLL's filter ends the process; the queued log lines are written first
 	InterlockedExchange(&s_lDone, 1);
@@ -344,7 +344,7 @@ std::string Install(HMODULE hModule)
 	MEMORY_BASIC_INFORMATION mbi;
 	const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)hModule;
 	if(!hModule || !VirtualQuery(hModule, &mbi, sizeof(mbi)) || dos->e_magic != IMAGE_DOS_SIGNATURE)
-		return "dll-fatal: LOUD: no module: the vectored handler is not installed (ticket 0422)";
+		return "dll-fatal: LOUD: no module: the vectored handler is not installed";   // ticket 0422
 	const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const char*)hModule + dos->e_lfanew);
 	const uintptr_t base = (uintptr_t)hModule;
 	GetModuleFileNameW(hModule, s_wszModule, MAX_PATH);
@@ -358,9 +358,9 @@ std::string Install(HMODULE hModule)
 		s_pHandler = AddVectoredExceptionHandler(1, Handler);
 	if(!s_pHandler)
 		return Fmt("dll-fatal: LOUD: AddVectoredExceptionHandler failed (error %lu): a failed check of the DLL is not "
-		           "reported (ticket 0422)", GetLastError());
+		           "reported", GetLastError());   // ticket 0422
 	return Fmt("dll-fatal: vectored handler installed for %s (image 0x%llX, %lu bytes): a ud2 there (a failed check) "
-	           "writes the D119 report and starts the popup (ticket 0422)",
+	           "writes the error report and starts the popup",   // the D119 report, ticket 0422
 	           U8(s_wszModule).c_str(), (unsigned long long)base, (unsigned long)nt->OptionalHeader.SizeOfImage);
 }
 

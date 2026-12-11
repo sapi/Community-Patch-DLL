@@ -4,7 +4,9 @@
 // render/tests/seamg/ice_util.cpp of this repository, issue 4306); no game bytes: the exports and the install are read at
 // run time.
 //
-// The reference set: C5R_FOREST_REF (default F:/c5-64bit-work/0301/3907/exports, the 3907 catalogue's RenderDoc exports).
+// The reference set: C5R_FOREST_REF (default C:/c5-64bit-work/keep/3907-exports, the kept copy of six of the 3907
+// catalogue's RenderDoc exports; its README names the originals under F:/c5-64bit-work/0301/3907/exports; ticket 5389).
+// render/tests/forest/check_refset.py says whether a reference set holds every file the manifest names.
 // The manifest: C5R_FOREST_MANIFEST (default render/evidence/0431/4551/manifest.txt of this checkout, found from this
 // file's path). A test that needs either and does not find it FAILS (never skips).
 #pragma once

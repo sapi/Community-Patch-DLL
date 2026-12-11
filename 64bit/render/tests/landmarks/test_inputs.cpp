@@ -4,6 +4,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -572,6 +573,65 @@ C5R_TEST(inputs_from_install) {
     CHECK(!in.created() && in.fogRamp() == nullptr);
     CHECK_OK(in.create(d.dev));   // again on the same device (the server's device rebuild)
     CHECK(in.env(kImprovementsCubelight) != nullptr);
+}
+
+// Ticket 5341 (fork #65, landmark-renderer.md 7.11): at Texture Quality Low the EXE mounts the Resource/DX9_Low packs
+// above the base ones and binds their smaller cubes; Uluru's t2, sunlight_europe_terrain.dds, is 64 x 64 there (128 x 128
+// in TerrainTextures.fpk), an identity no base cube has, so without the Low packs t2 stayed unbound and the rock drew
+// black. With lowFiles the Low copy's identity resolves to it, is counted as Low, and a base identity stays a base one.
+C5R_TEST(inputs_low_pack_cube_resolves) {
+    lmt::Install& ins = lmt::install(false);
+    const char* kName = "sunlight_europe_terrain.dds";
+    if (!ins.files.exists(kName)) test::skip("sunlight_europe_terrain.dds not in this install");
+    gamefs::GameFiles low;
+    gamefs::GameFiles::Options lo;
+    lo.includeDx9Low = true;
+    CHECK_OK(low.open(gamefs::fromUtf8(test::gameDir()), lo));
+    std::string lowOrigin = low.origin(kName);
+    for (char& ch : lowOrigin) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (lowOrigin.find("dx9_low/") == std::string::npos) test::skip("no Texture Quality Low copy of the cube here");
+    auto identityOf = [](const gamefs::GameFiles& f, const char* name, uint32_t& width) -> uint64_t {
+        std::vector<uint8_t> b;
+        gamefs::DdsImage img;
+        if (!f.read(name, b).ok() || !gamefs::parseDds(b.data(), b.size(), img).ok() || !img.cube) return 0;
+        std::vector<TextureLevel> mips;
+        for (uint32_t m = 0; m < img.mipLevels && m < img.subresources.size(); ++m)
+            mips.push_back(TextureLevel{img.src + img.subresources[m].offset, img.subresources[m].size,
+                                        img.subresources[m].rowPitch});
+        width = img.width;
+        return textureIdentity(img.format, img.width, img.height, img.mipLevels, mips);
+    };
+    uint32_t wBase = 0, wLow = 0;
+    const uint64_t base = identityOf(ins.files, kName, wBase), lowId = identityOf(low, kName, wLow);
+    std::printf("base %ux%u, Low copy %ux%u (%s)\n", wBase, wBase, wLow, wLow, lowOrigin.c_str());
+    CHECK(base != 0 && lowId != 0 && base != lowId);
+    CHECK(wLow < wBase);
+    // the live failure: without the Low packs the identity the EXE binds is unknown
+    {
+        InstallInputs without;
+        CHECK_OK(without.open(ins.files));
+        CHECK(without.envName(lowId).empty());
+        CHECK_EQ(without.counts().lowIdentities, 0u);
+    }
+    InstallInputs in;
+    CHECK_OK(in.open(ins.files, &low));
+    std::printf("cubes %u identities %u, Low-pack identities %u\n", in.counts().cubes, in.counts().identities,
+                in.counts().lowIdentities);
+    CHECK(in.counts().lowIdentities > 0);
+    std::printf("names: Low identity %s, base identity %s\n", in.envName(lowId).c_str(), in.envName(base).c_str());
+    // the index keeps the first name of equal cubes (sunlight_america_terrain.dds is byte-equal to it in both packs)
+    uint32_t w = 0;
+    CHECK(!in.envName(lowId).empty() && identityOf(low, in.envName(lowId).c_str(), w) == lowId);
+    CHECK(!in.envName(base).empty() && identityOf(ins.files, in.envName(base).c_str(), w) == base);
+    Device d;
+    if (!d.dev) test::skip("no D3D11 device");
+    CHECK_OK(in.create(d.dev));
+    CHECK(in.env(lowId) != nullptr);
+    CHECK_EQ(in.counts().lowMade, 1u);
+    CHECK(in.env(base) != nullptr);
+    CHECK_EQ(in.counts().lowMade, 1u);   // the base identity comes from the base file system
+    CHECK_EQ(in.counts().unknown, 0u);
+    CHECK(in.env(0x5341ull) == nullptr && in.counts().unknown == 1u);   // negative: an identity of no cube stays unknown
 }
 
 // Live s3 point 8 offline: one block drawn with the PS inputs unbound is black wherever it is drawn; with the install's

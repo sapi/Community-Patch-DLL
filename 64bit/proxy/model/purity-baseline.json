@@ -1,7 +1,7 @@
 {
  "format": 1,
  "generated_by": "proxy/tools/derive_purity.py --make-baseline",
- "audited_at": "35ed84e905ec43aec2e0ae193f512032cb36c9cf",
+ "audited_at": "077dc98088b2b1eb7528d157d276bb0936cdcb69",
  "lists": [
   {
    "file": "pure-methods.tsv",
@@ -40,7 +40,7 @@
     {
      "cite": "CvBuildingClasses.cpp:3335-3338",
      "path": "CvGameCoreDLL_Expansion2/CvBuildingClasses.cpp",
-     "line": 3352,
+     "line": 3308,
      "nlines": 4,
      "text_sha1": "534ed33f30f5c2431d007609041670d6ea61df0a",
      "first_sha1": "54b81bc28c6c761f78b0ae574a945b218ac26f3f"
@@ -69,7 +69,7 @@
     {
      "cite": "CvInfos.cpp:9095-9098",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 9101,
+     "line": 9085,
      "nlines": 4,
      "text_sha1": "672fcd797a0318bb4d003e904fc11898d673a1e2",
      "first_sha1": "67ab18b62e7c2ecdf00e806a369e2838ab746319"
@@ -97,7 +97,7 @@
     {
      "cite": "CvInfos.cpp:8951-8954",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 8957,
+     "line": 8941,
      "nlines": 4,
      "text_sha1": "8ad76056b7c981cf96f2f9e4a28af198fc94e6cd",
      "first_sha1": "8282c05445ac012c792c3d8d18a2b7acd2be5d88"
@@ -127,7 +127,7 @@
     {
      "cite": "CvInfos.cpp:6965-6968",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 6965,
+     "line": 6960,
      "nlines": 4,
      "text_sha1": "c75746faef26d514f1fb146ea7dcc46c143eb00b",
      "first_sha1": "dd3baafb64702103a146019673bcf6058f79dc11"
@@ -156,7 +156,7 @@
     {
      "cite": "CvInfos.cpp:6975-6978",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 6975,
+     "line": 6970,
      "nlines": 4,
      "text_sha1": "48f3f25cd06364f99b84d0fe3623a41e85334151",
      "first_sha1": "e4bf83ebe89320aca04260412cd4b2d1d1bb98a4"
@@ -185,7 +185,7 @@
     {
      "cite": "CvInfos.cpp:6955-6958",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 6955,
+     "line": 6950,
      "nlines": 4,
      "text_sha1": "9f72379b92b3ce5f1d764494c3ec5996b6d41d5a",
      "first_sha1": "f240c8d6a5b7f20385f1f633a508431a3ee071ed"
@@ -193,7 +193,7 @@
     {
      "cite": "CvInfos.h:1990-1990",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.h",
-     "line": 1990,
+     "line": 2022,
      "nlines": 1,
      "text_sha1": "40abb47b43b322091c1c25a2cd158c6e27beedb2",
      "first_sha1": "40abb47b43b322091c1c25a2cd158c6e27beedb2"
@@ -222,7 +222,7 @@
     {
      "cite": "CvImprovementClasses.cpp:1396-1399",
      "path": "CvGameCoreDLL_Expansion2/CvImprovementClasses.cpp",
-     "line": 1407,
+     "line": 1346,
      "nlines": 4,
      "text_sha1": "25771173d6bb9c1656ad1c334523ee4713c9e1c3",
      "first_sha1": "8c432716b0ae788f5646ab17fb6fb8d94d77a3a2"
@@ -250,7 +250,7 @@
     {
      "cite": "CvImprovementClasses.cpp:1282-1285",
      "path": "CvGameCoreDLL_Expansion2/CvImprovementClasses.cpp",
-     "line": 1293,
+     "line": 1232,
      "nlines": 4,
      "text_sha1": "f63a543b6caffdb31ccaa31ff494e3bd42ac6878",
      "first_sha1": "3d2ff75e0aaab884680de068c50d910a6c9130d4"
@@ -278,7 +278,7 @@
     {
      "cite": "CvInfos.cpp:9121-9124",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 9127,
+     "line": 9111,
      "nlines": 4,
      "text_sha1": "87d7a8abef1317b79dfd2e56f4ea340b281800a3",
      "first_sha1": "d76baca3e5401c7866cecc91376fcfe80ed563ed"
@@ -306,7 +306,7 @@
     {
      "cite": "CvInfos.cpp:9126-9129",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 9132,
+     "line": 9116,
      "nlines": 4,
      "text_sha1": "138125ee2f1633ba83cbe997f6cdcbf6c9c80dc5",
      "first_sha1": "b1581865e9daa6fa63bc742518def046a852bd6d"
@@ -392,7 +392,7 @@
     {
      "cite": "CvInfos.cpp:7474-7477",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 7477,
+     "line": 7464,
      "nlines": 4,
      "text_sha1": "06f5a90d4a9b7367eab774b5e8766334f3abb1da",
      "first_sha1": "4879c3dedde9dfb75f9438bb3083eec5631f84c0"
@@ -421,7 +421,7 @@
     {
      "cite": "CvInfos.cpp:7484-7487",
      "path": "CvGameCoreDLL_Expansion2/CvInfos.cpp",
-     "line": 7487,
+     "line": 7474,
      "nlines": 4,
      "text_sha1": "5d662368e9d3531f33b7b5f40a1f64bba9fd8631",
      "first_sha1": "a9c9b4e013adfd9078225ae74688f92eed780ef7"
@@ -450,7 +450,7 @@
     {
      "cite": "CvUnitClasses.cpp:1642-1645",
      "path": "CvGameCoreDLL_Expansion2/CvUnitClasses.cpp",
-     "line": 1654,
+     "line": 1640,
      "nlines": 4,
      "text_sha1": "0ec750cd38d66fc98dd6d143bd3650eb8276b82e",
      "first_sha1": "41ec88ba5442f0d7d526a88b327f073d286cf7fb"
@@ -478,7 +478,7 @@
     {
      "cite": "CvUnitClasses.cpp:1649-1652",
      "path": "CvGameCoreDLL_Expansion2/CvUnitClasses.cpp",
-     "line": 1661,
+     "line": 1647,
      "nlines": 4,
      "text_sha1": "58d5ca96ae0b5a2df0f09bcebba737bdf7c27a5a",
      "first_sha1": "f922135fd233af8601c31692f0e615ece202f493"
@@ -506,7 +506,7 @@
     {
      "cite": "CvUnitClasses.cpp:1636-1639",
      "path": "CvGameCoreDLL_Expansion2/CvUnitClasses.cpp",
-     "line": 1648,
+     "line": 1634,
      "nlines": 4,
      "text_sha1": "6f27e1fb669e61ac579980265a7b35f4e27f8017",
      "first_sha1": "5c9379e705ecc7ff68968a43b2a37cdf91700a87"
@@ -534,7 +534,7 @@
     {
      "cite": "CvUnitClasses.cpp:1731-1734",
      "path": "CvGameCoreDLL_Expansion2/CvUnitClasses.cpp",
-     "line": 1743,
+     "line": 1729,
      "nlines": 4,
      "text_sha1": "dd23893da522123721c042508e6e862314b4d995",
      "first_sha1": "0948db60de47f3a8f364fca24b0fb00070215512"
@@ -590,7 +590,7 @@
     {
      "cite": "CvCity.cpp:16177-16181",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 16211,
+     "line": 16213,
      "nlines": 5,
      "text_sha1": "1c642f36f78a296691865305d4ede5729394ccba",
      "first_sha1": "1f75016d45ebc3f1301d70e20ae0b0d03c3b23cf"
@@ -656,7 +656,7 @@
     {
      "cite": "CvDllGame.cpp:127-130",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 128,
+     "line": 129,
      "nlines": 4,
      "text_sha1": "843c4a3311eb77e146dba6802e4cf4fb2e491476",
      "first_sha1": "bb02fadd24b776e3e8c84b4141df490ca9ba21be"
@@ -664,7 +664,7 @@
     {
      "cite": "CvGame.cpp:5170-5189",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 5260,
+     "line": 5273,
      "nlines": 20,
      "text_sha1": "21dc803525c4e4bd261c0925b4da2e27608af465",
      "first_sha1": "93d425305f313c2b0eba06e54ce3a64ddbce2d24"
@@ -672,7 +672,7 @@
     {
      "cite": "CvPlayer.cpp:9776-9776",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 9813,
+     "line": 9823,
      "nlines": 1,
      "text_sha1": "8fc687e427383ec802b0b28eb53a6930c5f8fa01",
      "first_sha1": "8fc687e427383ec802b0b28eb53a6930c5f8fa01"
@@ -696,7 +696,7 @@
     {
      "cite": "CvPlayer.cpp:33694-33694",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 34206,
+     "line": 34216,
      "nlines": 1,
      "text_sha1": "a043c86c9b586b31486f82d846202aff783a663b",
      "first_sha1": "a043c86c9b586b31486f82d846202aff783a663b"
@@ -726,7 +726,7 @@
     {
      "cite": "CvDllGame.cpp:98-101",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 99,
+     "line": 100,
      "nlines": 4,
      "text_sha1": "d698042c3f5fa8ec4a76751a2b0ec4efc279c674",
      "first_sha1": "4599098c465f61b59bdc95c90dfd0e19cad23193"
@@ -734,7 +734,7 @@
     {
      "cite": "CvGame.cpp:6278-6281",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6368,
+     "line": 6381,
      "nlines": 4,
      "text_sha1": "709e5e22e03a1636496ee599d71aa0ba63a93d07",
      "first_sha1": "3817fc88acc39c5d464978ef993f95512906912a"
@@ -764,7 +764,7 @@
     {
      "cite": "CvDllGame.cpp:103-106",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 104,
+     "line": 105,
      "nlines": 4,
      "text_sha1": "a9a7b0c1920bb6e9635f571f2c5a7a2a87d1b8a2",
      "first_sha1": "65b483d5f5f4f1e644e8a42e2577ea5e8f63c762"
@@ -772,7 +772,7 @@
     {
      "cite": "CvGame.cpp:4674-4685",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4753,
+     "line": 4766,
      "nlines": 12,
      "text_sha1": "843e6cd7f80a73a9d9996e6916184d752059a923",
      "first_sha1": "df99074e7fe46183ee079da8c890dfda948863f0"
@@ -780,7 +780,7 @@
     {
      "cite": "CvPlayer.h:1732-1735",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1815,
+     "line": 1816,
      "nlines": 4,
      "text_sha1": "7aa620c17e4d467c186c8f1d2d44e7d9bc87720f",
      "first_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4"
@@ -813,7 +813,7 @@
     {
      "cite": "CvDllGame.cpp:186-189",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 184,
+     "line": 185,
      "nlines": 4,
      "text_sha1": "c094750b08a2a80c752777921e30777c7e22ec84",
      "first_sha1": "31281695090604168bbcee3125be17fc8d2862d8"
@@ -821,7 +821,7 @@
     {
      "cite": "CvGame.cpp:6089-6092",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6179,
+     "line": 6192,
      "nlines": 4,
      "text_sha1": "78519e4dd93e26d374223233cd4c1e5d18d29926",
      "first_sha1": "766f2ef877cee8f5db6334b6e65738e5c7f17d4c"
@@ -842,7 +842,7 @@
     {
      "cite": "CvDllGame.cpp:191-194",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 189,
+     "line": 190,
      "nlines": 4,
      "text_sha1": "d8343ec77454b22e662c047231d4f67c47f7d633",
      "first_sha1": "593acc43bb5eddd70e9b437466d8fb85e2c197b0"
@@ -850,7 +850,7 @@
     {
      "cite": "CvGame.cpp:11599-11602",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 11718,
+     "line": 11731,
      "nlines": 4,
      "text_sha1": "547318d377b97f1a3ccb5985ff4e5bdc3affe9e2",
      "first_sha1": "5e9d7034f74995e00801ba2e1133604fd70a0183"
@@ -881,7 +881,7 @@
     {
      "cite": "CvDllGame.cpp:201-204",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 199,
+     "line": 200,
      "nlines": 4,
      "text_sha1": "0c69e50dbab29758ff1e9d940645b20599512813",
      "first_sha1": "92b2046590baf41a57d01b1350460428f33062c3"
@@ -889,7 +889,7 @@
     {
      "cite": "CvGame.cpp:7811-7814",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 7920,
+     "line": 7933,
      "nlines": 4,
      "text_sha1": "e4c79a6dcac59eff0476e44074f9e0553c8a10c0",
      "first_sha1": "3c4db400cf8bf35bceb8c7d374b3fce431e22dc9"
@@ -910,7 +910,7 @@
     {
      "cite": "CvDllGame.cpp:108-111",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 109,
+     "line": 110,
      "nlines": 4,
      "text_sha1": "992eb4e89b80fa2d858ec70d41b50f64c8d4e912",
      "first_sha1": "478519507f798e739c4f2e766093715ffa8a10c3"
@@ -918,7 +918,7 @@
     {
      "cite": "CvGame.cpp:4825-4828",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4904,
+     "line": 4917,
      "nlines": 4,
      "text_sha1": "26c828c82ead1cc0c1759b590db1b0af30651116",
      "first_sha1": "4f38ce25ad96e066ebf33163ace47d84e0793273"
@@ -948,7 +948,7 @@
     {
      "cite": "CvDllGame.cpp:226-229",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 224,
+     "line": 225,
      "nlines": 4,
      "text_sha1": "ba9a5cf9e4b6e2647926c51ee36690e97cc6255d",
      "first_sha1": "2fc11795da2b28c67da90497bf0e8aad2a12e776"
@@ -956,7 +956,7 @@
     {
      "cite": "CvGame.cpp:5155-5166",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 5245,
+     "line": 5258,
      "nlines": 12,
      "text_sha1": "680bc511e9df6e7111843d118cc0ab789fdfe1c5",
      "first_sha1": "2498af9367f1710c7909c1198fdd41f9be8efc74"
@@ -964,7 +964,7 @@
     {
      "cite": "CvPlayer.h:1657-1657",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1740,
+     "line": 1741,
      "nlines": 1,
      "text_sha1": "679eb95a0f2236f6b515ff6e365e7419aed3629d",
      "first_sha1": "679eb95a0f2236f6b515ff6e365e7419aed3629d"
@@ -972,7 +972,7 @@
     {
      "cite": "CvPlayer.cpp:33694-33694",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 34206,
+     "line": 34216,
      "nlines": 1,
      "text_sha1": "a043c86c9b586b31486f82d846202aff783a663b",
      "first_sha1": "a043c86c9b586b31486f82d846202aff783a663b"
@@ -996,7 +996,7 @@
     {
      "cite": "CvDllGame.cpp:88-91",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 89,
+     "line": 90,
      "nlines": 4,
      "text_sha1": "e472c840f6c247390d99f948c4515a6ceddd80e4",
      "first_sha1": "3d60565c6b1d961b7dc432373e2f302d0e72836b"
@@ -1012,7 +1012,7 @@
     {
      "cite": "CvDllPlayer.cpp:21-27",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 21,
+     "line": 22,
      "nlines": 7,
      "text_sha1": "f5acfdde3cd0c2da00b311765a9f68eda25c5ba4",
      "first_sha1": "7df843f7c2b51cc9c4015b08ba1ebaeaaaa939e9"
@@ -1038,7 +1038,7 @@
     {
      "cite": "CvDllGame.cpp:331-334",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 329,
+     "line": 330,
      "nlines": 4,
      "text_sha1": "9d48f91432e13b71d9df5645f50017d0ebfd2703",
      "first_sha1": "e1c84a59fdca11eed8d6b870bfd23968b4eab53b"
@@ -1046,7 +1046,7 @@
     {
      "cite": "CvGame.cpp:6077-6080",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6167,
+     "line": 6180,
      "nlines": 4,
      "text_sha1": "995d5637ae1c0e15656bea251b76a4e5360c7d68",
      "first_sha1": "8eb266442f54d42faa32f5871c676899c14990ad"
@@ -1067,7 +1067,7 @@
     {
      "cite": "CvDllGame.cpp:336-339",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 334,
+     "line": 335,
      "nlines": 4,
      "text_sha1": "23ca3982436804a487196ac6516bcdcaa81b11b8",
      "first_sha1": "c9f64eedab53bb2d98885f30cef8f95cbfc60b3b"
@@ -1075,7 +1075,7 @@
     {
      "cite": "CvGame.cpp:6197-6200",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6287,
+     "line": 6300,
      "nlines": 4,
      "text_sha1": "330cd8bb2daaeb69bcbbc4cd5accd7846aa70c96",
      "first_sha1": "79aaabc4f797a05801d536b4e673e8fc7cea9684"
@@ -1096,7 +1096,7 @@
     {
      "cite": "CvDllGame.cpp:356-359",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 354,
+     "line": 355,
      "nlines": 4,
      "text_sha1": "a034947675c3b0fba5417f07fc2d64b6b018f0ce",
      "first_sha1": "f17b05433f478146c1c44d0cab80baa4a0be06d5"
@@ -1104,7 +1104,7 @@
     {
      "cite": "CvGame.cpp:4709-4712",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4788,
+     "line": 4801,
      "nlines": 4,
      "text_sha1": "bae18e17d0e4f8af808815fb2a0425b94219efa7",
      "first_sha1": "a6fabe8b813198d565bc7c99ac355946c8b244aa"
@@ -1135,7 +1135,7 @@
     {
      "cite": "CvDllGame.cpp:366-369",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 364,
+     "line": 365,
      "nlines": 4,
      "text_sha1": "bde987501560a68815cd5ca61e81d7a5f5ecddcc",
      "first_sha1": "f786e78a9c06d54969917e236a684c8b52a6ad43"
@@ -1143,7 +1143,7 @@
     {
      "cite": "CvGame.cpp:6400-6403",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6509,
+     "line": 6522,
      "nlines": 4,
      "text_sha1": "089bca80b11f2078fa65497280eb8bdcdfb496bb",
      "first_sha1": "7df88fee02360f2422f8d1c87ffc73f7a21c6e63"
@@ -1151,7 +1151,7 @@
     {
      "cite": "CvGame.cpp:6394-6397",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6503,
+     "line": 6516,
      "nlines": 4,
      "text_sha1": "9c1c2456ed7d0d6dc64fb237255aa2c02551b0fd",
      "first_sha1": "6254dac1f599017046e5c9fbf38ca254ec44b292"
@@ -1173,7 +1173,7 @@
     {
      "cite": "CvDllGame.cpp:505-508",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 504,
+     "line": 505,
      "nlines": 4,
      "text_sha1": "e9422f402fb49e09f9ec1d568c5aad39f91b6156",
      "first_sha1": "2d927d596d4a0bbd877ec06c18eaaa10b0b4dd4a"
@@ -1181,7 +1181,7 @@
     {
      "cite": "CvGame.cpp:2199-2199",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 2215,
+     "line": 2228,
      "nlines": 1,
      "text_sha1": "0f52292526ab5359c538ecf60be7e3751db888e2",
      "first_sha1": "0f52292526ab5359c538ecf60be7e3751db888e2"
@@ -1189,7 +1189,7 @@
     {
      "cite": "CvGame.cpp:2306-2306",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 2322,
+     "line": 2335,
      "nlines": 1,
      "text_sha1": "699adaf2438d071e844cf326c4539039288b90ad",
      "first_sha1": "699adaf2438d071e844cf326c4539039288b90ad"
@@ -1197,7 +1197,7 @@
     {
      "cite": "CvGame.cpp:2315-2315",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 2331,
+     "line": 2344,
      "nlines": 1,
      "text_sha1": "2e128c414c17ec796b25be84b25c4eac0b462760",
      "first_sha1": "2e128c414c17ec796b25be84b25c4eac0b462760"
@@ -1228,7 +1228,7 @@
     {
      "cite": "CvGame.cpp:4674-4685",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4753,
+     "line": 4766,
      "nlines": 12,
      "text_sha1": "843e6cd7f80a73a9d9996e6916184d752059a923",
      "first_sha1": "df99074e7fe46183ee079da8c890dfda948863f0"
@@ -1260,7 +1260,7 @@
     {
      "cite": "CvGame.cpp:6077-6080",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6167,
+     "line": 6180,
      "nlines": 4,
      "text_sha1": "995d5637ae1c0e15656bea251b76a4e5360c7d68",
      "first_sha1": "8eb266442f54d42faa32f5871c676899c14990ad"
@@ -1289,7 +1289,7 @@
     {
      "cite": "CvGame.cpp:6197-6200",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6287,
+     "line": 6300,
      "nlines": 4,
      "text_sha1": "330cd8bb2daaeb69bcbbc4cd5accd7846aa70c96",
      "first_sha1": "79aaabc4f797a05801d536b4e673e8fc7cea9684"
@@ -1318,7 +1318,7 @@
     {
      "cite": "CvGlobals.cpp:4467-4475",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4755,
+     "line": 4756,
      "nlines": 9,
      "text_sha1": "1429572230ba496e24e471de0692f3d333ba04e3",
      "first_sha1": "082d7ca57ee6d43f513f3954edcfe1cb0c298698"
@@ -1351,7 +1351,7 @@
     {
      "cite": "CvGlobals.cpp:3840-3846",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4128,
+     "line": 4129,
      "nlines": 7,
      "text_sha1": "4da83ab02083f46debaedcf8c49ad5ab63a0d8ac",
      "first_sha1": "d444047357454705ba40c33f781dac1615f61551"
@@ -1382,7 +1382,7 @@
     {
      "cite": "CvGlobals.cpp:3628-3636",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 3916,
+     "line": 3917,
      "nlines": 9,
      "text_sha1": "4140996ac6cbd66374baccbac0240c667b09937a",
      "first_sha1": "904f2311f2a9decee29cf36bfcf8abe6b9a49b67"
@@ -1415,7 +1415,7 @@
     {
      "cite": "CvGlobals.cpp:5350-5355",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 5671,
+     "line": 5672,
      "nlines": 6,
      "text_sha1": "ee92b03622f4216b233a9fcb0d2691547ab346e0",
      "first_sha1": "110a3f1d36cfda82d0e4dc47225a6e1b7f12a055"
@@ -1447,7 +1447,7 @@
     {
      "cite": "CvGlobals.cpp:3810-3818",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4098,
+     "line": 4099,
      "nlines": 9,
      "text_sha1": "cd5f7f213da12e41c7ea06711adae63939f73393",
      "first_sha1": "1bd8018cc20a3649ddcbec7407c043eae2a9061e"
@@ -1488,7 +1488,7 @@
     {
      "cite": "CvDllGame.cpp:21-27",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 22,
+     "line": 23,
      "nlines": 7,
      "text_sha1": "298a344fec894f586834ee8fd15a419d59aeab74",
      "first_sha1": "957784e5afb452f32a7b33f3165c43e10db8fef2"
@@ -1554,7 +1554,7 @@
     {
      "cite": "CvGlobals.cpp:4277-4285",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4565,
+     "line": 4566,
      "nlines": 9,
      "text_sha1": "f660326ee25a0222b1c6086ea5cf83c727c777d6",
      "first_sha1": "c699c16d39bdc6001def946c4f7fa4392c668587"
@@ -1626,7 +1626,7 @@
     {
      "cite": "CvGlobals.cpp:4267-4270",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4555,
+     "line": 4556,
      "nlines": 4,
      "text_sha1": "ac6c8995cb390ac035bded5d498207ea46396451",
      "first_sha1": "3c2dab6a5b65ff2eae3d4e86bd7fce6a6811a553"
@@ -1656,7 +1656,7 @@
     {
      "cite": "CvGlobals.cpp:3780-3783",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4068,
+     "line": 4069,
      "nlines": 4,
      "text_sha1": "410e3143704125cb944288e44587548cebab67b9",
      "first_sha1": "0cdd3ebe8e0cfc4a0cdd32c92aa8d1b41f5bc10d"
@@ -1686,7 +1686,7 @@
     {
      "cite": "CvGlobals.cpp:3649-3657",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 3937,
+     "line": 3938,
      "nlines": 9,
      "text_sha1": "8d577c2bddb4ae1ed3a3e6121d04cbbadb32f527",
      "first_sha1": "f4f65169fc441950bae107341a2f7652300f3c81"
@@ -1757,7 +1757,7 @@
     {
      "cite": "CvGlobals.cpp:3790-3798",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4078,
+     "line": 4079,
      "nlines": 9,
      "text_sha1": "5fac0e49563eec6b48051b9646a35afaaaba14f0",
      "first_sha1": "1718f65a0a3d4888c70bcd7d46538fd7580a3744"
@@ -1868,7 +1868,7 @@
     {
      "cite": "CvGlobals.cpp:3749-3757",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4037,
+     "line": 4038,
      "nlines": 9,
      "text_sha1": "d97f8d0f001c91d87072d7e88dc697b6e9bcfc3d",
      "first_sha1": "3919e7e3fcfa3a984fdce8593f59f701c0f16e07"
@@ -1901,7 +1901,7 @@
     {
      "cite": "CvGlobals.cpp:3929-3937",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 4217,
+     "line": 4218,
      "nlines": 9,
      "text_sha1": "da28c974e432d11dea5469434bf20fad74c7f97c",
      "first_sha1": "9894b002a9cfbad0b9eefc29285e510d095afe19"
@@ -1934,7 +1934,7 @@
     {
      "cite": "CvGlobals.cpp:7752-7755",
      "path": "CvGameCoreDLL_Expansion2/CvGlobals.cpp",
-     "line": 8073,
+     "line": 8087,
      "nlines": 4,
      "text_sha1": "d900bfacc676fb179a47d25de168324b12220ad4",
      "first_sha1": "5b731a3b2a3e96789d995d97996cb6385a3edd48"
@@ -1962,7 +1962,7 @@
     {
      "cite": "CvDealClasses.cpp:5393-5403",
      "path": "CvGameCoreDLL_Expansion2/CvDealClasses.cpp",
-     "line": 5396,
+     "line": 5410,
      "nlines": 11,
      "text_sha1": "1de9da7c35fd918ce3d9c3f31609deb82fc01c76",
      "first_sha1": "2cf66e18ba2946dd952ef1894c69bbc13a16a7b2"
@@ -1970,7 +1970,7 @@
     {
      "cite": "CvGame.cpp:4703-4706",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4782,
+     "line": 4795,
      "nlines": 4,
      "text_sha1": "0dcbc912c8a651de3d06a1c9b68c23572885b063",
      "first_sha1": "c530b7f5c404631833dd4b45167499fbd0b685be"
@@ -2006,7 +2006,7 @@
     {
      "cite": "CvDllMap.cpp:167-175",
      "path": "CvGameCoreDLL_Expansion2/CvDllMap.cpp",
-     "line": 172,
+     "line": 173,
      "nlines": 9,
      "text_sha1": "6057f95b7aad1609348b11c056839eea8ff688f8",
      "first_sha1": "2367c2ed2dbafc0a82e95d3a506e70ad59f1e7aa"
@@ -2014,7 +2014,7 @@
     {
      "cite": "CvMap.h:242-242",
      "path": "CvGameCoreDLL_Expansion2/CvMap.h",
-     "line": 242,
+     "line": 248,
      "nlines": 1,
      "text_sha1": "5263b254f987072019a99a16cf5c03ba37b17c97",
      "first_sha1": "5263b254f987072019a99a16cf5c03ba37b17c97"
@@ -2022,7 +2022,7 @@
     {
      "cite": "CvMap.h:315-324",
      "path": "CvGameCoreDLL_Expansion2/CvMap.h",
-     "line": 315,
+     "line": 321,
      "nlines": 10,
      "text_sha1": "cd77cec3f6da17c46eb197c6e43282dcb9d42e1e",
      "first_sha1": "d902f9290b0d9d4cd5fd1a2b99cd055136febc72"
@@ -2052,7 +2052,7 @@
     {
      "cite": "CvDllMap.cpp:132-135",
      "path": "CvGameCoreDLL_Expansion2/CvDllMap.cpp",
-     "line": 137,
+     "line": 138,
      "nlines": 4,
      "text_sha1": "364a6f5dddf1a20ff234d6e5942aabc5224bfa0c",
      "first_sha1": "487b379dc4dc7da39188f3482951ada2ec9565f7"
@@ -2060,7 +2060,7 @@
     {
      "cite": "CvMap.h:247-252",
      "path": "CvGameCoreDLL_Expansion2/CvMap.h",
-     "line": 247,
+     "line": 253,
      "nlines": 6,
      "text_sha1": "605e24084dc0933068cfd19d467409509d300ae3",
      "first_sha1": "4f65f827c083b67e412e7395da20f61c4ccd7879"
@@ -2082,7 +2082,7 @@
     {
      "cite": "CvDllPlayer.cpp:223-226",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 223,
+     "line": 224,
      "nlines": 4,
      "text_sha1": "987d9f18ed05b72f96da81fb0fbba51f595703bb",
      "first_sha1": "bb9b7cd0aaada6ca6953ecf523174c0d160e1a43"
@@ -2090,7 +2090,7 @@
     {
      "cite": "CvPlayer.cpp:34605-34608",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 35124,
+     "line": 35134,
      "nlines": 4,
      "text_sha1": "43fab90432438ad2445f0a872c2b889563c27cd1",
      "first_sha1": "d501f840f09f195467045b5338fe3c9d32b3fc62"
@@ -2121,7 +2121,7 @@
     {
      "cite": "CvDllPlayer.cpp:238-241",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 238,
+     "line": 239,
      "nlines": 4,
      "text_sha1": "c5b644f0b3f28584afb25bab8b7c8a92d49b1932",
      "first_sha1": "d721bdcb60e89a1581b3ee1e1069235f3ecac077"
@@ -2129,7 +2129,7 @@
     {
      "cite": "CvPlayer.cpp:34673-34676",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 35192,
+     "line": 35202,
      "nlines": 4,
      "text_sha1": "e6c417b0cf8b96a64dbbb9bc5631427cedb70db4",
      "first_sha1": "d8dcc38256b2a84a0358995918bd87c889a36be2"
@@ -2159,7 +2159,7 @@
     {
      "cite": "CvDllPlayer.cpp:213-216",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 213,
+     "line": 214,
      "nlines": 4,
      "text_sha1": "b4572ebfeff2bc3950b0b754e6d152730b0b34ab",
      "first_sha1": "8e48a60fd8433e02e06997a140738d66b6cfc17c"
@@ -2167,7 +2167,7 @@
     {
      "cite": "CvPlayer.h:1727-1730",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1810,
+     "line": 1811,
      "nlines": 4,
      "text_sha1": "52ffafe816daae4bacdfaf17299742f1b97e2f8b",
      "first_sha1": "46686692083d49aea1a62621d72166eb8f9ef35d"
@@ -2187,7 +2187,7 @@
     {
      "cite": "CvDllPlayer.cpp:248-251",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 248,
+     "line": 249,
      "nlines": 4,
      "text_sha1": "760ec6264912e22c1f3746826d5234975d3e7611",
      "first_sha1": "a2371289ef9e38e879a8b327058ca7e9f40ce7ff"
@@ -2195,7 +2195,7 @@
     {
      "cite": "CvPlayer.cpp:34746-34749",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 35265,
+     "line": 35275,
      "nlines": 4,
      "text_sha1": "5fb9fab18640c7826cf5aaf8e9c2b0c658318d16",
      "first_sha1": "42ce4659a1fab8bcb5df7abff0ed72ab2db61e98"
@@ -2226,7 +2226,7 @@
     {
      "cite": "CvDllPlayer.cpp:243-246",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 243,
+     "line": 244,
      "nlines": 4,
      "text_sha1": "de6d9b82cb778f39978cd71fa5ec3c8aa3504cc5",
      "first_sha1": "7e59cc7f57b08105c1bade36ec9a204691b9616a"
@@ -2234,7 +2234,7 @@
     {
      "cite": "CvPlayer.h:1732-1735",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1815,
+     "line": 1816,
      "nlines": 4,
      "text_sha1": "7aa620c17e4d467c186c8f1d2d44e7d9bc87720f",
      "first_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4"
@@ -2264,7 +2264,7 @@
     {
      "cite": "CvDllPlayer.cpp:286-295",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 286,
+     "line": 287,
      "nlines": 10,
      "text_sha1": "11f16166301d5fa2cbec2d90f385b37d9c00f3dd",
      "first_sha1": "e6daf76c36b50542c76ffd8bf9f8c17853035321"
@@ -2272,7 +2272,7 @@
     {
      "cite": "CvPlayer.cpp:42593-42598",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 42577,
+     "line": 42587,
      "nlines": 6,
      "text_sha1": "328ce3a43eccd96c68d8cfe2c2800a5b771c8d39",
      "first_sha1": "a782f2845f17383bb18e261aa9a3a0fac487172c"
@@ -2288,7 +2288,7 @@
     {
      "cite": "CvPlayer.h:3779-3779",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 3780,
+     "line": 3781,
      "nlines": 1,
      "text_sha1": "73e4e4697b2e61d27b1732e661aab441d6e60f6a",
      "first_sha1": "73e4e4697b2e61d27b1732e661aab441d6e60f6a"
@@ -2326,7 +2326,7 @@
     {
      "cite": "CvDllPlayer.cpp:188-191",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 188,
+     "line": 189,
      "nlines": 4,
      "text_sha1": "f2c5cbbed558049e056db6e6efdd0c7f0eba2fd7",
      "first_sha1": "fa5c0b9b93d2bfc6f75cad3d06175985a8afe91f"
@@ -2334,7 +2334,7 @@
     {
      "cite": "CvPlayer.h:1657-1660",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1740,
+     "line": 1741,
      "nlines": 4,
      "text_sha1": "4afd2082d9081e6600f637f41724e9dda4f4529c",
      "first_sha1": "679eb95a0f2236f6b515ff6e365e7419aed3629d"
@@ -2355,7 +2355,7 @@
     {
      "cite": "CvDllPlayer.cpp:193-196",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 193,
+     "line": 194,
      "nlines": 4,
      "text_sha1": "514d075aa3762017c55ee5ff46957da622cf70ca",
      "first_sha1": "5055776078c40d1e33a06aca2ee81521e5a50219"
@@ -2363,7 +2363,7 @@
     {
      "cite": "CvPlayer.h:1662-1665",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1745,
+     "line": 1746,
      "nlines": 4,
      "text_sha1": "e87e7064609290afc2a47211eefaf6c5a3473c5e",
      "first_sha1": "049b296c4b06f7e604e4a898f74469d0ffe61d9f"
@@ -2384,7 +2384,7 @@
     {
      "cite": "CvDllPlayer.cpp:114-117",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 114,
+     "line": 115,
      "nlines": 4,
      "text_sha1": "c4f006936a98fda4dfac51e7d932f3d637acdcbb",
      "first_sha1": "ab83c022616ef3f002233eeb9c6744c22a0ee475"
@@ -2392,7 +2392,7 @@
     {
      "cite": "CvPlayer.cpp:9776-9830",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 9813,
+     "line": 9823,
      "nlines": 55,
      "text_sha1": "c52ac00dcc5f30b45f50f12f1c5ca5a605bda807",
      "first_sha1": "8fc687e427383ec802b0b28eb53a6930c5f8fa01"
@@ -2427,7 +2427,7 @@
     {
      "cite": "CvDllPlayer.cpp:183-186",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 183,
+     "line": 184,
      "nlines": 4,
      "text_sha1": "503a26388e9bab7350d4289f7d2de7122eefa9d1",
      "first_sha1": "8972c66eccb3f83b1339ecd4baa57d74ea62caab"
@@ -2435,7 +2435,7 @@
     {
      "cite": "CvPlayer.cpp:33286-33289",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 33798,
+     "line": 33808,
      "nlines": 4,
      "text_sha1": "e0dda078e0f69d17f9db9b84f51b7f3bb7e0dd3c",
      "first_sha1": "bb90a8e11fec0083b4f474024d34c5c7ae0424e1"
@@ -2466,7 +2466,7 @@
     {
      "cite": "CvDllPlayer.cpp:198-201",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 198,
+     "line": 199,
      "nlines": 4,
      "text_sha1": "22c315f23f4b65a9aaab19d821b2afa6da979f30",
      "first_sha1": "52cf27eedb5594addcde36f9b95c3cdf98cf9bbf"
@@ -2474,7 +2474,7 @@
     {
      "cite": "CvPlayer.cpp:33694-33697",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 34206,
+     "line": 34216,
      "nlines": 4,
      "text_sha1": "f02f944a927077624f26ea633a9ec34023bcc23d",
      "first_sha1": "a043c86c9b586b31486f82d846202aff783a663b"
@@ -2495,7 +2495,7 @@
     {
      "cite": "CvDllPlayer.cpp:258-261",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 258,
+     "line": 259,
      "nlines": 4,
      "text_sha1": "783960c01a3f4128c9140cc7cce962b9d6575411",
      "first_sha1": "73b06936a940e86d223dabe8269a5b65310ef76c"
@@ -2503,7 +2503,7 @@
     {
      "cite": "CvPlayer.cpp:38189-38197",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 38711,
+     "line": 38721,
      "nlines": 9,
      "text_sha1": "bfa7f3f4a5e2d6e0f66da1c215678fe17f5d2819",
      "first_sha1": "6d0c726e7281bafb28b392b783c8b8c69f40c312"
@@ -2542,7 +2542,7 @@
     {
      "cite": "CvGame.cpp:4674-4674",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4753,
+     "line": 4766,
      "nlines": 1,
      "text_sha1": "df99074e7fe46183ee079da8c890dfda948863f0",
      "first_sha1": "df99074e7fe46183ee079da8c890dfda948863f0"
@@ -3024,7 +3024,7 @@
     {
      "cite": "CvGame.cpp:6077-6077",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6167,
+     "line": 6180,
      "nlines": 1,
      "text_sha1": "8eb266442f54d42faa32f5871c676899c14990ad",
      "first_sha1": "8eb266442f54d42faa32f5871c676899c14990ad"
@@ -3228,7 +3228,7 @@
     {
      "cite": "CvPreGame.cpp:3505-3510",
      "path": "CvGameCoreDLL_Expansion2/CvPreGame.cpp",
-     "line": 3514,
+     "line": 3516,
      "nlines": 6,
      "text_sha1": "218be3c21aea4fb45cc9a8462880b1733a38bd6f",
      "first_sha1": "626bf4ed655e2ac77b6dabbc48902f7d3feb5963"
@@ -3248,7 +3248,7 @@
     {
      "cite": "CvDllTeam.cpp:89-92",
      "path": "CvGameCoreDLL_Expansion2/CvDllTeam.cpp",
-     "line": 89,
+     "line": 90,
      "nlines": 4,
      "text_sha1": "2966fef7f0355c653afc7a75be81d5d12fc5df8e",
      "first_sha1": "965312759a9a17dc3d9876da1bdb446ca2e1bb41"
@@ -3276,7 +3276,7 @@
     {
      "cite": "CvDllTeam.cpp:169-185",
      "path": "CvGameCoreDLL_Expansion2/CvDllTeam.cpp",
-     "line": 169,
+     "line": 172,
      "nlines": 17,
      "text_sha1": "547b7d0ce25c7f33aa0cf412dc0faa1d5c29c8d1",
      "first_sha1": "7f3c052d4a017ce6639beda82841f1d383407353"
@@ -3292,7 +3292,7 @@
     {
      "cite": "CvTechClasses.cpp:2322-2335",
      "path": "CvGameCoreDLL_Expansion2/CvTechClasses.cpp",
-     "line": 2328,
+     "line": 2323,
      "nlines": 14,
      "text_sha1": "dbc8b16a14754eefef51f344041d944b0dfd0780",
      "first_sha1": "8f8b75b9b01f9cb60f0dec6b98bfb98e11908e1d"
@@ -3300,7 +3300,7 @@
     {
      "cite": "CvTechClasses.cpp:2394-2397",
      "path": "CvGameCoreDLL_Expansion2/CvTechClasses.cpp",
-     "line": 2400,
+     "line": 2395,
      "nlines": 4,
      "text_sha1": "d0edb1f97cd4940ef0deabdf31572330ad48ad0c",
      "first_sha1": "85eac45e7bdbcc8846f7dbc6129db049f34bc6d4"
@@ -3333,7 +3333,7 @@
     {
      "cite": "CvUnit.cpp:19115-19126",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 19272,
+     "line": 19397,
      "nlines": 12,
      "text_sha1": "0aba4008f22190f497cc1ce072793beee59929f3",
      "first_sha1": "55f4055fc7edee4a5fa4e90c61e465a8b6fffbfc"
@@ -3364,7 +3364,7 @@
     {
      "cite": "CvUnit.cpp:14478-14482",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 14497,
+     "line": 14622,
      "nlines": 5,
      "text_sha1": "2b87976a69a7443375de9b78e2e52201de5ae4bf",
      "first_sha1": "b314e1fd415d99cbe39a7c0baac1b65fc7930ab5"
@@ -3372,7 +3372,7 @@
     {
      "cite": "CvPlayer.cpp:34605-34605",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 35124,
+     "line": 35134,
      "nlines": 1,
      "text_sha1": "d501f840f09f195467045b5338fe3c9d32b3fc62",
      "first_sha1": "d501f840f09f195467045b5338fe3c9d32b3fc62"
@@ -3413,7 +3413,7 @@
     {
      "cite": "CvUnit.cpp:14652-14656",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 14671,
+     "line": 14796,
      "nlines": 5,
      "text_sha1": "835fe13b173f87f7551da2a36afa33ec16c0bd00",
      "first_sha1": "3817ddaff6ca3648aa212367e73924c589201b1b"
@@ -3443,7 +3443,7 @@
     {
      "cite": "CvUnit.cpp:25362-25373",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 25541,
+     "line": 25658,
      "nlines": 12,
      "text_sha1": "deafea20f28caad4180dccafd06e19c43eb1a334",
      "first_sha1": "550b21549dc25d9a54b2c4e892410f75b1c5f1e7"
@@ -3475,7 +3475,7 @@
     {
      "cite": "CvUnit.h:644-647",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 643,
+     "line": 649,
      "nlines": 4,
      "text_sha1": "59cb428c76c299b4c3587d22791b1ba7a728f560",
      "first_sha1": "3ff6638809cba41ff3b44d264dfc7313ab150017"
@@ -3483,7 +3483,7 @@
     {
      "cite": "CvUnit.h:1314-1317",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1323,
+     "line": 1329,
      "nlines": 4,
      "text_sha1": "2a9756c1b3939d634cf81504d86521839add6390",
      "first_sha1": "04bdd3ce2b7d1b2d82001b7389a2a6808c1d5c83"
@@ -3491,7 +3491,7 @@
     {
      "cite": "CvUnit.h:1848-1851",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1860,
+     "line": 1866,
      "nlines": 4,
      "text_sha1": "29ffe24742f9f011988970112b8201fe5426ab3a",
      "first_sha1": "2f67a94a5c5a57bf872a7977c777bde45c6fed7a"
@@ -3543,7 +3543,7 @@
     {
      "cite": "CvUnit.h:1314-1314",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1323,
+     "line": 1329,
      "nlines": 1,
      "text_sha1": "04bdd3ce2b7d1b2d82001b7389a2a6808c1d5c83",
      "first_sha1": "04bdd3ce2b7d1b2d82001b7389a2a6808c1d5c83"
@@ -3571,7 +3571,7 @@
     {
      "cite": "CvUnit.h:1848-1848",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1860,
+     "line": 1866,
      "nlines": 1,
      "text_sha1": "2f67a94a5c5a57bf872a7977c777bde45c6fed7a",
      "first_sha1": "2f67a94a5c5a57bf872a7977c777bde45c6fed7a"
@@ -3600,7 +3600,7 @@
     {
      "cite": "CvUnit.cpp:21300-21304",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 21495,
+     "line": 21613,
      "nlines": 5,
      "text_sha1": "b508a8eba43e554e41f4ed9d3452ebb1536d84c4",
      "first_sha1": "208c159de7a71ff30600abff425567d4bb6dd4c3"
@@ -3608,7 +3608,7 @@
     {
      "cite": "CvMap.h:325-325",
      "path": "CvGameCoreDLL_Expansion2/CvMap.h",
-     "line": 325,
+     "line": 331,
      "nlines": 1,
      "text_sha1": "949a7bea565f185c7f536566d63d008909eb9e10",
      "first_sha1": "949a7bea565f185c7f536566d63d008909eb9e10"
@@ -3665,7 +3665,7 @@
     {
      "cite": "CvUnit.cpp:14545-14549",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 14564,
+     "line": 14689,
      "nlines": 5,
      "text_sha1": "5af1502fd6c5ffef55de20382c9c84f6a85d8719",
      "first_sha1": "5deb765266d9507670a246cdc91b02e56c6d0460"
@@ -3695,7 +3695,7 @@
     {
      "cite": "CvUnit.cpp:25753-25757",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 25982,
+     "line": 26099,
      "nlines": 5,
      "text_sha1": "7aae5d0a7df4042ad8916aaeb5ccae40358bd7cd",
      "first_sha1": "7cdac2f1b5fd227f8fc130f376f88b7bf2905dcd"
@@ -3726,7 +3726,7 @@
     {
      "cite": "CvUnit.cpp:25746-25750",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 25975,
+     "line": 26092,
      "nlines": 5,
      "text_sha1": "4803cf22187df2033ab80b9b3947460f773f663f",
      "first_sha1": "fb4cfd11f1545ed603480bc46a48edd84ebfb239"
@@ -3756,7 +3756,7 @@
     {
      "cite": "CvUnit.cpp:30047-30061",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 30354,
+     "line": 30404,
      "nlines": 15,
      "text_sha1": "55558e8cfcc4a10c43133a1786634b9d50a51bb0",
      "first_sha1": "3d05a3d112cab04cad83b3377d88bc1efbf37d34"
@@ -3787,7 +3787,7 @@
     {
      "cite": "CvUnit.cpp:31425-31428",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 31738,
+     "line": 31788,
      "nlines": 4,
      "text_sha1": "14097e989b3710d08c2e061562776c635d0ed59a",
      "first_sha1": "be26844e3f2f3b2d494ea6f013e3594e16002737"
@@ -3815,7 +3815,7 @@
     {
      "cite": "CvUnit.cpp:25558-25562",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 25774,
+     "line": 25891,
      "nlines": 5,
      "text_sha1": "12eee11b92101a05559f808a9afe51e3911ae760",
      "first_sha1": "cf097e44a11faf67c9fd639059997e5075d7ca91"
@@ -3845,7 +3845,7 @@
     {
      "cite": "CvUnit.cpp:22179-22184",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 22386,
+     "line": 22503,
      "nlines": 6,
      "text_sha1": "03c61460c918eb2600fafe1867b06871c9f6af97",
      "first_sha1": "61abe4ce9928605dab2d75cf7eb59ab0975a87b1"
@@ -3874,7 +3874,7 @@
     {
      "cite": "CvUnit.cpp:19068-19078",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 19225,
+     "line": 19350,
      "nlines": 11,
      "text_sha1": "f14b4a05b748795289ef2d2ff8b0c8c8a03c0829",
      "first_sha1": "8f9217f80fd971b218088fa714c0dc030a0cf059"
@@ -3905,7 +3905,7 @@
     {
      "cite": "CvUnit.cpp:19395-19431",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 19571,
+     "line": 19696,
      "nlines": 37,
      "text_sha1": "e421e79a799f9caca19632fd2283eb54bc9ee911",
      "first_sha1": "883d90d25cda3554b4b8a145153820f1180a0ce4"
@@ -3913,7 +3913,7 @@
     {
      "cite": "CvUnit.cpp:23956-23993",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 24187,
+     "line": 24304,
      "nlines": 38,
      "text_sha1": "8d4705b65a61acef15412b6b91b605200dd6926f",
      "first_sha1": "43647c4e0813574d12dc066fc6d9adba52d663aa"
@@ -3980,7 +3980,7 @@
     {
      "cite": "CvDllGame.cpp:55-77",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 56,
+     "line": 57,
      "nlines": 23,
      "text_sha1": "3daaedb45b488e51eb24083e2039264553d4168f",
      "first_sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45"
@@ -3996,7 +3996,7 @@
     {
      "cite": "CvDllGame.cpp:29-33",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 30,
+     "line": 31,
      "nlines": 5,
      "text_sha1": "25552219912bde7ff4f304f4941b786a5719e5f6",
      "first_sha1": "05fbdb133dd8e52ecc9ed7ba771aaa3257eee6b5"
@@ -4004,7 +4004,7 @@
     {
      "cite": "CvDllPlayer.cpp:29-33",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 29,
+     "line": 30,
      "nlines": 5,
      "text_sha1": "0d6f9cd319d76385cfef314f7b8de1611c191411",
      "first_sha1": "a76df92f1c316027ad5c5acbde643ffbd5ef6785"
@@ -4085,7 +4085,7 @@
     {
      "cite": "CvDllGame.cpp:361-364",
      "path": "CvGameCoreDLL_Expansion2/CvDllGame.cpp",
-     "line": 359,
+     "line": 360,
      "nlines": 4,
      "text_sha1": "70240315927d518c8251839a2c14409c85231443",
      "first_sha1": "dc10e8d86cb5a3ffc5b26305031a1fe358c10675"
@@ -4093,7 +4093,7 @@
     {
      "cite": "CvGame.cpp:8102-8108",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 8211,
+     "line": 8224,
      "nlines": 7,
      "text_sha1": "0b2fbc2787d2703c754f196d9e4b581142ff29d2",
      "first_sha1": "2657d33535e8d14da6cdbc4a790edb2812f3bb9e"
@@ -4138,7 +4138,7 @@
     {
      "cite": "CvUnit.h:1370-1374",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1379,
+     "line": 1385,
      "nlines": 5,
      "text_sha1": "75dd62cb4f7d2df96c2b4facd34ce49c7e9c2195",
      "first_sha1": "909c50e1b66974ec879a2a871edec885c4ce45de"
@@ -4169,7 +4169,7 @@
     {
      "cite": "CvUnit.h:931-939",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 930,
+     "line": 936,
      "nlines": 9,
      "text_sha1": "285cc65f059630045c47bfaa5191d36a182c62e9",
      "first_sha1": "78036373886202460c04b70f828e534e2e017293"
@@ -4198,7 +4198,7 @@
     {
      "cite": "CvUnit.h:644-647",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 643,
+     "line": 649,
      "nlines": 4,
      "text_sha1": "59cb428c76c299b4c3587d22791b1ba7a728f560",
      "first_sha1": "3ff6638809cba41ff3b44d264dfc7313ab150017"
@@ -4219,7 +4219,7 @@
     {
      "cite": "CvDllPlayer.cpp:134-137",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 134,
+     "line": 135,
      "nlines": 4,
      "text_sha1": "a68d815d3f99a07fe8fa74c7f8023aa28b240436",
      "first_sha1": "2704bf13343cd6d472e0ffd1739279432f000872"
@@ -4227,7 +4227,7 @@
     {
      "cite": "CvPlayer.cpp:10096-10106",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 10133,
+     "line": 10143,
      "nlines": 11,
      "text_sha1": "a33e9361568fee253f33bfa75dc93d25aea3f6b7",
      "first_sha1": "1abdb2733d098d677bbf8d0fcff01a5739fd63e8"
@@ -4259,7 +4259,7 @@
     {
      "cite": "CvDllPlayer.cpp:119-122",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 119,
+     "line": 120,
      "nlines": 4,
      "text_sha1": "f0976c10a8ab9450d1ff27ba3995f2dbebe0ef00",
      "first_sha1": "5a3c32c85526c2d291e4f2c7001155374e72eae0"
@@ -4267,7 +4267,7 @@
     {
      "cite": "CvPlayer.cpp:9878-9881",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 9915,
+     "line": 9925,
      "nlines": 4,
      "text_sha1": "766188443b612eb8b052ee4948f1a044bd323bdd",
      "first_sha1": "37da61cf44046147984ae47c83e0eee02506ac8c"
@@ -4289,7 +4289,7 @@
     {
      "cite": "CvDllPlayer.cpp:376-386",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 376,
+     "line": 379,
      "nlines": 11,
      "text_sha1": "8e1d090a79eb699b3d04e25266835534a1414a35",
      "first_sha1": "ae59f661af7033761df7df79eb74377210c25275"
@@ -4297,7 +4297,7 @@
     {
      "cite": "CvPlayer.cpp:44992-44995",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 45699,
+     "line": 45709,
      "nlines": 4,
      "text_sha1": "269deb08ed4c8827b0838312d6f7f2ce8a90a7d9",
      "first_sha1": "9b1cacda2a117582c5b798ef71d3e5acacc40116"
@@ -4305,7 +4305,7 @@
     {
      "cite": "CvMinorCivAI.cpp:4723-4726",
      "path": "CvGameCoreDLL_Expansion2/CvMinorCivAI.cpp",
-     "line": 4728,
+     "line": 4732,
      "nlines": 4,
      "text_sha1": "a8ac972af66b3d314c8e2d0da9b7cfe68508463a",
      "first_sha1": "b6e11a2905b89c9175588de2994c0199ceaed7a3"
@@ -4790,7 +4790,7 @@
     {
      "cite": "CvDllPlayer.cpp:371-374",
      "path": "CvGameCoreDLL_Expansion2/CvDllPlayer.cpp",
-     "line": 371,
+     "line": 374,
      "nlines": 4,
      "text_sha1": "9b6a64cfc98f5cd94335dfa445c5ea3801be5de3",
      "first_sha1": "628618e8beec49db5661395e571c707dd10f002a"
@@ -4798,7 +4798,7 @@
     {
      "cite": "CvPlayer.h:2784-2787",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 2874,
+     "line": 2875,
      "nlines": 4,
      "text_sha1": "31000b4a1110565747aae6eca502aafd2763d5b8",
      "first_sha1": "99bcf357e6d0593031a9cd79d37df316ac73e4e8"
@@ -4818,7 +4818,7 @@
     {
      "cite": "CvDllTeam.cpp:79-82",
      "path": "CvGameCoreDLL_Expansion2/CvDllTeam.cpp",
-     "line": 79,
+     "line": 80,
      "nlines": 4,
      "text_sha1": "03e1adefc37d0cab22b706c86d2fc6bfa68b9150",
      "first_sha1": "6d0c1bd88871eeea586a7a7eb7a40e4108853277"
@@ -4847,7 +4847,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:6159-6167",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 6147,
+     "line": 6149,
      "nlines": 9,
      "text_sha1": "f5fd003cb772caf8881a0ec98a8cff91fa0a594b",
      "first_sha1": "b7e68cc89a5bffb1d3e578049398dad6aeaa8fad"
@@ -4855,7 +4855,7 @@
     {
      "cite": "CvUnit.cpp:27833-27837",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 28113,
+     "line": 28163,
      "nlines": 5,
      "text_sha1": "3def16ce3d10270fa30c31ba7b911a8c46ba55ca",
      "first_sha1": "24a65f146d920b20599ac7679b0c6fa6047e66b9"
@@ -4904,7 +4904,7 @@
     {
      "cite": "Lua/CvLuaCity.cpp:2600-2614",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp",
-     "line": 2588,
+     "line": 2622,
      "nlines": 15,
      "text_sha1": "bb31d1100e7f3a5c0d811abdb4df1b191fad7ee5",
      "first_sha1": "d9afbb55f1bdf5f1f0b31af0c5abaf55b5ae9d66"
@@ -4912,7 +4912,7 @@
     {
      "cite": "CvBuildingClasses.cpp:5544-5555",
      "path": "CvGameCoreDLL_Expansion2/CvBuildingClasses.cpp",
-     "line": 5561,
+     "line": 5517,
      "nlines": 12,
      "text_sha1": "30e63f5e3574c9274716fbcd50338e40560b7632",
      "first_sha1": "cfb67094591378026bb2c5d5e9ab16f773b1b594"
@@ -4920,7 +4920,7 @@
     {
      "cite": "CvBuildingClasses.cpp:5946-5951",
      "path": "CvGameCoreDLL_Expansion2/CvBuildingClasses.cpp",
-     "line": 5963,
+     "line": 5919,
      "nlines": 6,
      "text_sha1": "3dcfa1521afbe13d2a6a98c3429366e91b4426ee",
      "first_sha1": "06784a672c5b2f918b484f34a69df7b85e969234"
@@ -4928,7 +4928,7 @@
     {
      "cite": "CvBuildingClasses.cpp:6240-6245",
      "path": "CvGameCoreDLL_Expansion2/CvBuildingClasses.cpp",
-     "line": 6261,
+     "line": 6217,
      "nlines": 6,
      "text_sha1": "35106f71e2fbbc492ee1c13aa00f3e05ae187422",
      "first_sha1": "1678a1893e0ab1eab08c65017154c1f125461090"
@@ -4959,7 +4959,7 @@
     {
      "cite": "Lua/CvLuaCity.cpp:4547-4550",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp",
-     "line": 4544,
+     "line": 4578,
      "nlines": 4,
      "text_sha1": "aaeca2c28ca631aa6185938c3b53e2da6e22633c",
      "first_sha1": "e2b60c6c9673300e616c90961b57134cbdcc95d4"
@@ -4989,7 +4989,7 @@
     {
      "cite": "Lua/CvLuaCity.cpp:5924-5931",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp",
-     "line": 5927,
+     "line": 5961,
      "nlines": 8,
      "text_sha1": "7b3001ba1243b187c4bd4447e978ac1063252ca3",
      "first_sha1": "dcaf2083ba571c2c9ce079cdf513cffc55108503"
@@ -4997,7 +4997,7 @@
     {
      "cite": "CvCorporationClasses.cpp:1703-1706",
      "path": "CvGameCoreDLL_Expansion2/CvCorporationClasses.cpp",
-     "line": 1708,
+     "line": 1697,
      "nlines": 4,
      "text_sha1": "9bc367171e60533ff8e804652047203d5827701b",
      "first_sha1": "d56d2caaf188fd8266a2ad8c3d3d2f7ecdff5ba5"
@@ -5005,7 +5005,7 @@
     {
      "cite": "CvCity.cpp:25720-25749",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 25762,
+     "line": 25779,
      "nlines": 30,
      "text_sha1": "a2536515059f1e5781c5c39b308d9fcf47645c4d",
      "first_sha1": "708623507de1e55e3c82d77ab6333ec78e830ebc"
@@ -5013,7 +5013,7 @@
     {
      "cite": "CvCorporationClasses.cpp:1734-1746",
      "path": "CvGameCoreDLL_Expansion2/CvCorporationClasses.cpp",
-     "line": 1739,
+     "line": 1728,
      "nlines": 13,
      "text_sha1": "8a360a5481ac9c19efcc7ca404733a54da806f16",
      "first_sha1": "1580d5ed71630393f680efe453957cae2bff77d1"
@@ -5021,7 +5021,7 @@
     {
      "cite": "CvCity.cpp:34391-34405",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 34447,
+     "line": 34464,
      "nlines": 15,
      "text_sha1": "d02773dc846f9ee7e6779f3012c8668692968026",
      "first_sha1": "ba2bdd8cfb6fda0498b2d71088a25804d288b163"
@@ -5029,7 +5029,7 @@
     {
      "cite": "CvBuildingClasses.cpp:5577-5590",
      "path": "CvGameCoreDLL_Expansion2/CvBuildingClasses.cpp",
-     "line": 5594,
+     "line": 5550,
      "nlines": 14,
      "text_sha1": "8bc0c1886d42581720f34fb943e9efb0cda8ade8",
      "first_sha1": "3b64a163161b62495560554b1d003c7fc34e9d79"
@@ -5037,7 +5037,7 @@
     {
      "cite": "CvCity.cpp:34386-34389",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 34442,
+     "line": 34459,
      "nlines": 4,
      "text_sha1": "6ef1118133a3a9d156724f1bd38c9bd9c6106b76",
      "first_sha1": "05b03447beaf4197a10d1bea2afa219cffdd020d"
@@ -5093,7 +5093,7 @@
     {
      "cite": "CvGame.cpp:14238-14245",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 14365,
+     "line": 14378,
      "nlines": 8,
      "text_sha1": "12574122192500e62d0614d0875a82fc0329940c",
      "first_sha1": "5feccd834b850203c0da29c055bb1b92d5105f5f"
@@ -5101,7 +5101,7 @@
     {
      "cite": "CvCorporationClasses.cpp:1734-1746",
      "path": "CvGameCoreDLL_Expansion2/CvCorporationClasses.cpp",
-     "line": 1739,
+     "line": 1728,
      "nlines": 13,
      "text_sha1": "8a360a5481ac9c19efcc7ca404733a54da806f16",
      "first_sha1": "1580d5ed71630393f680efe453957cae2bff77d1"
@@ -5136,7 +5136,7 @@
     {
      "cite": "CvGame.cpp:6278-6281",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6368,
+     "line": 6381,
      "nlines": 4,
      "text_sha1": "709e5e22e03a1636496ee599d71aa0ba63a93d07",
      "first_sha1": "3817fc88acc39c5d464978ef993f95512906912a"
@@ -5199,7 +5199,7 @@
     {
      "cite": "CvMap.h:315-324",
      "path": "CvGameCoreDLL_Expansion2/CvMap.h",
-     "line": 315,
+     "line": 321,
      "nlines": 10,
      "text_sha1": "cd77cec3f6da17c46eb197c6e43282dcb9d42e1e",
      "first_sha1": "d902f9290b0d9d4cd5fd1a2b99cd055136febc72"
@@ -5231,7 +5231,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:10188-10191",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 10461,
+     "line": 10462,
      "nlines": 4,
      "text_sha1": "85258c574def01527564ff47d243458339db8a21",
      "first_sha1": "c07e7a415e757ff9da2d05e555c08f1274adf201"
@@ -5239,7 +5239,7 @@
     {
      "cite": "CvPlayer.h:1687-1690",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1740,
+     "line": 1741,
      "nlines": 4,
      "text_sha1": "4afd2082d9081e6600f637f41724e9dda4f4529c",
      "first_sha1": "679eb95a0f2236f6b515ff6e365e7419aed3629d"
@@ -5261,7 +5261,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:10299-10302",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 10572,
+     "line": 10573,
      "nlines": 4,
      "text_sha1": "150746718ca70af68189bc9fc0295bdd3cb60adb",
      "first_sha1": "6cfb16370c8b6fe2889f61e4e75a95f07dfe69ff"
@@ -5269,7 +5269,7 @@
     {
      "cite": "CvPlayer.h:1762-1762",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1815,
+     "line": 1816,
      "nlines": 1,
      "text_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4",
      "first_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4"
@@ -5291,7 +5291,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:8905-8908",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 8963,
+     "line": 8964,
      "nlines": 4,
      "text_sha1": "73649f15cb312494cb0175f221c23db6c5464b82",
      "first_sha1": "f7ea7324c563da03a2a38d05ceecd1cd0d7375a8"
@@ -5299,7 +5299,7 @@
     {
      "cite": "CvPlayer.cpp:33286-33289",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 33798,
+     "line": 33808,
      "nlines": 4,
      "text_sha1": "e0dda078e0f69d17f9db9b84f51b7f3bb7e0dd3c",
      "first_sha1": "bb90a8e11fec0083b4f474024d34c5c7ae0424e1"
@@ -5307,7 +5307,7 @@
     {
      "cite": "CvPlayer.h:1762-1762",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1815,
+     "line": 1816,
      "nlines": 1,
      "text_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4",
      "first_sha1": "60ccb1203fe9fbd2aabb066fa9e29eb6c00507b4"
@@ -5339,7 +5339,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:9390-9404",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 9390,
+     "line": 9391,
      "nlines": 15,
      "text_sha1": "1f0a6d6add4ff6096085e386285b0599379894ed",
      "first_sha1": "c7d5f14e944d729f1a93cc5f0c9ea4c77dcb7d5f"
@@ -5347,7 +5347,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:9138-9141",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 9138,
+     "line": 9139,
      "nlines": 4,
      "text_sha1": "ae28a728f8f839052b0a55a446a601acd3a4d090",
      "first_sha1": "83be421227777b795d86f591644b58040185f35c"
@@ -5355,7 +5355,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:9099-9118",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 9099,
+     "line": 9100,
      "nlines": 20,
      "text_sha1": "ddaeb9e1314d341e355cd41ff46ca14b8835de52",
      "first_sha1": "5593acdb0dfe43073531ae4ea98f4e87eaf61f93"
@@ -5363,7 +5363,7 @@
     {
      "cite": "CvPlayer.cpp:45725-45728",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 45699,
+     "line": 45709,
      "nlines": 4,
      "text_sha1": "269deb08ed4c8827b0838312d6f7f2ce8a90a7d9",
      "first_sha1": "9b1cacda2a117582c5b798ef71d3e5acacc40116"
@@ -5371,7 +5371,7 @@
     {
      "cite": "CvMinorCivAI.cpp:7549-7568",
      "path": "CvGameCoreDLL_Expansion2/CvMinorCivAI.cpp",
-     "line": 7549,
+     "line": 7555,
      "nlines": 20,
      "text_sha1": "5e9b8407ac388ef9a51b22071ce94969166bed03",
      "first_sha1": "c1a016acf1f75733940a8e7848ab0fe39c556c5e"
@@ -5379,7 +5379,7 @@
     {
      "cite": "CvMinorCivAI.cpp:2391-2394",
      "path": "CvGameCoreDLL_Expansion2/CvMinorCivAI.cpp",
-     "line": 2391,
+     "line": 2395,
      "nlines": 4,
      "text_sha1": "eeafcd2c68dc8f13caa57e863c452f6efc001405",
      "first_sha1": "632e2e4513604b7dabefe387290faaa435e94e87"
@@ -5431,7 +5431,7 @@
     {
      "cite": "CvPlayer.cpp:42209-42212",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 42193,
+     "line": 42203,
      "nlines": 4,
      "text_sha1": "847814faddba7dc6d928090aa59fa869dd70f25d",
      "first_sha1": "df4eae4de722ca47348c067ee18774b09a18b889"
@@ -5487,7 +5487,7 @@
     {
      "cite": "CvGame.cpp:6077-6080",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 6167,
+     "line": 6180,
      "nlines": 4,
      "text_sha1": "995d5637ae1c0e15656bea251b76a4e5360c7d68",
      "first_sha1": "8eb266442f54d42faa32f5871c676899c14990ad"
@@ -5570,6 +5570,87 @@
   },
   {
    "kind": "lua",
+   "key": "Plot.CalculateYield",
+   "verdict": "pure",
+   "row_sha1": "d1063140ec9a571fbcf50ae645bbf7b99bdbd626",
+   "citations": [
+    {
+     "cite": "Lua/CvLuaPlot.cpp:1802-1810",
+     "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlot.cpp",
+     "line": 1802,
+     "nlines": 9,
+     "text_sha1": "eb55fc75c40ec23127d5280a6580aad5816726ea",
+     "first_sha1": "0f8577d1f421b4fb076c1ef53e0c1bb655890a4b"
+    },
+    {
+     "cite": "CvPlot.cpp:11382-11417",
+     "path": "CvGameCoreDLL_Expansion2/CvPlot.cpp",
+     "line": 11382,
+     "nlines": 36,
+     "text_sha1": "64c155ccd3df7706a1472a5761e6c542dec7f344",
+     "first_sha1": "c507b3cdc4347ee13da9b83b13b5abf88639940a"
+    },
+    {
+     "cite": "CvPlot.cpp:11420-11489",
+     "path": "CvGameCoreDLL_Expansion2/CvPlot.cpp",
+     "line": 11420,
+     "nlines": 70,
+     "text_sha1": "5d61b3eca2011b7314380e27e58739c5af2cde12",
+     "first_sha1": "cd6c72c319ac3ba1c926f08d9aedd10468c0cc51"
+    }
+   ],
+   "callees": [
+    "CHECK_PLOT_VALID",
+    "GET_PLAYER",
+    "GetBeliefInPantheon",
+    "GetCityReligions",
+    "GetEntry",
+    "GetGameBeliefs",
+    "GetGameReligions",
+    "GetInstance",
+    "GetReligion",
+    "GetReligiousMajority",
+    "GetSecondaryReligionPantheonBelief",
+    "HasCreatedPantheon",
+    "IsImprovementPillaged",
+    "IsPantheonBeliefInReligion",
+    "IsRoutePillaged",
+    "calculateImprovementYield",
+    "calculateNatureYield",
+    "calculatePlayerYield",
+    "calculateReligionImprovementYield",
+    "calculateReligionNatureYield",
+    "calculateYield",
+    "calculateYieldFast",
+    "getActivePlayer",
+    "getActiveTeam",
+    "getEffectiveOwningCity",
+    "getFeatureType",
+    "getGame",
+    "getImprovementType",
+    "getOwner",
+    "getResourceType",
+    "getRevealedImprovementType",
+    "getRevealedOwner",
+    "getRevealedRouteType",
+    "getRouteType",
+    "getTeam",
+    "getTerrainType",
+    "getYield",
+    "isDebugMode",
+    "isIce",
+    "isPotentialCityWork",
+    "lCalculateYield",
+    "luaL_optbool",
+    "lua_pushinteger",
+    "max",
+    "size"
+   ],
+   "unresolved": [],
+   "cited_at": "35ed84e90"
+  },
+  {
+   "kind": "lua",
    "key": "Plot.IsHills",
    "verdict": "pure",
    "row_sha1": "de13b6e20759287b5c1042cd096b1008f53b1eeb",
@@ -5607,7 +5688,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:1438-1445",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 1427,
+     "line": 1429,
      "nlines": 8,
      "text_sha1": "94ebe80e4de3d68bf22e06e8c66902c8658b4cf6",
      "first_sha1": "07ffbdb86f76baa83fa8a814ce0ca2d72b32e0a1"
@@ -5615,7 +5696,7 @@
     {
      "cite": "CvUnit.h:644-647",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 643,
+     "line": 649,
      "nlines": 4,
      "text_sha1": "59cb428c76c299b4c3587d22791b1ba7a728f560",
      "first_sha1": "3ff6638809cba41ff3b44d264dfc7313ab150017"
@@ -5638,7 +5719,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:2443-2450",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 2431,
+     "line": 2433,
      "nlines": 8,
      "text_sha1": "f02d83d559eaae079b1c197561a28fe718b3cc9c",
      "first_sha1": "68c92149cdc614eb1b1f99f37004fa2fe3b4699a"
@@ -5646,7 +5727,7 @@
     {
      "cite": "CvUnit.cpp:14652-14656",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 14671,
+     "line": 14796,
      "nlines": 5,
      "text_sha1": "835fe13b173f87f7551da2a36afa33ec16c0bd00",
      "first_sha1": "3817ddaff6ca3648aa212367e73924c589201b1b"
@@ -5671,7 +5752,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:4800-4807",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 4788,
+     "line": 4790,
      "nlines": 8,
      "text_sha1": "cf592f8a0893933b7ad6bb9974259363e1142067",
      "first_sha1": "db0fb9dac4e13747669fbcb142e96e26462bc955"
@@ -5679,7 +5760,7 @@
     {
      "cite": "CvUnit.h:1372-1376",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1381,
+     "line": 1387,
      "nlines": 5,
      "text_sha1": "3895af6868973753dc098e45646637c49e32dc39",
      "first_sha1": "67606c4350f4e00b0a31d511584b5f96ce63e7a4"
@@ -5703,7 +5784,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:5569-5576",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 5557,
+     "line": 5559,
      "nlines": 8,
      "text_sha1": "b43934ddee4d706688808b63cff36c45fad9c821",
      "first_sha1": "57442782c18ddb89bf46d09ad7cbabde943221c5"
@@ -5711,7 +5792,7 @@
     {
      "cite": "CvUnit.h:1848-1848",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.h",
-     "line": 1860,
+     "line": 1866,
      "nlines": 1,
      "text_sha1": "2f67a94a5c5a57bf872a7977c777bde45c6fed7a",
      "first_sha1": "2f67a94a5c5a57bf872a7977c777bde45c6fed7a"
@@ -5734,7 +5815,7 @@
     {
      "cite": "Lua/CvLuaUnit.cpp:3115-3122",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaUnit.cpp",
-     "line": 3103,
+     "line": 3105,
      "nlines": 8,
      "text_sha1": "b84d826b2bf1ef825e5d85467fd8662c7bcceaa9",
      "first_sha1": "dadfa7fd664040d9059c74db616b4b21c90a1671"
@@ -5742,7 +5823,7 @@
     {
      "cite": "CvUnit.cpp:16216-16219",
      "path": "CvGameCoreDLL_Expansion2/CvUnit.cpp",
-     "line": 16235,
+     "line": 16360,
      "nlines": 4,
      "text_sha1": "2bdc890e88745d0b59985d7f5e5d53fde66712e0",
      "first_sha1": "95ee3673f3ac92f8f87fa611e588ea8a29fe47f2"
@@ -5773,7 +5854,7 @@
     {
      "cite": "CvGame.cpp:4825-4828",
      "path": "CvGameCoreDLL_Expansion2/CvGame.cpp",
-     "line": 4904,
+     "line": 4917,
      "nlines": 4,
      "text_sha1": "26c828c82ead1cc0c1759b590db1b0af30651116",
      "first_sha1": "4f38ce25ad96e066ebf33163ace47d84e0793273"
@@ -5804,7 +5885,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:10194-10197",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 10467,
+     "line": 10468,
      "nlines": 4,
      "text_sha1": "94ffdf8be16092b2f8c165b55c527aebfd376fc7",
      "first_sha1": "3e1a990ce992c72d8ee54bb9607b64242af09eb4"
@@ -5812,7 +5893,7 @@
     {
      "cite": "CvPlayer.h:1692-1695",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.h",
-     "line": 1745,
+     "line": 1746,
      "nlines": 4,
      "text_sha1": "e87e7064609290afc2a47211eefaf6c5a3473c5e",
      "first_sha1": "049b296c4b06f7e604e4a898f74469d0ffe61d9f"
@@ -5864,7 +5945,7 @@
     {
      "cite": "Lua/CvLuaCity.cpp:2495-2498",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp",
-     "line": 2483,
+     "line": 2517,
      "nlines": 4,
      "text_sha1": "14be45da2e9259f9a270e780de315b3a9511430c",
      "first_sha1": "ae73c4da58d3f0c4ce98fbe40d1149cb815a0679"
@@ -5872,7 +5953,7 @@
     {
      "cite": "CvCity.cpp:15306-15310",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 15339,
+     "line": 15341,
      "nlines": 5,
      "text_sha1": "940887e02b4535cef8bfba2768d9b4cd16be44ea",
      "first_sha1": "8a7ceaf1e7e1f0806d3d504c46b161fabfdcfbc5"
@@ -5880,7 +5961,7 @@
     {
      "cite": "CvPlayer.cpp:31719-31722",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 32228,
+     "line": 32238,
      "nlines": 4,
      "text_sha1": "cd273ce18c1b0a2f7f09dfe3792c26bee0f907d3",
      "first_sha1": "231e56b2c44cc6fde6242112ea41953e650f4573"
@@ -5907,7 +5988,7 @@
     {
      "cite": "Lua/CvLuaCity.cpp:5388-5395",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaCity.cpp",
-     "line": 5391,
+     "line": 5425,
      "nlines": 8,
      "text_sha1": "720bc8794482b1eeb8d4cc3b49fe133362c7745d",
      "first_sha1": "d3e8014a8b2e64dada3f49924caac09002cd00d9"
@@ -5915,7 +5996,7 @@
     {
      "cite": "CvCity.cpp:34215-34229",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 34271,
+     "line": 34288,
      "nlines": 15,
      "text_sha1": "bfcf9d237946c531dd72f09f8eefe1108453a7a4",
      "first_sha1": "8d9d6740eec2a0f95b54be2f718bb84531418766"
@@ -5923,7 +6004,7 @@
     {
      "cite": "CvCity.cpp:16538-16542",
      "path": "CvGameCoreDLL_Expansion2/CvCity.cpp",
-     "line": 16572,
+     "line": 16581,
      "nlines": 5,
      "text_sha1": "2787868b9884052c28e5f6804e9fc6a9dac22a4b",
      "first_sha1": "c80776a92531b891c5d714254846c636637db9f6"
@@ -5951,7 +6032,7 @@
     {
      "cite": "Lua/CvLuaPlayer.cpp:8653-8660",
      "path": "CvGameCoreDLL_Expansion2/Lua/CvLuaPlayer.cpp",
-     "line": 8736,
+     "line": 8737,
      "nlines": 8,
      "text_sha1": "a219f13ea1e56b981761fbca8d616631dd18e0a8",
      "first_sha1": "423a3229a2b1e17949a606d98d95c61414e40ab0"
@@ -5959,7 +6040,7 @@
     {
      "cite": "CvPlayer.cpp:32239-32242",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 32223,
+     "line": 32233,
      "nlines": 4,
      "text_sha1": "387a45578e8960dbcf022f19b56fb4dfc8e972d0",
      "first_sha1": "774a2c6da0046d03869011e8f5b30bae4d944d6e"
@@ -5967,7 +6048,7 @@
     {
      "cite": "CvPlayer.cpp:42209-42212",
      "path": "CvGameCoreDLL_Expansion2/CvPlayer.cpp",
-     "line": 42193,
+     "line": 42203,
      "nlines": 4,
      "text_sha1": "847814faddba7dc6d928090aa59fa869dd70f25d",
      "first_sha1": "df4eae4de722ca47348c067ee18774b09a18b889"
@@ -6275,6 +6356,7 @@
    "2aea298b413ce1cf4d91e4f27ff2632aa4cecab4",
    "468b84ec406b16e35a5cabcd26d49b48c2e9c891",
    "4c8bbfdc04910db81ab61bfaccc5cca99240a7c3",
+   "568090c2b2ff105ef59577fcb3f9ccd3e5d4826b",
    "62f54744ac6e29a2f7961e5d3334ff942b16e552",
    "7ee41a2a1b5cac70857c1e152d4ed39a508512e8",
    "b57952feebae9ce0cdde3dd9210cf8784f6ce806",
@@ -6329,6 +6411,9 @@
   "GetBaseCombatStrength": [
    "22913a079f835f982c1b87af0dc2184d14aedfb8"
   ],
+  "GetBeliefInPantheon": [
+   "50be3f07b52b41e239bb5974b45a222be1011ff6"
+  ],
   "GetBit": [
    "876f399cb9aa3de4b788f68d69b7e9fdd483a82c",
    "9174df88b1c0563e72d07f22efa8b43a5c4fa205",
@@ -6352,6 +6437,9 @@
   ],
   "GetCityBuildings": [
    "6d69c660c1b09758455bc21a2279139285059916"
+  ],
+  "GetCityReligions": [
+   "f2b06a56206e73c77672a82bdbf71e4134300000"
   ],
   "GetCivilizationInfo": [
    "83ec2c5561f53d8e8049ed61543a7066b9d6db82"
@@ -6426,6 +6514,34 @@
    "5e8b94e1ab345824df72e4f0ac142f863bfa9ac1",
    "c58618eec1999a5d5ccbf5b785ac1d707f8b4c47"
   ],
+  "GetEntry": [
+   "051b8decf04790d51b34d8d9725de7dac435cd97",
+   "08b02985a2eb69d905229b1fb2a5c37a6528fecb",
+   "0d00f6ebf3c3db0e36120d7c2230979552b096c1",
+   "194824d9eb1dcef4d322bfed7513065894082b25",
+   "1f2ad47e4aa95d8b3b2a8ccd285625527dbb4bbd",
+   "254c5323944ec3d439431c6272c653fd4cab7081",
+   "32f07afe1e048d22b2c63c9ad25881e0d744361e",
+   "3ac59c4bb1b60ad3385f6292b91e56a98bf105be",
+   "3eb2c9b5d43a15cb7bbde821b4c94f3e2e8aee90",
+   "44bfb3f0591234552b7cb915e38042d69fdba433",
+   "526f37832f181e663954572a5a5b54aaa125609f",
+   "76295dbef161cfcc8148c73b404648c3041c3690",
+   "7d1202c8ec12abeef83ccef8cf71a93f63fbce4c",
+   "7ef857a0834d8dcf893d9a5cfaaea774b9d38850",
+   "94814401a218cb87a983ce0efe71d5fb1fbbd522",
+   "9f23ab96e6f3507dcbb8d4c7fc6f000699b43796",
+   "a64718c1259207750ab7df7516b619482dc42671",
+   "a8cfa94567d2006a385b79309ff0f09261be1a3e",
+   "aa230f20cd12c690fc711099409866c231db908d",
+   "b52d5fabb873e3efb52e78bda23252fcd9577c20",
+   "bcad9d7f9004c5b5da15e05988667a9434acb0fe",
+   "ca3b60eb55f3b21acca9e82f515c2793a1fed4e0",
+   "ca4405adf51d800c27b6a4373a021f5d1d8fdc8d",
+   "dcd0dfdafa25e4924e5b1ced3b6dc0f867e5b79c",
+   "df331f375139def0464b15c9fd2e5d8c9ed5938e",
+   "f2c73e22430a4947917e4c3cabd7f4bb427261b0"
+  ],
   "GetEraInfo": [
    "3331f596ebab7170aff45df619b2153ebc1f1104"
   ],
@@ -6464,6 +6580,9 @@
   "GetGameAsynch": [
    "65c42b7300ca75070552fd9ba34c140417787011"
   ],
+  "GetGameBeliefs": [
+   "0c0f827fa61266fd7d1dc80b1bcd318d10859fcf"
+  ],
   "GetGameCoreLock": [],
   "GetGameCorporations": [
    "28ae837ad5f9606ea7a8fb7ad4f66dea6cc0aaef",
@@ -6476,9 +6595,13 @@
   "GetGameOption": [
    "11d54cb1fba858202489ea17447c60d8cfef262c",
    "487b3dfc4fcec3775cb7b785137113f6086cd34e",
-   "69daf8f8d64e1dda545ad741898d213cbe708fa7",
    "9067305e77d6f53ea8a07a7b47de07fc54cb8d9f",
-   "9ca3a81971bf11a4756e11c7771389d3a03dd1b7"
+   "9ca3a81971bf11a4756e11c7771389d3a03dd1b7",
+   "be29481ffcf85f0a66c190086268615899328a16"
+  ],
+  "GetGameReligions": [
+   "d9c5483c2c1a9277ac2c6fae3ae21b6d77ceed3b",
+   "d9d2268d55ea251b42d0713b630062c211b928b9"
   ],
   "GetGameState": [
    "6b674f2593f903ed3f677dfcbbebe8c65bd894ac",
@@ -6813,6 +6936,15 @@
    "e8e4532095f6c292d8e17492726c84a0ae58fcf4",
    "fa3d0399d2c286a4ee625419afdffb0e72b5aa5c"
   ],
+  "GetReligion": [
+   "3429951863bdfae6bf70e6d062dd90f1b7b949c7",
+   "733fdf4e92a489748abe0800b6e9666217585b48",
+   "8e92a3f323dee19da27e5c26a78e48737ca7ec5d",
+   "c503fe25d3111c2b34be87840d0a3e54154172fd"
+  ],
+  "GetReligiousMajority": [
+   "40e428bcbd6873afb8324d43ed0e288cf08a439d"
+  ],
   "GetResourceInfo": [
    "64c670444d96bc5d197671a0c95b3c368809fb6e"
   ],
@@ -6821,6 +6953,9 @@
   ],
   "GetScriptSystemUtility": [
    "ba9ad982ba9d6f63a3b3c37a59a0d8265e1cf05a"
+  ],
+  "GetSecondaryReligionPantheonBelief": [
+   "d8548b441d14cea1010f4545bbefaf74585ca973"
   ],
   "GetTeam": [
    "620b0d281bb265f04e3d50e2a822bac13731ad75",
@@ -6955,6 +7090,10 @@
    "325be76bbcc1fac2706d2dc8d84847c02826edc8",
    "80c6a7f91ea53a939395b96259204d80d74c5798",
    "d3915488b1bf1ce743dd79ba560a1d5a809b397f"
+  ],
+  "HasCreatedPantheon": [
+   "0ba6215852d0dbd58aec08f39aecd78ddbad563a",
+   "91ba412bcb1a7ee592dc716cc4c1b1d053e8dbaf"
   ],
   "HasMadeProposal": [
    "8174f6a1da840b2b463fb645addda6ede694310f",
@@ -7095,6 +7234,10 @@
   "IsHuman": [
    "982a0e69e0bc78fffa86d9bdc37747fa319cab5f"
   ],
+  "IsImprovementPillaged": [
+   "8885f96691ba5854fa8fc6090e2ab3498accdb3d",
+   "a97b6a64b395cd198b51f2d924993b2ed95cddac"
+  ],
   "IsInvisible": [
    "9910c6df630093012a5a904c214469fd58f973b9"
   ],
@@ -7131,6 +7274,9 @@
   "IsOptionKey": [
    "40af396e7ab7451ac6e770a85bb761ab8b94ba2e"
   ],
+  "IsPantheonBeliefInReligion": [
+   "5921dac6e2615b907d167f0391229cb11af1abd8"
+  ],
   "IsPaused": [
    "8403918feae7a8099f98f2b634f4a2415c3f7aa2",
    "ee6da84627ce7f9683206989928671561f3b16f6"
@@ -7146,6 +7292,10 @@
    "c45683dac1e088ca6a428ca22d6be9f7bf25ed17",
    "cfd103b9f9af828aeabc2ec43d9d5c79dedc2138"
   ],
+  "IsRoutePillaged": [
+   "332bd04b41565dfe957e10779ff51868e2c1a5a2",
+   "8b29e706f768448b2c685ce083dac50b49068b98"
+  ],
   "IsTurnActive": [
    "f0d30137b5150d5775c4e3f2ec25129970dfd872"
   ],
@@ -7153,7 +7303,9 @@
    "16f9bb2843603cbb752e1654fb7412fd2cc59961"
   ],
   "Key": [
-   "25892b49029d9e9f1b21f4ee13c588ac631317b1"
+   "25892b49029d9e9f1b21f4ee13c588ac631317b1",
+   "855874a9130a2afa4e02b42ba1394ef925c6a1b0",
+   "c2d4d5de81ecca98445289045752a85186cb7b22"
   ],
   "LeaveCriticalSection": [],
   "OBJECT_VALIDATE_DEFINITION": [
@@ -7262,6 +7414,7 @@
    "1ade9aa732396ef3984cc0b0eb8fcabaf5fb528f",
    "1efb7dc4838cd62d77ff966cf7d09cba85c3ca09",
    "2ad503cdb43b7e676d7993e9afc4eeb70a1bed59",
+   "37f73e3227346b3e6cf1baff7788041d96e8b0df",
    "405bfa61d53cc5044104e0fbfc9d29d0bd637491",
    "41ba90a422132c79305d9cce07903ba2fb423307",
    "59f0b9191116472ee835ec2a46b59d8b9b76ea37",
@@ -7275,6 +7428,27 @@
    "eff805de7a57913234c64881733993d27bcfcdf8"
   ],
   "c_str": [],
+  "calculateImprovementYield": [
+   "50403eb14557135b145c037b39482ce46f7c1e56"
+  ],
+  "calculateNatureYield": [
+   "a2febaa9743b444e845d595bff1bcdff93325af8"
+  ],
+  "calculatePlayerYield": [
+   "4e1e6a991a9f6d7df4f1fe4cddb51da7c273dcfc"
+  ],
+  "calculateReligionImprovementYield": [
+   "e1d7760413b6f18d6208725245c4dcb679fd62a5"
+  ],
+  "calculateReligionNatureYield": [
+   "034a1da0da5bb4178d57c88568370fea98b56a0d"
+  ],
+  "calculateYield": [
+   "b481d61e9b4303b297e0ef3fa92798ffea120d20"
+  ],
+  "calculateYieldFast": [
+   "8e2e7d389288418c3ed44225ba06df7a22d6eb72"
+  ],
   "canEmbarkAllWaterPassage": [
    "23434eb491bc82b94fc1aa31c8609adc0f592598"
   ],
@@ -7296,6 +7470,7 @@
    "a73db4a906d2ebba0ad773a750d5557c4a471441"
   ],
   "empty": [
+   "0423f1816561f35891395026d79052f0980ff302",
    "145d1591d3f54cb01e42d1a0b228ba04cc71686b",
    "1de1a1d4af0b54df03c8e7bf4c2f71ab730ae488",
    "6282f7b9be2dd429d846dbd891738b7ddf0d00e3",
@@ -7322,9 +7497,11 @@
    "b1a83868f9f6266da779437832e5fcf27cc19906",
    "b242b01194814d836e49c0c5ade8db14deec8f98",
    "e7cf9908744231d9a5b6f7d4ce3352af10e73ac6",
+   "eed60658ed5166d2e41cfda35b8229e767e1cd96",
    "f1d2db52da8760e05d89ddf0f4473a35e9ac469e"
   ],
   "find": [
+   "03946e99c82bf83b4885b1af92e4390c9a23a716",
    "305e698d2555dca99f314fe1e34db91bed736213",
    "f83976c4c7f909a57cfb3a59e08ab76aea9336d2",
    "fe2e8537d5a8d08050b6efd401ddcbfe50689557"
@@ -7437,6 +7614,9 @@
   "getDomainType": [
    "369613bcdfa4c7bdaa8aad69336ca7de5da34ed3",
    "38e45d15444e0b94c4a3f6eb3b3e7dbe8d2fa833"
+  ],
+  "getEffectiveOwningCity": [
+   "638be1aeb18de3e1cdb1da1a7bd1bca167cb7f78"
   ],
   "getEraInfo": [
    "62ee599b6dec76bdff5db8ff4f79dd78545a0593",
@@ -7593,8 +7773,26 @@
    "1a016b4b72fa9e14ad3767f17bda5449de87c688",
    "8de1420cfebb5e4444ef81883ed12333a98254d7"
   ],
+  "getResourceType": [
+   "12d045cf85a0b5691219146054bc700b1f0fd291"
+  ],
   "getResourceUsage": [
    "83158dab3309224195825a2400f964a0b5166b79"
+  ],
+  "getRevealedImprovementType": [
+   "31904c67805267fab03c96f879a340c81319176b",
+   "88f7ce526e1cacad7614de7ddf6f3fe2e99851d2"
+  ],
+  "getRevealedOwner": [
+   "bd11a8522ebf49d952467aab70148b880ed23ac6",
+   "e3d52905029090b6419e68e1a3e9d26cfc1c1fba"
+  ],
+  "getRevealedRouteType": [
+   "2007cfaf42f42164a9f3a5e153b4804002929a7e",
+   "32dd3b27a66146d2357028f7f103fa2dd34028c7"
+  ],
+  "getRouteType": [
+   "27b520ef84e90acd836feb63f0ae1ad486a5ad0f"
   ],
   "getTeam": [
    "06c7b39ca7517f7917699dc1660d3b5cf1ceb0ae",
@@ -7648,6 +7846,11 @@
    "e68b1b18eb78bc3fbb9db520a536fdc6a1137ebc",
    "e68b1b18eb78bc3fbb9db520a536fdc6a1137ebc",
    "e68b1b18eb78bc3fbb9db520a536fdc6a1137ebc"
+  ],
+  "getYield": [
+   "0681f6c0bd7030aa3673199585b6c876447f70a1",
+   "08eb0fd2e8fba62354d5328433fc8801bbe6ba9f",
+   "7981a30a85ba0d0eaec2add62855f3b045eae2e0"
   ],
   "initStatics": [
    "3ae7dc6920501215bc5e545d87b07577f5d95ec1",
@@ -7716,6 +7919,9 @@
    "5f6035361bede59b3b171c03c232a01b6224d3fd",
    "d5ae8525b2fb5fb90e38472848518a5bd1e728cd"
   ],
+  "isIce": [
+   "922c8b046167ea1029f9ddad033c0c1e9069441d"
+  ],
   "isInCombat": [
    "28d7e9ac629b4cc43d33d2e0e8552e7d14064b3d"
   ],
@@ -7775,6 +7981,9 @@
   "isPlot": [
    "ca88a02c098c313b59cceb239e250eaa900390b6"
   ],
+  "isPotentialCityWork": [
+   "785806babc58f9cdf66e382d26766c2aa0ffe54b"
+  ],
   "isReallyNetworkMultiPlayer": [
    "4480e13758657f9fe619aa5f5f220f5b6cdb0f35",
    "c0695fcadfb18a0d55bc80b8a7b7b35d1173ba01"
@@ -7808,6 +8017,9 @@
   ],
   "isWrapY": [
    "ddea2be21f56accd761b561fc43c5e8778ea155e"
+  ],
+  "lCalculateYield": [
+   "49ec1c6d26a4786d9f827dce254ebac54224d4e1"
   ],
   "lGetActivePlayer": [
    "56c93cf5aa9d754be7ae007ee82a6eb913b0cdba"
@@ -7967,6 +8179,7 @@
    "20cc3af6bec7f68397531eb71aa649b5f37b2ceb",
    "27731e70a2c3d7dd7f1b4d75c324ccc9c5b1d4ef",
    "5f347fb12a2d93055256627db912bfaec0de6d9e",
+   "64f363b9839e2cdb78e77140133d20e187fb04c5",
    "7ee22752b24c0640fb6ee2f1876630ea7dfca458",
    "9171f2d123a01457afb2d3f21afcc4aa82e43839",
    "9536eb1fb21d1d47c5518225ccec66560a7b0062",

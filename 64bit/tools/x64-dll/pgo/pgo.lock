@@ -2,16 +2,16 @@
 # Written by tools/x64-dll/pgo/train.py. The profile file is NOT committed (MC #4429 (2)); it is kept by
 # its SHA-256. The build input is deps/dll.lock's `profile` line (ticket 0513); this file is the training
 # record of the last train.py run (<work>/dll-lock-profile.txt has the lock lines).
-pin          = 126d6de1a5a19f3cd556a7045314a57be31c8ffa
-profile      = vp64-126d6de1a.profdata
-sha256       = a74ed8f70896646f8baa2e798f69203ff7d64512d81bbfc8a07d25c2df0fb812
-bytes        = 11244232
-trained      = 2026-11-30 12:50 -0500
-instrumented = sha256 d8cf86882ec3c6da66fdbcf92bbebdcdc655b8b36e3e141fd14f01c481676c63
-training     = G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 11585320 B sha256 c9c62340c0db2ef76ea8770e90171d9a51bdad81359256d58efff12874ad8fd5, wall 42.5 s
-training     = L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 11581784 B sha256 b782568186e85a20d60a8be383feafd87d60ee1e29a2913ec62b3c634abaf85c, wall 44.6 s
-training     = S: examples/specs/continents-standard-fixed-seed.json turns 0->50, raw 11551848 B sha256 8a476af6f70b93dee92deada10a6ae64408e9f066a70bd61620440ac7c371c20, wall 14.7 s
+pin          = 077dc98088b2b1eb7528d157d276bb0936cdcb69
+profile      = vp64-077dc9808.profdata
+sha256       = 273a25dc02c2660d960b5e35fdb489285858a337d48209938ea38716559889c0
+bytes        = 7433256
+trained      = 2026-12-08 16:39 -0500
+instrumented = sha256 f0d0ce5cca332ec05bb588fb6863101c3db60530295b7f7860acc2a9b2e2f7cc
+training     = G: VP55-HUGE_0350-B.Civ5Save turns 350->355, raw 7629752 B sha256 b8ee853269ed7bd5fb843a840f14f71277c6dc7d3d9fda075e88f9f4a239f292, wall 32 s
+training     = L: HI-0771-LC21B55-T200.Civ5Save turns 200->210, raw 7626456 B sha256 e4d2a9cf6ef6bd4936ef0e587357ecdcd2bd71af5fddb5ac21b0e1bc1c7b8b77, wall 35 s
+training     = S: examples/specs/continents-standard-fixed-seed.json turns 0->50, raw 7596712 B sha256 71f3d43b2e60bd617bf76a6aadc3eea8c564a2cc2f270300f7977495c9c64639, wall 14 s
 tool         = llvm-profdata: LLVM version 19.1.7
 tool         = clang-cl: clang version 19.1.7
 tool         = profile runtime: clang_rt.profile-x86_64.lib sha256 d9f409687af3dd21d13b68187fa2d5430de5c5f05cf348e1e0377334463b7f92
-summary      = Total functions: 47436; Maximum function count: 1721268829
+summary      = Total functions: 30168; Maximum function count: 1211223018

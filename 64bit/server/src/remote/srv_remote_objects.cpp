@@ -864,7 +864,7 @@ void NoteEngineCall()
 	{
 		const long n = InterlockedIncrement(&s_lOutside);
 		if(n == 1)
-			Fail("DLL code ran outside a served call (D30 condition 4): the proxy's local answers rest on that never happening");
+			Fail("DLL code ran outside a served call: the proxy's local answers rest on that never happening");   // D30 condition 4
 		if(n <= 5)
 			SrvLog("local: LOUD: a DLL -> engine call on thread %lu outside any served call (%ld so far)",
 			       GetCurrentThreadId(), n);

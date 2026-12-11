@@ -8,6 +8,7 @@
 #include "srv_units_core.h"
 #include "srv_units_anim.h"   // issue 4456: the controller
 #include "effects/srv_trigger_stream.h"   // ticket 4722: the trigger stream
+#include "effects/srv_particle_scene.h"   // ticket 4790: the particles drawn after the units
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <functional>
 #include <set>
 #include <thread>
+#include <tuple>
 
 #include "srv_render_common.h"
 #include "srv_frame_jobs.h"         // ticket 0711 (J1): FrameJobOwner, FrameJobResult
@@ -28,6 +30,8 @@
 #include "c5r/units/draw.h"   // issue 4468: loadStringDatabases (the clip durations read ahead)
 #include "c5r/units/scene_file.h"
 #include "c5r/fow/fow.h"   // issue 4463: PlotState (setPlotStates' values)
+#include "c5r/effects/model_effect_draw.h"   // ticket 4791: the model effects drawn after the units
+#include "c5r/shaders/shadersection.h"       // ticket 4791: the FX programs by digest
 #include "srv_options.h"      // issue 4981: SrvOptions() for the unit extras (every program linking the render units has it)
 
 namespace srvunits {
@@ -324,6 +328,7 @@ struct OpenRun
 	// one unit per distinct (unit type, art style, era) of the table at the start, with its owner's art
 	std::vector<std::pair<cu::UnitInput, cu::PlayerInput>> warm;
 	size_t tableUnits = 0;
+	size_t warmEmbarked = 0;           // ticket 5347: the warm list's embarked rows (by their embarked art row)
 	std::unique_ptr<Env> env;          // given by startOpen (the passed pre-check's), else opened here
 	bool envReused = false;
 	const c5r::gamefs::GameFiles* hostFiles = nullptr;   // ticket 5105: the host's files (null: env's, as before 5105)
@@ -334,6 +339,35 @@ struct OpenRun
 	size_t rowsOk = 0, rowsFailed = 0, rowsSkipped = 0;
 	double envMs = 0, openMs = 0, rowsMs = 0, uploadMs = 0, ms = 0;
 	int64_t startQpc = 0;
+	// Ticket 5298 (unit-controller.md 22): the controller (`warmAnim`, AnimRunner) and its pose module (`warmPose`,
+	// AnimRunner::poseModule), both null unless the controller has not started yet, warmed here after the upload from each
+	// loaded row: the controller's members of the row's art (Controller::warmMembers: the logic files parsed, every state's
+	// graph bound once) and the pose module at each member's default clip (ModulePose::rows with no clip: the pose model and
+	// the idle clip bound into its caches), so that the controller's first frame after a load (the table's creates) and
+	// prepare's pose step in it neither parse, bind nor read those files on the render thread. The render thread does not
+	// touch either until this run is taken (the feed takes nothing and the controller runs nothing before its first frame,
+	// a drawn frame; the pose source reaches the drawing renderer in openDraw, after the take) and joins this run before
+	// the runner goes (a new database resets m_openRun first; ~UnitsHost joins it). Both warms fill memos of pure
+	// functions (test_controller_drawn.cpp warmed_controller_byte_equal, test_pose.cpp warmed_module_answers_as_cold):
+	// what is drawn does not change.
+	AnimRunner* warmAnim = nullptr;
+	cu::ModulePose* warmPose = nullptr;
+	size_t warmMembers = 0, warmBinds = 0, warmRequests = 0, warmFailed = 0, warmClips = 0;
+	double warmCtlMs = 0, warmMs = 0;
+	// Ticket 5347 (unit-controller.md 23): with warmPose, also the clips of each member's start states (Controller::
+	// startClips: the states a figure can hold when the first drawn frame takes its programs) bound per mesh
+	// (ModulePose::warmClip), so that prepare's pose step at that frame binds none of them on the render thread. TEST
+	// ENV C5_RENDER_UNITS_START_CLIPS=0 (LOUD line) leaves them to their first use, as after 5298. Counted: clips named
+	// over the rows' members, warmClip calls, failed ones, clip binds they made, and their time.
+	bool warmStartClips = true;
+	size_t warmStartNamed = 0, warmStartRequests = 0, warmStartFailed = 0, warmStartBinds = 0;
+	double warmStartMs = 0;
+	// 22.4 (oldpc 2026-12-07: 53 ms of the controller's first frame left after the warms above): the loaded rows' art as
+	// this renderer's resolver resolved it (Ok rows only), adopted by the controller's resolver (UnitsHost::m_resolver, the
+	// same database path and generation, the same install) when the run is taken, so that the creates' resolves read no
+	// .fxsxml on the render thread (ArtResolver::adopt; test_art_cache.cpp adopted_rows_equal)
+	std::vector<std::tuple<std::string, cu::UnitStatus, std::shared_ptr<const cu::UnitArt>>> warmArt;
+	std::set<std::string> warmArtRows;
 	~OpenRun()
 	{
 		if(th.joinable())
@@ -393,7 +427,75 @@ struct OpenRun
 					rowsMs = srvrender::QpcToMs(t3 - t2);
 					if(!cancel && r->models())
 						uploadSt = r->models()->upload(dev);
-					uploadMs = srvrender::QpcToMs(srvrender::Qpc() - t3);
+					const int64_t t4 = srvrender::Qpc();
+					uploadMs = srvrender::QpcToMs(t4 - t3);
+					if(warmAnim && warmPose)   // ticket 5298: the controller and its pose module from the loaded rows (cached now)
+					{
+						const size_t b0 = warmPose->cache().stats().binds;
+						const size_t wb0 = warmAnim->controller().bindStats().warm_binds;
+						for(const auto& w : warm)
+						{
+							if(cancel)
+								break;
+							cu::UnitArt art;
+							std::vector<const cu::UnitModel*> models;
+							if(!r->loadUnit(w.first, &w.second, art, models).ok())
+								continue;
+							const int64_t c0 = srvrender::Qpc();
+							{   // 22.4: the row's resolution as this renderer's resolver holds it, for the controller's resolver
+								std::shared_ptr<const cu::UnitArt> sa;
+								const cu::UnitStatus as = r->art().resolve_shared(art.art_row, sa);
+								if(as.ok() && sa && warmArtRows.insert(art.art_row).second)
+									warmArt.emplace_back(art.art_row, as, sa);
+							}
+							warmMembers += warmAnim->warmMembers(art);
+							// ticket 5347 (unit-controller.md 23): the clips of the states a figure of this art can hold at its
+							// first drawn frame (Controller::startClips), bound below per mesh as that frame's programs bind them
+							std::vector<std::vector<std::string>> startClips;
+							if(warmStartClips)
+								warmAnim->startClips(art, startClips);
+							warmCtlMs += srvrender::QpcToMs(srvrender::Qpc() - c0);
+							for(size_t m = 0; m < art.members.size() && m < models.size(); ++m)
+							{
+								const cu::UnitModel* um = models[m];
+								if(!um)
+									continue;
+								for(const cu::ModelMesh& mesh : um->meshes)
+								{
+									if(mesh.material == cu::Material::Static && mesh.bones == 0)
+										continue;   // prepare's rule: no pose for such a mesh
+									cu::PoseRequest rq;
+									rq.unit = &w.first;
+									rq.member = &art.members[m];
+									rq.model = um;
+									rq.mesh = &mesh;
+									rq.scale = art.members[m].scale;
+									cu::Float4 rows[cu::kPaletteBones * 3];
+									warmRequests++;
+									if(!warmPose->rows(rq, rows).ok())
+										warmFailed++;   // prepare meets the same status at the unit's first frame, as before
+									if(m < startClips.size())   // ticket 5347
+									{
+										const int64_t s0 = srvrender::Qpc();
+										const size_t sb0 = warmPose->cache().stats().binds;
+										for(const std::string& clip : startClips[m])
+										{
+											warmStartRequests++;
+											if(!warmPose->warmClip(rq, clip).ok())
+												warmStartFailed++;   // the first use meets the same status, as before
+										}
+										warmStartBinds += warmPose->cache().stats().binds - sb0;
+										warmStartMs += srvrender::QpcToMs(srvrender::Qpc() - s0);
+									}
+								}
+							}
+							for(const auto& sc : startClips)
+								warmStartNamed += sc.size();
+						}
+						warmClips = warmPose->cache().stats().binds - b0;
+						warmBinds = warmAnim->controller().bindStats().warm_binds - wb0;
+						warmMs = srvrender::QpcToMs(srvrender::Qpc() - t4);
+					}
 				}
 			}
 		}
@@ -464,6 +566,22 @@ public:
 			say("LOUD: units: TEST ENV C5_RENDER_UNITS_DRAW_OWN_ENV=1: the worker's renderer reads the pre-check's files, the host "
 			    "keeps that environment (ticket 5105's before arm)");
 		}
+		// ticket 5298, TEST ONLY: C5_RENDER_UNITS_POSE_WARM=0: the worker leaves the controller's pose module cold (before 5298)
+		v[0] = 0;
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_POSE_WARM", v, sizeof(v)) && v[0] == '0')
+		{
+			m_poseWarm = false;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_POSE_WARM=0: the drawing renderer's worker does not warm the controller's "
+			    "pose module (ticket 5298's before arm)");
+		}
+		// ticket 5347, TEST ONLY: C5_RENDER_UNITS_START_CLIPS=0: the worker does not bind the start states' clips (after 5298)
+		v[0] = 0;
+		if(GetEnvironmentVariableA("C5_RENDER_UNITS_START_CLIPS", v, sizeof(v)) && v[0] == '0')
+		{
+			m_startClipsWarm = false;
+			say("LOUD: units: TEST ENV C5_RENDER_UNITS_START_CLIPS=0: the drawing renderer's worker does not bind the clips of the "
+			    "controller's start states (ticket 5347's before arm)");
+		}
 		// ticket 5138, TEST ONLY: the OFF arm of the fog filter's fight keep (C5_RENDER_UNITS_FIGHT_FOG=0: as before 5138)
 		v[0] = 0;
 		if(GetEnvironmentVariableA("C5_RENDER_UNITS_FIGHT_FOG", v, sizeof(v)) && v[0] == '0')
@@ -478,7 +596,10 @@ public:
 		if(m_pre && m_pre->th.joinable())
 			m_pre->th.join();
 		if(m_openRun)
+		{
 			m_openRun->cancel = true;   // ticket 0704: joined by its destructor (the rows not yet loaded are skipped)
+			m_openRun.reset();          // ticket 5298: joined here, before m_anim (declared after it) goes: the run may warm its pose module
+		}
 	}
 
 	// ---- SceneUnits ----
@@ -491,6 +612,11 @@ public:
 			return;
 		dropPlans();
 		dropDraw();   // the drawing renderer's GPU objects go with the device; re-opened at the next draw
+		m_fx.reset();   // ticket 4791: the model effects' GPU objects too (made again on the next instance)
+		m_fxFailed = false;
+		if(m_trig && m_trig->particles())   // ticket 4790: the particles' GPU objects go with the device (made at the next draw)
+			m_trig->particles()->setDevice(dev);
+		m_particlesFailed = false;
 		if(m_openRun)
 			m_openRun->cancel = true;   // ticket 0704: a worker's open on the old device ends early; openDraw drops it and starts again
 		m_dev = dev;
@@ -535,6 +661,7 @@ public:
 		if(!states || !n)
 		{
 			m_havePlotStates = false;
+			handParticleFog();   // ticket 4790: no fog known (FOWMask: visible)
 			return;
 		}
 		if(m_havePlotStates && gen == m_plotStatesGen && width == m_plotStatesW && height == m_plotStatesH && n == m_plotStates.size())
@@ -544,6 +671,7 @@ public:
 		m_plotStatesH = height;
 		m_plotStatesGen = gen;
 		m_havePlotStates = true;
+		handParticleFog();   // ticket 4790: the table moved or changed
 	}
 	void setPlotTable(const SrvFeed::PlotRecord* plots, size_t n, uint32_t width, uint32_t height, uint32_t gen) override   // 5052 (T)
 	{
@@ -665,8 +793,28 @@ public:
 			snprintf(out + used4, n - used4, " jobs=%lld job_ms=%.3f join_wait_ms=%.3f/%.3f inline=%lld", (long long)m_jobSecN,
 			         m_jobSecMs / jn, m_jobSecWait / jn, m_jobSecWaitMax, (long long)m_jobSecInline);
 		}
+		// ticket 5250 (U2 step 2): the evaluation's pure range: items by claimer (the job's thread, the render thread at the
+		// join, a pool worker), the render thread's mean time in items per job (join_help_ms; join_wait_ms stays its sleep)
+		// and the closes' waits for a helper inside an item (range_close_ms mean per range / max)
+		const size_t used5 = strlen(out);
+		if(used5 < n)
+		{
+			const double jn = m_jobSecN > 0 ? (double)m_jobSecN : 1.0;
+			const double rn = m_jobSecRanges > 0 ? (double)m_jobSecRanges : 1.0;
+			snprintf(out + used5, n - used5, " range_items=%llu/%llu/%llu join_help_ms=%.3f range_close_ms=%.3f/%.3f",
+			         (unsigned long long)m_jobSecRangeItems[0], (unsigned long long)m_jobSecRangeItems[1],
+			         (unsigned long long)m_jobSecRangeItems[2], m_jobSecHelpMs / jn, m_jobSecCloseMs / rn, m_jobSecCloseMax);
+		}
 		m_jobSecN = m_jobSecInline = 0;
 		m_jobSecMs = m_jobSecWait = m_jobSecWaitMax = 0;
+		m_jobSecRangeItems[0] = m_jobSecRangeItems[1] = m_jobSecRangeItems[2] = 0;
+		m_jobSecRanges = 0;
+		m_jobSecHelpMs = m_jobSecCloseMs = m_jobSecCloseMax = 0;
+		// ticket 5117 (4): the controller's dead-entry repairs since it opened (5102), the units' last field (the extras'
+		// " | x" part follows when an extra runs)
+		const size_t used6 = strlen(out);
+		if(used6 < n)
+			snprintf(out + used6, n - used6, " anim_dead_entry=%zu", m_anim ? m_anim->deadEntryRepairs() : (size_t)0);
 		trigLine("units trigger 1s", true);   // ticket 4728
 		extrasText(out, n);   // issue 4981
 	}
@@ -743,6 +891,16 @@ public:
 				         (unsigned long long)ac.arrivesStood, (unsigned long long)p.stopArrivals,
 				         (unsigned long long)p.stopFramesSum, (unsigned long long)p.stopFramesMax);
 			}
+			// ticket 5256: 5219's coreless walks opened / ended by an arrival / by F9's quiet rule / adopted by a core walk
+			// (mode exe with AnimFeed::setCorelessWalkEnds on, its default; else the line as before)
+			const size_t used7 = strlen(out);
+			if(m_animFeed.corelessWalkEnds() && m_opt.positionsExe && used7 < n)
+			{
+				const AnimCounters& ac = m_animFeed.counters();
+				snprintf(out + used7, n - used7, " coreless=%llu/%llu/%llu/%llu", (unsigned long long)ac.corelessWalks,
+				         (unsigned long long)ac.corelessArrived, (unsigned long long)ac.corelessQuiet,
+				         (unsigned long long)ac.corelessAdopted);
+			}
 		}
 		if(m_animFeed.airCap() > 0 && m_animFeed.fights())   // ticket 4988: only with the cap on (off: the line as before)
 		{
@@ -758,7 +916,14 @@ public:
 		if(m_fogKeptTotal && used5 < n)
 			snprintf(out + used5, n - used5, " fog_fight_kept=%llu", (unsigned long long)m_fogKeptTotal);
 		trigLine("units trigger totals", false);   // ticket 4728
-		extrasText(out, n);   // issue 4981
+		// issue 4981, ticket 5273: the extras' part, a line of its own (on this line it was cut at the render log's line body,
+		// unit-combat-server.md 18.96); only with a module attached (none: no line)
+		if(m_extras)
+		{
+			char xl[2048] = "units extras totals:";
+			extrasText(xl, sizeof(xl));
+			say(xl);
+		}
 	}
 	// ticket 4728: the trigger stream's records and the effect routes, a line of its own (changedOnly: the 1 s line's, only
 	// when a count moved)
@@ -768,20 +933,21 @@ public:
 			return;
 		const srveffects::EmitterCounters& e = m_trig->emitter()->counters();
 		const srveffects::GeometryCounters* g = m_trig->geometry() ? &m_trig->geometry()->counters() : nullptr;
-		char tl[640];
+		char tl[768];   // 5364: was 640 (the render log's line body is 4,096)
 		// 4783 (W33 #8801, MC #8807 (3)): late = the late combat results taken / applied through the ring (to a record not
 		// yet added + to a fight of the clock) / for no fight held; oz = fights' OwnerEnds still without an event id;
 		// 4732: tail = records sent in a victory tail (R7's unit-owned form, owner 0 and fightSeq 0: sounds and effects)
+		// 5256: late_rec / late_fight = applied's two parts apart (applied= stays their sum: 16.10's L and the scripts read it)
 		const AnimCounters& ac = m_animFeed.counters();
 		snprintf(tl, sizeof tl, "fights=%llu ss=%llu es=%llu em=%llu est=%llu oe=%llu redraws=%llu back=%llu routes=%d planned=%llu "
-		         "bones=%llu/%llu late=%llu applied=%llu late_nofight=%llu oz=%llu tail=%llu tier=%llu",
+		         "bones=%llu/%llu late=%llu applied=%llu late_nofight=%llu late_rec=%llu late_fight=%llu oz=%llu tail=%llu tier=%llu",
 		         (unsigned long long)e.fights, (unsigned long long)e.kinds[VPTRIG_SOUND_START], (unsigned long long)e.kinds[VPTRIG_EFFECT_START],
 		         (unsigned long long)e.kinds[VPTRIG_EFFECT_MOVE], (unsigned long long)e.kinds[VPTRIG_EFFECT_STOP],
 		         (unsigned long long)e.kinds[VPTRIG_OWNER_END], (unsigned long long)e.redraws, (unsigned long long)e.framesBack,
 		         m_trig->routes() ? 1 : 0, (unsigned long long)(g ? g->planned : 0), (unsigned long long)(g ? g->boneOk : 0),
 		         (unsigned long long)(g ? g->boneAsks : 0), (unsigned long long)ac.lateResults,
 		         (unsigned long long)(ac.lateToRecord + ac.lateToFight), (unsigned long long)ac.lateNoFight,
-		         (unsigned long long)ac.ownerZeroEnds, (unsigned long long)e.victoryTail,
+		         (unsigned long long)ac.lateToRecord, (unsigned long long)ac.lateToFight, (unsigned long long)ac.ownerZeroEnds, (unsigned long long)e.victoryTail,
 		         (unsigned long long)e.droppedTier);   // 4737: Sound triggers the tier gate kept back
 		if(m_anim)   // ticket 4742: units still moved after their fight's end (the walk home inside the fight left a gap)
 		{
@@ -832,6 +998,15 @@ public:
 					if(kv.first.compare(0, 12, "city launch:") == 0 && m_cityLaunchWhy.size() < 10 && m_cityLaunchWhy.insert(kv.first).second)
 						say("units: city shot not flown at its launch (0742, 5063): " + kv.first + " (" + std::to_string(kv.second) +
 						    " so far)");
+		}
+		if(m_trig->routes())   // ticket 5364 (5358, effects-server.md 6.1): applied one-shot hits put at hitHeight / kept at the
+			// core's z; the line's last field (absent while the routes are closed)
+		{
+			const srveffects::RouteCounters& rc = m_trig->routes()->counters();
+			const size_t used = strlen(tl);
+			if(used < sizeof tl)
+				snprintf(tl + used, sizeof tl - used, " hh=%llu/%llu", (unsigned long long)rc.hitOnGround,
+				         (unsigned long long)rc.hitHeightKept);
 		}
 		if(changedOnly && m_trigLast == tl)
 			return;
@@ -886,7 +1061,8 @@ public:
 private:
 	static void ExtrasLog(void* ctx, const char* line) { static_cast<UnitsHost*>(ctx)->say(line); }
 	std::unique_ptr<UnitsExtras> m_extras;   // issue 4981 (declared before m_core, so destroyed after it: the core points at it)
-	void extrasText(char* out, size_t n)      // issue 4981: the seam's counts and the module's, appended to a line
+	void extrasText(char* out, size_t n)      // issue 4981: the seam's counts and the module's, appended to a line (the 1 s
+	                                          // units line; ticket 5273: the 'units extras totals:' line)
 	{
 		if(!m_extras)
 			return;
@@ -989,7 +1165,13 @@ private:
 	// take); each has a TEST switch restoring the behaviour before 5105 (the before arm of one build, read at construction)
 	bool m_releaseAfterUpload = true;
 	bool m_drawOwnEnv = false;
-	uint64_t m_secondLines = 0;                   // ticket 5105: the units mem line every 60th second line
+	// ticket 5298: the worker warms the controller's pose module (OpenRun::warmPose); TEST ENV C5_RENDER_UNITS_POSE_WARM=0
+	// is the before arm of one build (read at construction)
+	bool m_poseWarm = true;
+	// ticket 5347: with m_poseWarm, the worker also binds the start states' clips (OpenRun::warmStartClips); TEST ENV
+	// C5_RENDER_UNITS_START_CLIPS=0 is the before arm of one build (read at construction)
+	bool m_startClipsWarm = true;
+	uint64_t m_secondLines = 0;                 // ticket 5105: the units mem line every 60th second line
 	std::unique_ptr<cu::UnitRenderer> m_draw;
 	BuiltFrame m_built;
 	bool m_lastFrameOk = false;
@@ -1005,6 +1187,29 @@ private:
 	float m_waterZ = 0;
 	uint64_t m_prepares = 0, m_reflectionDraws = 0;
 	std::unique_ptr<srveffects::TriggerStream> m_trig;   // ticket 4722 (before m_anim: the runner holds its tap)
+	// ticket 4791: the model effects' renderer (render_model_effects; made on the first instance), what it refused
+	std::unique_ptr<c5r::effects::ModelEffectRenderer> m_fx;
+	std::set<std::string> m_fxRefused;
+	bool m_fxFailed = false;
+	uint64_t m_fxDraws = 0;
+	void drawModelEffects(ID3D11DeviceContext* ctx, const cu::PassDesc& pass);
+	// ticket 4790 stage 2: the particles (render_particles): the fog handed to the trigger stream for FOWMask, the draw
+	// after drawScene, the route off for the load after a failure (said once)
+	void handParticleFog()
+	{
+		if(m_trig && m_opt.particles)
+			m_trig->setParticleFog(m_havePlotStates ? m_plotStates.data() : nullptr, m_havePlotStates ? m_plotStates.size() : 0,
+			                       m_plotStatesW, m_plotStatesH);
+	}
+	void drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
+	                   uint32_t h, const UnitsCamera& cam) override;
+	bool m_particlesOpened = false, m_particlesFailed = false;
+	// 4790 stage 4 (W286, the first live look's draws 0): drawScene clears m_frameBegun (its plans are used once), so the
+	// particles' gate is this flag instead: set by drawScene on a frame it began, taken (cleared) by drawParticles
+	bool m_particleFrame = false;
+	// 4790 stage 4 (W284): drawParticles calls that reached the scene's draw, and those that returned early with live
+	// instances (no device or no units frame drawn since the last call); read by the counters line on the body's thread
+	std::atomic<uint64_t> m_particleDrawCalls{0}, m_particleDrawSkipped{0};
 
 	uint64_t m_maskDraws = 0;   // ticket 4785: mask-pass draw() calls that returned Ok
 	bool m_testOffsetSaid = false;   // ticket 4785: render_test_units_offset said once
@@ -1037,6 +1242,11 @@ private:
 	srvrender::FrameJobsOneWriter m_trigWriter{"route S's trigger section"};
 	int64_t m_jobSecN = 0, m_jobSecInline = 0, m_jobsTotal = 0, m_jobsInlineTotal = 0;
 	double m_jobSecMs = 0, m_jobSecWait = 0, m_jobSecWaitMax = 0;
+	// ticket 5250: the second's range numbers (beginJoined): items by claimer (job, join, worker), ranges, the joining
+	// thread's time in items, the closes' waits for helpers (sum and longest)
+	uint64_t m_jobSecRangeItems[3] = {0, 0, 0};
+	uint64_t m_jobSecRanges = 0;
+	double m_jobSecHelpMs = 0, m_jobSecCloseMs = 0, m_jobSecCloseMax = 0;
 	// issue 4460: the table file's last written state
 	uint64_t m_tableKey = ~0ull, m_tableWrites = 0;
 	bool m_tableFailLogged = false;
@@ -1088,7 +1298,7 @@ FogFilterResult FilterByFog(BuiltFrame& built, const std::vector<SrvFeed::Player
 	if(!states || !n)
 	{
 		r.state = "none";
-		r.why = "units: no plot states from the fog scene: other players' units are listed on every plot (unit-server-scene.md 12.1)";
+		r.why = "units: no plot states from the fog scene: other players' units are listed on every plot";   // unit-server-scene.md 12.1
 	}
 	else if(activeTeam < 0)
 	{
@@ -1437,6 +1647,8 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 			tc.routes.projectileEndOne = m_opt.triggerProjectileEndOne;   // ticket 5106 (rule A)
 			tc.routes.cityVolley = m_opt.triggerCityVolley;           // ticket 0742 (rule A)
 			tc.props = m_opt.props;                                   // ticket 0795 (fallback B)
+			tc.modelEffects = m_opt.modelEffects;                     // ticket 4791 (render_model_effects, default 0)
+			tc.particles = m_opt.particles;                           // ticket 4790 (render_particles, default 0)
 			m_trig.reset(new srveffects::TriggerStream());
 			if(m_trig->open(tc, *m_env->db, why))
 			{
@@ -1458,6 +1670,15 @@ void UnitsHost::startDatabase(const std::wstring& db, uint32_t gen)
 				r->setTriggerTap(m_trig->tap());
 				if(!m_trig->routes())   // ticket 4728
 					say("LOUD: units: the effect routes did not open (sounds only, no combat effect is sent): " + m_trig->effectsWhy());
+				if(tc.modelEffects)   // ticket 4791: once per load
+					say(m_trig->modelEffects() ? std::string("units: model effects (4791): on, the server draws the model-only VisEffects")
+					                           : "LOUD: units: render_model_effects=1 but no model effect is drawn: " + m_trig->modelEffectsWhy());
+				if(tc.particles)   // ticket 4790: once per load
+				{
+					say(m_trig->particles() ? std::string("units: particles (4790): on, the server draws the particle-only VisEffects")
+					                        : "LOUD: units: render_particles=1 but no particle is drawn: " + m_trig->particlesWhy());
+					handParticleFog();
+				}
 			}
 			else
 			{
@@ -1648,6 +1869,15 @@ bool UnitsHost::openDraw()
 			say("LOUD: units: extras: the placement decorator was not made: the figures are placed as before");
 	}
 	m_draw->setPlacementSource(place);
+	// ticket 5250 (U2 step 2): prepare's evaluation is the frame job's declared pure range (srv_frame_jobs.h, R5 as amended
+	// and R10): inside the units' job FrameJob::range, whose items the render thread at the join and, with
+	// render_frame_jobs_help=all, an idle worker also take; outside a job (no pool) the plain loop on this thread. The frozen
+	// check (units.h FrozenCaches) is armed in runs whose owner checks are fatal (the TEST keys of the frame jobs).
+	m_draw->setEvaluateRunner([](size_t n, const cu::UnitRenderer::EvaluateFn& fn) { srvrender::FrameJob::runRange(n, fn); });
+	if(srvrender::FrameJobsOwnerChecksFatal())
+		m_draw->frozenCaches().arm([](const std::string& line) { srvrender::FrameJobsReportViolation(line); });
+	else
+		m_draw->frozenCaches().disarm();
 	say(m_anim ? "units: the drawing renderer is open on the render device, figures from the controller"
 	           : "units: the drawing renderer is open on the render device, figures at the module's default clip (render_units_anim=0)");
 	return true;
@@ -1678,17 +1908,39 @@ bool UnitsHost::startOpen()
 		const PlayerArt& pa = a->second;
 		if(!pa.have || !pa.artOk)
 			continue;
-		if(!seen.insert(t->second + '\n' + pa.in.art_style + '\n' + pa.in.era).second)
+		// ticket 5347 (unit-controller.md 23): an embarked unit by its embarked row (UnitsCore::embarkedRowOf, the row the
+		// build and the controller's input give it), so that its art, model, members and clips are warmed too; a unit whose
+		// embarked row the feed cannot decide is left out (as the build leaves it out)
+		std::string embRow;
+		if(u.flags & cu::kFlagEmbarked)
+		{
+			std::string why;
+			if(!m_core.embarkedRowOf(u, embRow, why))
+				continue;
+			run->warmEmbarked += seen.count("\n\n\n" + embRow) ? 0 : 1;
+		}
+		if(!seen.insert(embRow.empty() ? t->second + '\n' + pa.in.art_style + '\n' + pa.in.era : "\n\n\n" + embRow).second)
 			continue;
 		cu::UnitInput ui;
 		ui.player = owner;
 		ui.id = u.id;
 		ui.unit_type = t->second;
+		ui.art_row = embRow;   // ticket 5347: "" for a land unit (the module resolves it from the owner's era and style)
 		run->warm.emplace_back(ui, pa.in);
 	}
 	run->env = std::move(m_preEnv);   // the passed pre-check's (null after a device change: the worker opens one)
 	run->hostFiles = m_drawOwnEnv ? nullptr : &m_env->gf;   // ticket 5105: m_env outlives the run (joined before a new one)
 	run->releaseAfterUpload = m_releaseAfterUpload;          // ticket 5105
+	// ticket 5298: the controller and its pose module, warmed by the worker (OpenRun::warmAnim, warmPose), only while the
+	// controller has not started (its feed takes nothing until then; after a start a later open, a device change, leaves
+	// them to the render thread as before)
+	if(m_anim && m_poseWarm && !m_animFeed.started() && m_anim->poseModule())
+	{
+		m_anim->pose()->watchFrozen(nullptr);   // the frozen check of a dropped renderer must not be reached from the worker
+		run->warmAnim = m_anim.get();
+		run->warmPose = m_anim->poseModule();
+		run->warmStartClips = m_startClipsWarm;   // ticket 5347
+	}
 	run->startQpc = srvrender::Qpc();
 	OpenRun* p = run.get();
 	EnvOpener op = m_open;
@@ -1707,8 +1959,9 @@ bool UnitsHost::startOpen()
 	m_openWaitFrames = 0;
 	char line[256];
 	snprintf(line, sizeof(line),
-	         "units: the drawing renderer opens on a worker thread (ticket 0704): %zu art keys of the table's %zu units loaded first",
-	         p->warm.size(), p->tableUnits);
+	         "units: the drawing renderer opens on a worker thread (ticket 0704): %zu art keys of the table's %zu units loaded first "
+	         "(%zu of them embarked rows, ticket 5347)",
+	         p->warm.size(), p->tableUnits, p->warmEmbarked);
 	say(line);
 	m_openRun = std::move(run);
 	return true;
@@ -1767,6 +2020,33 @@ bool UnitsHost::takeOpen()
 	         envFreed ? "on the host's files, the worker's environment freed" : "on the worker's environment, kept (TEST: own env)",
 	         (cb.vertexBytes + cb.indexBytes + cb.textureFileBytes + cb.texturePayloadBytes) / 1048576.0);
 	say(line);
+	if(run->warmPose)   // ticket 5298
+	{
+		const cu::ClipCache::Stats& cs = run->warmPose->cache().stats();
+		snprintf(line, sizeof(line),
+		         "units: the controller warmed on the worker (ticket 5298): %zu members bound, %zu graph prototypes bound, %.0f ms; "
+		         "its pose module: %zu requests at the default clip (%zu failed), %zu clips bound; %.0f ms in all; the module's cache "
+		         "%zu entries, %.1f MB",
+		         run->warmMembers, run->warmBinds, run->warmCtlMs, run->warmRequests, run->warmFailed, run->warmClips - run->warmStartBinds,
+		         run->warmMs - run->warmStartMs, cs.entries, cs.bytes / 1048576.0);
+		say(line);
+		// ticket 5347 (unit-controller.md 23): the start states' clips (counted apart from the default clips above)
+		snprintf(line, sizeof(line),
+		         "units: the start states' clips warmed on the worker (ticket 5347): %s%zu clips named over the rows' members, %zu "
+		         "bind requests (%zu failed), %zu clips bound, %.0f ms",
+		         run->warmStartClips ? "" : "OFF (TEST ENV C5_RENDER_UNITS_START_CLIPS=0); ", run->warmStartNamed,
+		         run->warmStartRequests, run->warmStartFailed, run->warmStartBinds, run->warmStartMs);
+		say(line);
+		// 22.4: the controller's resolver takes the worker's rows (this database and generation, checked above; the
+		// controller not started: its first create resolves after this)
+		size_t adopted = 0;
+		if(m_resolver && run->warmAnim == m_anim.get() && !m_animFeed.started())
+			for(const auto& w : run->warmArt)
+				adopted += m_resolver->adopt(std::get<0>(w), std::get<1>(w), std::get<2>(w)) ? 1 : 0;
+		snprintf(line, sizeof(line), "units: the controller's art resolver took %zu of the worker's %zu art rows (ticket 5298)",
+		         adopted, run->warmArt.size());
+		say(line);
+	}
 	m_drawRun = std::move(run);
 	return true;
 }
@@ -1961,6 +2241,14 @@ void UnitsHost::beginBody(std::vector<std::string>* lines)
 		for(const std::string& l : pl)
 			say(l);
 	}
+	if(m_trig)   // ticket 4791: the model effects' ages by this frame's clock (nothing while render_model_effects is 0)
+		m_trig->modelEffectsFrame(t);
+	std::vector<std::string> particleLines;   // ticket 4790 stage 4: the counters line (empty: no heap)
+	if(m_trig && m_opt.particles)   // ticket 4790: the particles by this frame's clock (nothing while render_particles is 0)
+		m_trig->particlesFrame(t, &particleLines);
+	for(const std::string& l : particleLines)
+		say(l + "; host draw calls " + std::to_string(m_particleDrawCalls.load()) + ", skipped " +
+		    std::to_string(m_particleDrawSkipped.load()) + ", opened " + (m_particlesOpened ? "1" : "0"));
 	const double b3 = srvrender::QpcToMs(srvrender::Qpc());
 	m_beginMs[0] = b1 - b0;
 	m_beginMs[1] = b2 - b1;
@@ -1988,6 +2276,12 @@ void UnitsHost::beginJoined(const srvrender::FrameJobResult& r)
 	m_jobSecMs += r.jobMs;
 	m_jobSecWait += r.joinWaitMs;
 	m_jobSecWaitMax = (std::max)(m_jobSecWaitMax, r.joinWaitMs);
+	for(int k = 0; k < 3; ++k)   // ticket 5250: the evaluation's range
+		m_jobSecRangeItems[k] += r.rangeItems[k];
+	m_jobSecRanges += r.ranges;
+	m_jobSecHelpMs += r.joinHelpMs;
+	m_jobSecCloseMs += r.rangeCloseMs;
+	m_jobSecCloseMax = (std::max)(m_jobSecCloseMax, r.rangeCloseMaxMs);
 	if(r.inlineRun)
 	{
 		m_jobSecInline++;
@@ -2012,6 +2306,8 @@ void UnitsHost::animFrame(double t, int64_t frameId)
 	c5r::unitanim::TimelineFrame f;
 	std::vector<c5r::units::PlayerInput> players;
 	m_animFeed.close(m_core, t, frameId, f, players);
+	for(const std::string& l : m_animFeed.lastFightEndLines())   // ticket 5117 (1): every fight's end, plain (not LOUD)
+		say(l);
 	const double t1 = srvrender::QpcToMs(srvrender::Qpc());
 	// issue 4468 (unit-controller.md 18): the drawn set, every wrap copy's listed units after the cull and the fog filter;
 	// only the drawn units take their clock and steps (issue 0450, unit-controller.md 18.1: the EXE does not advance a unit it does
@@ -2028,6 +2324,8 @@ void UnitsHost::animFrame(double t, int64_t frameId)
 	}
 	for(const std::string& l : m_anim->takeCityLines())   // ticket 5062: a city strike without its city's plot, not LOUD
 		say(l);
+	for(const std::string& l : m_anim->takeDeadEntryLines())   // ticket 5117 (4), 5102: a dead entry repaired, once per kind
+		say(l);
 	for(const std::string& l : m_anim->takeWalkLines())   // 0685 (diagnostic, C5_RENDER_UNITS_WALK_LOG=1): with the QPC time
 	{
 		char q[48];
@@ -2041,20 +2339,31 @@ void UnitsHost::animFrame(double t, int64_t frameId)
 	m_animUnread += ac.unread_requests;
 	m_animRevived += ac.revived;
 	m_animMs = t2 - t0;
-	if(first)
-	{
-		char line[400];
-		snprintf(line, sizeof(line),
-		         "units: the controller's first frame %lld: %zu units held (%zu events), %zu drawn, %zu not drawn; the feed's close %.1f ms, "
-		         "the controller %.1f ms; clip files read on the render thread %zu",
-		         (long long)frameId, m_animFeed.held(), f.events.size(), ac.drawn, ac.quiet, t1 - t0, t2 - t1, m_anim->clipLazyReads());
-		say(line);
-	}
 	if(!m_opt.animFile.empty())
 		m_animRecord.add(f, players);
 	for(cu::UnitScene& sc : m_built.copies)
 		m_anim->fillFigures(sc);
 	m_anim->mergeWalkTurns(m_built);   // 0685: walking units turn over time (4981's turn, ApplyUnitXforms after prepare)
+	if(first)
+	{
+		const double t3 = srvrender::QpcToMs(srvrender::Qpc());
+		const c5r::unitanim::Controller::BindStats& bs = m_anim->controller().bindStats();   // ticket 5298
+		// ticket 5347 (unit-controller.md 23.1): the frame's parts: the runner's apply (before, the controller, after) and the
+		// controller's own (the events with the creates and their art, members and first state entries; the units' settle and
+		// steps; collect), then the figure lines and the walk turns; all on the render thread
+		const AnimRunner::ApplyTimes& at = m_anim->lastTimes();
+		const c5r::unitanim::Controller::FrameTimes& ft = m_anim->controller().lastTimes();
+		char line[900];
+		snprintf(line, sizeof(line),
+		         "units: the controller's first frame %lld: %zu units held (%zu events), %zu drawn, %zu not drawn; the feed's close %.1f ms, "
+		         "the controller %.1f ms; clip files read on the render thread %zu; graph binds %zu, fresh instances %zu (ticket 5298); "
+		         "parts (ticket 5347): runner before %.2f, controller apply %.2f [events %.2f: %zu creates %.2f = art %.2f + members %.2f + "
+		         "first states %.2f; units %.2f; collect %.2f], runner after %.2f, the drawn set and lines %.2f, figures and walk turns %.2f ms",
+		         (long long)frameId, m_animFeed.held(), f.events.size(), ac.drawn, ac.quiet, t1 - t0, t2 - t1, m_anim->clipLazyReads(),
+		         bs.binds, bs.fresh, at.pre_ms, at.ctl_ms, ft.events_ms, ft.creates, ft.creates_ms, ft.create_art_ms, ft.create_members_ms,
+		         ft.create_enter_ms, ft.units_ms, ft.collect_ms, at.post_ms, (t2 - t1) - (at.pre_ms + at.ctl_ms + at.post_ms), t3 - t2);
+		say(line);
+	}
 }
 
 bool UnitsHost::drawPass(ID3D11DeviceContext* ctx, int c, cu::PassKind kind, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv,
@@ -2117,7 +2426,123 @@ bool UnitsHost::drawPass(ID3D11DeviceContext* ctx, int c, cu::PassKind kind, ID3
 		m_frameOk = false;
 		return false;
 	}
+	if(kind == cu::PassKind::Scene && m_trig && m_trig->modelEffects())   // ticket 4791: after the units, against their depth
+		drawModelEffects(ctx, ps.passes[0]);
 	return true;
+}
+
+// Ticket 4791 (effects-formats.md 17): the model-only VisEffects of the trigger stream's set, drawn in the scene pass
+// after the units of this wrap copy, with the EXE's FX programs (found in the EXE by digest). The renderer opens on the
+// first frame with an instance; an effect's models and maps load on its first instance. A failure is said once (LOUD)
+// and the effect, or the whole route, is not drawn; the frame never waits on anything else (D242).
+void UnitsHost::drawModelEffects(ID3D11DeviceContext* ctx, const cu::PassDesc& pass)
+{
+	const c5r::effects::ModelEffectSet* set = m_trig->modelEffects();
+	if(!set || set->instances().empty() || m_fxFailed || !m_dev || !m_provider)
+		return;
+	if(!m_fx)
+	{
+		m_fx.reset(new c5r::effects::ModelEffectRenderer(*m_provider, m_anim ? m_anim->strings() : nullptr));
+		c5r::shaders::ShaderSection sec;
+		c5r::Status s = sec.open(m_env->exe);
+		if(s.ok())
+			s = m_fx->openPrograms(sec);
+		if(s.ok())
+			s = m_fx->create(m_dev);
+		if(!s.ok())
+		{
+			say("LOUD: units: model effects (4791) not drawn: the FX programs did not open: " + s.str());
+			m_fx.reset();
+			m_fxFailed = true;
+			return;
+		}
+	}
+	bool added = false;
+	for(const auto& kv : set->instances())
+	{
+		const std::string& e = kv.second.effect;
+		if(m_fx->art(e) || m_fxRefused.count(e))
+			continue;
+		std::string why;
+		if(m_fx->addEffect(m_trig->effectLibrary(), e, &why))
+			added = true;
+		else
+		{
+			m_fxRefused.insert(e);
+			say("LOUD: units: model effect " + e + " (4791) not drawn: " + why);
+		}
+	}
+	if(added)
+	{
+		const c5r::Status s = m_fx->create(m_dev);
+		if(!s.ok())
+		{
+			say("LOUD: units: model effects (4791) not drawn: " + s.str());
+			m_fx.reset();
+			m_fxFailed = true;
+			return;
+		}
+	}
+	c5r::effects::FxDrawStats st;
+	const c5r::Status s = m_fx->draw(ctx, *set, pass, &st);
+	if(!s.ok())
+	{
+		say("LOUD: units: model effects (4791) draw failed, the route is off for this load: " + s.str());
+		m_fx.reset();
+		m_fxFailed = true;
+		return;
+	}
+	m_fxDraws += st.draws;
+}
+
+// Ticket 4790 stage 2 (effects-server.md 5.13.1): the trigger stream's particle-only VisEffects with the EXE's Fork
+// programs (found in the EXE by digest at the first frame with an instance), after every wrap copy of the units, the
+// three copies sorted together (SrvParticleScene::draw), into the scene pass's colour and against its depth. A failure
+// is said once (LOUD) and the route is off for the load; the frame never waits on anything else (D242).
+void UnitsHost::drawParticles(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t w,
+                              uint32_t h, const UnitsCamera& cam)
+{
+	m_owner.mayCall("UnitsHost::drawParticles");
+	// W286: the units' frame of this draw (drawScene set it; m_frameBegun is already false here), taken once
+	const bool unitsFrame = m_particleFrame;
+	m_particleFrame = false;
+	srveffects::SrvParticleScene* p = m_trig ? m_trig->particles() : nullptr;
+	if(p)   // W287: the ended instances' TEST ONLY lines (render_particles is a TEST ONLY key), said before any return
+		for(const std::string& l : p->takeTraceLines())
+			say("units: particles (4790) TEST ONLY: " + l);
+	if(!p || m_particlesFailed || p->set().instances().empty())
+		return;
+	if(!m_dev || !unitsFrame)
+	{
+		++m_particleDrawSkipped;
+		return;
+	}
+	if(!m_particlesOpened)
+	{
+		std::string why;
+		if(!p->open(m_env->exe, &why))
+		{
+			say("LOUD: units: particles (4790) not drawn, the route is off for this load: " + why);
+			m_particlesFailed = true;
+			return;
+		}
+		m_particlesOpened = true;
+	}
+	p->setDevice(m_dev);
+	srveffects::ParticleCamera pc;
+	memcpy(pc.view, cam.view, sizeof(pc.view));
+	memcpy(pc.proj, cam.proj, sizeof(pc.proj));
+	pc.wrapPeriod = cam.wrapPeriod;
+	ctx->HSSetShader(nullptr, nullptr, 0);
+	ctx->DSSetShader(nullptr, nullptr, 0);
+	ctx->GSSetShader(nullptr, nullptr, 0);
+	++m_particleDrawCalls;
+	const c5r::Status s = p->draw(ctx, rtv, dsv, w, h, pc);
+	if(!s.ok())
+	{
+		say("LOUD: units: particles (4790) draw failed, the route is off for this load: " + s.str());
+		m_particlesFailed = true;
+	}
 }
 
 void UnitsHost::drawReflection(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11DepthStencilView* dsv, uint32_t size,
@@ -2166,6 +2591,7 @@ void UnitsHost::drawScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
 	if(!m_frameBegun)
 		return;
 	m_frameBegun = false;   // the frame's plans are used once
+	m_particleFrame = true;   // ticket 4790 stage 4 (W286): drawParticles, called next by the scene, draws on this frame
 	const double d0 = srvrender::QpcToMs(srvrender::Qpc());
 	for(int c = 0; c < 3; ++c)
 		if(m_planOk[c] && drawPass(ctx, c, cu::PassKind::Scene, rtv, dsv, w, h, nullptr))
@@ -2176,17 +2602,24 @@ void UnitsHost::drawScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv,
 	const double drawMs = srvrender::QpcToMs(srvrender::Qpc()) - d0;
 	const double frameMs = m_beginMs[3] + drawMs;
 	m_frameMsMax = (std::max)(m_frameMsMax, frameMs);
-	if(frameMs > 250.0 && ++m_slowFrames <= 20)
+	// ticket 5298: the first drawn frame (the controller's first frame after a load) is logged with its parts at any length
+	const bool slow = frameMs > 250.0;
+	if((slow && ++m_slowFrames <= 20) || (!slow && m_drawnFrames == 1))
 	{
 		size_t listed = 0;
 		for(const cu::UnitScene& sc : m_built.copies)
 			listed += sc.units.size();
-		char line[400];
+		// ticket 5298: the controller's pose module's clip cache so far (binds: clip files read and bound in prepare's pose step)
+		const cu::ModulePose* pm = m_anim ? m_anim->poseModule() : nullptr;
+		const cu::ClipCache::Stats cs = pm ? pm->cache().stats() : cu::ClipCache::Stats();
+		char line[520];
 		snprintf(line, sizeof(line),
-		         "units: slow frame %lld (drawn frame %lld): %.1f ms = build and fog %.1f + the controller %.1f (%zu drawn, %zu not drawn) + "
-		         "prepare %.1f (%zu listed, %zu art rows cached) + the scene pass %.1f%s",
-		         (long long)m_cam.frameId, (long long)m_drawnFrames, frameMs, m_beginMs[0], m_beginMs[1], m_animDrawn, m_animQuiet, m_beginMs[2],
-		         listed, m_draw ? m_draw->cachedRows() : (size_t)0, drawMs, m_slowFrames == 20 ? " (the last such line; counted from now)" : "");
+		         "units: %s frame %lld (drawn frame %lld): %.1f ms = build and fog %.1f + the controller %.1f (%zu drawn, %zu not drawn) + "
+		         "prepare %.1f (%zu listed, %zu art rows cached) + the scene pass %.1f%s; the pose module's clips so far: %zu bound in %.1f ms, "
+		         "%zu hits (ticket 5298)",
+		         slow ? "slow" : "first", (long long)m_cam.frameId, (long long)m_drawnFrames, frameMs, m_beginMs[0], m_beginMs[1], m_animDrawn, m_animQuiet, m_beginMs[2],
+		         listed, m_draw ? m_draw->cachedRows() : (size_t)0, drawMs, slow && m_slowFrames == 20 ? " (the last such line; counted from now)" : "",
+		         cs.binds, cs.bind_ms, cs.hits);
 		say(line);
 	}
 	dump(m_cam.frameId, m_built.copies[1]);

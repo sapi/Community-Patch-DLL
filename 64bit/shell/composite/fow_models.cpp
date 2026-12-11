@@ -469,7 +469,7 @@ static void Fail(uint32_t reason, const char* fmt, ...)
 	PutBack("the model fog failed", true);
 	ReleaseTextures();
 	g_mode = M_FAILED;
-	FLOG("fow_models: LOUD: FAILED %s: %s; the white view and FOWAnim are put back; the server's fog takes the D125 route%s",
+	FLOG("fow_models: LOUD: FAILED %s: %s; the white view and FOWAnim are put back; the server's fog ends the game%s",   // the D125 route
 		reason < VPFMCF_COUNT ? kFailNames[reason] : "?", why, g_sec ? "" : " (no section yet: the server is told when it opens one)");
 	memcpy(g_failText, why, sizeof(why));
 	g_failReason = reason;

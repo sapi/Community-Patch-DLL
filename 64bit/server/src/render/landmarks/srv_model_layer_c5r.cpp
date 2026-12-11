@@ -251,8 +251,18 @@ public:
 		C5R_TRY(m_index->build());
 		addCpuTextureNames(*m_index);   // ticket 4879: the bridge's maps (no library file names them)
 		C5R_TRY(m_programs.open(o.exe));
-		// ticket 4882: the PS inputs the EXE supplies itself (t2-t6, t9), from the same install
-		C5R_TRY(m_inputs.open(m_files));
+		// ticket 4882: the PS inputs the EXE supplies itself (t2-t6, t9), from the same install. Ticket 5341: and from the
+		// install as the EXE mounts it at Texture Quality Low (its Resource/DX9_Low packs above the base ones), whose
+		// smaller cubes the EXE binds then (landmark-renderer.md 7.11); without it such a draw's t2 is unbound and black.
+		{
+			c5r::gamefs::GameFiles::Options lo = fo;
+			lo.includeDx9Low = true;
+			const c5r::Status ls = m_lowFiles.open(o.install, lo);
+			if(!ls.ok())
+				RNote("LOUD: models: the install with its Texture Quality Low packs did not open (%s): at Texture Quality Low "
+				      "the models whose light cube is a Low copy draw black", ls.str().c_str());
+			C5R_TRY(m_inputs.open(m_files, ls.ok() ? &m_lowFiles : nullptr));
+		}
 		// the sources that use each file (a skinned part's bit comes from it)
 		m_fileSources.assign(m_lib.files().size(), std::set<KeySource>());
 		for(const Model& m : m_lib.models())
@@ -722,6 +732,30 @@ public:
 			st->unknownDraws = pass == 0 ? m_scene.unknownDraws : 0;
 			st->problems = (uint32_t)rep.problems.size();
 			st->envUnknown = m_inputs.counts().unknown;
+			st->envLow = m_inputs.counts().lowMade;   // ticket 5341
+			st->palNonFinite = rep.paletteNonFinite;   // ticket 5234
+			st->palZeroBones = rep.paletteZeroBones;
+			st->palViewsMade = rep.paletteViewsMade;
+			st->palBadFile = rep.paletteBadFile;
+		}
+		if(rep.paletteNonFinite || rep.paletteZeroBones)
+		{
+			// ticket 5234 (fork #52): a skinned record whose used bones are not finite (not drawn) or all zero (drawn as the
+			// EXE would: its vertices weighted to such a bone land at the world origin); at most every 10 s
+			m_palBad += rep.paletteNonFinite + rep.paletteZeroBones;
+			const int64_t now = Qpc();
+			if(m_palBadQpc == 0 || QpcToMs(now - m_palBadQpc) >= 10000.0)
+			{
+				m_palBadQpc = now;
+				const std::string file = rep.paletteBadFile >= 0 && (size_t)rep.paletteBadFile < m_lib.files().size()
+				                             ? m_lib.files()[(size_t)rep.paletteBadFile].gr2
+				                             : std::string("?");
+				RNote("LOUD: models: the %s pass's tap frame %llu holds skinned instances whose palette rows are not "
+				      "finite (%u, not drawn) or all zero for a used bone (%u, drawn), the first in %s (%llu so far; ticket "
+				      "5234, at most every 10 s)",
+				      pass ? "reflection" : "scene", (unsigned long long)m_scene.frameSeq, rep.paletteNonFinite,
+				      rep.paletteZeroBones, file.c_str(), (unsigned long long)m_palBad);
+			}
 		}
 		return s;
 	}
@@ -753,6 +787,10 @@ public:
 		m_tap = KeepTap();
 	}
 	void setDrawAll(bool all) override { m_drawAll = all; }
+	void setPaletteOwn(bool own) override   // ticket 5234
+	{
+		m_renderer.setPaletteBuffer(own ? PaletteBuffer::Own : PaletteBuffer::Rows);
+	}
 	void setKeep(const KeepOptions& o) override   // ticket 0709; 0789: the reflection pass's store only with the store's rules
 	{
 		m_keepOpt = o;
@@ -773,14 +811,14 @@ public:
 		_snprintf_s(b, sizeof(b), _TRUNCATE,
 		            "library %u files (%u ok), %u keys, %u collisions; wire index: %u files failed, %u textures missing, "
 		            "%.1f s; open %.0f ms; renderer %s, %llu files drawable (%s), %u prepare failures; GPU %llu bytes; "
-		            "PS inputs (4882): %u cube identities (%u cubes of %u names), %u made, %u unknown, %u failed, Buildings "
-		            "volume from file %d, TerrainFOW volume from file %d, %.0f ms",
+		            "PS inputs (4882): %u cube identities (%u cubes of %u names) and %u of the Low packs (5341), %u made (%u Low), "
+		            "%u unknown, %u failed, Buildings volume from file %d, TerrainFOW volume from file %d, %.0f ms",
 		            c.files, c.filesOk, c.keys, c.keyCollisions, m_index ? m_index->failedFiles() : 0u,
 		            m_index ? m_index->missingTextures() : 0u, m_index ? m_index->buildSeconds() : 0.0, m_openMs,
 		            m_deviceOk ? "made" : "not made", (unsigned long long)prepared,
 		            HasPrepare<ModelRenderer>::value ? "ModelRenderer::prepare" : "assumed: buffers at first draw",
-		            m_prepareFailed, (unsigned long long)m_renderer.gpuBytes(), ic.identities, ic.cubes, ic.candidates, ic.made,
-		            ic.unknown, ic.failed, ic.buildingsFromFile ? 1 : 0, ic.fowFromFile ? 1 : 0, ic.openMs);
+		            m_prepareFailed, (unsigned long long)m_renderer.gpuBytes(), ic.identities, ic.cubes, ic.candidates,
+		            ic.lowIdentities, ic.made, ic.lowMade, ic.unknown, ic.failed, ic.buildingsFromFile ? 1 : 0, ic.fowFromFile ? 1 : 0, ic.openMs);
 		return b;
 	}
 
@@ -1418,6 +1456,7 @@ private:
 	}
 	c5m::SqliteTables m_db;
 	c5r::gamefs::GameFiles m_files;
+	c5r::gamefs::GameFiles m_lowFiles;   // ticket 5341: the same install with the Texture Quality Low packs (m_inputs' t2-t4)
 	c5r::cities::ArtCatalogue m_art;
 	ModelLibrary m_lib;
 	std::unique_ptr<WireIndex> m_index;
@@ -1479,6 +1518,8 @@ private:
 	};
 	R5CpuTotals m_r5Cpu;
 	bool m_r5CpuOldRule = false;
+	uint64_t m_palBad = 0;      // ticket 5234: skinned instances with a bad used bone, so far
+	int64_t m_palBadQpc = 0;    // the last LOUD line of them
 	R5CpuHoles m_r5Left;
 	// ticket 0808: RoadLayout's bridges (the placer of srv_extras.h, published by the roads producer)
 	std::unordered_set<uint64_t> m_bridgeVbs;   // vertex buffers drawn with the bridge's texture (any pass)

@@ -686,9 +686,15 @@ SinkStatus RingSink::begin(const FrameInfo& f, FrameTargets& out)
 	return SinkStatus::Busy;
 }
 
+HRESULT RingSink::removedReason() const
+{
+	if (m_testLost) return DXGI_ERROR_DEVICE_RESET;   // ticket 5235 (TEST ONLY): testCpuWaitLost fired
+	return m_dev ? m_dev->GetDeviceRemovedReason() : S_OK;
+}
+
 bool RingSink::deviceLost()
 {
-	HRESULT r = m_dev ? m_dev->GetDeviceRemovedReason() : S_OK;
+	HRESULT r = removedReason();
 	return r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET || r == DXGI_ERROR_DEVICE_HUNG ||
 		r == DXGI_ERROR_DRIVER_INTERNAL_ERROR || r == DXGI_ERROR_INVALID_CALL;
 }
@@ -724,6 +730,12 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 		if (testHit)
 			m_log("ring sink: TEST: render_test_cpu_wait at frame %lld (CPU wait %lld): %s", (long long)f.frameId, (long long)m_cpuWaits,
 				testFail ? "the wait reports its timeout" : "the GPU counts as busy");
+		if (m_testLostAt > 0 && m_cpuWaits == m_testLostAt && !m_testLost)   // ticket 5235 (TEST ONLY)
+		{
+			m_testLost = true;
+			m_log("ring sink: TEST: render_test_cpu_wait_lost at frame %lld (CPU wait %lld): the device counts as removed "
+				"(DXGI_ERROR_DEVICE_RESET), its GPU never finishes", (long long)f.frameId, (long long)m_cpuWaits);
+		}
 		// Ticket 5167 (K55, fork #40): the limit is 2 s, but a frame the composite waits for under lockstep is waited for up to
 		// the camera's deadline (exact mode: publish + lockstep_hung_ms). A frame given up at 2 s while the composite still
 		// waited for it ended the game (VMware SVGA 3D: 1.3-2 s GPU frames for seconds at a time); this spin counts as busy
@@ -733,10 +745,16 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 		const int64_t deadline = LockstepDeadline(m_sec, f.frameId);
 		const int64_t limitQpc = deadline > limit2s ? deadline : limit2s;
 		bool pastNoted = false;
+		// Ticket 5235 (K60, fork #53): the device's removed reason is read every 100 ms of the spin. DXVK (Proton
+		// Experimental) removes a device whose GPU submission runs over 5 s, and no query of it completes again: before this,
+		// the spin found that only at the deadline (30 s a frame live, three devices in about 95 s).
+		const int64_t removedEvery = fq / 10;
+		int64_t nextRemovedCheck = f0 + removedEvery;
 		for (unsigned spins = 0; !m_testSkipCpuWait; ++spins)
 		{
 			HRESULT hr = testFail ? S_FALSE : m_ctx->GetData(m_doneQuery, nullptr, 0, 0);
 			if (hr == S_OK && testBusyUntil && Qpc() < testBusyUntil) hr = S_FALSE;
+			if (m_testLost) hr = S_FALSE;   // ticket 5235 (TEST ONLY): a removed device's query never completes (DXVK)
 			const int64_t now = Qpc();
 			if (hr == S_OK)
 			{
@@ -750,6 +768,20 @@ SinkStatus RingSink::end(const FrameInfo& f, const DrawReport& rep)
 				pastNoted = true;
 				m_log("ring sink: GPU wait for frame %lld passed 2 s; the composite waits for it under lockstep: waiting up to its "
 					"deadline, %.1f s more (ticket 5167)", (long long)f.frameId, (double)(limitQpc - now) / fq);
+			}
+			if (now >= nextRemovedCheck)   // ticket 5235
+			{
+				nextRemovedCheck = now + removedEvery;
+				const HRESULT rr = removedReason();
+				if (rr != S_OK)
+				{
+					m_log("ring sink: GPU wait for frame %lld failed (0x%08lX) after %.0f ms: the device is removed (0x%08lX)%s "
+						"(ticket 5235)", (long long)f.frameId, hr, (double)(now - f0) * 1000.0 / fq, (unsigned long)rr,
+						ring::UnderWine() ? "; under Wine, DXVK removes a device when one GPU submission runs over 5 s" : "");
+					abandon();
+					VPFRAME_SERVER(m_sec)->drawErrorsTotal++;
+					return SinkStatus::DeviceLost;
+				}
 			}
 			if (testFail || FAILED(hr) || now > limitQpc)
 			{

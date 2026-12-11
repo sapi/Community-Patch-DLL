@@ -132,10 +132,13 @@ heading) asks for the field at its milestone.
   extra; `<where>` = `unit (<owner>, <id>) at frame <n>`, `beginFrame`, `onBatch`; causes: the extra returned false,
   threw, or gave a root or heading that is not finite or a scale outside (0, 4]. The unit keeps what the extras before it
   gave. A value outside the ranges that reached the core anyway is ignored for that unit (`bad=`, one LOUD line).
-- `units 1s` and `units totals` end, when a module is attached, with
+- `units 1s` ends, when a module is attached, with
   ` | x shown=<n> show_refused=<n> root=<n> heading=<n> scaled=<n> held=<n> bad=<n>` (the core, unit-frames since the
   start) and per extra ` | extras <Name> on|off|failed ov=<n> shown=<n> scaled=<n> failures=<n>` (`ov`: root or heading
-  changed by it; `shown`: show asked for a unit stock hides). Without a module the lines are as before.
+  changed by it; `shown`: show asked for a unit stock hides). At the end of the run the same text is the line
+  `units extras totals: | x shown=... | extras <Name> ...`, written just before `units totals:` (ticket 5273, 2026-12-06,
+  unit-combat-server.md 18.96.1; until then it ended the `units totals` line, where the render log's 1,535-byte body cut
+  it). Without a module there is no such part and no such line.
 
 ### 4981.6 Files and the build
 
@@ -1748,6 +1751,107 @@ the MC decides at merge.
 Not verified: the installer-laid system (ACCEPTANCE pictures); the flags of the moored ships (4984.10); look (b)'s row on
 a coast wide enough for two ships end to end (Raiatea's bay is not).
 
+### 4984.12 Fork #60: the walk out of port, the moored size, the art scale (ticket 5247, impl-5247, account B, 2026-12-05; branch `task-5247-moored-ships-own`)
+
+The report (fork #60, 0.1b7, `ShipsMoored = 1`): (1) a ship moved out of the city first jumps into the city and sails from
+there; (2) the moored model looks smaller than the original; (3) raising a unit art define's scale does not seem to change
+the moored counterpart. No attachments.
+
+**Causes [C, code read 2026-12-05 on main 722cab874].**
+- (1) When the walk starts the DLL moves the unit's record to the next plot at once, so the ship is no longer a port ship
+  (its record plot's centre is water) and the extra gave it nothing. The scene then holds it at the plot it left
+  (`UnitsCore::sceneRoot`, `kRootWalkHold`: `PosState::fromPlot`, no root) = the city plot's centre, and after that follows
+  the EXE's walk positions, which also start at the city's centre (the EXE knows nothing of the mooring). Walking in was the
+  mirror image: the extra's `Walking` gave no root, so the ship sailed to the city's centre and then popped to its slot.
+- (2) By design: value 1 was look (d) `BowToLandSmall`, scale `kMooredSmallScale` 0.8 (D250's wording "ships at 0.8
+  scale"). The owner's answer (D381, 2026-12-05 15:2x, MC #31419: "Full size is fine", amends D250): value 1 draws at the
+  unit's own art scale. Done [C]: `MooredLookOfValue(1)` is now look (a) `BowToLand` (bow to the city, extra scale 1, the
+  row 0.5 inner apart, the footprint at scale 1); the log line `units extra ShipsMoored: look (a) BowToLand (ShipsMoored =
+  1)`; look (d) stays only for the fixed-look tests. (Was: "asked of the owner; nothing changed until the answer".)
+- (3) Not a fault of the extra: the art define's Scale (`ArtDefine_UnitMemberInfos.Scale`) is in the prepared model
+  (`render/src/units/model.cpp` `ModelCache::build`: `c5m::unit_basis(file, member.scale)`, the model cache keyed by mesh
+  and scale), and the extra's scale is applied after prepare as a factor about the root (`ApplyUnitXforms`, 4981.4:
+  `L = s Rz(d)`). So a moored ship was always 0.8 x its own art scale at value 1 (1.0 x at value 2): a mod's raise of the
+  Scale grew the moored ship by the same factor, but it stayed 0.8 of the open-water ship, so a 25 percent raise looked
+  like the stock size [I: what the reporter likely saw; not reproduced live]. Pinned by test `moored_art_scale`; with
+  D381 both values draw exactly the art define's scale.
+
+**The fix for (1) [C, code and unit tests]: the walk fade.** `srv_unit_moored.{h,cpp}`. The extra remembers each
+ship's last mooring (port plot, its centre C, the slot S) by unit key from the frames it was placed. A ship walking is
+drawn at its scene root R (or its scene plot's centre without a root) plus `w x (S - C)`, with
+`w = MooredFadeWeight(|R - C|, inner) = clamp(1 - |R - C| / (kMooredFadeShare = 2 inner), 0, 1)`, 0 below
+`kMooredFadeMin` 0.02:
+- walking **out** (its record no longer on the port, a mooring remembered): during the walk's hold at the port w = 1, so
+  it waits at its slot with the moored heading; then the first leg runs straight from S to the next plot's centre N
+  (`R = C + t (N - C)` gives `(1 - t) S + t N`), the walk's own heading; at N (w below 0.02) the mooring is dropped;
+- walking **in** (record on the port, `Walking`): the last leg runs from the previous plot's centre to S, with no pop at
+  the end; plus what is left of a fade out of another port it was moored at (two ports side by side);
+- the look's extra scale is faded the same way (`1 + w (s - 1)`); a ship hidden by stock on its way out is shown, as
+  while moored (the seam's refusals still apply);
+- the mooring is dropped on a fight hold, when the ship is no live ship, when its scene root is 2 inner or more from C
+  (a teleport, the walk past the next plot), and when the unit was not asked for in the frame before (gone from the
+  table); counts `faded` (unit-frames moved by the fade) and `left` (of those, walking out) in `MooredCounts`.
+- Off (value 0) the extra does not run: nothing changes by default.
+Not handled: the hull's turn during the fade (it takes the walk's heading at the first position, as any unit turns at a
+walk's start); a straight first leg from S to N may cross a corner of land when the mooring side is away from the exit
+[I, not seen]; wrap-around maps where the EXE's positions sit in another wrap copy (the fade is then 0, the old jump).
+
+**Tests [C].** `test_ships_moored.cpp` new cases `moored_leave_walk` (hold at the slot with the moored heading and scale;
+half way = midpoint of S and N, scale 0.9, no heading; at N nothing and the mooring dropped; a later walk nothing; hidden
+on its way out shown; a fight hold drops it; a ship absent for a frame drops it; a sea ship never moored untouched; the
+weight's bounds), `moored_enter_walk` (look b: at the previous plot nothing, three quarters in = R + 0.75 (S - C), arrived
+= placed at S) and `moored_art_scale` (`ApplyUnitXforms` on a plan whose rows carry art scales 1.0, 1.5, 0.6: the moored
+scale multiplies each); `moored_values` now expects value 1 = look (a), scale 1, gap 0.5; `moored_held_walking` expects
+the fade's root (no heading) for a walking ship near its port's centre.
+
+**Results [L, 2026-12-05, workstation, clang-cl x64, every build and run through `quietlock.py run`; c5render
+`render/build.py --target c5render` into `F:/c5-64bit-work/5247/rb`].**
+- Failing-first, part (a): the new test file built against main's `srv_unit_moored.cpp` (418610d8b) plus a shim of
+  `MooredFadeWeight` only: `moored_leave_walk` FAIL (line 804: at the walk's hold no root at the slot, the old jump),
+  `moored_enter_walk` FAIL (no fade root on the way in), `moored_art_scale` PASS (the reading of (3)), the 8 old cases
+  PASS. Part (b): the old mapping (1 -> look d) with the new `moored_values`: FAIL (line 548).
+- With the fix (2d9eff4ec): `test_ships_moored.exe` **11 of 11**; `test_units_extras.exe` (the seam suite) **14 of 14**;
+  the E9 scene test `test_ships_moored_scenes.py` with this branch's player **5 passed** (314 s; part (a) only, before
+  (b)); `build_sceneshot.py` plain and `--asan` with `--smoke` OK (the ASan route that compiles `srv_unit_moored.cpp`;
+  `build_units_extras_tests.py` has no ASan variant, so the new cases ran under clang-cl only);
+  `server/build_server.py --config release --no-proxy` against the beta 7 take's copies of pin 35ed84e90
+  (`server/evidence/5247/srv5247.sh`): OK in 184 s, `server.exe` 18d610a32ade91ad... (with (b)).
+- Not run: rule A (the default 0 path is unchanged; the MC decides at merge, as in 4984.11).
+
+**Live look [L, 2026-12-05 18:40-21:45 EST, c5h-55-c (VP 5.5 mods-form copy, EXE 26577625), MC-B's GO #31431,
+DIAGNOSTIC (D112)].** `server/evidence/5247/drv5247.sh` (from 5225's driver: claim, stamp, rest record by SHA-256,
+autosave snapshot, the 0.1b7 installer laid by `run_installer.py`, `opt` keys over the installed `VP64Options.ini`, which
+has no `[Extras]` section (the driver appends one), `swap`/`swapback` of `VP64/server.exe` by hash, fresh Tiny game, safe
+stop, collect, remove, final) and `e5247.py` (Quick Movement off; `case5247.lua` founds a coastal city near the start
+and makes a trireme in it; 5168's `order5168.lua` sends the move as the interface does; the scenario runner's
+`popups.lua` and `hideui.lua`). Arms: OLD = the installed 0.1b7 `server.exe`; NEW = this branch's (18d610a32ade91ad, pin
+35ed84e90). Each: the trireme moored, then ordered one plot out to the neighbour water plot and back in, with an
+in-process PrintWindow burst (5-10 frames a second, `F:/c5-64bit-work/5247/run/<arm>/burst`, not in git).
+- **OLD (run old6):** log `look (d) BowToLandSmall (ShipsMoored = 1)`; 236 ms after the order the ship is drawn among
+  the houses at the city's centre, then sails out from there: the reported jump, reproduced.
+- **NEW (run new2):** log `look (a) BowToLand (ShipsMoored = 1)`; the first frame after the order (365 ms) shows the ship
+  at its mooring on the water, then it sails out; no frame at the centre. Walking back in it reaches its mooring with no
+  pop; moored at full size.
+- Both: 0 LOUD lines, no box (a watcher per launch), no crash. Clean-up: `server.exe` and the options file back by hash,
+  the patch removed by its installer (tree diff: logs and caches only), autosaves back to the snapshot by hash, DLL and
+  options = the rest record, `provision.py verify --quick` ok, no leftovers, released 21:4x.
+- Traps met (each cost a rerun): a revealed area meets an AI, whose leader screen holds `CvGame::update` and silences the
+  Lua channel (closed by a posted click on Goodbye, then `tools/harness/diplo.py arm`); `InitCity` opens the city screen,
+  which the first `popups.lua` may miss (run the case twice: the second call reuses the site); a trireme cannot enter the
+  ocean, so a move two plots out may do nothing (one plot out is enough: the fade spans 2 inner radii); `cli.py shot`
+  takes 7-50 s each on the workstation (process start, Visual Checks, flat retakes): useless for a walk of 1-2 s.
+- Not done live: a mod raising an art define's Scale (offline pin only); look (b) (value 2) on the walk.
+
+**The builders on the merged head [L, 2026-12-05 21:51-23:02 EST, workstation, bcd94c056 = main 51a82a4c0 merged + this
+branch, `server/evidence/5247/allb5247.sh` with a rule A check before every step, each step through `quietlock.py
+run`].** MC-B #31539 set the builders of the one help string in `vp64_options.cpp`: options x86/x64 and ASan, the
+installer schema, vp64helper, units and sceneshot; the other builders are unaffected (a string only; the release take
+rebuilds all 18). Results: c5render (fresh tree, main's render changes) OK; `test_ships_moored` 11 of 11;
+`test_units_extras` 14 of 14; `test_options` x86 1539 passed, x64 1539 passed (against this branch's `docs/OPTIONS.md`);
+`options/test_asan.py` OK; `test_options_schema.py` OK; `test_vp64helper.py` 419/419, `--asan` 833/833;
+`build_sceneshot.py --smoke` OK; the E9 scene test with (b) 5 passed (382 s: value 1 = look (a) still differs from off by
+one ship's pixels); `server/build_server.py --no-proxy` at 35ed84e90 OK (457 s).
+
 ## 4982 FixUnitPlacement (W7 of team-0455, 2026-11-20; option id 23, bugfix, default 0 until the owner accepts)
 
 Branch `w7-4982` (from `epic-0455-extras-b`). Phase 1 (the gate, brief `server/evidence/0455/briefs/w7-4982.md`): is any
@@ -2371,7 +2475,197 @@ same state after a load; with the flag 0 the game draws as before; no box, no cr
   vc-20261122-010534-workstation-d04e) has **no shadow** on the ground, while the three aircraft at the bottom right of the
   same shot (a plot no action changed, drawn since the load) have theirs. As predicted in 4985.6: the EXE casts no shadow for a unit it hides, and a
   shadow for a shown unit is the seam's question, not this extra's. A visible difference to the after-load look, small at
-  normal zoom; for the owner with the pictures.
+  normal zoom; for the owner with the pictures. *(Phase 1 of ticket 5195, 2026-12-04: "4985 shadows" below.)*
+
+### 4985 shadows (ticket 5195, W15 of epic 0455, account B; phase 1 offline, 2026-12-04)
+
+Branch `task-5195-airbases-shadow` from main 67ee6b991. The question: does
+the server's unit shadow pass (`SceneUnits::drawMask`, 0042's 4785, `unit-combat-server.md` 13) draw an aircraft that
+FixAirBases shows, and if not, why? Driver `server/evidence/0455/5195/p1_5195.sh` (modes build, syn, e9b, shots, cmp),
+outputs under `F:/c5-64bit-work/0455/w15/` (not in git).
+
+**Inputs.** The three format-10 air bundles of the C: library copy (`scenelib.py check` OK 2026-12-04, 17 bundles):
+`C5H-4980-C5AIR_0009_20261122-183906_workstation` (camera `c5_air` at A (45,13); fighter 1064, bomber 1065, jet fighter
+1066 on plot 773), `-C6CARRIER_..._20261122-184639_...` (`c6_carrier` at (1,12); fighters 1068, 1069 on the carrier,
+plot 673), `-C7INTERCEPT_..._20261122-185318_...` (`c7_intercept` at (46,8); fighter 1070, plot 494); Tiny map 56 x 32
+(plot = y * 56 + x). Each bundle's `render_config` has `render_units_shadow=1`, `render_shadow=1`. Fresh `synhide.py`
+copies (12:44-12:45 EST) with those ids' visible flag cleared (one UNITS record each): `<id>-SYNHIDE` in
+`F:/c5-64bit-work/0455/w15/bundles/`. Asset root `C:/c5-64bit-work/scene-asset-root/mods548-vt`.
+
+**Expectation, from the code [C, main at the branch base].** The core lists a unit the extra shows with `ov.show`
+exactly as a stock-listed one (`srv_units_core.cpp` `build`: opaque, `fade (1, 0, 0)`, the same `UnitInput`, its
+`flags` still without the visible bit); `drawMask` draws the frame's three wrap plans with `PassKind::ShadowMask`, the
+same plans the colour pass draws (`srv_units_scene.cpp` `UnitsHost::drawMask`), and the module's `draw` has no per-unit
+or per-flag filter for any pass (`render/src/units/draw.cpp` `UnitRenderer::draw`; no use of `kFlagVisible` in
+`render/src/units/`). So offline the shown aircraft should cast as the after-load ones do; the replays test that.
+
+**Player.** sceneshot of main 67ee6b991 (`build_sceneshot.py --smoke`, 12:45-12:53 EST through the gate, SHA-256
+d96757c5ef899eae...). Every replay logs `unit shadow: on (render_units_shadow=1)` and `units mode: the server's unit
+shadows are ready`, and with the flag 1 `units extra FixAirBases: in effect`.
+
+**Result 1: offline, the aircraft the fix shows cast the server's unit shadow, pixel for pixel as after a load [C,
+2026-12-04 12:54-13:00 EST, `p1_5195.sh shots`].** Per case the named camera: rec1 = the recording with
+`EnableBugfixes=1 FixAirBases=1` (the aircraft stock lists after the load), syn0 = the synthetic copy with `FixAirBases=0`
+(stock after a live plot change: not drawn), syn1 = the synthetic copy with the flag 1 (drawn by the fix);
+`shadowcheck.py` (4983.11) counts the pixels of equal depth whose colour differs by more than 8:
+
+| Case | syn0 -> syn1 (the fix's aircraft) | syn0 -> rec1 (the after-load aircraft) | rec1 -> syn1 |
+|---|---|---|---|
+| c5 (A, 1064-1066) | figures 9,947 px; ground 3,448 px, **all darker**, mean luminance -32.28 | the same numbers | 0 and 0: byte-equal |
+| c6 (carrier, 1068-1069) | figures 5,835; ground 4,339, 2,862 darker, mean -10.28 (the rest: the planes' reflection on the water) | the same | 0 and 0 |
+| c7 (Hilo (46,8), 1070) | figures 4,963; ground 3,237, all darker, mean -39.53 | the same | 0 and 0 |
+
+The darker pixels are each plane's own silhouette a few pixels below and left of it (the light's direction), drawn by the
+server's mask pass and merged into the tapped map (crop with the pixels marked: `F:/c5-64bit-work/0455/w15/look/viz_c5.png`,
+not in git). So with the server's unit shadows in effect, the seam and `srv_unit_airbases.*` give the shown aircraft
+exactly the after-load shadow; **the 2026-11-22 fault does not reproduce on main offline.**
+
+**Result 2: E9b on the format-10 bundles [C, 13:00-13:05 EST, `p1_5195.sh e9b`].** The synthetic copies against the
+recordings' own dumps (the server's frames of the after-load state, its unit shadows merged): flag 0 `FAILED 10 Differs`
+(c5, c6, c7: the aircraft and their shadows missing), flag 1 `OK 8 shot(s), each byte-equal to the server's own dump` at
+tolerance 1:1 (c5, c6, c7). So 4985.3's E9b now covers the shadow too: on every one of the 24 frames the shown aircraft
+and their shadows equal the after-load picture byte for byte.
+
+**Result 3: the two extras that cast, in the same pass [C, 13:05-13:07 EST, `p1_5195.sh cmp`].** c3a with
+`EnableVisualAdditions=1 PerimeterGarrisons=0|1`: figures 17,003 px, ground 7,215 px of which 7,214 darker, mean
+-28.77 (the shown garrison casts, as 4983.11's GarrisonVisible looks). c7 with `AirInterceptPatrol=0|1`: figures 6,944,
+ground 5,959 px, 2,722 darker and the rest brighter, mean +8.57: the parked formation's shadow leaves Hilo (brighter)
+and the moved formation casts where it flies (darker). All three extras' units go through the same seam and the same
+mask pass; offline none of them loses its shadow.
+
+**The live smoke's camera offline [C, 13:07-13:09 EST, `p1_5195.sh tonga`].** The c3a bundle's camera is 4985's camera b
+(Tonga (48,17)); a synthetic c3a copy with all six aircraft hidden replays with 0 figure pixels and 0 ground pixels
+changed in every pair: no aircraft of the kit is in that view after the load (1064 reached Tonga only by the smoke's
+action b), so the library holds no bundle of Tonga with an aircraft. Not informative; named so nobody repeats it.
+The after-load group at the bottom right of 4985's Tonga shots is not in the kit's view either: by the shots it stands
+beside the city at the view's bottom right, where the kit has no aircraft, so it came there by one of the smoke's actions;
+the fighter created live in an empty city (action a, 1071) is the only one the EXE draws itself [I: from 4985.1's case a
+and the shots; its plot not read from a log].
+
+**Phase 1's cause (posted to lead-0455 on 5195 as the STOP).**
+- [C] On main the server's path gives an aircraft FixAirBases shows the after-load shadow: the core lists it like a
+  stock-listed unit, `drawMask` draws the same plans with no per-unit filter, and three offline cases plus E9b show the
+  shadow byte-equal to the after-load one. `srv_unit_airbases.*` has no lever on the shadow besides listing the unit,
+  which it does; **no hunk in the extra can change the live result.**
+- [L] Live on 2026-11-22 (main 328fd71f3, c5h-new-a, EXE build 26577625, `ServerCities = 0`) the shown fighters had no
+  shadow and the fighters the EXE itself draws had theirs, on a complete frame and a part-way capture.
+- [I, by elimination] A unit's shadow follows the EXE's own visibility only where the frame's shadow map is the EXE's
+  own (the slot without `VPSHD_SLOT_UNIT_MASK_DROPPED`: the compositor did not drop the EXE's unit mask draws and the
+  server merged none, `srv_render_scene.cpp` `Scene::unitShadowStep`). In that state the EXE's figures cast and an
+  aircraft the EXE hides casts nothing, whatever the server lists; with the slot flagged, every unit the server draws
+  casts (offline above; live 4983.13's `unitshadow 1s ... not_merged=0`, 4986.9's moved formation's shadow on the water).
+  So in 4985's smoke frames the server's unit shadows were most likely not merged. Nothing in that session says so or
+  not: its render.log, server.log and the composite's logs (`C:/c5-64bit-work/4985/`, 0662's copies in
+  `C:/c5-64bit-work/0662/`) were removed after the merge, and 4985 recorded no `unitshadow` or `unit_filter: latched
+  word` line. The code chain (`shell/composite/unit_filter.cpp`, `shadow_tap.cpp`, `srv_units_mode.cpp`,
+  `srv_unit_shadow.cpp`, `srv_shadow_tap.cpp`) did not change between 328fd71f3 and 4986.9's build (370e19ab8), whose
+  live run merged; so a per-session or per-instance condition, not a code change, is the open question.
+- **What decides it (a live record, by START-REQUEST):** with `FixAirBases = 1`, after action b of 4985's kit (1064
+  rebased to Tonga), at camera b: render.log `unit shadow:` and `units mode:` lines and the last `unitshadow 1s` line
+  (`flag_frames`, `merged_total`, `not_merged`), the composite log's `unit_filter: latched word ... dropped` line and its
+  1 s `mask_drop_now` / `frames_mask_drop`, and two composite back-buffer dumps (not PrintWindow: `city-renderer.md` 18)
+  of the shown fighters; best as 4985.4's `C5H-4985-LIVEREBASE` bundle (its `shadow.bin` form 2 records each slot's flag,
+  and its dumps are the server's own frames). If the flag is set and the dumps lack the shadow, the bundle reproduces
+  it offline and the fault is in the server; if the flag is clear, the cause is the merge's state in that session.
+- **The record's driver (2026-12-04, lead-0455's word #30101 follow-up; dry-checked, not run):**
+  `server/evidence/0455/5195/drv5195.sh` on a VP 5.5 copy with beta 7's own installer laid (the product at its defaults),
+  a fresh Tiny game: `rebase5195.lua` founds three cities A, B, C (InitCity) and two fighters F1, F2 in A, the game is
+  saved; a second launch loads that save with the recorder's keys (vpproxy.ini `server_cfg_extra`, by hash), rebases F1
+  A -> B live (stock then hides F1 in B and F2 in A), creates the control fighter F3 in C (drawn by the EXE), takes two
+  back-buffer dumps of B and one of C (`dump5195.py`, `tools/hi/capture.py` `_dump`), waits for the bundle and reads the
+  lines above. The 2026-11-22 kit save is a CP+VP+EUI 5.4.8 save and beta 7 is a VP 5.5 product, so the scene is made
+  by Lua instead [I: the 5.4.8 save was not tried on a 5.5 copy].
+  Command list: runbook 3.5d6's 5195 line.
+
+**The live fault re-read [L, by eye, 2026-12-04, Visual Checks images of 4985's smoke at 4x crops, not in git].** The
+crop 4985 judged (on pair b before 1, vc-20261122-010534-workstation-d04e) is one of 0662's PrintWindow part-way captures
+(`city-renderer.md` 18: Tonga's city model missing; the server's world is complete in such a capture, so its shadows are
+not affected). The complete frame of the same camera before the AI turns, vc-20261122-010107-workstation-528a (on, Tonga's
+city drawn), shows the same: no plane silhouette below-left of the three shown fighters at Tonga (on grass, where it
+would be plain), while the after-load fighters at the bottom right (beside the city there) each have a crisp silhouette
+below-left. So the live fault is real on 2026-11-22's build (main 328fd71f3), and the after-load / shown difference
+follows the EXE's own visibility of the aircraft, which no offline replay above depends on.
+
+#### 4985 shadows: the live record (impl-5195, account A, 2026-12-05) [L; results in "The record's result" below]
+
+Ticket 5195 after phase 1 (W15's claim lapsed 2026-12-05 04:37; dispatcher-A's claim 17:13, implementer impl-5195,
+branch `task-5195-airbases-shadow-a`, work folder `F:/c5-64bit-work/5195/`, not in git). The record W15 prepared, run with
+`drv5195.sh` (owner, address, documents and work folder now from `OWNER5195`, `ADDR5195`, `DOCS5195`, `W5195`).
+
+**What it decides.** Whether, in the shipped beta 7 (installer `VP64-Patch-0.1b7-for-VP5.5.exe`, SHA-256
+`132c61b111d5b0f373ccb0b58c9594573ef3387f48f03a24f11d769c2b4244cc`, at its defaults: `ServerUnits = 1`, `FixAirBases` 1),
+an aircraft stock hides after a live rebase and FixAirBases shows casts the server's unit shadow live.
+
+**The reads** (`drv5195.sh lines T2`, after `live T2`): render.log `unit shadow:` and `units mode:` (the server's unit
+shadows on and ready), the last `unitshadow 1s` (`flag_frames`, `merged_total`, `not_merged`), the composite's
+`unit_filter: latched word` and its last 1 s line (`mask_drop_now`, `frames_mask_drop`); the composite back-buffer dumps
+of B (two, F1 and F2 shown by the fix) and C (one, F3 drawn by the EXE itself), and the recorder's bundle
+`C5H-4985-LIVEREBASE_*` (its `shadow.bin` records each slot's flag, its dumps are the server's own frames).
+
+**The two outcomes.**
+- (a) The dumps of B show each shown fighter's silhouette below-left of it on the ground, with `not_merged=0` and the
+  latched word: the fault is gone in the shipped product; 2026-11-22's frames were frames without the server's merge in
+  that session [I, phase 1]. No product code; the close-out is this section, the live pair in Visual Checks and the
+  hand-back; no rule A.
+- (b) No silhouette under the shown fighters: the lines say why. Flag clear (`not_merged` > 0, no latched word): the
+  merge's state (0042's chain: `srv_unit_shadow.*`, `srv_units_mode`, the shell's `unit_filter` / `shadow_tap`), not this
+  extra. Flag set and no silhouette: the bundle reproduces it offline and the fault is in the server. Either way the cause
+  and its touches go to the MC (STOP) before any phase 2 hunk.
+
+**The record's result: outcome (a), the shown aircraft cast the server's unit shadow in beta 7 [L, 2026-12-05
+20:56-21:36 EST, workstation, c5h-55-d].** Setup: c5h-55-d (VP 5.5 mods form, Goldberg copy, EXE build 26577625, stamp
+0x6AF3837D, CP DLL at rest fd2fc01f = VP 5.5's release); beta 7's installer laid it at its defaults (exit 0, 20:56;
+`ServerRenderer = 1`, `ServerUnits = 1`, `ServerCities = 1`, FixAirBases not in the file = default 1). Installed (beta 7's
+`build-record.json`, variant std): proxy 94e52d70f0ddbf4b, x64 DLL b6246f42520cce94 (fork commit 35ed84e90, tag
+`export/x64-e626876`), server.exe 65035121799684d7, composite f4871cd358a1f817. Game T1 (20:59-21:04): a new Tiny game
+(Quick, 1 AI, cp+vp+eui), `rebase5195.lua setup` (A Istanbul (41,15), B Edirne (40,12), C Ankara (42,12), fighters
+131079 = F1 and 131080 = F2 in A), saved as `C5H-5195-SETUP`. Game T2 (21:08-21:30): that save loaded with the recorder's
+TEST ONLY key; `live T2`: F1 rebased A -> B (21:11:3x), F3 = 131081 created in C (21:12), the state read back
+(`131079@40,12 | 131080@41,15 | 131081@42,12`).
+
+- **Lines (T2's render.log and the composite's log):** `unit shadow: on (render_units_shadow=1): the EXE's ShadowShader
+  resample found in the install` (21:09:52); `units extra FixAirBases: in effect`; the extra's counter `shown` 0 until the
+  rebase, 13 at 21:11:37.9 and rising from then on (13,781 at the end): the fix showed F1 and F2 from the rebase on; last
+  `unitshadow 1s: ready=1 bit=1 merged=31 merged_total=15539 ... flag_frames=15539 not_merged=0 mask_fails=0 refused=0`
+  (21:19:56); composite `unit_filter: latched word 0x17 (raw 0x17, server live) at present 746: the units' pass-0 and
+  shadow-mask draws are dropped` (21:10:20), last `unitfilter totals: ... latched=0x17 ... frames_set=15631
+  frames_drop=15631 ... mask_drop_now=1 frames_mask_drop=15631`; 0 LOUD lines. So every frame's unit shadows were the
+  server's own, merged into the tapped map. T1 (fighters made in game, drawn by the EXE) read the same: `not_merged=0`,
+  latched 0x17.
+- **Pictures (composite back-buffer dumps, `dump5195.py`; DIAGNOSTIC: the recorder's key is a test switch).** The
+  driver's dumps of B and C (21:13-21:14) were taken with Istanbul's city screen open, which held the camera
+  (vc-20261205-211345-workstation-107d, -211423-...-411c; F3's shadow visible, the others at that zoom unclear). With the
+  city screen closed (`exitcity5195.lua`: `Events.SerialEventExitCityScreen()` and `UI.LookAt` B on the main thread) the live
+pair at play zoom:
+  **vc-20261205-212300-workstation-2ea0 and -212305-...-e7a1**: each of the three formations (F1 over Edirne, F2 over
+  Istanbul, the control F3 over Ankara) has its plane silhouettes on the ground below-left of it.
+- **Removal pair (which silhouette is whose) [L].** At the same camera, two dumps (21:24:55, 21:24:59), F1 and F2 killed
+  by Lua on the main thread, two dumps (21:25:15, 21:25:20) (vc-20261205-212515-workstation-2b94, its comparison the
+  difference image). Pixels whose luminance changed by more than 12 levels from before-2 to after-1, per area
+(`server/evidence/0455/5195/removal5195.sh`, `kill5195.lua`, `rmdiff5195.py`): F1's shadow area (below-left of
+  Edirne's formation) **5,985 px brighter**, mean +32.6, 186 darker; F2's (below-left of Istanbul's) **2,366 brighter**,
+  mean +36.1, 0 darker; F3's shadow area (the control, not killed) 20 brighter, 26 darker. The control pair (before-1 against
+  before-2, nothing changed) 0-1 px in each shadow area. The brighter pixels are plane silhouettes (the difference image).
+  So the aircraft FixAirBases shows cast their shadow, and lose it with the unit, exactly as the EXE-drawn F3 keeps its own.
+- **The bundle** `C5H-4985-LIVEREBASE_20261205-210553_workstation` (format 12, 347 MB, 8 frames 3626-3633 dumped,
+  recorded 21:12:34-21:12:37: after the rebase and F3's creation, at the city-screen camera; `F:/c5-64bit-work/5195/live/
+  bundles/`, not in git, kept on F: for an offline replay with `FixAirBases=0|1` if one is ever wanted). Its frames show
+  the three formations and their shadows (server's own frames).
+- **Clean:** no box at any step (D155 marker), 0 LOUD lines; saves rule both halves (the auto-only snapshot of 19:36 by
+  SHA-256 restored and verified, the run's autosaves moved aside to the work folder; `C5H-5195-SETUP` removed by its hash
+  a4400d01...); vpproxy.ini back by hash (72777c48...) before the removal; the removal's tree diff: 0 differences outside
+  the run outputs (`Logs\`, `cache\`, saves).
+
+**Verdict [L].** The fault of 2026-11-22 is not present in the shipped beta 7: with the product's defaults the aircraft
+FixAirBases shows after a live rebase cast the server's unit shadow, on every frame (not_merged 0). No product code
+(nothing in `srv_unit_airbases.*` or elsewhere); no rule A. What differed in the 2026-11-22 session (main 328fd71f3,
+`lay.py` layout, `ServerCities = 0`, VP 5.4.8 mods, the 4980 kit save after live actions, PrintWindow `cli.py shot`
+pictures) cannot be decided: its render, server and composite logs were removed and it recorded no `unitshadow` or
+`unit_filter: latched word` line [I: phase 1's reading, frames without the server's merge, stays the likeliest; the unit
+shadow and unit filter code (4785, 4761) were already in 328fd71f3]. A recurrence would show as `not_merged` > 0 in
+`unitshadow 1s`, or as no `unit_filter: latched word ... shadow-mask draws are dropped` line and `mask_drop_now=0` in the
+composite's totals; read those first.
+
 ## 4986 AirInterceptPatrol (W9 of team-0455, 2026-11-20; option id 27, visual addition, default 0)
 
 Branch `w9-4986` (from `epic-0455-extras-b` @8ea070ea4). Brief `server/evidence/0455/briefs/w9-4986.md`; MC #8114. Premise
@@ -2490,8 +2784,9 @@ text, the maker entry and the OPTIONS.md text are in the issue log). Per table u
 - **The landing** ends at the base with the speed the Bezier gives there (about 2 |P2 - P1| / T: 88 units/s for a
   fighter's half-range ring), then the parked formation at once: a hard stop [I, a look to judge in the pictures].
 - **Not done:** the map's x wrap (a ring that crosses the wrap seam is drawn past the edge; whether the scene's wrap copies
-  draw it there is not checked); the flying clip (H3); the EXE's unit flag, selection ring and shadow stay at the base
-  (P2); no shadow of the flying planes (the EXE's mask pass has them at the base).
+  draw it there is not checked); the EXE's unit flag, selection ring and shadow stay at the base (P2); no shadow of the
+  flying planes (the EXE's mask pass has them at the base). *(Corrected 2026-12-08 by ticket 5196: the flying clip (H3) is
+  written, section "5196" below; this list named it as not done.)*
 
 ### 4986.2 The seam hunks (agreed by lead-0455 and lead-0042, #8163) [C]
 
@@ -2648,7 +2943,7 @@ conflicts were additive: 4983's `UnitOverride::perimeterEdges` and H2's `lift` s
   makers in id order and the four lines of id 27 (off by the category switch, off by its flag, in effect, off by
   ServerUnits 0). `docs/OPTIONS.md` row 27 rewritten (in effect; the range source and its limit; the parked pose; the
   flag and shadow at the base).
-- **H3 (the flying clip) stays unwritten:** its condition (0042's 4726 on 0042's team branch, MC #8189) is not met (4726
+- *(Superseded 2026-12-08: H3 is written by ticket 5196, section "5196" below.)* **H3 (the flying clip) stays unwritten:** its condition (0042's 4726 on 0042's team branch, MC #8189) is not met (4726
   is in backlog on 2026-11-23); the planes fly in their parked pose, named in every picture and in OPTIONS.md.
 - **The live step (method, written before the run):** `server/evidence/0455/4986/smoke_4986.sh` (after 4984.10's
   method): a scratch copy whose maker reads `T4986_PATROL_LOOK` (0 a, 1 b, 2 c, 3 d; `look_scratch.py`, never committed),
@@ -2778,6 +3073,166 @@ from the extra within one-run noise; the EXE's private bytes 1,323.8-1,369.8 on,
 17.2 s off (elapsed from the first sample). The offline cost (4986.3, `intercept_cost`) stays the extra's per-frame
 indication.
 
+### 4986.10 The value is the look, live with the product DLL (W14 of epic 0455, account B, 2026-12-04, branch `task-4986-intercept-look-value`)
+
+Reopened by lead-0455 (fifth) on 2026-12-04 as draft A of the 0455 restart; the MC's answer #29821 chose ShipsMoored's D250
+pattern (4984.11). Branch from main 67ee6b991.
+
+**Code [C, unit tests].**
+- `options/src/vp64_options.cpp` row 27: range 0-4, default 0 (D169: until the owner picks), help lines `0 = off
+  (default).`, `1 = a ring at half the intercept range, at the height of an air strike.`, `2 = a ring at the full
+  intercept range, at the height of an air strike.`, `3 = a ring at half the intercept range, flown low over the base.`,
+  `4 = a small ring of one and a half tiles close to the base.` (the installer's page reads them as five radio buttons).
+  `options/include/vp64_options.h`'s comment on `kAirInterceptPatrol` names the values.
+- `srv_unit_intercept.h`: `InterceptLookOfValue(value, look, &name)`: 1 -> `PatrolLookA` (a) half range at z 90, 2 ->
+  (b) full range at z 90, 3 -> (c) half range 40 above the base's ground, 4 -> (d) a fixed 1.5-plot ring at z 90;
+  anything else false (look untouched). `MakeAirInterceptPatrol(id)` is the value-driven form: `configure` reads
+  `Vp64Opt::Extra(o, id).value` once (the module calls `configure` only while the extra is on); a value naming no look
+  fails `configure` with "AirInterceptPatrol = N names no look" (the range makes it unreachable). The look is logged once
+  after the first frame through `takeNote`, before any other remark: `units extra AirInterceptPatrol: look (d) 1.5-plot
+  ring at z 90 (AirInterceptPatrol = 4)`. `MakeAirInterceptPatrol(id, look, ranges = {})` keeps a fixed look for the tests
+  and logs no look line. The product's maker in `UnitExtraMakers()` (`srv_units_extras.cpp`) was already
+  `MakeAirInterceptPatrol(Vp64Opt::kAirInterceptPatrol)` and now resolves to the value-driven form; only its comment
+  changed (outside the ticket's touches, the lead's OK of 2026-12-04). That file's general comment "A look not yet picked
+  by the owner is its maker's default argument" no longer describes any extra: for the MC.
+- `docs/OPTIONS.md`: the new entry is `server/evidence/0455/4986/OPTIONS-md-entry.txt` (the MC writes it at merge): the
+  five values; the sentence "The DLL of this version does not send them yet" removed (the product DLL sends the render
+  messages since 0854's pin); the once-per-session note for a DLL built without them kept.
+
+**Tests.** Failing first: the case `intercept_values` (the real extra on row 27 as the product's maker makes it, the
+module configured from option texts; a fighter of range 8 from the scene's database, 64 units per plot, flat ground:
+no line and `= 0` off with one line and the fighter parked; `= 1` radius 256 lift 90, `= 2` 512 / 90, `= 3` 256 / 40,
+`= 4` 96 / 90, the look line once over two frames; the visual switch at 0 off) was committed alone first and run on main's
+code: `server/evidence/0455/4986/main-failing-case.txt`. Then `intercept_value_names` (the mapping and names, a
+fixed-look extra keeps (d) with the value 1 and logs no look line, the product's maker list with `= 2` flies at 512 and
+logs look (b)). Commands: `bash server/evidence/0455/4986/allb_4986v.sh n|r|f|2|3` (n the harness's native build, r
+c5render into `F:/c5-64bit-work/0455/w14/allb/render`, f the failing-first run from an extract of the case commit, 2 the
+tests, 3 rule A); each step waits while the release takes' jobs or a rule A are registered (`wait_takes.py`).
+Results [L, 2026-12-04, workstation, branch 0178b7fc9's code, c5render of the same tree]: on main's code (the case
+commit alone) `intercept_values` FAILS at its first check (row 27's range is 0-1 on main; 12:52); on the branch
+`test_air_intercept_patrol` 13 of 13 (12:54), `test_units_extras` 14 of 14, `test_ships_moored` 8 of 8,
+`test_fix_air_bases` 7 of 7, `test_fix_unit_placement` 10 of 10, `test_air_rebase_flight` 8 of 8, `test_options` x86 and
+x64 1520 passed, 0 failed each (against docs/OPTIONS.md as on main: its AirInterceptPatrol section keeps the default
+line the test reads), `options/test_asan.py` OK, `test_options_schema.py` 33 tests OK, `test_safety_static.py` 55 passed
+(14:14). Trap met: a waiter script one folder level off read no job list and let builds start beside the release takes'
+jobs (12:47-12:55); `wait_takes.py` now counts a missing job list as busy.
+Rerun after main was merged (impl-4986a, 2026-12-07 12:11-12:17, desk GAP 4986, workstation, branch e9ffd7dfb plus the
+driver commits; `C:/c5-64bit-work/4986/offline.sh`, outside git: `allb_4986v.sh n r 2` under `tools/testrun/testrun.py`)
+[L]: `test_air_intercept_patrol` 13 of 13, `test_units_extras` 14 of 14, `test_ships_moored` 11 of 11 (main added three
+cases since 2026-12-04), `test_fix_air_bases` 7 of 7, `test_fix_unit_placement` 10 of 10, `test_air_rebase_flight` 8 of 8,
+`test_options` x86 and x64 1638 passed, 0 failed each, options ASan OK, `test_options_schema.py` 35 tests OK,
+`test_safety_static.py` 55 passed. Six minutes in all on a workstation with two other plain GAPs.
+
+**The test installer's route changed (impl-4986a, 2026-12-07, MC #34996) [L: folders listed].** W19's route (a hotfix
+tier over beta 7's standard take) had no base left: `C:/c5-64bit-work/5083r/std` and `5264/std` (0.1b7h1's `hot2`) were
+removed, and no Release-5.5 standard take with its build and pack survived on C: or F: (only 5.4.8 and older takes on F:);
+5234 v4's `testbuild.sh` needs `5083r/std/hot`'s x64 source and dependency build too, and refuses a patch outside
+`render/` and `server/` (this ticket's touches `options/`). No shared pin build at main's lock (x64 b2690b0e1) existed
+either (only source copies: 5273, 5277, 5298). So `take_4986v.sh` now takes the branch itself: `fork` (an own `--shared`
+clone of the local DLL repository, push disabled, the fork identity set), `vpclone` (the installer's `--vp-clone` with
+upstream master and the pinned pull request heads, fetched from 5295's clone), `prep` (0.1b7h1's descriptor from 5264
+without its `pgo_commit_override`: the lock's profile `vp64-b2690b0e1.profdata` is trained on the pin; the `-ia` patch
+`ia-536ab00f1.patch` applies, 26 files), `take` (`take_release.py Release-5.5 --base-commit b0bce8c2f --tier validated
+--carry pins`, stages survey .. pack, standard variant), `inst` (`build_installer.py --test-build --vp-clone`, release
+name `4986-intercept-look-UNTESTED`). The take builds the pin's DLLs (an LTO link: desk LTO slot).
+The pictures are now the composite's back-buffer dump (`arm_4986v.py --src dump`, tools/hi/capture.py `_dump`, 5194's
+way: the frame the player sees), never PrintWindow; burst dumps stay in memory and are written after the burst.
+
+**Rule A [L, impl-4986a, 2026-12-07 21:46-22:29, desk RULE A 4986, workstation, branch 029763b3c's code, every option
+at its default (AirInterceptPatrol 0)].** `allb_4986v.sh 3` under `tools/testrun/testrun.py`, below normal:
+`run_all: OK: 4 suite(s) passed`: render-host 353 passed, scenebundle-programs 5, scenebundle-py 42, offline-equals-live
+17 passed (every library bundle byte-equal), 0 failed, 0 skipped; logs `C:/c5-64bit-work/4986/allb/ra/logs`. Trap met:
+`desk_slots.py --kind "RULE A"` said CLEAR at 21:46 although 5350's plain GAP was running again: it took 5350's worker
+HOLD (#35543) as the end of that slot and did not read its RESUME of 20:53, so 5350's plain steps ran beside rule A's
+first minutes (5350 held at 21:51; MC 21:5x: go on). Recorded in runbook 6.1a.
+
+**Live with the product DLL [L, impl-4986a, 2026-12-07, workstation, Goldberg VP 5.5 mods copy c5h-55-c, EXE build
+26577625 (stamp 0x6AF3837D); desk LTO 20:13-20:44, GAME 20:53-21:43].**
+- *The test installer:* `take_4986v.sh take` at 6b6e34c88 (survey .. pack all ok in 30 min, the build stage 24 min with
+  the release-pgo x64 DLL of b2690b0e1 and the lock's profile), `inst`: `VP64-Patch-4986-intercept-look-UNTESTED-for-VP5.5-TEST.exe`,
+  SHA-256 b520308f965657dc052bbeb63d6de0e369ed30135d5e4f4c6e5daee829a0ed16, 11,962,473 bytes, standard variant, TEST
+  BUILD, in `C:/c5-64bit-work/4986/take/installer` (outside git, never handed out). Its options schema row 27 reads 0-4
+  with the five help lines. Laid by `live_4986v.sh install` (drv_0860: the release CP DLL by `provision.py set-dll`,
+  `run_installer.py`): VP64Server.exe 8c2548c3..., proxy 5eeb23ec..., composite f6eddbf5..., x64 DLL 59f5e1c5...
+- *The save:* `C5H-4986-VP55-T200` (a copy of `HI-KIT-MEDIEVAL-LARGE-55-T200`, put by hash); the fighter 131234 made by
+  Lua in Amsterdam (30,14), player 0, intercept range 8; take-off `PushMission MISSION_AIRPATROL`, activity 2 -> 5;
+  landing `SetActivityType ACTIVITY_AWAKE`, 5 -> 0 (the same answers in all five arms).
+- *server.log in every arm:* `render-events: the DLL sends render messages, version 2 (with plot changes, kind 1002 ...)`,
+  at the stop `631 calls: activity 631 (at setup 593)` (kind 1000). Arm 0: `units AirInterceptPatrol: off:
+  AirInterceptPatrol = 0 (from the file)`, `ov=0`. Arms 1-4: `units extra AirInterceptPatrol: in effect`, then once
+  `look (a) half range at z 90 (AirInterceptPatrol = 1)`, `look (b) full range at z 90 (= 2)`, `look (c) half range 40
+  above the base (= 3)`, `look (d) 1.5-plot ring at z 90 (= 4)`; last `units 1s` counters `extras AirInterceptPatrol on
+  ov=3176 / 3279 / 3090 / 3070 failures=0`. A new line, seen for the first time: `2 promotion(s) change the intercept
+  range (PROMOTION_INTERCEPTION_3, PROMOTION_SORTIE): the ring shows the unit row's base range ... only` (4986.8's
+  promotion note: VP 5.5 has such promotions, 5.4.8 had none).
+- *No box* in any launch (the harness's watcher per launch, `dialogwatch.py marker` after the game and after the arm),
+  `crash.py collect` found nothing, every arm exit 0, every stop by the harness's safe stop.
+- *LOUD lines:* 2 per arm in render.log and server.log (3 in arm 0), all `models: the ... pass's store drew N instance(s)
+  the drawn tap should have held at a still camera` (0789's R3 class, also in arm 0 and in the e1save launch with the
+  extra off): none from the extra. E1's autoplays add `remote: LOUD: a Unit instance ... is no longer live` lines, 17 on
+  and 22 off: a class of the autoplay, not the extra.
+- *E1:* `e1save` made `C5H-4986-E1-VP55-T0200` (turn 200, the fighter on intercept, value 0); `acceptance.py run --config
+  inc2 --turns 5` with value 1 (230 s, `ov=1889`: the extra flew through the autoplay) and value 0 (226 s), both windowed
+  on c5h-55-c; `statscmp.py --from-turn 200 --expect-turns 200 205`: **IDENTICAL, 15 tables, 40,114 rows**, turns
+  201..205 in every per-turn table. Trap met: `acceptance.py` refuses a `--client-build` over 80 characters or with a
+  comma (`refused before launch`), and the e1 phase had already moved the instance's `cache/stats.db` aside; the moved
+  files were kept and put back by hash at the end (3682eee5..., journal bd2be35c...). The driver now takes the
+  client build from its own short `C5_4986_CLIENT_BUILD` (default `task-4986 test installer`).
+- *Back as it was:* `optsback`, `xmlback`, the installer's removal (exit 0; outside `Logs/`, `cache/` and the saves no
+  file differs from before the install; the removal moves the composite's logs to `Logs/VP64/old/`), the saves snapshot
+  restored (83 files), the CP DLL, VP64Options.ini, vpproxy.ini (absent) and config.ini equal to the rest record by
+  SHA-256, `provision.py verify --quick` ok, the claim released 21:43.
+- *Pictures:* 247 in Visual Checks (issue 4986), every one the composite's back-buffer dump (the frame the player sees),
+  interface hidden but one per arm, popups closed: arm 0 vc-20261207-211146-workstation-8604 .. -211237-...-d9e0, arm 1
+  -210419-...-8b20 .. -210511-...-3b5e, arm 2 -211857-...-6b13 .. -211941-...-b595, arm 3 -212558-...-6056 ..
+  -212652-...-afa6, arm 4 -213251-...-4989 .. -213338-...-c371; the frames in `C:/c5-64bit-work/4986/live/v0..v4`.
+  By eye [L]: arm 1's formation flies over the sea about 4 tiles north of the capital in the far camera with its shadow;
+  arm 2's (8 tiles) is outside the near camera and at the edge of the far one, seen during the take-off; arm 4's stays
+  close above the city in the near camera; arm 0 shows the fighter parked at the city.
+The drivers (W14, 2026-12-04; W19 from 16:01; impl-4986a 2026-12-07): `take_4986v.sh` (above), `live_4986v.sh` (phases stamp,
+snap, put, install, xmlon, e1save, `run v0 0` .. `run v4 4`, `e1 e1on 1`, `e1 e1off 0`, statscmp, optsback, xmlback,
+remove, restore, verify; a copy `C5H-4986-VP55-T200` of the VP 5.5 save `HI-KIT-MEDIEVAL-LARGE-55-T200`, read by exact
+path) and `arm_4986v.py` (one arm in one running game). 4986.9's kit saves are VP 5.4.8 and do not load on VP 5.5, so the
+steps make their own aircraft: a `UNIT_FIGHTER` made by `InitUnit` in the active player's capital, put on intercept by
+`PushMission(MISSION_AIRPATROL)` after `SetMoves(MaxMoves())` (else `SetActivityType(ACTIVITY_INTERCEPT)`).
+
+*The E1 save maker (W19, 2026-12-04, commit 3f9bb233a) [C: code, dry check and a fake-channel test; NOT run live].* E1
+(statscmp of value 1 against 0 over the acceptance run's turns) needs a save in which an aircraft is already on intercept
+when the autoplay starts, and no VP 5.5 kit has one. `live_4986v.sh e1save` launches the save copy once with
+`AirInterceptPatrol = 0` and runs `arm_4986v.py e1save`: the save's turn read first (the name
+`C5H-4986-E1-VP55-T<turn>`, refused before any fighter is made if a save of that name is in the instance's `Saves/` or
+`ModdedSaves/` or in the work folder), the fighter made and put on intercept as the arms do, checked still on intercept
+(and the turn unchanged) after 5 s, then `UI.SaveGame(name)` on the main thread through a one-shot
+`Events.LocalMachineAppUpdate` handler (checklist G9's and `perf/profilekit/stocklive.py`'s way; the call wrapped in
+`pcall` so its error is read back); the file waited for until its size and mtime are unchanged for 3 s (timeout 180 s),
+copied to `$W/e1save/` and checked by SHA-256; `save_path.txt` and `turn.txt` there are the defaults of the `e1` and
+`statscmp` phases' `E1_SAVE` and `E1_TURN`. The game's own copy stays in `ModdedSaves/single` until the saves snapshot's
+`restore` moves it aside (runbook 3.15); `acceptance.py run` copies the same file in again by name and hash. Not known
+until the live run [I]: whether the autoplay keeps the fighter on intercept over the five turns (4986.9's kit run did:
+`ov` > 0 in its on arm); the `e1on` run's `extras AirInterceptPatrol on ov=` line is the check, and an `ov=0` there makes
+E1 a test of nothing.
+
+*Dry check without a game [L, 2026-12-04 16:10, workstation, no instance touched; script
+`C:/c5-64bit-work/0455/w19/dry.sh`, outside git]:* `bash -n` of the three shell drivers, `py_compile` of the three Python
+files, `arm_4986v.py --help`, `e1save --help` and `selftest` (the Lua chunks' parentheses and block ends counted: the
+workstation has no Lua interpreter, so the chunks' syntax is first checked by the game), `test_e1save_fake.py` (6 cases:
+the step order, the copy by hash and the two files, a same-name refusal before any Lua-made fighter, not on intercept, the
+save raising, an own name, a bad name), the live driver's refusals before any instance call (an unknown phase, no
+`C5_POOL_OWNER`, no E1 save, no E1 turn, the defaults read from `e1save/`, a second e1save), `sqlite_logging.py` on a
+made-up file, and `take_4986v.sh`'s guards: **DRY PASS, 24 of 24**. The first round caught an apostrophe inside a
+`${VAR:?text}` message of `live_4986v.sh` (bash reads it as an open quote: the whole script failed `bash -n`); fixed
+before the commit. The drivers' owners now come from the environment (`C5_POOL_OWNER`, `C5_JOB_OWNER`), not W14's name.
+
+**Sheets and the owner's question [L, 2026-12-07 21:4x].** One sheet per value, outside git (D112):
+`<Desktop>/c5-64bit-patch-deliverables/4986-air-intercept-patrol-sheets/AirInterceptPatrol-0.png` .. `-4.png`
+with a README, built by `server/evidence/0455/4986/sheets_4986v.py` (5194's grid): per value the ring near and far (two
+frames each), the interface shown once, the take-off (before and the frames nearest 1.5, 3, 4.5 and 6 s) and the landing
+(before, 2 and 4 s, after), each frame's middle 1800 x 1200 at half size. The question line for the MC's batch: "Air
+patrol (AirInterceptPatrol): which look do players get when they turn it on: 1 a ring at half the intercept range, 2 the
+full range, 3 half range flown low, 4 a small ring of 1.5 tiles close to the base? Recommendation 4 (it stays in view at
+a close camera; 1 and 2 put the patrol 4 or 8 tiles away, so the base looks empty)." Default stays 0 until the owner
+answers (D169).
+
 ## 4987 AirRebaseFlight (impl-4987, account A, 2026-11-29; option id 47, visual addition, default 0)
 
 Branch `task-4987-rebase-flight` from main 941528a24. The ticket: X6c of C1, cut to the rebase flight by MC #7527 (the
@@ -2844,7 +3299,8 @@ AirInterceptPatrol, so its root wins for a patrolling aircraft rebased mid-ring)
   `duration`, after which the aircraft is drawn as stock (hidden at B) or FixAirBases (shown at B) draws it. Kind 14
   (destroyed) and kind 32 (load) end flights; kind 13 is not read (the DLL sends it right after kind 30 for the same
   move). `animating()` is true while a flight exists, so the scene draws frames without a feed change.
-- **Not done:** the flying clip (H3; the formation flies in its parked pose, as AirInterceptPatrol's); the EXE's unit
+- **Not done:** the flying clip (H3; the formation flies in its parked pose, as AirInterceptPatrol's; *written 2026-12-08 by
+  ticket 5196, section "5196" below*); the EXE's unit
   flag and selection ring stay where the EXE has the unit (P2); a route across the x wrap; a per-member speed and height.
 
 ### 4987.3 Tests [C]
@@ -3021,7 +3477,8 @@ to `combat hold: drop id N by OwnerEnd after X ms` (`vpproxy.log`): the time the
 
 ### 4988.4 Not verified, open
 
-- **Seconds per AI turn with the cap on and off** (the ticket's PERFORMANCE.md pair): not measured. No quiet pair was
+- **Seconds per AI turn with the cap on and off**: measured on 2026-12-04 by ticket 5197, section 4988.5 (corrected
+  2026-12-04; this item was "not measured"). The text below is the state of 2026-12-01. No quiet pair was
   free on 2026-12-01 night (the laptop and oldpc belonged to the beta 6 take, MC-B #24982 (3)), and timing on the
   workstation is not allowed (D106). The expected effect [I]: the EXE waits for each shown air fight as long as the hold
   lasts, so an AI turn with k shown air fights saves the sum of (natural span - cap) over them. That needs the human to
@@ -3029,3 +3486,531 @@ to `combat hold: drop id N by OwnerEnd after X ms` (`vpproxy.log`): the time the
 - The interception's uncapped length, and an interception by an air unit on patrol.
 - Pictures for the owner's choice of value (the default stays 0 until the owner decides, D170). The visual cost of a
   short cap, a strike that ends before its bombs land, is read from the numbers above and not from a picture.
+
+### 4988.5 Seconds per AI turn with the cap 0 against 6 (ticket 5197, W18 of 0455, account B, 2026-12-04, oldpc)
+
+Status: DONE 2026-12-04 18:19 EST. **In short** [L, oldpc, grade A]: on this save every shown AI air fight is a WWI-era
+bomber strike that ends by itself in about 4 s, so **cap 6 cuts nothing and saves nothing**: 212.92 s against 213.50 s
+per observer AI turn, cap 6 minus cap 0 = +0.58 s (+0.27 %), Welch 95 % [-1.07, +2.24] s, 6 + 6 interleaved runs;
+the pair measured the cap's overhead on WWI-era air, and there is none to see at a detectable difference of about
+2.1 s (1 %). Where the cap does save time (a longer air fight than the cap) is 4988.3's live spans, an inference here,
+not measured per turn.
+
+- **Build** [C]: the beta 7 hotfix-tier **candidate** of take 5083 (not yet the shipped package): repository 29c1dc3,
+  x64 fork 9455eae6c release-pgo; `server.exe` 753c6745b0f800a2..., x64 DLL ba48d0d6ffd72fea..., proxy
+  bd9b2cc4c2f0bc35..., composite 911d82b63cf62fed..., `purity.tsv` aa61dce2f0751d40...; copied and checked by SHA-256
+  with `server/evidence/0455/5197/mkship_5197.sh` (0.1b6h2, the last shipped package, has no option 50). No
+  `vp64helper.exe` shipped or called.
+- **Machine and game**: oldpc through the testbed queue (`--quiet --headed`, one job at a time, MC-B's grant), the host's
+  VP 5.5 copy `tb1-55`, its own `VP55-HUGE_0350-B` (huge, turn 350; put in and taken out by product_path's prep and
+  restore). The series runs in **observer mode** (VP's observer key, every plot visible: every AI fight anywhere is
+  shown), because the human seat shows no air fight on this save (acceptance (1) below). `config.ini` LoggingEnabled = 0, WaitForVSync = 0,
+  no harness frame cap (`--timing`). The owner's [Renderer] set with route S (`ServerUnits`, `ServerCombat` = 1), the
+  release [Performance] set (D375), `[Extras] EnableVisualAdditions = 1` in both arms; **the arms differ only in
+  `AirAnimationMaxSeconds` 0 / 6**. Quick Combat **off** and Quick Movement on, set by the options menu's own call
+  (`Network.SendGameOptions` on the main thread) and read back from `PreGame` in every job.
+- **Method**: `server/evidence/0455/5197/job_5197.py` (0959's job chain) per job: load, 10 s still, the quick modes,
+  a read-only Lua listener (`Events.RunCombatSim` / `EndCombatSim` with both units' type and domain, and
+  `ActivePlayerTurnEnd` / `ActivePlayerTurnStart`, all on the EXE's clock `os.clock()`). Human seat (`C5197_OBSERVER=0`,
+  the exploration): 3 AI turns (`turns.end_turn` + `wait_turn`), a dialog check after each (D155), a fingerprint of
+  the game after each, 12 s between turns. Observer (`C5197_OBSERVER=1`, the series): a frame handler records each
+  game-turn change on the EXE's clock, `Game.DoControl(CONTROL_TOGGLE_OBSERVER_MODE)` on the main thread, the records
+  drained every 5 s and a box check every 10 s; after N turn changes `Game.SetAIAutoPlay(0)`, 30 s, then the in-game
+  exit. **The metric**: one AI turn on the EXE's clock (human seat: ActivePlayerTurnEnd to the next
+  ActivePlayerTurnStart; observer: the toggle to the turn change, then turn change to turn change). **The series**:
+  `GRANT=<GO> SHIP=... OUT=... TURNS=1 OBSERVER=1 EXPECT_MIN=12 bash server/evidence/0455/5197/series_5197.sh`, one
+  observer AI turn per job (turn 350 from the save, the same game in every job; identity = the per-turn sequence of
+  `RunCombatSim` unit types), arms interleaved `C0 C6 C6 C0 C6 C0 C0 C6 C0 C6 C6 C0` (6 per arm); table and Welch 95 %
+  interval by `python -I -X utf8 server/evidence/0455/5197/an_5197.py <OUT>`.
+- **Expected** [I]: an AI turn saves the sum over its shown air fights longer than 6 s of (natural span - 6 s): the
+  Nuclear Missile (14.0-15.6 s) and the 20 s holds save 8-14 s each, a 4-6 s strike nothing (4988.3).
+- **Acceptance (1), the human seat** [L] (job 20261204-154001-ff34, 15:40-15:48 EST, cap 0, rc 0): Quick Combat read
+  back false (Quick Movement true). AI phases on the EXE's clock 36.53 / 30.67 / 50.69 s (turns 350-352). Lua saw
+  27 / 37 / 37 `RunCombatSim` per AI turn, but only 7 / 5 / 11 lasted 0.5 s or more to their `EndCombatSim` (the shown
+  ones; the rest end in the same frame: not visualised, `setVisualizeCombat(isActiveVisible)`), all land fights
+  (Gatling Guns, Artillery, tanks, cavalry against units and cities), 2.3-4.3 s each. The proxy held 20 fights, each
+  2.7-4.4 s from the server's start to the drop, one after the other (queue positions 0-4 at the take, the drop's "after"
+  growing by one fight each). Their sum, 21 / 17 / 35 s, is most of each AI phase: **the EXE waits for every shown
+  fight**. The one air fight a turn (a WWI Bomber's strike) was **not shown** (0.02-0.18 s, not visible to the human).
+  So in the human seat of this save the cap has nothing to cut: 0 shown air fights per AI turn. The series therefore
+  runs in observer mode (next item).
+- **Acceptance (1), observer** [L] (job 20261204-155233-36be, 15:53-16:06 EST, cap 0, 2 turns, rc 0, the auto-only
+  snapshot equal after): AI turns 214.71 s and 178.89 s on the EXE's clock; 53 and 45 shown fights; the proxy held 137
+  fights over the two turns, one after the other. **Exactly one shown air fight per AI turn**: a WWI Bomber's strike on a
+  Rifleman (4.04 s) and on a city (3.87 s), `RunCombatSim` to `EndCombatSim` including its wait in the queue. Both end by
+  themselves before 6 s, so the expected saving of cap 6 on this save is **0 s per AI turn** [I]; the pair tests it.
+  No testbed save has the longer air fights (the Nuclear Missile's 14-15.6 s, the 20 s holds) that the cap would cut;
+  their per-fight saving is 4988.3's live spans.
+- **The pair** [L] (oldpc, 2026-12-04 16:08-18:19 EST, MC-B's GO #30340; 12 quiet headed jobs, one at a time, every
+  one rc 0, `alone=True`; tb.py's `undisturbed=False` in every job, foreign cores 0.171-0.204, the same level as 0959's
+  oldpc jobs; machine CPU mean 58.7-59.5 % per run, max 67.9-73.9 %, the EXE about 205 % and server.exe about 168 % of
+  one core, free memory at least 5.09 GB, the busy outsiders `MemCompression` and `MsMpEng.exe` in every run; RTSS not
+  running in any job (the job refuses otherwise). Observer AI turn 350, seconds on the EXE's clock:
+
+  | run | job | arm | AI turn s |
+  |---|---|---|---|
+  | 1 | 20261204-160829-4444 | C0 | 210.473 |
+  | 2 | 20261204-161943-071a | C6 | 213.505 |
+  | 3 | 20261204-163044-c3e9 | C6 | 213.969 |
+  | 4 | 20261204-164133-69e6 | C0 | 212.601 |
+  | 5 | 20261204-165215-a377 | C6 | 212.538 |
+  | 6 | 20261204-170235-3834 | C0 | 212.879 |
+  | 7 | 20261204-171315-457f | C0 | 214.420 |
+  | 8 | 20261204-172407-fe67 | C6 | 215.456 |
+  | 9 | 20261204-173509-b129 | C0 | 213.681 |
+  | 10 | 20261204-174635-371e | C6 | 212.008 |
+  | 11 | 20261204-175729-b0ad | C6 | 213.545 |
+  | 12 | 20261204-180822-474f | C0 | 213.470 |
+
+  C0 (cap off): n 6, mean 212.921 s, sd 1.358, median 213.174, min 210.473, max 214.420, 95 % [211.495, 214.346].
+  C6 (cap 6): n 6, mean 213.504 s, sd 1.200, median 213.525, min 212.008, max 215.456, 95 % [212.244, 214.763].
+  C6 - C0 = +0.583 s (+0.27 %), se 0.740, Welch df 9.85, 95 % [-1.07, +2.24] s (t 2.23); the smallest difference this
+  series could detect (80 % power, 2.8 se) is about 2.07 s, 1.0 % of a turn. Run-to-run cv 0.56-0.64 %. Numbers
+  recomputed from the twelve values by a second script (statistics module): equal to `an_5197.py`'s to the last digit
+  shown (its t uses the table's df 10, 2.228, against 2.233 at df 9.85: the interval differs by 0.004 s).
+- **The same game in every run** [L]: one and the same sequence of 53 shown fights (the `RunCombatSim` unit types in
+  order) in all twelve, 78 proxy holds in each, and the one shown air fight a WWI Bomber on a Rifleman, 3.97-4.20 s
+  `RunCombatSim` to `EndCombatSim` in both arms (C0 4.138-4.167, C6 3.970-4.201). The fights' own spans on the server
+  (start to drop, summed over each job's holds) 291.4-295.6 s, no arm apart.
+- **Why the numbers do not move** [L + C]: the cap acts only on an air fight still playing at N s (4988.1). In every
+  C6 run the server logged `air fight cap 6 s: AirAnimationMaxSeconds: in effect` and its units totals line ended with
+  `air_cap=6s/0`: **no fight was capped** (the C0 runs log `air fight cap off`; the totals line is written at the clean
+  scene end that the in-game exit gives, which answers 4988.3's trap (4): a harness stop never wrote it). So both arms
+  play the same fights for the same times, and the EXE waits the same. The cap's own cost is one comparison per air
+  fight per frame in the clock: nothing a turn of 213 s could show.
+- **What a cap would save where it acts** [I, from 4988.3's live spans, not measured per turn]: an AI turn saves the sum,
+  over its shown air fights longer than the cap, of (natural span - cap), because the EXE waits for each shown fight in
+  turn (the queue positions and growing drop times above). With cap 6: a Nuclear Missile (14.2 s live, 14.0-15.6 s
+  offline) about 8-9.6 s each; a 20 s hold (stock's submarine strike, the Atomic Bomb) about 14 s each; strikes of
+  4.3-6.6 s nothing or up to 0.6 s. On a save like this one (WWI-era, one ~4 s bomber strike per shown AI turn) nothing.
+- **Machine time**: 14 jobs (2 exploration, 12 series), 15:40-18:19 EST, about 2.65 h of oldpc; about 11 min a series
+  job (load about 4.5 min, the observer turn about 3.5 min, the exit and restore).
+- **Not covered**: a save with later air (jet bombers, nuclear weapons) or with the 20 s holds, where the cap acts; the
+  human seat with air fights in view (this save shows none); other machines. The job keeps only the first 400
+  characters of each log line in `r5197.json`, so the `air_cap=` counter was read from each job's fetched
+  `out/run/render.log`.
+- **Question for the owner (4988 line of the value batch)**: AirAnimationMaxSeconds saves AI-turn time only when shown
+  AI air fights run longer than the cap (nuclear weapons, the 20 s holds): about 8-14 s per such fight at cap 6 [I];
+  on a WWI-era huge game it saved nothing measurable (+0.58 s, 95 % [-1.07, +2.24] s per 213 s observer turn, oldpc).
+  Keep the default 0 and offer the cap as a look choice only (5194's pictures), or pick a value now?
+
+## 4991 ExperimentBriefMovement, phase 1: where a walk's length is set, the levers, the cost, build or drop (W17 of team-0455, account B, 2026-12-04)
+
+Epic 0455 X9 (`architect-2026-11-16-increment-4-extras-epic.md` 4.4: "visible units' walks play fast, capped at about
+half a second, between full movement and Quick Movement"). Research only: no product code, no build, no game instance.
+Written 2026-12-04 13:25-14:10 EST, branch `task-4991-brief-movement-p1` from main 69875448f. Marks: `[C]` checked by
+this ticket in the source or file named, `[L]` a live measurement recorded by the ticket named, `[I]` inferred. No EXE
+address of build 26577625 (D202); nothing from the EXE or the game's files is reproduced (D83): the game's movement
+table is described by its shape, not copied.
+
+### 4991.1 Findings, levers and recommendation
+
+**In short.**
+- **A walk's length is the DLL's answer to the EXE.** When the DLL publishes a walk (`GameplayUnitMoved`, one record per
+  segment of up to 20 plots), the EXE's implementation of `GameplayUnitMoved` (and of `GameplayUnitRebased`) calls back
+  `ICvUnitInfo1::GetMoveRate(int)` on the unit's info [C: `tools/ifcat/evidence/5302/call-sites.tsv`, two static call
+  sites, one in each of those two EXE functions, build 4390913; L: `tools/ifcat/evidence/5303/seen.tsv`, seen live per
+  event in 10 runs]. The answer is a `UnitMoveRate` (28 bytes: `m_fTotalMoveRate`, `m_fEaseIn`, `m_fEaseOut`,
+  `m_fIndividualOffset`, `m_fRowOffset`, `m_fCurveRoll`, `m_iPathSubdivision`; `CvGameCoreDLLUtil/include/CvStructs.h`
+  225-238 [C]). The DLL fills it at load from the database table `MovementRates` (`Type`, `NumHexes` 1-12, `TotalTime`,
+  `EaseIn`, `EaseOut`, `IndividualOffset`, `RowOffset`, `CurveRoll`, `PathSubdivision`) for the unit's `MoveRate` type
+  (`CvUnitClasses.cpp` 549-583; the getter clamps the index to 0..11, 2034-2041) [C, the fork's `x64` working tree at
+  e9d0c4837]. Nothing in the DLL reads the rate besides that getter (grep of `CvGameCoreDLL_Expansion2`, the only users
+  are `CvDllUnitInfo::GetMoveRate` and `CvUnitEntry::GetMoveRate`) [C]: it is display only.
+- **The table's shape** [C, read 2026-12-04 from the workstation's Steam install, `Assets/Gameplay/XML/Units/`; values
+  not reproduced, D83]: 15 types (biped, heavy biped, quadruped, wheeled, artillery, great person, robot, boat, wooden
+  boat, sub, phant, air rebase, three test types) x 12 rows. `TotalTime` rises from 0.5-1.2 for one hex to a plateau of
+  2.0-3.0 reached between 5 and 12 hexes (air rebase 0.75-1.5). VP changes no `MovementRates` row; it only sets some units'
+  `MoveRate` type (`(2) Vox Populi/Database Changes/Units/PreUnitChanges.sql` 99, 211, `UnitChanges.sql` 211) [C, grep
+  of the fork's mod folders]. CP already speeds the art side of combat moves: `CoreUnitArtSweeps.sql` 2-4 multiplies
+  `ArtDefine_UnitMemberCombats.MoveRate` and both `TurnRate`s by 3 [C].
+- **That `TotalTime` is the walk's seconds is [I].** *(Settled 2026-12-04 by 5213.2 [L]: the walk scales with `TotalTime`
+  exactly, plus the members' stagger (0.17-0.50 s at stock pace); the EXE asks `GetMoveRate(plots - 1)`, so a two-plot
+  walk reads the `NumHexes` = 2 row. The sentence is kept as the record of phase 1.)* Consistent records: 4754's live two-plot warrior walk wrote 52
+  positions, one per EXE frame, at about 38 frames a second (`../03-dll-engine-boundary/proxy-design.md` 24.6.1 [L]),
+  about 1.4 s against the table's 1.2 s (two hexes) or 1.6 s (three: the getter indexes `m_unitMoveRate[numHexes]`,
+  filled at `NumHexes - 1`, so which row a two-plot walk reads depends on the count the EXE passes, not read); stock
+  drains whose only animated moves were 3-6 hidden trade units' walks took 1.8-3.4 s, median 1.97 s, against 0.28 s
+  without an animated move (`../08-performance/turn-time-study.md` 4678 [L]), about one plateau walk.
+- **Who waits for a walk.** Not the DLL: AI mission timers are 0 and a human unit's timer is 1-2 `Update`s
+  (`CvUnitMission::CalculateMissionTimer`, `CvUnitMission.cpp` 2003-2060 [C]). The EXE: its queue B holds the walking
+  unit's later records for the walk's length (`turn-time-study.md` 4678 "What the EXE does with a hidden unit's move"
+  [L]), and in AI turns the next player's `Update` is not requested while queue B holds records (D_B in
+  `turn-time-study.md` "In short" of the D165 section [C, build 4390913]). So in AI turns a walk's length is wall time;
+  walks of different units overlap, one unit's walks run in series [I, from the 4675 / 4678 drains].
+- **In the product** (`ServerUnits = 1` writes `render_units_positions=exe`, `proxy/src/proxy_shell.cpp` 1875 [C]) the
+  server draws a walking unit at the EXE's newest position (mode exe, `unit-server-scene.md` 17.2 [C]), so a shorter
+  walk must be the EXE's own (C1 P7).
+
+**The levers** (each within D228; D255: any of them is a change to stock behaviour, so it sits behind an `[Extras]` key,
+default 0):
+
+| # | Lever | D228 class | What moves | What the interface sees | What breaks or is open | Mark |
+|---|---|---|---|---|---|---|
+| 1 | **Answer `GetMoveRate` capped**: a hand-written hook on the product path, `ProxyHook_ICvUnitInfo1_GetMoveRate` (EXE side) or `ServerHook_...` (server side), calls the generated forwarder and, with the key on, scales the returned rate so that `TotalTime` <= the cap (0.5 s), the ease and offset fields by the same factor, `PathSubdivision` kept | the EXE's exported behaviour (its own call to the DLL interface); no EXE byte, no DLL change; base product | the EXE's walk itself: its path timing, its per-frame positions (kind 6), its queue hold, so the AI drain shortens | the unit flag, the selection ring and the camera follow the EXE's unit; the server's figures follow the same positions (mode exe), so D242 holds by construction | (a) `TotalTime` governing the whole walk is [I] (above); the art member rates (`ArtDefine_UnitMemberCombats.MoveRate`, read into the EXE's member records, `unit-server-scene.md` 19.1, reader not found) may bound the figures' speed; (b) the same call serves `GameplayUnitRebased` (air rebase rows): leave air units uncapped or accept it (4987 draws its own rebase flight); (c) the run clip keeps its own rate: on a long path the figures cover 4-6 times the ground per cycle, feet slide [I]; (d) the DLL's game state never reads the rate, so no save, game or multiplayer effect [C]; (e) the 32-bit game without the patch is unchanged | hook mechanism [C: `proxy/gen/gen_runtime.py` 83-88, precedents `proxy/src/proxy_hooks_human.cpp`]; the call crosses to the server today (not in `proxy/model/pure-methods.tsv`) [C]; effect [I] |
+| 2 | **DLL, fork branch: cap in `CvUnitEntry::GetMoveRate`** under a `VP64_` define, switched by a named export the server calls after `DllGetGameContext` and an environment variable for 32-bit hosts (the `VP64_HIDDEN_EMBARK` pattern, `../08-performance/hidden-embarks.md` 2.1-2) | DLL change on a fork branch | as lever 1 | as lever 1 | as lever 1, plus a fork branch of its own (never `x64` or the pins without the MC's word), later a pin change for both DLLs, D10 identity, the define-off byte check; also works in the 32-bit game (upstream only if asked, D344) | source lines [C]; effect [I] |
+| 3 | **DLL, fork branch: animate only the last 1-2 plots** of a shown walk (`CvUnit::setXY` / `QueueMoveForVisualization`, `CvUnit.cpp` 20972-20990, 29785-29815: teleport the earlier plots with `SetPosition`, publish the last ones) | DLL change on a fork branch | the EXE plays a one- or two-hex walk at stock rate, after a jump | flag and figures jump, then walk; lockstep holds (the EXE moves both) | the path is no longer seen; a one-hex walk is still 0.5-1.2 s by type, above half a second for most types, so it does not reach the goal alone | [C] source; [I] effect |
+| 4 | **Database: lower `MovementRates.TotalTime`** (an SQL `UPDATE` before the DLL caches the infos) | not an EXE write; a game-database change | as lever 1 | as lever 1 | the EXE and the x64 server each hold the game database and must stay equal (the database fingerprint, `hidden-embarks.md` 2, routes not proposed); the patch ships no mod, so the key could not switch it per player without a mod of its own. Not proposed | [C] the DLL's read; [I] the rest |
+| 5 | **An EXE data value** (`.data`, or the heap member records) | data write, base product | not known | - | No `.data` walk constant is known: the EXE takes the length from the DLL per walk (lever 1). The member records' `MoveRate` is heap data the EXE fills from the art database; which field, if any, times a walk is open (19.1). Not a lever until a measurement names one | [C] the knowledge base has none (grep of `research/` for MoveRate and walk timing); [I] |
+| 6 | **The server times the walk itself** | server only | only our figures | figures ahead of the EXE's flag, ring and hold | breaks D242 (the interface always matches the picture), and saves no time: the EXE's walk and queue hold are unchanged. The only D242-clean way for the server to own a walk's clock is for the EXE's walk to be as short, which is lever 1 | [C] mode exe's rule; [I] conclusion |
+
+**What visible movement costs per turn** (existing records only; no measuring session was needed):
+
+| Comparison (laptop, M = `TS0438-M-T150`, window 151-165, autoplay observer following player 0, Quick Combat on, the same build S4e, grade B: n = 3 per arm, the two arms from two jobs) | Quick Movement off | Quick Movement on | Difference (Welch, 95 %) |
+|---|---|---|---|
+| stock pacing (the off arms of `20261117-162147-bf69` and `20261117-162308-5950`) | 38.565 s per M turn [38.291, 38.838] | 15.051 [14.749, 15.353] | **+23.51 s [23.25, 23.78]**, ratio 2.56 |
+| options 2+3 (`ab01`, `56d0`; history: since 0718 / D246 option 2 does not act with Quick Movement off) | 14.705 [14.658, 14.752] | 8.529 [8.403, 8.654] | +6.18 s [6.07, 6.29] |
+
+Sources: `perf/evidence/0437/d178/laptop-{bf69,5950,ab01,56d0}-*-analysis.txt` (means and sd checked against these files
+2026-12-04 [C]); the differences computed by `server/evidence/0455/4991/welch_4991.py` [C]; the arms as listed in
+`turn-time-study.md` "Results of the laptop pairs (D178)" [L]. The cross-series check (32ae QM off, S4d, 151-160 against
+9d65 QM on, S4s, all plots) gives +23.12 s [22.84, 23.39], the same order.
+- **In today's product** with Quick Movement off, options 2 and 4 do not act (D246) and option 3 (`AiUpdateTickMs = 0`)
+  does, so the cost is the stock-pacing row less the tick, **about 23 s per M AI turn** [I]. A human watching the AI phase
+  waits for about 46 animated AI walks per M turn (4678's 82.6 per turn following player 0, less the 44 % that are player
+  0's own units, which autoplay moves inside the AI phase) [L counts, I for a human game].
+- **What a 0.5 s cap could save [I, a model, no claim]**: a drain with walks lasts about its longest unit chain of walks;
+  plateau walks of 2.0-3.0 s fall to 0.5 s, single-hex walks of 0.5-1.2 s to 0.5 s. Weighted to long AI paths, 60-80 % of
+  the walk part, so **about 14-19 s of the 23.5 s per M AI turn**, leaving the turn about 5-9 s above Quick Movement on.
+  Only a grade A pair (key on and off, Quick Movement off, observer following player 0, >= 6 interleaved runs per arm,
+  PERFORMANCE.md) can state it.
+
+**Recommendation to the MC: BUILD, lever 1** (`[Extras] ExperimentBriefMovement`, its id at the build's start; 0 = off, the
+default; a value = the cap in seconds, 0.5 suggested; a visual addition, so also `EnableVisualAdditions = 1`; in effect only
+on the product path; air units uncapped). Why: Quick Movement off is the case most players meet (MC #4353), it costs about
+23 s of every M AI turn, the change touches no EXE byte and no DLL, and D242 holds by construction. The build's first step
+is a go/no-go: if the EXE's walk does not shorten with the capped answer, the build stops (drop, or lever 3 by the MC's word).
+**Estimate 10-16 h**: the hook, the option row (`options/`, `docs/OPTIONS.md`, the installer schema test), unit tests and
+rule A 3-4 h; the go/no-go live check, one instance: a 1-, 2- and 6-plot walk with Quick Movement off, the EXE's kind-6
+positions per walk counted with the key off and at 0.5 (`proxy-design.md` 24.6.1's method), 1 h; the live acceptance with
+DIAGNOSTIC picture or video pairs for the owner (the look of a capped walk and its sliding feet; D112) 2-3 h; the grade A
+seconds-per-turn pair on oldpc or the laptop, about 4 h of machine time and 1 h of analysis; reviews and merge 1-2 h.
+
+**Numbers not checked by this ticket:** that `TotalTime` is seconds of the whole walk and which row a walk of n plots
+reads (both [I]); 4754's frame rate (38 a second is that run's mean drain rate, not a per-frame clock); the share of the
+23.5 s that is walks rather than other Quick Movement off records (kind 30 rebases are sent only then, 4987.1); the
+saving model; whether the art member `MoveRate` bounds a figure's speed. The go/no-go step settles the first two and the
+last; the grade A pair the rest.
+
+## 5213 ExperimentBriefMovement, phase 2: the GetMoveRate cap in the proxy (impl-5213, account A, 2026-12-04; option id 55, visual addition, default 0)
+
+Ticket 5213 (4991's recommendation, lever 1). Branch `task-5213-brief-movement-hook` from main 893d92414. Marks: `[C]`
+this code and its tests, `[L]` a live run named below, `[I]` reading. No EXE address of build 26577625 (D202); the game's
+movement table is described by its shape only (D83).
+
+### 5213.1 The hook [C]
+
+- **Where.** `proxy/src/proxy_brief_movement.{h,cpp}`: `ProxyHook_ICvUnitInfo1_GetMoveRate(const Proxy_ICvUnitInfo1&, int)`,
+  found by name by the generator (`proxy/gen/gen_runtime.py`, "Hooks"); it calls the generated forwarder
+  `ProxyFwd_ICvUnitInfo1_GetMoveRate` (the crossing to the server's DLL as before) and, with the extra on, applies the rule
+  to the answer. The switch is set once at the proxy's boot (`proxy_rt.cpp`, after FixSmoothWheel's install, not in the
+  off mode) from `Extra(ExperimentBriefMovement)`, with one log line `boot: brief movement: <DescribeExtra's line>`. Until
+  the boot and in the off mode the extra is off: the hook is then the generated body plus one load.
+- **The rule (`ProxyBriefMovement::Cap`).** An answer whose `m_fTotalMoveRate` is above 0.5 s is scaled by f = 0.5 /
+  total: the total becomes 0.5, `m_fEaseIn`, `m_fEaseOut`, `m_fIndividualOffset` and `m_fRowOffset` are multiplied by f;
+  `m_fCurveRoll` and `m_iPathSubdivision` are kept. An answer at or under 0.5 s, and a zero, negative, NaN or infinite total,
+  pass unchanged. The struct's layout is checked against the DLL's `UnitMoveRate` at compile time (size and every offset).
+- **Why those fields [I, from the table's shape, `CIV5UnitMovementRates.xml` of the workstation's Steam install, read
+  2026-12-04, values not reproduced].** Over the 180 rows `EaseIn + EaseOut` never exceeds `TotalTime` (the largest
+  ratio is exactly 1.0) while the sum reaches 1.7: the eases read as seconds inside the walk, so they scale with it;
+  `IndividualOffset` (0-0.8) and `RowOffset` (0-0.15) read as per-member start offsets in seconds, so they scale too
+  (unscaled, a 0.8 s member offset would outlast a 0.5 s walk); `CurveRoll` (0-1.5) does not depend on the total and reads
+  as an angle, so it is kept; `PathSubdivision` (0 or 1) is a flag.
+- **Air units.** With the extra on the hook asks the info's `GetDomainType()` (one more crossing per walk, only while on)
+  and leaves `DOMAIN_AIR` (1) answers alone: the same call serves `GameplayUnitRebased` (the air rebase rows), and 4987
+  draws its own rebase flight.
+- **Log and counters.** The first 40 calls while on, then every 500th, write `brief movement: GetMoveRate(<n>) domain <d>:
+  total <a> s -> <b> s (capped | air: the game's rate | already short; call <k>)` to `vpproxy.log`; `ProxyBriefMovement::
+  Read` / `CountersText` keep calls, capped, air and already-short counts.
+
+### 5213.2 The go/no-go: GO [L, c5h-55-c, 2026-12-04 16:24-16:32 EST]
+
+Set-up: c5h-55-c (mods55, EXE 26577625, VP 5.5), a copy `C5H-5213-REL55-TINY_0008` of `keep/vp55-saves/REL55-TINY_0008`
+(Polynesia, turn 8), this branch's release server.exe + proxy on the pin d351d20b3 (`b5213.sh srv`, proxy `2dc9ef5d...`,
+server `584bd489...`) and composite (`b5213.sh shell`, `7825a360...`) laid by `lay.py` with the beta's [Renderer] set
+(`ServerUnits = 1`, `ServerCombat = 1`) and `EnableVisualAdditions = 1`; arm off = `ExperimentBriefMovement = 0`, arm on =
+1; one launch per arm (`live_5213.sh run off1|on1`). In each: Quick Combat and Quick Movement off (read back false), then
+`walk_5213.py walks`: a unit placed by Lua beside the capital, `MISSION_MOVE_TO` as WorldView.lua gives it, and the walk
+timed in the game's own clock (`Events.LocalMachineAppUpdate`'s uptime ms) from the first to the last
+`LocalMachineUnitPositionChanged` of that unit (one per EXE frame while it walks; the arrival's `UnitMoveQueueChanged`
+coincides with the last). The DLL's totals are the hook's own log lines (on arm).
+
+| Walk | GetMoveRate(n) the EXE asked | DLL total (s) | off: span ms / frames | on: span ms / frames | on/off | 0.5/total |
+|---|---|---|---|---|---|---|
+| Warrior (BIPED), 1 plot | 0 | 0.75 | 1234 / 37 | 844 / 25 | 0.684 | 0.667 |
+| Warrior, 2 plots | 1 | 1.2 | 1703 / 51 | 704 / 21 | 0.413 | 0.417 |
+| Horseman (QUADRUPED), 2 plots | 1 | 0.8 | 968 / 29 | 562 / 17 | 0.581 | 0.625 |
+| Warrior, ordered 6 plots, walked 1 (off) and 4 (on) over rough land | 3 (on) | 1.8 | 1672 / 49 (1 plot) | 641 / 19 (4 plots) | - | - |
+
+- **The capped answer shortens the EXE's own walk, in proportion [L].** on/off equals 0.5 / total within 0.04: the EXE
+  times the whole walk from the answer. **This settles 4991.1's two [I]: `TotalTime` sets the walk's seconds, and the
+  EXE asks `GetMoveRate(plots - 1)`, the row of `NumHexes` = plots (the getter's index).** One call per walk (4 walks, 4
+  calls).
+- **A walk lasts TotalTime plus the members' stagger [L, I for the cause].** Off, the spans exceed the totals by 484 ms
+  (biped 1 plot), 503 ms (biped 2) and 168 ms (quadruped 2); the table's biped rows have `RowOffset` 0.15 (members start
+  row by row), the quadruped's 0 with `IndividualOffset` 0.035, so the excess reads as the formation's stagger. Scaled with
+  the rest, it stays at the same share: on, the walks end 0.56-0.84 s after their start, not 0.5 s. The ticket's rule
+  (`TotalTime` at most 0.5 s) is kept; a walk of at most 0.5 s end to end would need a cap of about 0.3 s (the largest
+  measured ratio span / total is 1.69), a one-constant change.
+- **Game rules untouched [L].** Every unit reached the same plot in both arms (the 6-plot order stopped where its first
+  turn ended over hills and forest, 1 plot off and 4 on, at different start plots: not a pair); the DLL reads the rate
+  nowhere else (4991.1 [C]).
+- **No desync, no fault [L].** 0 LOUD lines in render.log, server.log and vpproxy.log of both arms; no box; the server
+  draws a walking unit at the EXE's newest position (mode exe), so its figures end with the EXE's walk.
+- The frame clock of these runs was about 30 frames a second (37 frames in 1234 ms).
+- **Repeat, pair 2 (`pair_5213.sh 2`, off2 16:34-16:37, on2 16:37-16:41, the same layout and save) [L].** off -> on:
+  warrior 1 plot 1235 -> 828 ms, 2 plots 1704 -> 703 ms, horseman 2 plots 906 -> 562 ms, and the 6-plot order now a
+  matched pair (both arms from 45,11 and both ending at 41,11, 4 plots, `GetMoveRate(3)`, 1.8 -> 0.5 s): 2234 -> 625 ms
+  (on/off 0.280 against 0.5/1.8 = 0.278). Pair 1 and pair 2 agree within 2 % in every matched case (the horseman's off
+  span 968 and 906 ms, from different start plots in pair 1). Same plots reached; on2 0 LOUD; off2 (extra off, the hook
+  inert) has one model-tap line `LOUD: models: the scene pass's store drew 23 instance(s) the drawn tap should have held
+  at a still camera` at 16:36:48, during the 4-plot walk, the R3 check of ticket 0789 (seen before in
+  `pan-coherence.md` and `quick-combat-extra.md`), not this ticket's code.
+- **The instance's saves [L, checked 2026-12-04 17:5x].** The four runs took no auto-only snapshot (the saves rule's second
+  half; `live_5213.sh` lacked it, lead-0455 #30478). Checked after: under c5h-55-c's `ModdedSaves/single` 83 saves (36 in
+  `auto`, 36 in `auto/prev`), none created or changed on 2026-12-04 (`find -newermt`), the `auto` and `auto/prev` folders
+  last changed 2026-12-03 22:03, before the claim at 16:21 (so no file added or removed there); the loads at turn 8 and
+  the stops before any turn end wrote no autosave. Hash list `C:/c5-64bit-work/5213/c5h-55-c-saves-after.sha256` (not in
+  git). Fixed: `live_5213.sh begin` now snapshots every save by SHA-256 (`server/evidence/0615/4914/saves_snap.py snap`)
+  and `end` restores and verifies them (`restore`), refusing the release otherwise.
+- **Pictures [L, DIAGNOSTIC, info].** One harness shot per arm in the feed (issue 5213): off1 (w6), on1, off2, on2 (w2),
+  each meant 0.3 s after the order; the shot's own capture takes longer than that, so every picture shows the unit
+  already at or near its target plot and the pair does not show the difference. The look of a capped walk (the stagger
+  kept, the feet over the ground) needs a frame capture, not a shot: open for the owner's look batch.
+
+### 5213.3 Option row, tests, rule A [C]
+
+- **Row 55** `[Extras] ExperimentBriefMovement` (MC #30401: touches and id), `kCatVisual`, 0-1, default 0 (D169/D170), no
+  needsKey (the EXE's own walk is shortened, whoever draws the units), title "Brief unit walks (at most half a second)";
+  in the default file after `AirAnimationMaxSeconds` and before the road options' block; `docs/OPTIONS.md` section after
+  `RoadConnectionAnyOwner`; the installer schema test's id list ends at 55.
+- **Tests** (`server/evidence/0455/5213/b5213.sh`; every step through `quietlock.py run`; results in
+  `server/evidence/0455/5213/acceptance-5213.txt`): `proxy/tests/brief_movement/test_brief_movement.py` (31 checks of
+  the rule, the switch and the counters on the proxy's toolchain and under MSVC x86 ASan, the canary caught, the
+  injected failure seen); `failfirst_5213.py` (the same test against a stand-in of the product before 5213, the answer
+  passed unchanged: it fails on the cap checks); `TestExperimentBriefMovement` in `options/tests/test_options.cpp` (x86
+  and x64, against `docs/OPTIONS.md`), options ASan, the installer schema test, the options boot and wheel tests (they
+  compile `vp64_options.cpp` and `proxy_rt.cpp`'s neighbours), `test_proxy_rt.py` plain and ASan against the branch's
+  build. First options run: one failure, the test's own expectation of the row's place (after `RoadConnectionAnyOwner`;
+  the road options keep their own block at the end of [Extras]); fixed in the test.
+- **Rule A [L, 2026-12-04 17:00-17:15, workstation, alone on MC-B's GO #30407]** (`rulea_5213.sh`: `run_all.py --only
+  offline-equals-live --sb-timeout-scale 2`, the checked C: scene library (17 bundles, 13.05 GB, synced 2026-11-30),
+  assets `mods548-vt`, this branch's c5render, every option at its default): **17 passed, 0 failed, 0 skipped** (601 s),
+  no TIMEOUT; the suite's own pytest line is `17 passed, 1 xfailed in 599.27s`: the xfailed case is the KNOWN_GAPS entry
+  `C5H-0742-OVERTAKE_0009_20261130-064308_workstation` (5176), which ran (run_all's summary line does not count xfails),
+  so the counts equal main's. One B test ran beside it for 45 s (17:00:29-17:01:14, MC-B #30425); a picture comparison, counts unaffected.
+  The GO named this one suite; the runbook (2.4) counts rule A as four suites (with render-host, scenebundle-programs and
+  scenebundle-py): those three were not run by this ticket. The change is proxy-side and its key defaults to 0, so no
+  server picture can move [I].
+
+### 5213.4 Not verified, open (state 2026-12-04 17:2x)
+
+- **Seconds per AI turn with the key on and off**: not measured (a grade A pair on oldpc or the laptop, PERFORMANCE.md;
+  4991.1's model of 14-19 s per M AI turn stays [I]). The live runs timed the active player's own walks only.
+- **Air and sea units live**: the air branch (domain 1 left alone) and a ship's walk were not exercised in a game; the
+  rule is unit-tested, the domain test is one comparison in the hook.
+- **The look**: whether the figures' run clip slides on a capped long walk (4991.1 (c)) and how the kept stagger looks at
+  0.5 s; the shots came too late (5213.2 "Pictures"). For the owner's look batch, with a frame capture.
+- **The residual**: capped walks end 0.56-0.84 s, not 0.5 s (5213.2); a cap of about 0.3 s would bound the whole walk,
+  the owner's look decides (lead-0455 #30395).
+- **Rule A's other three suites** (render-host, scenebundle-programs, scenebundle-py) not run (5213.3).
+- The many-walks case (an AI turn with dozens of walks; one GetDomainType crossing more per walk while on) not timed.
+
+## 0455 acceptance set (ticket 5194, impl-5194c, account A, 2026-12-07 05:05-07:01 EST, workstation, c5h-55-d) [L; method C]
+
+The owner's acceptance pictures and short plays for the Extras B features on the shipped beta 7 line (D207: a default turns
+on, or a value is chosen, only after the owner has seen on/off pairs from the full product and one short play with the
+flag on). The whole record, every Visual Checks id and the commands: `server/evidence/0455/5194/acceptance.txt`; the
+drivers `drv5194.sh`, `arms5194.py`, `scene5194.lua`, `mksheets5194.sh`, `sheet5194.py` beside it. The sheets for the
+owner are outside git (D112) in `C:/c5-64bit-work/5194/live/sheets/` and in Visual Checks
+(vc-20261207-070216-workstation-243c to -070223-...-ff34).
+
+**System (D112).** 0.1b7h1, beta 7's hotfix (installer `VP64-Patch-0.1b7h1-for-VP5.5.exe`, SHA-256
+`b28b9ef01a432786c45813a5f07af6c3300edd0dbcc45fd7e3c99b908c27a380`; chosen over beta 7's `132c61b1...44cc` by MC-B #34403
+and MC #34429: no extras code differs, it is the build players run) laid by its own installer on Goldberg VP 5.5 copy
+c5h-55-d (EXE build 26577625, stamp 0x6AF3837D), at its defaults (`ServerRenderer`, `ServerCombat`, `ServerUnits` = 1,
+FixAirBases default 1), each arm's keys in a second `[Extras]` block of `VP64Options.ini` with `EnableBugfixes = 1` and
+`EnableVisualAdditions = 1`; removed by its own installer at the end (0 tree differences outside logs, cache and saves;
+DLL, config.ini, VP64Options.ini, vpproxy.ini as at rest by SHA-256; the auto-only snapshot of 62 saves restored and
+verified). Pictures: the composite's back-buffer dump, interface hidden, popups closed (D114); the stock arm by
+PrintWindow on the same copy with VP 5.5's instance-aware DLL. Staging: a fresh Tiny game (`scene5194.lua`; the 4980 kit
+is VP 5.4.8 and does not load on 5.5): Copenhagen A (13,20), Aarhus B (16,12), a Spearman on the mountain (15,26), a
+Swordsman on the hill (11,24), a Bomber and two Fighters in A; `C5H-5194-KIT` (turn 0) and `C5H-5194-KIT1` (after one AI
+turn, for the strikes).
+
+**Results.**
+- **(1) FixUnitPlacement triplets** (stock / off / on, mountain and hill, zoom min = 11 and min-3 = 17): off places the
+  figures as stock; on lifts the Spearmen's block onto the mountain's top and the Swordsmen onto the hill's crown, spread
+  wider (by eye). Counters on: `extras FixUnitPlacement on ov=38817 failures=0`, `root=12197 foot=20023 held=0 bad=0`;
+  off: `ov=0`, `root=0 foot=0`. Frame 1 of each: stock vc-20261207-051806-...-9d02 (mountain) / -051809-...-59fa (hill),
+  off -052509-...-0af7 / -052512-...-d0da, on -054602-...-6359 / -054606-...-d49e.
+- **(2) The hill fight with FixUnitPlacement = 1** (first live fight of the extra): the Swordsman on the hill attacks a
+  barbarian Pikeman on the neighbour plot; fought (24 / 33 damage), proxy hold 5734 ms dropped by OwnerEnd, no box, 0
+  LOUD. footRadius > 0 live: the `foot` counter rose through the fight. The fight-hold rule (4982.5): the extra's `root`
+  counter stood still for the 5.3 s of the fight (4491 from 05:47:11.5 to 05:47:16.8, +30 a second before and after)
+  with `held=0`, i.e. the extra offered no root for the held units and the seam had nothing to ignore; the snap itself
+  is not judged by eye (the fight camera's zoom leaves the figures small). Frames vc-20261207-054759-...-4bd9 (before),
+  -054800-...-2b22 (0-0.6 s) to -054812-...-98e9 (after).
+- **(3) AirRebaseFlight** (a Fighter, `RebaseAt` A -> B, 8 plots, Quick Movement off): on, **the cruise caught** at
+  0.43-0.92 s and 0.92-1.29 s after the order (the formation over the coast, its shadow on the water;
+  vc-20261207-054925-...-dc3f and -...-1677), at B from about 1.3 s; `extras AirRebaseFlight on ov=29 shown=22
+  failures=0`. Off: gone from A in the first frame (0-0.38 s, vc-20261207-053621-...-560b), as stock. 4987.4's gap (no
+  cruise frame) is closed: a frame every ~0.5 s by keeping the dumps in memory.
+- **(4) AirAnimationMaxSeconds 0 / 3 / 6** on one strike (KIT1, the scene's Bomber on a barbarian Infantry 2 plots away;
+  attacker damage 9 in every arm): server fight 4.64 s (cap 0), **3.11 s (cap 3)**, 3.97 s (cap 6, under the cap); the
+  fight camera leaves after 5.05 / 3.89 / 4.40 s (vc-20261207-062239-...-7afc, -062813-...-90a4, -063428-...-6894 are the
+  first frames after). Two uncapped runs of the same staging differ by 0.67 s (4988.3: 4.57 s for this case).
+- **(5) FixAirBases**: covered by 5195's live record above (outcome (a), shadows present on beta 7); here default 1 and
+  in effect in every launch (`shown` 1112-23530, failures 0).
+- **(6) Short plays** (5 AI turns, turn 1 -> 6, Quick Combat and Movement off, one flag on each): fup 31 s, arf 31 s,
+  aams 37 s; no box; counters fup `ov=5728 root=1483 foot=1707 failures=0`, arf `ov=0` (the AI rebased nothing), aams
+  cap in effect, no air fight in the turns. LOUD: none from the extras and none in vpproxy.log; render.log has 3 lines per
+  play of the known models-tap R3 class (ticket 0789, "the scene pass's store drew N instance(s) the drawn tap should
+  have held at a still camera"), one at every load of KIT1 also in the all-off arm, none in the KIT (turn 0) launches.
+
+**Traps [L], each fixed in `arms5194.py`.** A VP 5.5 air unit made by `InitUnit` in the same turn cannot range-strike
+(`CanRangeStrike()` false); a third air unit in a city takes every strike away there (over the city's air capacity);
+the scenario runner's `quiet.lua` (`FinishMoves`) leaves `HasMoved()` true for the turn, which also blocks an air strike
+(`SetMoves(MaxMoves())` does not clear it), so the strike's camera skips quiet. 4988.3's turn-200 save hid all three.
+The runner's `min-N` zoom is about 2 levels a wheel tick (min-3 = 17, min-6 = 20.5, the whole Tiny map). `frontend.py
+prepare --load` matches a substring: `C5H-5194-KIT` loaded `C5H-5194-KIT1` once it existed. 71 first-take entries are
+amended in Visual Checks with the prefix SUPERSEDED.
+
+**Question lines for the MC's batch** (in `acceptance.txt`): FixUnitPlacement default on (recommended yes);
+AirRebaseFlight default (offer it, default stays 0 until the owner has looked); AirAnimationMaxSeconds value (3 for
+shorter air turns, default 0 unchanged). AirInterceptPatrol's look is 4986's.
+
+**Not verified.** The fight-hold snap by eye; the arf play's flight (the AI rebased nothing in 5 turns; the flight is
+item (3)); beta 7's own installer (0.1b7h1 used, see above); one run per arm (the strike lengths vary run to run).
+
+## 5196 H3: the flight clip for the aircraft the extras fly (ticket 5196, impl-5196, account B, 2026-12-07/08)
+
+Branch `task-5196-flight-clip-h3` from main c03c32ef3. The hunk 4986.0 named H3, agreed by lead-0042 on thread 0042
+(#35748 the exact diff `server/evidence/0455/5196/h3-hunk.diff`, #35749 OK with three conditions, #35777 the answer).
+Before it, AirInterceptPatrol (option 27) and AirRebaseFlight (47) moved and lifted the formation in its parked pose: the
+propellers stood still (4986.8, 4987.2).
+
+### 5196.1 The seam [C: code and unit tests]
+
+- `UnitOverride::flying` (`srv_units_scene.h`): a level, false by default. Both extras set it whenever they give the lift:
+  AirInterceptPatrol from the take-off's first frame (lift 0, still on the ground) through the ring to the landing arc's
+  last frame; AirRebaseFlight over the whole flight (take-off, cruise, landing). The module wrapper copies the override
+  whole, so no change there.
+- `UnitsCore::buildList` (`srv_units_core.cpp`, one call after `extraOverride`, before the cull): for every table unit
+  (no ghost) `AnimFeed::flying(owner, id, ov.flying, heldInFight)`, while an extra is in effect or a unit still flies (so a
+  module dropped mid-flight lands its planes). `srv_units_core.h` unchanged.
+- `AnimFeed` (`srv_units_anim.{h,cpp}`): the level last given to the controller per unit (`m_flying`) and the changes the
+  build asked (`m_flightWant`); `flights()` at the end of `close()`, after the creates and 4739's table follow and before
+  `walkStops` / `walkHeadings`: a start gives `move` (`a` = the facing the timeline last gave the unit, else the record's,
+  `b` = 0: the airplane machine's 1400), an end `arrive` (1000; `m_face` follows it); with no facing 0-5 `action run` /
+  `action idle` for every figure. A change waits (asked again by the next build) while the controller does not hold the
+  unit, a fight names it (`m_hold.named`) or it walks back (`m_returning`). **Held in a fight (`heldInFight`, lead-0042's
+  contract #7520 point 3): the level is forgotten with no event**: the fight owns the figures; once released and still
+  flown, a new `move`. A create of a flying unit in the close (the table follow, a swap) gives the move again after it; a
+  removal with no create in its close and `start()` (a load) forget it. Nothing is given while nothing flies: with both
+  extras off the core makes no call, and with an extra on and nothing flying `flying()` returns at its first test.
+- No edit in `render/src/unitanim/` or the controller: `move` and `arrive` are its existing requests (unit-controller.md
+  6.2: `airplane_state_01` flies on 1400 and lands on 1000).
+- The flight's `move` is pushed to the frame's events by `flights()`, never queued as an op, so it opens no walk
+  (`m_walks`): in mode exe a flying unit gets no stand, resume, turn or walk sample (lead-0042 #35749 point 1, tested).
+  `WalkFacings::follow` marks the unit walking until its `arrive`; the extras' heading override replaces the drawn yaw
+  (`ApplyUnitXforms` turns to the extra's yaw), so the flight's facing is the extra's.
+- Counters (`AnimCounters`, appended; no host key, no log line): `flightMoves`, `flightArrives`, `flightNoFacing`,
+  `flightWaits`, `flightForgot` (held in a fight, or removed with no create in the close: lead-0042's point 2).
+
+### 5196.2 Tests [C] (2026-12-07 23:46-23:48 EST, workstation, clang-cl x64, c5render of `allb_5196.sh 1`)
+
+`server/evidence/0455/5196/allb_5196.sh 2a` (build + run each): `test_units_extras` 16 of 16 (new `flying_clip`,
+`flying_edges`), `test_air_intercept_patrol` 14 of 14 (new `intercept_flight_clip`), `test_air_rebase_flight` 9 of 9 (new
+`rebase_flight_clip`), `test_fix_air_bases` 7 of 7, `test_ships_moored` 11 of 11, `test_fix_unit_placement` 10 of 10.
+
+| Case | What it shows |
+|---|---|
+| `flying_clip` | a stand-in extra flies the hidden fighter: one `move` (facing 2, its create's) at the close of the first flying frame, none in five held frames, one `arrive` at the end, then none; flying -> held in a fight (no event, `flightForgot` 1, none over 3 closes) -> released while still flown (exactly one `move`, then none); held from a flight's start: never a move, nothing to land |
+| `flying_edges` | no facing (7): `action run` / `action idle`; the module dropped mid-flight: the `arrive`; a removal: no event, `flightForgot` + 1, `flightWaits` unchanged; a load (`start()`): the `move` again after the start's create; mode exe: 12 closes give the one `move` only, no walk open, stands / resumes / turns / walk samples 0; an extra that lifts without the level and no module at all give the same events frame for frame |
+| `intercept_flight_clip` | the real extra on the scene with `AnimFeed`: the order (0 -> 5) gives one `move` at the take-off's first frame; nothing on the arc or the ring; the order's end (5 -> 0): nothing on the landing arc, one `arrive` at the first parked frame; the ally's patrol held in a fight on the ring: no event, the `move` again once released; the flag off: the controller's frames equal those of no module |
+| `rebase_flight_clip` | a rebase A -> B: one `move` at the flight's first frame, after the rebase's own events of the unit in that close (the teleport's place, the visibility); nothing in the cruise and the landing arc; one `arrive` at the landing (0.833 s); another team's rebase: none; held from the flight's start then released mid-flight: the `move` at the release, the `arrive` at the landing; the flag off: the same frames as no module |
+
+### 5196.3 Rule A, every builder, the live pairs
+
+**Every builder [C]** (GAP 5196 on the MC's GO #35835, 2026-12-08 00:22-00:5x EST, `gap_5196.sh` = `allb_5196.sh 1 2a 2b
+shell 4`, every step through `quietlock.py run`, C: only): build_server on the shared pin folder (x64 b2690b0e1,
+release-pgo deps, no LTO link) OK in 105 s; the six units extras suites as in 5196.2; `test_scene_units` built and its
+runner 7 passed (208 s); unitfeed, sceneshot, trigger_scene, render tests, forest, fow, overlay, scene shadow, unit
+shadow, scene bundle and farm fields built; effect routes, trigger emitter and the units fights / queue / records / seed
+runners OK (0 failing); main's composite built (`shell/build.cmd`, 90 s); `test_scene_units` under ASan (`allb_5196.sh
+4`, memcap 8 GB) 187 cases PASS, 0 FAIL, peak committed 1,707 MB, 00:53-01:23 (30 min on a shared workstation).
+**Rule A [C]** (RULE A 5196 on MC #36022 (d), 2026-12-08 07:29-07:59 EST, workstation RTX 4080, this branch's sceneshot of
+phase 2b, the 17 bundles of the scene library synced 2026-12-05, asset root `mods548-vt`):
+- Both air flags 0 (`allb_5196.sh 3`, `run_all.py --only offline-equals-live`): **17 of 17 PASS**, byte-equal (680 s).
+  Rule A is four suites (runbook 2.4). The other three ran in a second slot (RULE A 5196 (2), MC #36272, 2026-12-08
+  11:06-11:42, `allb_5196.sh 3r`) on head 831c75b17 (main 5de053406 merged): render-host **353/0**,
+  scenebundle-programs **5/0**, scenebundle-py **42/0**. In the same slot, on that head: build_server OK, and the six
+  units extras suites 18/18 (main added two cases), 14/14, 9/9, 7/7, 11/11, 10/10. `run_all.py --only` takes ONE suite
+  and is repeated per suite (`--only a --only b`); `--only a b` exits 2 on argument syntax.
+- Extras on (`rulea_extras_on.py`, `EnableVisualAdditions`, `AirInterceptPatrol`, `AirRebaseFlight` = 1): 14 PASS
+  byte-equal, 1 XFAIL (OVERTAKE, the known gap of 5262 from frame 1547), 2 differ in all 8 frames:
+  `C5H-4980-C3BGARRISON2_..._185851` (about 32,000-38,500 pixels, depth max 0.0196) and `C5H-4980-C7INTERCEPT_..._185318`
+  (about 15,000 pixels, depth max 0.0113).
+- One extra at a time on those two (`allb_5196.sh 3ab`): `AirRebaseFlight` alone PASS 2 of 2; `EnableVisualAdditions`
+  alone PASS 2 of 2; `AirInterceptPatrol` alone differs 2 of 2. The difference is the intercept extra's lift, which is
+  meant to change the picture: 4986.5 shows that fighter 1070 leaves its city in C7INTERCEPT ("c7 on, look a: 8 differ").
+  That C3BGARRISON2 also has an aircraft on intercept is inferred [I] from this A/B. No picture was taken of it.
+- So wherever no air extra moves a unit, the pictures stay byte-equal with the extras on (lead-0042 #35749 point 3).
+  sceneshot prints no `units totals` line, so the driver's `moved` field (the extras' `ov=` counts) stays empty
+  offline. Its FAIL for those two bundles therefore means "differs, cause not shown by the log", and the A/B above
+  supplies the cause.
+
+**Live pairs [L]** (GAME 5196 on MC #36178, 2026-12-08 08:52-09:28 EST; c5h-55-d, Goldberg VP 5.5 mods55 copy, EXE
+26577625 (stamp 0x6AF3837D); this branch's server.exe and proxy of `allb_5196.sh 1` (repo 06dfe2670, DLL pin b2690b0e1,
+the DLL sends render messages version 2) and main's composite, laid by lay.py; `[Renderer]` as 4987's live pair,
+EnableVisualAdditions = 1; RTX 4080; every picture DIAGNOSTIC, D112):
+- The kit: 5194's `C5H-5194-KIT` was removed with the finished work folders on 2026-12-08, so it was staged again with
+  5194's own driver (`kit_5196.sh` -> `drv5194.sh` rest, dllia, new, scene, savegame, stop, dllback): a fresh Tiny game
+  (Shoshone: Moson Kahni A (44,28), Te-Moak B (45,20), distance 8), saved as `C5H-5196-STAGE` (SHA-256 a75a46f6...).
+  The name was chosen so that no `prepare --load C5H-5196-KIT` substring matches it. The DLL went back by hash
+  (fd2fc01f).
+- Results. The fighter's controller events are the `ev` lines of `render_test_units_anim`:
+
+  | Arm | Fighter (0, 131083) controller events | Pictures |
+  |---|---|---|
+  | on-i1 (`AirInterceptPatrol` = 1, intercept) | create, fortify, **move** (facing 2, path 0) at the take-off, **arrive** (2) at the landing: 1 and 1 | the formation of three planes climbs away north-east and comes back; parked after |
+  | off-i1 (= 0) | create, fortify; **no move, no arrive** | the fighter stays parked through both orders |
+  | on-r1 (`AirRebaseFlight` = 1, rebase A to B) | create, fortify, **move**, visibility 1 / 0, **arrive**: 1 and 1 | frame 03: the formation flies south over the desert toward B |
+  | off-r1 (= 0) | create, fortify; **no move, no arrive** | no plane in flight, only the EXE's white streaks |
+
+  Every arm exited 0, with no dialog box and the harness's safe stop each time. LOUD lines: only the two TEST ONLY
+  `server_cfg_extra` lines of each run, none from the product. Afterwards, all by hash: the layout unlaid, the front
+  end restored, the saves restored (63 files, `verify_ok`; the run's own saves moved aside to
+  `C:/c5-64bit-work/5196/live/saves/saves_moved`), the DLL and config.ini back to rest, `VP64Options.ini` and
+  `vpproxy.ini` absent as at rest, `provision verify --quick` exit 0. 73 Visual Checks entries (issue 5196), each with
+  its reading.
+- **The propellers cannot be told apart in the pictures** at the closest zoom (`--zoom min`, a fighter about 130 px
+  long at 2554 x 1411). The nose shows a dark disc in takeoff 02 and 03, and the same disc in the parked pose. The
+  move (1400) and arrive (1000) reach the controller, as the `.c5anim` shows. That the 1400 clip turns the propellers
+  is the controller's and the art's behaviour; it is not seen in these pixels.
+- Finding [L]: the intercept extra's one-line note "no unit activity message (feed kind 1000) since the load: the DLL
+  sends no render messages (built without VP64_RENDER_EVENTS)" (`srv_unit_intercept.cpp` kNoActivityNote) also appears
+  with a DLL that does send render messages. Here the server log said "the DLL sends render messages, version 2", and
+  11 activity calls followed the orders. The note fires when no kind 1000 arrives within kNoActivityMs of the first
+  unit table. On a fresh load no unit is on a mission, so the DLL sends none at setup ("at setup 0"). The note's cause
+  text is therefore wrong in that case. Not changed here, since it is outside 5196's files.
+- Two tooling notes for `.c5anim` counts [L]. Git Bash's `grep -P` refuses to run in this locale ("supports only
+  unibyte and UTF-8 locales"), so the first on-i1 count came out blank; the driver uses awk now. `arms_5196.py` writes
+  `unit.txt` with CRLF, so the driver strips the `
+`.
+
+Commands:
+`allb_5196.sh 1 | 2a | 2b | 4 | shell | 3`, `rulea_extras_on.py` (every library bundle with
+`--option EnableVisualAdditions=1 --option AirInterceptPatrol=1 --option AirRebaseFlight=1`, the checks of
+`test_offline_equals_live.py`), `live_5196.sh` with `arms_5196.py` (5194's kit save C5H-5194-KIT, this branch's server
+laid by lay.py, the controller's input by `render_test_units_anim` through `server_cfg_extra`).
+
+### 5196.4 Not verified (state 2026-12-08 09:3x)
+
+- The turning propellers as pixels. The live pairs show the flight and the controller's move and arrive, but the
+  blades cannot be told apart at the closest zoom (5196.3). Seeing them would need a closer camera than the game's
+  minimum zoom, or a capture at a higher resolution.
+- Whether C3BGARRISON2's aircraft is on intercept. This is inferred from the A/B in 5196.3.
+- A fight during a live flight (#7520 point 3). This is covered by the unit tests only (5196.2). `docs/OPTIONS.md` rows 27 and
+47 still say the aircraft fly in their standing pose (not in this ticket's files): to be changed with the merge.

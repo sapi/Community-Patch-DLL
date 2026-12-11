@@ -633,8 +633,10 @@ What stock draws for the fog of war has four parts; the server builds each from 
 
 - **At install (the first drawn frame), D125's route** (report, popup, end of game; never "draw without fog", D118): the
   FOWDrawMask or FOWBaseLayer program not found or not creatable from the EXE file; `FogCloudTile_dif_01..03.dds` not
-  readable; the mask target not creatable; `render_fow=1` with `render_overlay=0` (decision 5 (ii)); no fog bits at the
-  first drawn frame (active team below 0, the table missing).
+  readable; the mask target not creatable; `render_fow=1` with `render_overlay=0` (decision 5 (ii)); no plot table at the
+  first drawn frame. *(Corrected 2026-12-08, ticket 5369: a table with no revealed plot at the wait's end is no longer a
+  failure; it is drawn unexplored, as stock draws it, section 16. Was: "no fog bits at the first drawn frame (active team
+  below 0, the table missing)".)*
 - **In play, LOUD and counted, the game goes on**: a plot event outside the grid, a sequence gap or overflow (the
   snapshot repairs it), a stale or refused overlay pair (the mask keeps the last good pair, as the overlay does), a
   failed draw. A missing `TerrainFOW_<Style>` file is not a failure (the EXE keeps the identity volume too).
@@ -1004,7 +1006,8 @@ overlay-off arm must set `render_fow=0` too. On the product path such keys go th
   end and the load screen draw no map). The modules are initialised at `Scene::init` and their status kept. At the
   install: mask or cloud module not started, `render_overlay=0` (or no overlay source), or the overlay tap OFF = an
   install failure at once; no plot table, no revealed plot ("no fog bits", the active team below 0) or no pair = the
-  frame is held, and an install failure after `fowWaitMs` (10 s; `SceneOptions::fowWaitMs`) of the fog's own time from
+  frame is held (*corrected 2026-12-08, ticket 5369: no revealed plot at the wait's end is then drawn unexplored, never a
+  failure; section 16*), and an install failure after `fowWaitMs` (10 s; `SceneOptions::fowWaitMs`) of the fog's own time from
   the first wanted frame (*corrected 2026-11-16, ticket 0429: render-thread gaps above 1 s between two checks are not
   counted; was "10 s from the first wanted frame" in wall time, which the server's own post-field stall ate; see 7.5*)
   (*corrected 2026-11-17, ticket 0491: the 10 s end the wait only once the EXE has presented 30 map frames since the first
@@ -3498,3 +3501,84 @@ main's server.exe is not swappable into beta 6: `shell/common/shell_shared.h` an
   `every_case_is_listed_here`); offline-equals-live 14 passed, 4 not results: the four `C5H-4980-*` bundles' sceneshot
   refused its install because that install lies in pool instance c5h-c, claimed by another ticket's soak (`FAILED 9
   Install ... which the pool shows claimed`), not a picture difference.
+## 16. No revealed plot at the start: a defeated human after a map script error (ticket 5369, fork issue #69, 2026-12-08)
+
+### 16.1 The report [C: the player's VP64 report]
+
+Fork #69 (2026-12-08 05:06 EST): 0.1b7h1 (tools 7345445b8, x64 pin 35ed84e90), EXE 26577625, VP 5.5 as mods + EUI +
+Squads for VP, a new game. "After loading, the defeat screen appeared and the game crashed right after." The VP64 report
+(D308, outside git: `C:/c5-64bit-work/reports/fork-69/`): stage `server-death`, code `render-fog`, server exit 5,
+`fog of war: no revealed plot in the table (no fog bits: the active team below 0?) 10004 ms of the fog's own wait after
+the first frame of the map (... 1154 frame(s) drawn by the EXE in the wait ...)`. server.log:
+- `CreateLuaThread(Map Script)` at 33.6 s, `scratch Lua error: CallFunction: CallFunction failed` at 45.97 s (no file,
+  line or stack: see `../03-dll-engine-boundary/server-host.md` section on map script errors in remote mode, ticket 5369);
+- `feed: load snapshot 1 taken under the load screen at ICvPlayer1::SetupGraphical(63), turn 0`, `snapshot 97 x 66`
+  (Communitu_79a's Huge grid, `GetMapInitData`: `WORLDSIZE_HUGE = {97, 66}` without its option 5);
+- `fog: plot table 97x66 (generation 1, 0 plots revealed)`, the first update's re-read changed no fog bit (`fog 0`);
+- `tile styles ... tiles Generic 6790 America 0 Asia 0 Africa 0 Europe 0` (every land plot without a continent art type),
+  `forest: 582 records from the plot table`.
+
+### 16.2 Root cause [C]
+
+1. **The table was right.** The load snapshot is taken only with `GetActiveTeam() >= 0` (`srv_remote_feed.cpp`,
+   `OnSetupGraphical`: "no active team" otherwise), and every plot's bits are `GetActiveFogOfWarMode` for that team; the
+   first update read them again. So the DLL itself said: the active team has revealed no plot.
+2. **Why nothing was revealed.** VP's `MapGenerator.lua` (CP's Includes copy, 5.5) runs `GeneratePlotTypes`,
+   `GenerateTerrain`, `AddRivers`, `AddLakes`, `AddFeatures`, then `StartPlotSystem`, `AddGoodies` and last
+   `DetermineContinents`. Forests were placed (AddFeatures ran) and no land plot got a continent art type
+   (DetermineContinents never ran): the map script stopped in `StartPlotSystem` or `AddGoodies`. Without start plots no
+   player got starting units; at the first update `CvPlayer::verifyAlive` (no city, no unit) kills the human: the defeat
+   screen the player saw, and a team that has seen nothing. Stock does the same up to here (VP issue #13365, stock 32-bit,
+   VP 5.4.6 + EUI + Squads for VP: Communitu_79a's `StartPlotSystem` stopped at `RegionDivision` (a nil value), "Zero
+   possible players?", an immediate defeat screen; its reporter's cause was CP's `AssignStartingPlots.lua`, which has no
+   `RegionDivision`, winning the include over VP's).
+3. **Why the game ended.** The fog held its install for a revealed plot (5.5: "no fog bits"), and at the wait's end
+   (10 s after the EXE drew 30 frames) failed the install: D125's route, report, popup, exit 5. A table in which the
+   active team has revealed nothing is not missing fog bits: it is the game's state, and stock's FluidFOW, fed by the
+   same DLL, draws every plot unexplored and goes on.
+
+### 16.3 The fix (ticket 5369) [C code and stand-in tests]
+
+`server/src/render/srv_fow_scene.cpp` `FowScene::admit`: the hold for a revealed plot stays (a load's fog bits that come
+late are drawn as before), but at the wait's end, when it was the only reason, the fog stands down instead of failing:
+`m_noRevealedStood`, one LOUD line, then the frame is admitted again with every plot unexplored (the other inputs, the
+overlay pair above all, as before):
+`LOUD: fog: no revealed plot in the table after <the wait's text>; active team T (N player row(s) of it, none alive): the
+game itself has revealed no plot to the active team (...): every plot is drawn unexplored, as stock draws it, and the game
+goes on (ticket 5369)`. The active team and its players come from the feed's player rows (`Batch::players`, sent with
+`[Renderer] ServerUnits = 1`; otherwise the line says the rows are not known). A plot revealed later is drawn as it comes
+(the table's next read). The other install failures (no table, the table's size, the overlay pair, the scene insertion,
+the modules) are unchanged. An early stand-down (at once when the rows say the active team is dead) was not taken: the
+rows are re-read only at a turn change and after a load (`UnitsAtLeaveUpdate`), they do not come at all without
+`ServerUnits`, and the wait costs 10 s under the defeat screen; one rule for every case is simpler to keep exact.
+
+Failing-first: `server/tests/render/fow/test_fow_scene.cpp` case `no_revealed_stands_down_5369` (with and without player
+rows: not failed, the fatal hook not called, installed, every plot unexplored, one LOUD line naming the team, a plot
+revealed later drawn visible, no second LOUD line); the old sub-case of `install_failure_fatal_once` that expected the
+failure now expects a drawn frame.
+
+### 16.4 Live: stock, the release and the fix [L, 2026-12-08 06:18-07:01 EST, c5h-55-c, EXE 26577625, VP 5.5 mods + EUI]
+
+A Communitu_79a copy (the instance's VP 5.5 file plus a wrapper that sets `RegionDivision = nil` before `StartPlotSystem`,
+VP #13365's error; `server/evidence/5369/drv_5369.sh mapput`, never committed), new Small game, 3 AIs, quick speed:
+- **Stock (patch off, VP 5.5's DLL fd2fc01f)**: Lua.log `Communitu5369.lua:1695: attempt to index global 'RegionDivision'
+  (a nil value)`, then the DLL's continuable assert `Zero possible players? Uhhh...` (CvTeam.cpp:888; OK pressed on the
+  MC's override #36096), the load screen, then the defeat screen over a map covered by clouds everywhere (turn 1, the
+  game goes on: "Please wait", the AI turns). Pictures (Visual Checks, issue 5369): `shot-stock-assert`, `shot-stock-start`,
+  `shot-stock-defeat`.
+- **0.1b7h1 as laid by its installer** (proxy 4fba2a24, server ff2ba471, = fork #69's build): fork #69 exactly: server.log
+  `scratch Lua error: CallFunction: CallFunction failed` / `[C]:-1 ?`, `fog: plot table 69x46 (generation 1, 0 plots
+  revealed)`, `LOUD: fog of war: no revealed plot ... 10029 ms of the fog's own wait ... 297 frame(s) drawn`, exit 5,
+  the D118 popup (closed with `cli.py dismiss --button Close --patch-popup`).
+- **0.1b7h1 + this ticket's server.exe and proxy** (`build_live.sh`: 7345445b8 + the fix, server 61da3dd2, proxy 1e7c9820,
+  swapped by SHA-256): the server logs the map script's error with its stack, equal to Lua.log's
+  (`...Communitu5369.lua:1695: attempt to index global 'RegionDivision' (a nil value)` / `stack traceback:` /
+  `...:1695: in function <...:1663>` / `(tail call)` / `MapGenerator.lua:790`); after 10007 ms of the wait
+  `LOUD: fog: no revealed plot in the table after ...; active team 0 (0 player row(s) of it, none alive): ... (ticket
+  5369)`, `fog: installed at frame 311 ... (0 revealed ...)`, the defeat screen over a fully clouded map, as stock
+  (`shot-fix-defeat`), the game alive 60 s later and stopped by the harness. The rows of a team whose players never got a
+  unit are not sent (the feed sends ever-alive players only), so the line's text for that case became `no player row of
+  it: none of its players was ever alive` (after the live run; covered by the stand-in case).
+- **The fix, Communitu_79a unmodified, Huge (97 x 66, 7 AIs)**: no Lua error, the map script ran to
+  `DetermineContinents`, `fog: installed at frame 26 after 284 ms ... (29 revealed ...)` (held 2 frames for the overlay's
+  first pair only), the start drawn (`shot-fix-communitu-huge`).

@@ -8,7 +8,10 @@
 // With "record <run dir>" (ticket 0519) it first writes <run dir>\exe-crash.txt as the proxy's chained filter does
 // (proxy_crash_filter.cpp FormatRecord's lines: an access violation in the EXE, "process: <its own pid>"), then ends
 // itself with <hex code>: an EXE that Windows Error Reporting's box ended with 255 after the proxy recorded its crash.
-//   exe_crash_standin.exe <server.exe> <server.cfg> <hex code> <go-file> [hold|incall|record <run dir>]
+// With "boot <wire>" (ticket 5283) it sends kRt_Boot as a proxy of that wire protocol version would ("none": a proxy older
+// than the check, no number; else the u32), prints the answer ("kRt_Boot ok <n>", "kRt_Boot message '<text>'",
+// "kRt_Boot server wire <n>|none") and ends itself with <hex code>.
+//   exe_crash_standin.exe <server.exe> <server.cfg> <hex code> <go-file> [hold|incall|record <run dir>|boot <wire>]
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <windows.h>
 #include <stdio.h>
@@ -45,6 +48,7 @@ int main(int argc, char** argv)
 	const bool hold = argc >= 6 && !strcmp(argv[5], "hold");
 	const bool incall = argc >= 6 && !strcmp(argv[5], "incall");
 	const bool record = argc >= 7 && !strcmp(argv[5], "record");
+	const bool boot = argc >= 7 && !strcmp(argv[5], "boot");
 	vpipc::EndpointConfig cfg;
 	cfg.appSchemaHash = kAppSchemaHash;
 	vpipc::Endpoint* ep = NULL;
@@ -84,6 +88,7 @@ int main(int argc, char** argv)
 		vpipc::Writer* w = &ch->begin_call(vpw::kRt_Boot);
 		w->u32(GetCurrentProcessId());
 		w->str("");
+		w->u32(vpw::kWireProtocol);   // ticket 5283: as the proxy of this source sends it
 		vpipc::Status cs = ch->end_call(r);
 		printf("kRt_Boot: %s\n", vpipc::status_name(cs));
 		const uint32_t ok = r.u32();
@@ -100,6 +105,38 @@ int main(int argc, char** argv)
 		w->handle(ctx);
 		cs = ch->end_call(r);
 		printf("Init: %s (no engine call reached: ending outside a call)\n", vpipc::status_name(cs));
+		TerminateProcess(GetCurrentProcess(), (UINT)code);
+	}
+	if(boot)
+	{
+		// Ticket 5283: kRt_Boot with the given wire protocol number (or none); the answer printed, then the end.
+		s_code = code;
+		ep->bind_current_thread(vpipc::kChannelUi);
+		vpipc::Channel* ch = &ep->current_channel();
+		ch->set_handlers(OnCall, NULL, NULL);   // an engine call would mean the DLL ran: ends this process inside it
+		vpipc::Reader r;
+		vpipc::Writer* w = &ch->begin_call(vpw::kRt_Boot);
+		w->u32(GetCurrentProcessId());
+		w->str("");
+		const bool none = !strcmp(argv[6], "none");
+		if(!none)
+			w->u32((uint32_t)strtoul(argv[6], NULL, 10));
+		const vpipc::Status cs = ch->end_call(r);
+		printf("kRt_Boot: %s (sent wire protocol %s)\n", vpipc::status_name(cs), none ? "none" : argv[6]);
+		const uint32_t ok = r.u32();
+		const std::string msg = vpipc::read_string(r);
+		const vpipc::Handle ctx = r.handle();
+		const uint32_t spid = r.u32();
+		const bool hasWire = r.ok() && r.remaining() >= 4;
+		const uint32_t wire = hasWire ? r.u32() : 0u;
+		printf("kRt_Boot ok %u\n", ok);
+		printf("kRt_Boot message '%s'\n", msg.c_str());
+		printf("kRt_Boot handle {0x%08X, %d}, server pid %u, reader %s\n", ctx.type, ctx.id, spid, r.ok() ? "ok" : "SHORT");
+		if(hasWire)
+			printf("kRt_Boot server wire %u\n", wire);
+		else
+			printf("kRt_Boot server wire none\n");
+		printf("ending with 0x%08lX\n", code);
 		TerminateProcess(GetCurrentProcess(), (UINT)code);
 	}
 	if(record)

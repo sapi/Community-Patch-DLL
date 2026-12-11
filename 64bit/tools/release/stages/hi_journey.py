@@ -202,7 +202,16 @@ D162 = ('D162 (the owner, 2026-11-16): no build goes to the owner to play before
         '(release-basic, release-large; for the 43-civ variant release-basic-m43, release-large-m43) pass on that exact build, '
         'product and stock')
 # the product files of a build whose SHA-256 the stage records, as the build stage's x64_hashes name them
-PRODUCT_FILES = {'proxy_dll': f'proxy/bin/{DLL}', 'x64_dll': f'bin/{DLL}', 'server': 'bin/server.exe'}
+PRODUCT_FILES = {'proxy_dll': f'proxy/bin/{DLL}', 'x64_dll': f'bin/{DLL}', 'server': 'bin/VP64Server.exe'}
+# Ticket 5135 (D366): the server is VP64Server.exe; a build or install made before the rename has server.exe
+OLD_NAMES = {'server': 'bin/server.exe'}
+SERVER_EXE, SERVER_EXE_OLD = 'VP64Server.exe', 'server.exe'
+
+
+def installed_server_name(vp64: Path) -> str:
+    """Ticket 5135: the server's file name in an installed VP64\\ as the proxy finds it (ProxyLogic::ServerExeName):
+    VP64Server.exe unless only server.exe is there."""
+    return SERVER_EXE_OLD if not (vp64 / SERVER_EXE).is_file() and (vp64 / SERVER_EXE_OLD).is_file() else SERVER_EXE
 # ticket 0837: the compositor the installer lays beside the proxy (shell_config i2/i3); a build without one is thin
 COMPOSITE = 'shell_composite.dll'
 THIN_WHY = ('the build has no compositor (no composite_sha256 in its outputs: shell_config absent or thin): a thin build '
@@ -374,7 +383,7 @@ def installed_layout(b: dict, user: Path) -> dict:
                           'the MODS menu); a modpack-form install is not played')
     want = product_hashes(b)
     res['x64_file'] = installed_x64_name(cp / 'VP64')
-    files = {'proxy_dll': cp / DLL, 'x64_dll': cp / 'VP64' / res['x64_file'], 'server': cp / 'VP64' / 'server.exe'}
+    files = {'proxy_dll': cp / DLL, 'x64_dll': cp / 'VP64' / res['x64_file'], 'server': cp / 'VP64' / installed_server_name(cp / 'VP64')}   # ticket 5135
     res['want'] = {k: want.get(k) for k in files}
     res['sha256'] = {}
     for role, p in files.items():
@@ -1426,6 +1435,11 @@ def product_hashes(b: dict) -> dict:
     xh = b.get('x64_hashes') or {}
     out = {}
     for role, rel in PRODUCT_FILES.items():
+        if rel not in xh and OLD_NAMES.get(role) in xh:
+            rel = OLD_NAMES[role]   # ticket 5135: a build made before the rename
+        elif b.get('x64_layout') and not (Path(b['x64_layout']) / rel).is_file() and OLD_NAMES.get(role) and \
+                (Path(b['x64_layout']) / OLD_NAMES[role]).is_file():
+            rel = OLD_NAMES[role]
         h = (xh.get(rel) or {}).get('sha256') if isinstance(xh.get(rel), dict) else None
         if not h:
             p = Path(b['proxy_dll']) if role == 'proxy_dll' and b.get('proxy_dll') else (

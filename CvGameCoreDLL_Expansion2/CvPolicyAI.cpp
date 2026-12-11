@@ -121,7 +121,7 @@ void CvPolicyAI::AddFlavorWeights(FlavorTypes eFlavor, int iWeight, int iPropaga
 
 /// Choose a player's next policy purchase (could be opening a branch)
 int CvPolicyAI::ChooseNextPolicy(CvPlayer* pPlayer)
-{
+{	VP64_POLICY_DECISION_SCOPE(pPlayer) // VP64SpeedPolicy.h: nothing without VP64_SPEED_POLICY
 	if (!pPlayer->isMajorCiv())
 		return 0;
 
@@ -323,8 +323,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 			{
 				if (GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree() != NO_POLICY_BRANCH_TYPE)
 				{
-					pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree(), true, false);
 					LogBranchChoice(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree());
+					pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(GET_PLAYER(eMaster).GetPlayerPolicies()->GetLateGamePolicyTree(), true, false);
 					return;
 				}
 			}
@@ -381,8 +381,8 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 
 		if (bFollowTheLeader)
 		{
-			pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eLeaderIdeology, true, false);
 			LogBranchChoice(eLeaderIdeology);
+			pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eLeaderIdeology, true, false);
 			return;
 		}
 	}
@@ -409,6 +409,7 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	
 	// We will score each ideology in this vector
 	std::vector<int> vIdeologyPriorities(vIdeologyBranches.size(), 1);
+	std::vector<bool> vRuledOut(vIdeologyBranches.size(), false);
 	int iGrandTotal = 0;
 	int iPriorityToDivide = /*1000*/ GD_INT_GET(IDEOLOGY_SCORE_GRAND_STRATS);
 	int iHappinessModifier = /*10*/ GD_INT_GET(IDEOLOGY_SCORE_HAPPINESS);
@@ -456,13 +457,19 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 			{
 				CvPlayerPolicies* pPolicies = pPlayer->GetPlayerPolicies();
 				if (!pPolicies->CanAdoptIdeology(eBranch))
+				{
 					vIdeologyPriorities[i] = 0;
+					vRuledOut[i] = true;
+				}
 			}
 			
 			// Rule out one ideology if we are clearly (at least X% more priority) going for a victory this ideology doesn't support
 			int iClearPrefPercent = /*25*/ GD_INT_GET(IDEOLOGY_PERCENT_CLEAR_VICTORY_PREF);
 			if (iMaxUnsupported > (iMaxSupported * (100 + iClearPrefPercent) / 100))
+			{
 				vIdeologyPriorities[i] = 0;
+				vRuledOut[i] = true;
+			}
 		}
 	}
 
@@ -475,7 +482,7 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	for (size_t i = 0; i < vIdeologyPriorities.size(); i++)
 	{
 		// if we've ruled it out, move on to the next item in the loop
-		if (vIdeologyPriorities[i] == 0)
+		if (vRuledOut[i])
 			continue;
 
 		// normalize
@@ -555,7 +562,7 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	for (size_t i = 0; i < vIdeologyPriorities.size(); i++)
 	{
 		// if we've ruled it out, move on to the next item in the loop
-		if (vIdeologyPriorities[i] == 0)
+		if (vRuledOut[i])
 			continue;
 
 		PolicyBranchTypes eBranch = vIdeologyBranches[i];
@@ -578,7 +585,7 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	for (size_t i = 0; i < vIdeologyPriorities.size(); i++)
 	{
 		// if we've ruled it out, move on to the next item in the loop
-		if (vIdeologyPriorities[i] == 0)
+		if (vRuledOut[i])
 			continue;
 
 		// now actually look at the policies in the branch and see how much we like them!
@@ -589,36 +596,23 @@ void CvPolicyAI::DoChooseIdeology(CvPlayer *pPlayer)
 	LogIdeologyChoice(stage, vIdeologyPriorities[0], vIdeologyPriorities[1], vIdeologyPriorities[2]);
 
 	// Pick the ideology
-	int iBestBranchIdx = 0;
+	int iBestBranchIdx = -1;
 	
-	for (size_t i = 1; i < vIdeologyPriorities.size(); ++i)
+	for (size_t i = 0; i < vIdeologyPriorities.size(); ++i)
 	{
-	    if (vIdeologyPriorities[i] > vIdeologyPriorities[iBestBranchIdx])
-	        iBestBranchIdx = i;
+		if (vRuledOut[i])
+			continue;
+
+		if (iBestBranchIdx == -1 || vIdeologyPriorities[i] > vIdeologyPriorities[iBestBranchIdx])
+			iBestBranchIdx = (int)i;
 	}
+	if (iBestBranchIdx == -1)
+		iBestBranchIdx = 0;
 	PolicyBranchTypes eChosenBranch = vIdeologyBranches[iBestBranchIdx];
 	
-	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
+	// Log first so the adoption effects cannot change the recorded era
 	LogBranchChoice(eChosenBranch);
-
-	CvPlayerTraits* pPlayerTraits = pPlayer->GetPlayerTraits();
-	CvCity* pCapital = pPlayer->getCapitalCity(); //Define capital
-	int iPolicyGEorGM = pPlayerTraits->GetPolicyGEorGM();
-	if (iPolicyGEorGM > 0 && pCapital != NULL)
-	{
-		pPlayer->doPolicyGEorGM(iPolicyGEorGM);
-	}
-
-	ICvEngineScriptSystem1* pkScriptSystem = gDLL->GetScriptSystem();
-	if(pkScriptSystem)
-	{
-		CvLuaArgsHandle args;
-		args->Push(pPlayer->GetID());
-		args->Push(eChosenBranch);
-
-		bool bResult = false;
-		LuaSupport::CallHook(pkScriptSystem, "PlayerAdoptPolicyBranch", args.get(), bResult);
-	}
+	pPlayer->GetPlayerPolicies()->SetPolicyBranchUnlocked(eChosenBranch, true, false);
 }
 
 /// Should the AI look at switching ideology branches?
@@ -1012,7 +1006,7 @@ void CvPolicyAI::PropagateWeights(int iPolicy, int iWeight, int iPropagationPerc
 				// Recurse to its prereqs (assuming we have any weight left)
 				if(iPropagatedWeight > 0)
 				{
-					PropagateWeights(iPrereq, iPropagatedWeight, iPropagationPercent, iPropagationLevel++);
+					PropagateWeights(iPrereq, iPropagatedWeight, iPropagationPercent, iPropagationLevel + 1);
 				}
 			}
 			else
@@ -3795,7 +3789,7 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 
 		if (pPlayer->getCapitalCity())
 		{
-			int iBaseValue = pPlayer->getCapitalCity()->GetCityStrategyAI()->GetUnitProductionAI()->CheckUnitBuildSanity(eUnit, false, 10, true, true);
+			int iBaseValue = VP64_POLICY_UNIT_SANITY(pPlayer, eUnit); // the capital's CheckUnitBuildSanity(eUnit, false, 10, true, true): VP64SpeedPolicy.h
 
 			if (PolicyInfo->IsFaithPurchaseUnitClass(eUnitClass, /*INDUSTRIAL*/ GD_INT_GET(RELIGION_GP_FAITH_PURCHASE_ERA)) != 0)
 			{
@@ -3831,7 +3825,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eImprovement = (ImprovementTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumImprovements = VP64Policy::CountAll(pPlayer, VP64Policy::kCountImprovement, eImprovement); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3828
 		int NumImprovements = pPlayer->CountAllImprovement(eImprovement);
+#endif
+#line 3829
 
 		if (NumImprovements <= 0)
 			continue;
@@ -3930,7 +3930,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 			yield[YIELD_GOLD] += 100;
 		}
 
+#if defined(VP64_SPEED_PO1)
+		int NumResources = VP64Policy::CountAll(pPlayer, VP64Policy::kCountResource, eResource); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3927
 		int NumResources = pPlayer->CountAllResource(eResource);
+#endif
+#line 3928
 
 		if (NumResources <= 0)
 			continue;
@@ -3957,7 +3963,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		ePlot = (PlotTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumPlot = VP64Policy::CountAll(pPlayer, VP64Policy::kCountPlotType, ePlot); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3954
 		int NumPlot = pPlayer->CountAllPlotType(ePlot);
+#endif
+#line 3955
 
 		if (NumPlot <= 0)
 			continue;
@@ -3984,7 +3996,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eFeature = (FeatureTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumFeature = VP64Policy::CountAll(pPlayer, VP64Policy::kCountFeature, eFeature); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 3981
 		int NumFeature = pPlayer->CountAllFeature(eFeature);
+#endif
+#line 3982
 
 		if (NumFeature <= 0)
 			continue;
@@ -4033,7 +4051,13 @@ Firaxis::Array< int, NUM_YIELD_TYPES > CvPolicyAI::WeightPolicyAttributes(CvPlay
 	{
 		eTerrain = (TerrainTypes)iI;
 
+#if defined(VP64_SPEED_PO1)
+		int NumTerrain = VP64Policy::CountAll(pPlayer, VP64Policy::kCountTerrain, eTerrain); // kept per decision: VP64SpeedPolicy.h
+#else
+#line 4030
 		int NumTerrain = pPlayer->CountAllTerrain(eTerrain);
+#endif
+#line 4031
 
 		if (NumTerrain <= 0)
 			continue;
@@ -4794,7 +4818,7 @@ int CvPolicyAI::WeighPolicy(CvPlayer* pPlayer, PolicyTypes ePolicy)
 						// Loop through all minors - if we're itching to conquer, bail out on diplo policies.
 						if (GET_PLAYER(eMinor).isMinorCiv() && GET_PLAYER(eMinor).isAlive())
 						{
-							if (pPlayer->GetDiplomacyAI()->GetCivApproach(eMinor) >= CIV_APPROACH_HOSTILE)
+							if (pPlayer->GetDiplomacyAI()->GetCivApproach(eMinor) <= CIV_APPROACH_HOSTILE)
 							{
 								iDiploValue -= iFlavorValue;
 								break;
@@ -5368,3 +5392,8 @@ CvString CvPolicyAI::GetLogFileName(CvString& playerName) const
 
 	return strLogName;
 }
+
+#if defined(VP64_SPEED_POLICY)
+// the policy choice's unit sanity values, once per decision: VP64SpeedPolicy.h
+#include "VP64SpeedPolicy.inl"
+#endif

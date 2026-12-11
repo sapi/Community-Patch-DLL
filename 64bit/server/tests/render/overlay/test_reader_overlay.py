@@ -42,6 +42,18 @@ def run_tool(section, *args, timeout=60):
     return p.returncode, p.stdout + p.stderr
 
 
+def need(txt, *lines):
+    """Every expected text is in the tool's output; a failure names the ones missing (ticket 5291)."""
+    missing = [s for s in lines if s not in txt]
+    assert not missing, "missing from the tool's output: %r\n--- output ---\n%s" % (missing, txt)
+
+
+def result_of(txt):
+    """The text after the tool's 'result:' line; a failure says that the line is missing (ticket 5291)."""
+    need(txt, "result:")
+    return txt.split("result:")[1]
+
+
 def proj(k=7.0, v=0):
     m = [0.0] * 16
     m[0], m[5], m[10], m[15] = 2 / 832, 2 / 640, -0.5, 1.0
@@ -121,7 +133,7 @@ def test_reader_binds_a_good_slot_and_acks(crafted, tmp_path):
     assert (p["generation"], p["slot"], p["numViews"], p["presentCount"]) == (5, 1, 2, 99)
     assert p["proj0"][:1] == [pytest.approx(2 / 832)] and p["proj0"][12] == 7.0
     assert (r["inUseSlot"], r["ackGeneration"]) == (1, 5)        # named while bound, acked
-    assert "first pair bound: slot 1 generation 5" in txt and "section 'Local\\VPShellOverlay.%d' open" % c.pid in txt
+    need(txt, "first pair bound: slot 1 generation 5", "section 'Local\\VPShellOverlay.%d' open" % c.pid)
     assert c.consumer()[0] == 0xFFFFFFFF                           # the reader's destructor names no slot
     assert c.consumer()[1] == 5 and c.consumer()[2] != 0
 
@@ -135,7 +147,7 @@ def test_reader_binds_the_overlay_detail_low_slot(crafted, tmp_path):
     assert rc == 0, txt
     r = json.loads(js.read_text())
     assert r["state"] == "Active" and r["accepted"] == 1 and r["refused"] == 0, r
-    assert "format 27, 1024 x 1024, 11 mips)" in txt and "first pair bound: slot 1 generation 5" in txt, txt
+    need(txt, "format 27, 1024 x 1024, 11 mips)", "first pair bound: slot 1 generation 5")
     assert (r["inUseSlot"], r["ackGeneration"]) == (1, 5)
 
 
@@ -176,9 +188,10 @@ def test_reader_refuses_a_bad_slot(crafted, case, kw, craft, text):
     args = [] if craft is None else craft_args(c, **craft)
     rc, txt = run_tool(c.name, "--seconds", "1.5", *args)
     assert rc == 4, txt
-    assert "overlay: LOUD: slot" in txt and text in txt, txt
-    res = txt.split("result:")[1]
-    assert "state Active" in res and "accepted 0" in res and "refused 0" not in res, res
+    need(txt, "overlay: LOUD: slot", text)
+    res = result_of(txt)
+    need(res, "state Active", "accepted 0")
+    assert "refused 0" not in res, res
     assert c.consumer()[0] == 0xFFFFFFFF and c.consumer()[1] == 0
 
 
@@ -196,9 +209,24 @@ def test_reader_refuses_a_section_layout_for_good(crafted, case, kw, text):
     c = crafted(**kw)
     rc, txt = run_tool(c.name, "--seconds", "1.5", *craft_args(c))
     assert rc == 1, txt
-    assert "state Failed failReason 8" in txt and "the overlay tap's section is refused by the server" in txt and text in txt, txt
-    assert "(VPOVLF_VERSION)" in txt
+    need(txt, "state Failed failReason 8", "the overlay tap's section is refused by the server", text, "(VPOVLF_VERSION)")
     assert c.consumer()[0] == 0xFFFFFFFF
+
+
+@pytest.mark.parametrize("case,kw,rc_want,lines", [
+    ("refused", dict(block_slots=4), 1, ["result: state Failed failReason 8", "(block 4 slots)"]),
+    ("bound", dict(), 0, ["result: state Active", "accepted 1 refused 0", "first pair bound: slot 1 generation 5"]),
+])
+def test_reader_output_survives_an_end_without_dll_detach(crafted, case, kw, rc_want, lines):
+    """Ticket 5291: the tool ends by TerminateProcess (--end-hard), so no DLL gets its process-detach call, the way Windows
+    ends a process whose exit meets a lock held by a thread ExitProcess already killed (the D3D11 driver's threads,
+    likelier under load). The /MD CRT flushes stdout's buffer only in ucrtbase's process detach, so before the fix the
+    'result:' line (a printf after the last fflush) was lost while the exit code stayed right: rule A 5277's one failure
+    (2026-12-07 00:01). Every line, the result line above all, must reach the pipe whatever way the process ends."""
+    c = crafted(**kw)
+    rc, txt = run_tool(c.name, "--seconds", "1.5", "--end-hard", *craft_args(c))
+    assert rc == rc_want, txt
+    need(txt, *lines)
 
 
 @pytest.mark.parametrize("fail,name", [(1, "PATTERN"), (2, "HANDLE"), (3, "DESC"), (4, "SHARED"), (5, "EXCEPTION"), (6, "VIEWS")])
@@ -206,8 +234,7 @@ def test_reader_reports_the_producers_install_failure(crafted, fail, name):
     c = crafted(state=FAILED, fail=fail, section=False)
     rc, txt = run_tool(c.name, "--seconds", "1")
     assert rc == 1, txt
-    assert "state Failed failReason %d" % fail in txt
-    assert "the overlay tap could not install: VPOVL_FAILED %s (reason %d" % (name, fail) in txt, txt
+    need(txt, "state Failed failReason %d" % fail, "the overlay tap could not install: VPOVL_FAILED %s (reason %d" % (name, fail))
     assert txt.count("overlay: LOUD:") == 1, txt     # once, not per call
 
 
@@ -241,8 +268,8 @@ def test_reader_skips_a_slot_in_flight_without_counting(crafted, slot):
     c = crafted(slot=slot)
     rc, txt = run_tool(c.name, "--seconds", "1", *craft_args(c))
     assert rc == 4, txt
-    res = txt.split("result:")[1]
-    assert "accepted 0 refused 0" in res and "LOUD" not in txt, txt
+    need(result_of(txt), "accepted 0 refused 0")
+    assert "LOUD" not in txt, txt
     assert c.consumer()[0] == 0xFFFFFFFF
 
 

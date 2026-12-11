@@ -116,7 +116,9 @@ enum Id
 	// DeferAIDiplomacy (ticket 0787, D255); 42: QuickCombatAnimations (ticket 0797, D270); 43: EnableGameplayChanges
 	// (ticket 0787, MC #19070/#19072); 44-45: RoadConnectionLook, RailConnectionLook (ticket 0807, MC #19459); 46-51 as
 	// listed below; 52: RoadConnectionAnyOwner (ticket 5146); 53: FixHitlessCityStrike (ticket 5159); 54: FixFieldsOverRoads
-	// (ticket 5175); the next free id is 55
+	// (ticket 5175); 55: ExperimentBriefMovement (ticket 5213); 56: ProtonDescriptorHeapOff (ticket 5260); 57:
+	// PlotYieldsOneCrossing (ticket 5242); 58:
+	// SaveStreamReadAhead (ticket 5252); 59: FreeTerrainReserve (ticket 5297); the next free id is 60
 	kFixUnitPlacement = 23,      // [Extras] FixUnitPlacement (ticket 4982, terrain only by MC #8099): bugfix, 0 = off
 	                             // (default until the maintainer accepts), 1 = figures kept out of mountain and hill rock
 	kGarrisonVisible = 24,       // [Extras] GarrisonVisible (ticket 4983): visual addition, 0 = off (default), 1 = a city's
@@ -125,12 +127,15 @@ enum Id
 	                             // installer's page; PerimeterGarrisons (32) is the players' garrison option
 	kShipsMoored = 25,           // [Extras] ShipsMoored (ticket 4984, D207: off by default): visual addition, 0 to 2
 	                             // (D250): 0 = off (default); ships in a city drawn moored on the city plot's water side,
-	                             // 1 = look (d) BowToLandSmall, 2 = look (b) AlongShore (server/src/extras/units/srv_unit_moored.*)
+	                             // 1 = look (a) BowToLand at the art scale (D381, ticket 5247; was look (d) BowToLandSmall),
+	                             // 2 = look (b) AlongShore (server/src/extras/units/srv_unit_moored.*)
 	kFixAirBases = 26,           // [Extras] FixAirBases (ticket 4985, MC #7901): bugfix, 0 = off, 1 = (the default
 	                             // since D235, live smoke 2026-11-22 01:26) the active team's based and carried aircraft drawn in every case
 	                             // as the game draws them after a load (server/src/extras/units/srv_unit_airbases.*)
 	kAirInterceptPatrol = 27,    // [Extras] AirInterceptPatrol (ticket 4986, MC #8114): visual addition, 0 = off (default),
-	                             // 1 = own and team aircraft on intercept fly a holding loop in their range
+	                             // 1-4 = own and team aircraft on intercept fly a holding ring round their base, the value
+	                             // the look (MC #29821): 1 (a) half range at z 90, 2 (b) full range, 3 (c) half range 40
+	                             // above the base, 4 (d) a 1.5-plot ring (InterceptLookOfValue, srv_unit_intercept.h)
 	kServerCombat = 28,          // [Renderer] ServerCombat (ticket 4783, MC #8627): 1 = on (default): with ServerUnits = 1 the
 	                             // server asks the proxy and route S (the server's fight clock, sounds and effects) arms as
 	                             // one (proxy/src/proxy_route_s.h); 0 = the question is never asked: fights run on the
@@ -257,17 +262,51 @@ enum Id
 	                             // drawn at 0.65 (over the farm tracks' 0.6, under every road and railroad), on both
 	                             // ServerFarmFields paths (srvrender::CapFieldPriorities in the scene's decal compose,
 	                             // render_config render_farm_fields_under_routes); 0 = as stock VP: such fields cover the roads
-	// ids 55-61 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06): the UI scale. Not extras
+	kExperimentBriefMovement = 55, // [Extras] ExperimentBriefMovement (ticket 5213, epic 0455 X9; research/05
+	                             // extras-units.md 4991 and 5213): visual addition, 0 = off (default: every walk at the
+	                             // game's own length), 1 = the proxy caps the DLL's answer to the EXE's
+	                             // ICvUnitInfo1::GetMoveRate (proxy/src/proxy_brief_movement.cpp) so that a walk lasts at
+	                             // most 0.5 s (TotalTime, the ease and offset times scaled by one factor); air units keep
+	                             // the game's rate. Display only: the DLL's game state never reads the rate
+	kProtonDescriptorHeapOff = 56, // [Compatibility] ProtonDescriptorHeapOff (ticket 5260, K60, fork #53, D255; research/06
+	                             // known-crash-causes.md K60): 1 = on (proposed default; the owner's call at the merge):
+	                             // under Wine/Proton the proxy gives server.exe DXVK_CONFIG with
+	                             // "dxvk.enableDescriptorHeap = False" unless the player's DXVK_CONFIG names that option
+	                             // (ProxyLogic::ServerDxvkEnv; DXVK issue doitsujin/dxvk#6067, an NVIDIA driver fault on
+	                             // RTX 50 boards); 0 = server.exe inherits the player's DXVK_CONFIG unchanged; 2 (ticket
+	                             // 5270) = as 1 only on an NVIDIA adapter, read from Vulkan (unreadable = NVIDIA). Windows:
+	                             // no effect (no DXVK)
+	kPlotYieldsOneCrossing = 57, // [Performance] PlotYieldsOneCrossing (ticket 5242, fork #18, D255; research/08
+	                             // yield-icons-scroll.md 9-11): 1 = with local answers on, a pure-listed swept Lua
+	                             // function (Plot.CalculateYield) crosses once for every value of its swept argument the
+	                             // script has used (kRt_LuaSweep) and the rest are answered by the proxy from its lean
+	                             // cache under the UI-Lua epoch rule (proxy/src/proxy_lua.cpp, SweptCall); 0 = every call
+	                             // crosses alone, as in 0.1b7 (default until the owner's word at the merge, MC #31943).
+	                             // Answers only: the same values
+	kSaveStreamReadAhead = 58,   // [Performance] SaveStreamReadAhead (ticket 5252, F1 of 5209, fork #47; research/03
+	                             // save-load-time.md 5 and 6): 1 = on (default, the owner's decision D385):
+	                             // a save load's engine stream is read in blocks of up to 240 KiB, bounded and checked by
+	                             // the save file's body (server/src/remote/srv_save_readahead.cpp); 0 = off: one
+	                             // cross-process read per DLL read, as before. The proxy sends it in kRt_StreamOpenPull's
+	                             // flags; the DLL reads the same bytes either way
+	kFreeTerrainReserve = 59,    // [Memory] FreeTerrainReserve (ticket 5297, upstream #13810 part one, D255; research/03
+	                             // upstream-13810-terrain-memory.md 6 and 8): 1 = before each new game and load the proxy
+	                             // resizes the EXE's two terrain block pools to 0 with the EXE's own resize when they are
+	                             // empty, so the map build allocates only its map's blocks instead of keeping the 178 MiB
+	                             // start-up reserve (proxy/src/proxy_terrainpool.h); 0 = off (default until the owner's word
+	                             // on the live numbers): the EXE keeps its reserve, as before
+	// ids 60-66 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06; after the upstream
+	// branch's ids until the UI scale is submitted there, the owner 2026-12-11): the UI scale. Not extras
 	// (CONTRIBUTING-extras.md 1.1: the interface). Consumers ask UIScaleInForce(), not the raw lines. The proxy reads them
 	// at start; the in-game control changes the size during a game through the proxy, which saves UIScale with
 	// SetValueInFile (the file itself is never re-read during a game)
-	kUIScaling = 55,             // [Interface] UIScaling: 1 = on (default), the ticked sizes can be chosen; 0 = off
-	kUIScale125 = 56,            // [Interface] UIScale125: 1 = 1.25x is offered (scaled art built for it); default 0
-	kUIScale150 = 57,            // [Interface] UIScale150: 1.5x offered; default 1
-	kUIScale200 = 58,            // [Interface] UIScale200: 2x offered; default 1
-	kUIScale250 = 59,            // [Interface] UIScale250: 2.5x offered; default 0
-	kUIScale300 = 60,            // [Interface] UIScale300: 3x offered; default 0
-	kUIScale = 61,               // [Interface] UIScale: the size in use, 0 = off (default), 1 = 1.25x, 2 = 1.5x, 3 = 2x,
+	kUIScaling = 60,             // [Interface] UIScaling: 1 = on (default), the ticked sizes can be chosen; 0 = off
+	kUIScale125 = 61,            // [Interface] UIScale125: 1 = 1.25x is offered (scaled art built for it); default 0
+	kUIScale150 = 62,            // [Interface] UIScale150: 1.5x offered; default 1
+	kUIScale200 = 63,            // [Interface] UIScale200: 2x offered; default 1
+	kUIScale250 = 64,            // [Interface] UIScale250: 2.5x offered; default 0
+	kUIScale300 = 65,            // [Interface] UIScale300: 3x offered; default 0
+	kUIScale = 66,               // [Interface] UIScale: the size in use, 0 = off (default), 1 = 1.25x, 2 = 1.5x, 3 = 2x,
 	                             // 4 = 2.5x, 5 = 3x; in force only when UIScaling = 1 and that size is offered
 	kCount
 };
@@ -416,7 +455,7 @@ int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap);
 // the cap in force in seconds (0 = off: every air fight at its stock length) and writes the one log line.
 int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap);
 
-// ================================================================================================ the UI scale (55-61)
+// ================================================================================================ the UI scale (60-66)
 // research/05-graphics-composition/plan-ui-scale-option.md 3. The sizes are indexes 1..kUIScaleSizes of UIScale.
 enum { kUIScaleSizes = 5 };
 // The percent of a size index (1 -> 125, 2 -> 150, 3 -> 200, 4 -> 250, 5 -> 300); 0 for 0 or an index out of range.
@@ -458,6 +497,7 @@ struct Options
 	int ServerLandmarks() const { return value[kServerLandmarks]; }              // 0 = off, 1 = on
 	int GameEventsOneCrossing() const { return value[kGameEventsOneCrossing]; }  // 0 = off, 1 = on
 	int HiddenEmbarks() const { return value[kHiddenEmbarks]; }                  // 0 = off, 1 = on
+	int PlotYieldsOneCrossing() const { return value[kPlotYieldsOneCrossing]; }  // ticket 5242: 0 = off, 1 = on
 	int ServerCombat() const { return value[kServerCombat]; }                    // 0 = off, 1 = on (with ServerUnits 1)
 	int EnableBugfixes() const { return value[kEnableBugfixes]; }                // 0 = off, 1 = on (a switch, not an extra)
 	int EnableVisualAdditions() const { return value[kEnableVisualAdditions]; }  // 0 = off, 1 = on (a switch)
@@ -473,6 +513,9 @@ struct Options
 	int ModelCaptureStaging() const { return value[kModelCaptureStaging]; }      // 0 = off, 1 = on (0925; default 1, 0980)
 	int MaxFrameRate() const { return value[kMaxFrameRate]; }                    // 0 = no cap, 1..1000 fps (0959)
 	int AirAnimationMaxSeconds() const { return value[kAirAnimationMaxSeconds]; }  // the raw line (4988): ask the State
+	int ProtonDescriptorHeapOff() const { return value[kProtonDescriptorHeapOff]; }  // 0 = off, 1 = on, 2 = NVIDIA only (5260, 5270; Wine only)
+	int SaveStreamReadAhead() const { return value[kSaveStreamReadAhead]; }      // 0 = off, 1 = on (5252)
+	int FreeTerrainReserve() const { return value[kFreeTerrainReserve]; }        // 0 = off, 1 = on (5297)
 	int UIScale() const { return value[kUIScale]; }                              // the raw line: ask UIScaleInForce
 	const char* Text(TextId id) const { return text[id]; }                       // ticket 0680
 	const char* WindowTitlePrefix() const { return text[kWindowTitlePrefix]; }   // "" = the EXE's title unchanged

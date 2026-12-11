@@ -236,6 +236,12 @@ Read this before the first picture round of any task; each line cost a live epic
   never grey. Since 0401 `shot` / `cli.py shot` retake a one-colour, not black capture up to 4 times, 1 s apart (result
   fields `flat`, `flat_retakes`; `--flat-retakes 0` for the raw capture); UI-less captures are still not caught
   (`05-graphics-composition/terrain-surface-verification.md` 13).
+  **During fights (ticket 5224, 2026-12-05, 0.1b7, Large save, 20 fights) [L]:** 120 of 1,142 PrintWindow captures
+  (10.5 %; city attacks 12.2 %, other fights 8.8 %) lack the EXE's interface or part of it, while 0 of 3,144 presented
+  frames do (the composite's per-Present probe); each capture with the interface equals a presented frame bit for bit
+  or differs only in the top bar. So in any fight a PrintWindow picture is a diagnostic: retake it when the top bar,
+  the unit panel or the left list is missing, and take ACCEPTANCE pictures from the back-buffer dump
+  (`terrain-surface-verification.md` 13.1).
 - **Lua state:** stimuli run in the `WorldView` state (in the default state `Vector4` is nil); the UI sandbox has no
   `rawequal`; `;` is the Lua channel's history separator.
 - **Keys:** send no key after a state is set (ESC opens the game menu).
@@ -1592,6 +1598,43 @@ restore. Before 0700 the same chain wrote part of the restore (the composite unl
 `set-proxy --original` refused after the backup step had put the original DLL back: W84 on c5h-b, 2026-11-23,
 MC-B #11348). Acceptance record:
 `research/06-tooling-and-workflows/evidence/0700/acceptance_0700.txt`.
+
+### 11.11 A leftover user `VP64` folder: who leaves it, and verify names it (ticket 5343, 2026-12-07)
+
+- 2026-12-07 `[L]`: c5h-55-a, -c and -d each held `Documents/My Games/Sid Meier's Civilization 5/VP64` (the helper's
+  `exe-build-notices.txt` and failure or diagnostic reports in `reports/`), so `server/evidence/0600/lay.py prep` refused
+  "VP64 exists: not a clean start" (impl-5297a, 10:36, #34935). c5h-55-c's folder (124 files, 2026-11-28 to 2026-12-02)
+  was listed by SHA-256 and moved into the ticket's work folder (`C:/c5-64bit-work/5343/c5h-55-c/user-VP64`, list
+  `user-VP64.sha256`); after that `provision.py verify c5h-55-c --quick` was ok and `cli.py leftovers` clean.
+- Who leaves it `[L]` for 2026-12-01/02, `[I]` for the older entries: runs that lay the patch with a release
+  installer and take it out with its remover (`server/evidence/0860/drv_0860.sh install|remove`, used by 5132's
+  `drv_5132.sh`; 0905's beta 6 checks through `research/06-tooling-and-workflows/evidence/2600/run_installer.py`). The
+  remover keeps the player's reports, as it should for a player, and those runs' end checks (`provision.py verify
+  --quick`, `cli.py leftovers`) did not look at the folder: 0905's acceptance record says "left as a run output" and
+  "leftovers clean". Only `lay.py restore` moves the folder into its work folder. c5h-55-c's 2026-12-02 16:49-18:00
+  reports are 5132's live probes (upstream-dll-takes.md 8.4), 2026-12-01 03:35 is 0905's `vp64helper report`.
+- Since 5343, `provision.py verify` warns (stderr `warning: patch user folder left in an idle instance: ...`, with the
+  file count and the newest report) when that folder exists while no process runs from the instance and the harness's
+  proxy is not laid (`user_vp64_left`; a warning, not an error; nothing is moved, the reports may be unread). Cure:
+  read the reports, list the folder by SHA-256 and move it into the run's work folder (5297's
+  `server/evidence/5297/aside_vp64.sh` does list, aside and back). Test:
+  `tools/instances/tests/test_provision.py::ProvisionTest::test_verify_warns_on_leftover_user_vp64`.
+
+### 11.12 State files replaced while another process reads them: retried (ticket 5360, 2026-12-07) [C, offline]
+
+- 2026-12-07 21:36 `[L]` (oldpc tb1-55, 4790's stock job 20261207-213018-95c7, exit 6, W288 #35639): `launch.py stop` ->
+  `_terminate_after_gates` -> `update_state` -> `save_state`: `os.replace(tmp, run/harness_state.json)` raised
+  `PermissionError [WinError 5] Access is denied`; the stop was refused and the game left running. A reader (antivirus,
+  indexer or another harness reader) held the file for a moment `[I]`.
+- Since 5360, `instance.replace_retry(tmp, dst)` retries `os.replace` on `PermissionError` with WinError 5 or 32 (or
+  none, off Windows): pauses 20, 40, 80 ... ms capped at 400 ms, at most 10 tries and 2.0 s of pauses
+  (`REPLACE_RETRY_TRIES`, `REPLACE_RETRY_TOTAL_S`); then it removes `tmp` and raises the same error. Used by
+  `Instance.save_state`, `dialogwatch._write_json` (the `dialog_open.json` marker every wait polls) and
+  `pool._replace_claim` (claim files). Already retrying before: `lua._write_request` (20 x 25 ms, then a direct write)
+  and the testbed's `remote/tbfiles.write_json` (20 x 50 ms, 9033). Not changed (single writer, no poller, or not a
+  state file): `backup._write_manifest`, `checklist._write`, `frontend._save_state` and `_put_back`,
+  `native/wrapper.py`'s renames, the testbed jobs' own `write_json` result files. Test:
+  `tools/harness/tests/test_replace_retry.py` (two refusals then success; always refused: 10 tries, tmp removed).
 
 ## 12. First live test instance (1108, 2026-11-10)
 
@@ -3248,6 +3291,26 @@ documented summary lines. `journey_exit` reads `tools/hi`'s session and trace fi
 hint stays), it does not misname a crash. A crash between the EXIT click and the Yes click with an input logged after
 the EXIT step's record would be named the -ia exit [I, not seen]. The test machines' ledgers (oldpc, laptop) were not
 read.
+
+**Upstream's new address reads as the old one (ticket 5255, 2026-12-06) [C, tests].** The first line of VP's crash box
+names upstream's issues page (`https://github.com/LoneGazebo/Community-Patch-DLL/issues`: CvGlobals.cpp's two crash
+texts and CvGameCoreUtils.cpp's precondition text, still the old address in upstream/master on 2026-12-05), and that
+line is part of the first-line signature. Upstream is `VoxPopuliTeam/Vox-Populi` since D378: a pin whose DLL prints
+the new address would have split every known VP crash signature (new id, `bug` lost, `known_bug` miss). Since 5255
+`signature()` passes the head through `upstream_address_as_old()`, which writes `github.com/VoxPopuliTeam/Vox-Populi`
+(any case, followed by anything but a letter, digit, `_` or `-`, so `/issues`, `/issues/new` and a closing `.` map;
+`Vox-Populi-Extras`, the fork and the patch's own address do not) as `github.com/LoneGazebo/Community-Patch-DLL`,
+keeping the host as written. An old-address head is left byte for byte (no match, no change), so every recorded id
+holds for both addresses: `0eaa8bdaeb43` (row 11), `d51cc2912cfd` (row 17), the pre-0540 `5e071aaea5b2` and
+`d919bedd3779`, and the precondition `737de4f02d23` (that one keys on Expression/File/Line, not the head). No other
+matcher keys on the address (`known_bug`'s table, `classify`'s fatal list, `perf/profilekit/acceptance.py`,
+`launch.py`'s dismiss path, `crash.py`, `tools/hi/report.py`, `ops/monitors`: list in `server/evidence/5255/matchers.txt`).
+Tests: `test_dialogwatch_signature_detail.py` 43 passed (the failing-first case failed on main e40665035, 1 of 41:
+`server/evidence/5255/failing-first-main.txt`); the eight offline `test_dialogwatch*.py` files with
+`test_live_dialogwatch.py` (opt-in, skipped), `test_safety_dismiss_helper_popup.py` and profilekit's
+`test_acceptance_box.py`: 217 passed, 1 skipped in 57 s (`server/evidence/5255/acceptance.txt`). Not
+verified: no DLL that prints the new address exists yet, so no live box with it was seen; the mapping is for the
+address only, and a reworded crash text would still be a new signature.
 
 ### 17.7 A full dump of a game that WER holds (ticket 0543, D185, 2026-11-18)
 

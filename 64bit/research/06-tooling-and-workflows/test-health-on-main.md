@@ -139,6 +139,8 @@ Not run (an input this sweep did not have, with the reason):
 | `shell/tests/test_pacing.py::test_stall_while_panning_is_one_freeze`, `shell/tests/test_config_defaults.py::test_unreadable_ini_is_named_once_and_readable_again` (seen by lead-0673's 0697 run, 2026-11-23 06:33, main aed29d9e8) | since 0688 (pacing) and 0490 (ini); load only | test faults under CPU load [L]: under load the stall test saw a second >= 800 ms freeze (the UpdateViews hook commit suspending the host's threads) and world ages of 100+ ms (a starved stand-in), and the ini test's host (fixed 8 s life, 10-s wait) ended before the composite's ini watch began, which runs only after its dummy-device hook commit (7.9-9.1 s under load). Quiet both pass | 0701, 0702 (worker-0673s) | fixed in the tests (stall found by its QPC window, age bound by the stall; host past the commit, closed by WM_CLOSE); [frame-pacing-instruments.md](../08-performance/frame-pacing-instruments.md) 5b |
 | `server/tests/extras/units/test_ships_moored.cpp` case `moored_flag_off`, `server/tests/extras/units/test_fix_unit_placement.cpp` case `place_flag_off` (seen by impl-4986's all-builders pass, 2026-11-23 08:15 EST) | ea8878286 (one-off 9081, 2026-11-22 01:34: FixAirBases defaults to 1, D235); first on main in merge 0b23173cc (2026-11-22 05:17) | both assert that the default extras module has nothing on (`!feat->anyOn()` with every option at its default), which FixAirBases' default 1 makes false | 9081 / 4985 | fixed by 4986 (branch `task-4986-airbases-intercept`, MC #11510): those two checks configure the module with `FixAirBases = 0`; 7 of 7 and 9 of 9 [L]. `test_units_extras`' `null_factory` was not a main fault (4986's fourth extra's line count) |
 | `shell/tests/test_verification_defects.py::test_timeout_ms_limited_and_killed_server[4000000000-50-...]` (ticket 0507, 2026-11-24 18:25, main 9bda43beb, **under the quiet lock: 0 heavy jobs, CPU mean 28.5 %**) | since 0494's row rule (2026-11-17); not seen before because it needs a quiet machine and a host hitch | the test's row rule, not the composite [L from `fail_run2`'s logs, ticket 0729, 2026-11-25; was [I]; the arithmetic in section 7]: after the kill the composite gives up waiting only after 8 timeouts in a row; each `AcquireSync(1, 50)` lasted ~62.4 ms (acq_mean 62.37), which is 4 ticks of the default 15.625-ms timer [I: the killed `shell_server` held the 1-ms `timeBeginPeriod`, so its death returns the tick to 15.6 ms on a machine where nothing else asks for 1 ms; under load other processes keep 1 ms], so the give-up takes ~500 ms, one whole 0.5-s stats row. The test drops only the kill's own row (`rows[1:]`); here the kill came ~60 ms before that row's end and one host frame of ~215 ms outside the composite (ft_max 279.3 ms, comp_max 64.0 ms; test_host's own max 277.0 ms) stretched the give-up over the whole next row: 6 frames, ft_mean 98.553 ms; the give-up line at 18:25:06.641, full rate from the next row on (8,216 frames). The ~215-ms host frame's cause is not known ([I] candidate: the driver's clean-up of the killed server's shared texture) | 0494 / 3014 | **fixed in the test by 0729 (2026-11-25, branch `task-0729-row-rule-hitch`)**: `killed_server_rule` counts the rows from the row after the composite's `timed out 8 times in a row (timeout_ms=50)` line, not from the kill's row, and the test sets `stale_ms=5000`; the 0507 failure is replayed as a unit case (section 7). Was: "open, no test change in 0507 (its rule)". Evidence `shell/evidence/0507/` (take series), shell/README.md "Limits". **Whether these two files must run under the quiet lock (0507, 2026-11-24): no** [L, 3 runs under the lock: 2 passed; no lockstep wait past 0.5 ms]: the lock does not make them reliable, and this case's fault is likelier on a quiet machine [I] |
+| `shell/tests/test_fow_models.py::test_exe_box_is_not_counted_in_the_wait` (seen by impl-5246, 2026-12-05: "EXE boxes 3498 / 3394 / 3348 ms not counted", floor 3500; reproduced by 5251 on main's test 2026-12-05 19:14 and 19:18: 1123 and 3134 ms, 8 other heavy jobs, CPU 62-85 %) | since 5109 (2026-12-01); load only | the test's floor, not the composite [C: `fow_models.cpp` WaitTick, `vp_exe_box.h` VpExeBoxPause; L]: the test writes the box before the host is up, and the wait starts at the host's first map frame (the Present that logs INSTALLED); the box up to then is VpExeBoxPause's base, not counted. So the box time counted = the box written (4.0-4.5 s) less the host's start-up after the box opened, which load stretches (488, 672, 1031 ms measured; about 2.9 s in the 1123-ms run) | 5109 / 5251 | **fixed in the test by 5251 (2026-12-05, branch `task-5251-fow-exebox-bound`) [L]**: no floor; the box time counted is at most the box written (QPC) and at least the box written less (INSTALLED stamp - open) less 1/16 of the box, and the TIMEOUT's counted wait equals (TIMEOUT stamp - close) within that tolerance (measured: 1500 vs 1499 ms). Loaded 3/3 passed (boxes 3359, 4014, 3003 ms), quiet 1/1 (20:51, CPU 23 %, box 4367 ms), whole file 33 passed (450 s, 7 other jobs); breaks fail: no block (TIMEOUT while the box is up) and 1.5 s of the box counted (2526 < 3030 ms). Evidence `server/evidence/5251/acceptance.txt` |
+| `tools/exebuild/tests/test_exebuild.py::test_no_generated_table_is_tracked` and `::test_a_table_json_cannot_be_staged` (seen by impl-5297a, 2026-12-07 08:57) | 8cb3d9ea6 (5302, epic 5300 W1, 2026-12-02 04:53: `tools/ifcat/static/hand-review.tsv` force-added) | the rule, not a leak [C]: `table.tracked_forbidden()` refused every tracked file named `hand-review.tsv` (D202's generated tables' hand answers), and epic 5300's file of that name is a hand-reviewed list of interface call sites with EXE 4390913 addresses only (D363 allows them; none of its 32 address tokens is a value of the local 26577625 table, counted 2026-12-07 09:1x) | 5302 / 5340 | **fixed by 5340 (2026-12-07, branch `task-5340-exebuild-hand-review`)**: exempt only at that exact path and only while its header in the index is the call-site list's (starts `interface`, `method`, `x86_slot`; `site_va_4390913`; no other build named); every forbidden name elsewhere under `tools/ifcat`, gen_table's hand answers at that path and a 26577625 column are still refused (13 new cases; [exe-build-table.md](../02-exe-internals/exe-build-table.md)). Failing-first 2 failed; mutation without the header check 5 failed; the whole folder on the branch: 75 passed, 0 failed, exit 0 (2026-12-07 09:12-09:20, 8 min 8 s) [L] |
 | `perf/` as one session | sweep artifact | module name collisions (section 2) | perf team | none needed when run per folder; a note in the perf README could prevent it (not done) |
 
 ## 6. The full shell suite: what "the shell suite" means [L, builds and runs 2026-11-20]
@@ -483,3 +485,75 @@ rebuilt with the stand-in's busy order and the resize allowance of `test_no_hook
 `sh shell/evidence/0756/unheld_0756.sh verify --runs 2 --max-hours 1`, 5 other owners' heavy jobs at each start: 58 passed in
 both runs (608 s, 625 s), `[alive]` included; the busy case logged "the busy server delivered after 40.0 s" in both. Two runs
 show the fixes break nothing; they are not a measure of how often the two races came (1 in 20 runs each).
+
+## 9. A test tool's last line lost at exit: the /MD CRT's flush and an orphaned lock (ticket 5291, 2026-12-07)
+
+**The failure [L from the log].** Rule A 5277 (run_all plain, 2026-12-07 00:00:45-00:01:33 for this suite, log
+`F:/c5-64bit-work/5277/rulea/ra/logs/suite_overlay-reader.log`): `test_reader_refuses_a_section_layout_for_good[blockslots]`
+got exit code 1 and every line the tool had flushed (`crafted ...`, the block line, the LOUD `VPOVLF_VERSION` line), but
+not its `result: state Failed failReason 8 ...` line. Alone it passed 6 of 6 (`perf/evidence/0562/5277/diag-overlay-results.txt`).
+No WER report of the tool exists (none expected: nothing faulted); the TDR live dumps at 23:43:46 that night fell in the
+render-host suite, not in this one.
+
+**Cause [C by reading; the mechanism L by the probe below, 2026-12-07; that a D3D11 driver thread held the lock in 5277's
+run is I].** `test_reader_tool.cpp` (and its twin
+`server/tests/render/shadow/shadow_reader_tool.cpp`) is built `/MD`. Its reader notes go through `HostLog`
+(`printf` + `fflush`); the final `result:` line was a plain `printf` with nothing after it but clean-up and `return`. A
+pipe makes stdout fully buffered, so that line sat in the CRT buffer. With the CRT DLL, stdio is flushed by ucrtbase's
+process detach inside `ExitProcess`, not by `exit()` before it. `ExitProcess` first kills every other thread (the D3D11
+runtime's and driver's worker threads), then calls the detach of each module in reverse load order, the D3D and driver
+DLLs before ucrtbase. If a detach then waits for a lock that a killed thread held, Windows ends the process at once with
+the exit code already given, and the remaining detaches, ucrtbase's flush among them, never run. Load makes it likelier
+that a driver thread is inside such a lock at the moment it is killed. Every tool that prints its last line without a
+flush and opens a D3D11 device can lose it this way; the exit code stays right, which is why the tests saw "rc 1, line
+missing".
+
+**Fix.** Both reader tools call `setvbuf(stdout, nullptr, _IONBF, 0)` first thing in `wmain`: every line is in the pipe
+when printed, whatever way the process ends. The tests' expected-line checks go through `need()` (overlay) or a list of
+missing texts (shadow), so a failure names the line that is missing. A tests-only flag `--end-hard` ends each tool by
+`TerminateProcess` after its clean-up (no module gets its detach call: the same skip, made certain), and
+`test_reader_output_survives_an_end_without_dll_detach` / `test_output_survives_an_end_without_dll_detach` require the
+`result:` line under it.
+
+**Other tools.** Other test programs that open a D3D11 device and do not set stdout unbuffered (a grep on 2026-12-07 for
+`D3D11CreateDevice` without `setvbuf` in `server/tests`, `shell/tests`, `render/tests` lists about 30) may print their last
+line the same way; whether each flushes it was not checked here. Rule for new tools: `setvbuf(stdout, nullptr, _IONBF, 0)`
+at the start, or `fflush(stdout)` after every line a test reads.
+
+**The probe [L, 2026-12-07 05:27-05:28, workstation, clang-cl x64 /MD as the reader tools; 5 runs per mode, every run
+alike].** `perf/evidence/5291/exit_flush_probe.cpp` (+ `exit_flush_probe_dll.cpp`, driver `probe5291.py`, built and run by
+`gap5291.sh probe`) prints a flushed `early:` line, then `result: MODE` without a flush, and ends with exit code 1. The
+orphaned lock: a worker thread enters a CRITICAL_SECTION and sleeps; at process detach (after ExitProcess killed the
+worker) a detach routine enters the same section and writes its own marker lines with `WriteFile` on the raw handle.
+
+| mode | how the process ends | result line in the pipe | exit code |
+|---|---|---|---|
+| plain | return from `wmain` (the CRT's `exit()`, then ExitProcess) | yes | 1 |
+| terminate | `TerminateProcess` (the tools' `--end-hard`) | **no** | 1 |
+| exitprocess | `ExitProcess(1)` straight from `wmain`, no `exit()` | yes: ucrtbase's process detach flushes | 1 |
+| orphan, orphan-exitprocess | the EXE's own TLS callback meets the orphaned lock at detach | yes, written BEFORE the callback's marker: ucrtbase has already flushed when the EXE's TLS detach runs; the callback never gets the section and the process ends there | 1 |
+| **dll**, dll-exitprocess | a DLL loaded by `LoadLibrary` after the CRT (as a D3D11 user-mode driver is, at device creation) meets the orphaned lock in its `DllMain` detach | **no**: the process ends inside that detach, before ucrtbase's, with the exit code already given | 1 |
+| orphan-unbuffered, dll-unbuffered | as orphan / dll, stdout `_IONBF` at the start (the fix) | yes | 1 |
+
+So: (1) `exit()` does not flush a buffered stdout before ExitProcess with the CRT DLL (the `dll` mode returns from
+`wmain` and still loses the line); the flush is ucrtbase's process detach. (2) A detach of a module that detaches before
+ucrtbase and waits on a lock held by a killed thread ends the process there: exit code right, unflushed output gone, no
+error box and no WER report: rule A 5277's failure exactly. (3) Unbuffered stdout keeps the line in every mode.
+Correction (2026-12-07 05:3x): the first form of the probe (05:24) put the orphaned lock only in the EXE's TLS callback and
+wrote its marker with `printf` + `fflush`, which flushed the pending result line itself; and its comment assumed the EXE's
+TLS detach runs before ucrtbase's. Both wrong: the EXE's TLS callback detaches after ucrtbase, so the DLL modes were
+added. Evidence: `perf/evidence/5291/acceptance.txt` (the whole run's summary: all three probe runs, failing-first,
+fix, loaded runs), `probe5291-final.json`, `ff-failures.txt`.
+
+**Results of the change [L, 2026-12-07, workstation; main 48549a227 merged].** Failing-first (tools built from
+0cdfc423f, the tests of the branch head, `-k end_without_dll`): overlay 2 failed (`missing from the tool's output:
+['result: state Failed failReason 8']` and `['result: state Active', 'accepted 1 refused 0']`), shadow 2 failed (the same
+two result lines named). Fix (tools built from the branch head), each file alone: overlay 43 passed in 53 s, shadow 42
+passed in 39 s (beside impl-5194c's live game and impl-5292a's export suite). Under the CPU load stand-in (2026-12-07
+07:02-07:18, alone on the workstation, GAP 5291 #34787-#34802; `gap5291.sh loaded shadowloaded`: before each run a fresh
+`load5291.py`, 32 busy processes at below-normal, one per logical CPU, ended after the run): the overlay-reader file
+passed 10 of 10 in a row (43 passed each, 60-81 s a run against 53 s alone), the shadow-reader file 3 of 3 (42 passed
+each, 51-67 s). One caveat `[I]`: the stand-in loads the CPU only; rule A 5277's failure came under the full render suite
+(GPU and driver threads busy too), and the lost-line race was seen once in that suite, so 10 clean loaded runs show the
+fix holds under load but cannot by themselves show the race would have hit. That the fix closes the race is shown by the
+probe's `dll` against `dll-unbuffered` rows and the `--end-hard` tests, which make the skipped flush certain.

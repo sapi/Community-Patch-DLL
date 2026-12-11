@@ -20,19 +20,36 @@
 //   R4 claim or inline   a job is claimed exactly once, under the pool's lock: by a worker, or by the joining render thread,
 //                        which then runs it itself (inline). With 0 workers every job runs inline at its join: the serial
 //                        cost of today, on the same code path.
-//   R5 one sequence      the user's: one job runs its calls in today's order on one thread; the pool never splits a job.
+//   R5 one sequence      the user's: one job runs its calls in today's order on one thread; the pool never splits a job,
+//                        except inside a declared pure range (ticket 5250, as amended by the Architect's units-prepare
+//                        design, research/07-architecture-decisions/architect-2026-12-05-units-prepare-split.md 5.3):
+//                        FrameJob::range(n, fn) lets helpers run some of its items fn(i, slot). An item (a) reads only
+//                        inputs nobody writes while the range is open, (b) writes only its own item's output and the
+//                        claimer's scratch (`slot`), (c) takes no lock, allocates nothing shared on its normal path, logs
+//                        nothing, calls no entry point of an owned module (mayCall refuses it: a helper is not the job's
+//                        runner) and reads no clock that decides anything. The outputs are the same bytes whichever thread
+//                        ran whichever item in whatever order. Helpers: the render thread waiting at the join
+//                        (render_frame_jobs_help=join) and an idle worker through a help ticket (=all); they run under the
+//                        job's MXCSR (R7). An item that throws stops the range; the job's thread rethrows the failure of
+//                        the lowest index at the close (which failure is reported never depends on timing).
+//   R10 range in call    the pool's (ticket 5250): a range never outlives its opener's call. range() returns only when every
+//                        item is done and no helper is registered (the close waits for a helper inside an item: range_close_ms);
+//                        a help ticket taken after the close runs nothing; the join returns only after the job's function has
+//                        returned (R3). No output is read half-made.
 //   R6 no context/IPC/log  the user's for the context and IPC; for the log, FrameJob::log collects lines in the job and the
 //                        render thread writes them after the join, in order (FrameJobResult::lines).
 //   R7 the same MXCSR    the fork stores the forking thread's MXCSR in the job and the worker runs the job under it (and
 //                        restores its own after); every worker also starts with the MXCSR of the thread that started the pool,
 //                        and with its scheduling priority (the render thread's ABOVE_NORMAL; on the 4-core laptop the begin
 //                        ran 0.3-2 ms slower on a NORMAL worker than inline, 2026-11-24, pan-coherence 5.16.2; cause inferred).
-//   R8 the same path     the players use the same FrameJobs with the same keys (render_frame_jobs, render_test_frame_jobs_jitter);
-//                        the TEST jitter sleeps 0-5 ms at each fork (render thread, after the job is published) and before
-//                        each worker's claim (so both the worker path and the inline path are taken).
+//   R8 the same path     the players use the same FrameJobs with the same keys (render_frame_jobs, render_frame_jobs_help,
+//                        render_test_frame_jobs_jitter); the TEST jitter sleeps 0-5 ms at each fork (render thread, after the
+//                        job is published) and before each worker's claim (so both the worker path and the inline path are
+//                        taken), and (ticket 5250) 0-5 ms before a helper registers and now and then 0-2 ms between two of a
+//                        helper's items.
 //   R9 the frame's clock the host's (SceneFrame::nowMs at the pass's start); a job gets it by value in its closure.
 //
-// No D3D, no IPC, no log file here: plain threads, one mutex, two condition variables. Every server/src/render/*.cpp is
+// No D3D, no IPC, no log file here: plain threads, one mutex, three condition variables. Every server/src/render/*.cpp is
 // compiled by every builder of the render units, so this file depends on the standard library and windows.h only.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
@@ -46,6 +63,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <initializer_list>
 #include <mutex>
@@ -66,6 +84,23 @@ bool ParseFrameJobsKey(const std::string& value, unsigned logicalCores, int& wor
 // The machine's logical cores as auto counts them (GetActiveProcessorCount over all groups).
 unsigned FrameJobsLogicalCores();
 
+// Ticket 5250: who helps a job's pure range (FrameJob::range). render_frame_jobs_help = auto | 0 | join | all (server
+// configuration beside render_frame_jobs; no installer option, D255 by the MC). 0: nobody (the reference: the job's thread
+// runs every item in order); join: the render thread while it waits at the join; all: also an idle pool worker (one help
+// ticket per range). auto: join on a machine with kFrameJobsHelpAutoAllAbove physical cores or fewer, all above (the
+// Architect's expectation, [I] until step 2's three-arm series sets it: the 4-core laptop must not lose the EXE's cores).
+constexpr int kFrameJobsHelpNone = 0;
+constexpr int kFrameJobsHelpJoin = 1;
+constexpr int kFrameJobsHelpAll = 2;
+constexpr unsigned kFrameJobsHelpAutoAllAbove = 4;
+constexpr size_t kFrameJobsRangeMinItems = 4;   // a range of fewer items opens nothing: a plain loop on the job's thread
+constexpr size_t kFrameJobsRangeSlots = 4;      // claimer slots: 0 the job's thread, 1.. the helpers (the joining thread first)
+// False (why) on anything but auto, 0, join, all.
+bool ParseFrameJobsHelpKey(const std::string& value, unsigned physicalCores, int& help, std::string& why);
+const char* FrameJobsHelpName(int help);   // "0", "join", "all"
+// The machine's physical cores (GetLogicalProcessorInformationEx RelationProcessorCore; at least 1).
+unsigned FrameJobsPhysicalCores();
+
 // R2: process-wide. Fatal: a violation writes its LOUD line to stderr and ends the process with kFrameJobsFatalExit
 // (TerminateProcess: no crash box, no WER dialog). Not fatal (the product): counted, the LOUD line kept for the host.
 void FrameJobsSetOwnerChecksFatal(bool fatal);
@@ -73,6 +108,9 @@ bool FrameJobsOwnerChecksFatal();
 uint64_t FrameJobsOwnerViolations();
 // The LOUD lines of violations and misuses since the last call (the render thread writes them to its log).
 std::vector<std::string> FrameJobsTakeLoudLines();
+// Ticket 5250: a violation found by a user's own check (the units' frozen caches while a range is open, the design's 5.3):
+// counted with the owner violations, the line written as LOUD, fatal when the owner checks are.
+void FrameJobsReportViolation(const std::string& line);
 
 // R2: one per module a job may own (the units' host). The render thread calls mayCall at each entry point of the module.
 class FrameJobOwner
@@ -101,8 +139,16 @@ struct FrameJobResult
 	bool inlineRun = false;      // R4: the joining thread claimed and ran it
 	bool failed = false;         // the function threw (one LOUD line in lines)
 	double jobMs = 0;            // the function's own time, on whichever thread ran it
-	double joinWaitMs = 0;       // the joining thread's wait for a worker's run (0 when inline or already done)
+	double joinWaitMs = 0;       // the joining thread's wait for a worker's run (0 when inline or already done); asleep
+	                             // only: its time in range items is joinHelpMs (ticket 5250)
 	std::vector<std::string> lines;   // R6: FrameJob::log lines in order, then the LOUD line of a failure
+	// ticket 5250: the job's pure ranges (FrameJob::range)
+	uint32_t ranges = 0;         // ranges opened (a call with fewer than kFrameJobsRangeMinItems items or no helper opens none)
+	uint64_t rangeItems[3] = {0, 0, 0};   // items run by claimer: the job's thread (plain loops included), the joining
+	                                      // thread, pool workers
+	double joinHelpMs = 0;       // the joining thread's time in items
+	double rangeCloseMs = 0;     // the job's waits for helpers at its ranges' closes: the sum ...
+	double rangeCloseMaxMs = 0;  // ... and the longest
 };
 
 class FrameJobs;
@@ -126,8 +172,38 @@ public:
 	// The last join's result (also after a second join, which changes nothing).
 	const FrameJobResult& result() const { return m_result; }
 
+	// Ticket 5250 (R5 as amended, R10): a declared pure range. Inside the job's function only, on the job's thread: fn(i,
+	// slot) is called exactly once for every i < n, slot < kFrameJobsRangeSlots, no two calls with the same slot at once;
+	// the job's thread takes items itself (slot 0) and the helpers of render_frame_jobs_help take others. Returns when every
+	// item is done and no helper is inside (R10). Fewer than kFrameJobsRangeMinItems items, help 0, or no helper possible
+	// (the job runs inline at the join and no worker may help): a plain loop in order on this thread, slot 0. An item that
+	// throws stops the range; the failure of the lowest index is rethrown here. Called anywhere else: a misuse (counted,
+	// LOUD), run as a plain loop.
+	typedef std::function<void(size_t item, size_t slot)> RangeFn;
+	void range(size_t n, const RangeFn& fn);
+	// The job the calling thread is running (null outside a job's function).
+	static FrameJob* current();
+	// A runner for code that may run inside a job or not (the units' evaluate seam): current()->range(n, fn) inside a job,
+	// else the plain loop on this thread, slot 0.
+	static void runRange(size_t n, const RangeFn& fn);
+
 private:
 	friend class FrameJobs;
+	// One open range (ticket 5250). next and stop are the claim; the rest under the pool's mutex.
+	struct Range
+	{
+		const RangeFn* fn = nullptr;
+		size_t n = 0;
+		std::atomic<size_t> next{0};
+		std::atomic<bool> stop{false};
+		uint64_t gen = 0;         // the pool's number of this range (help tickets name it)
+		bool open = false;
+		int helpers = 0;          // registered helpers (the close waits for 0)
+		unsigned slotsUsed = 0;   // a bit per claimer slot
+		size_t failIndex = 0;     // the lowest index that threw (valid when failure)
+		std::exception_ptr failure;
+	};
+	size_t claimItems(size_t slot, uint32_t* jitterRng);   // takes items until none is left; returns how many it ran
 	enum State
 	{
 		kIdle = 0,       // never forked, or joined
@@ -148,6 +224,9 @@ private:
 	bool m_threw = false;
 	std::string m_threwWhat;
 	double m_jobMs = 0;
+	Range m_range;                 // ticket 5250: the open range (at most one at a time; R10)
+	DWORD m_runThread = 0;         // the thread running the function (0: not running)
+	FrameJobResult m_rangeStats;   // ranges, rangeItems, joinHelpMs, rangeCloseMs/Max of this run (copied at the join)
 };
 
 // The pool. Made once by the host; fork and join on the render thread.
@@ -159,6 +238,8 @@ public:
 		int workers = 0;          // 0: every job inline at its join
 		bool jitter = false;      // TEST: render_test_frame_jobs_jitter (R8's determinism proof)
 		uint32_t seed = 0x0711;   // the jitter's sleeps (they change timing only, never a result)
+		int help = kFrameJobsHelpNone;   // ticket 5250: render_frame_jobs_help (resolved: 0, join or all)
+		uint32_t testHelperDelayMs = 0;  // TESTS ONLY: a worker sleeps this long between taking a help ticket and registering
 	};
 	FrameJobs() {}
 	FrameJobs(const FrameJobs&) = delete;
@@ -172,6 +253,7 @@ public:
 	void stop();
 	int workers() const { return (int)m_threads.size(); }
 	bool jitter() const { return m_opt.jitter; }
+	int help() const { return m_opt.help; }
 
 	// Forks fn as job (R1: fn's captures are its inputs). The owners are marked owned until the join (R2). With workers the
 	// job is queued for them; without, it waits for its join. A job forked again before its join is joined first (LOUD).
@@ -184,21 +266,38 @@ public:
 	struct Counts
 	{
 		uint64_t forks = 0, inlineRuns = 0, workerRuns = 0, failures = 0, misuses = 0;
+		// ticket 5250: ranges opened, help tickets queued, helpers that took items (the joining thread, a worker), and help
+		// tickets that found their range closed (or no slot) and ran nothing
+		uint64_t ranges = 0, helpTickets = 0, joinHelps = 0, workerHelps = 0, helpLate = 0;
 	};
 	Counts counts() const;
 
 private:
+	friend class FrameJob;
+	struct HelpTicket
+	{
+		uint64_t gen;   // the range's number; the job is found again under the lock (never through a kept pointer)
+	};
 	void workerMain(int index, unsigned mxcsr, int priority);
 	static void runFn(FrameJob& job);
 	void jitterSleep(uint32_t& state);
+	// ticket 5250, under m_mu: may the joining thread help the job's open range now; a free slot (or kFrameJobsRangeSlots)
+	bool joinMayHelp(const FrameJob& job) const;
+	static size_t freeSlot(const FrameJob::Range& r);
+	FrameJob* openRange(uint64_t gen) const;
 
 	Options m_opt;
 	std::vector<std::thread> m_threads;
 	mutable std::mutex m_mu;
 	std::condition_variable m_cvWork;   // a job queued, or stop
 	std::condition_variable m_cvDone;   // a worker finished a job
+	std::condition_variable m_cvRange;  // ticket 5250: a helper left a range (its close waits for none)
 	std::deque<FrameJob*> m_queue;
 	std::vector<FrameJob*> m_forked;    // every job forked and not joined (the destructor joins them)
+	std::deque<HelpTicket> m_help;      // ticket 5250: help tickets (a worker takes a job first)
+	std::vector<FrameJob*> m_ranges;    // ticket 5250: the jobs with an open range
+	uint64_t m_rangeGen = 0;
+	int m_running = 0;                  // ticket 5250: workers started and not stopped (a range posts a ticket only then)
 	bool m_quit = false;
 	uint32_t m_forkRng = 0;             // render thread's jitter state
 	Counts m_counts;                    // under m_mu

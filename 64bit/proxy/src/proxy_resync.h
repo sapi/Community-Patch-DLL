@@ -1,8 +1,8 @@
 // proxy_resync.h - Exe.CanScheduleResync / Exe.TryScheduleResync of VP 5.5 on the product route (ticket 5125). Written
 // 2026-12-02 for this repository. SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Origin (COMMON rule 13, decision D22): the behaviour is that of upstream's Exe table, LoneGazebo/Community-Patch-DLL
-// pull request #13379 by vaderkos (GPL-3.0, like this repository), as carried in the fork's x64-vp55 a2627c8ac (read
+// Origin (COMMON rule 13, decision D22): the behaviour is that of upstream's Exe table, VoxPopuliTeam/Vox-Populi (then
+// LoneGazebo/Community-Patch-DLL, D378) pull request #13379 by vaderkos (GPL-3.0, like this repository), as carried in the fork's x64-vp55 a2627c8ac (read
 // 2026-12-02):
 //   CvGameCoreDLL_Expansion2/Exe/CvExe.cpp          -> Can (bin hooks, symbols, network game, host) and Try (writes 1 to
 //                                                     the flag's byte, logs, sends TXT_KEY_VP_MP_WARNING_RESYNC_SCHEDULED

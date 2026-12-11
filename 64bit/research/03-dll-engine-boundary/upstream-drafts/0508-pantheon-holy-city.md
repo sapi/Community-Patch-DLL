@@ -5,6 +5,10 @@ text, after the beta). It names no internal ids, decisions, project names or che
 found by the PGO identity run (`research/08-performance/speedup-p1-pgo.md` section 6 on the epic 0504 branch); the fork
 branches, builds and checks are in section "Fix branches and checks" below.
 
+> **Superseded upstream (ticket 5345, 2026-12-07):** upstream pull request #13804 (schnetziomi5, head `02551f4ab`, open)
+> adds the same two initialisers in the same place, so this draft need not be sent; see
+> [../upstream-dll-takes.md](../upstream-dll-takes.md) section 15.
+
 **Checked first [C, 2026-11-17 18:37 EST]:** upstream `LoneGazebo/Community-Patch-DLL` has no issue or pull request on
 it (`gh search issues` and `gh search prs` for `m_iHolyCityX`, "pantheon holy city", "uninitialized pantheon",
 "pantheon uninitialised", `IsReligionOwner`, "CvReligion constructor": no match on the topic; the only hit, #2943 of

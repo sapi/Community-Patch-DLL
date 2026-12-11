@@ -547,10 +547,10 @@ void Fail(bool boot)
 	char line[900];
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "pacing: FAILED check %s %s: %s; [Performance] AiUpdateTickMs = %d is not used: the EXE's own update "
-	            "tick from here on%s (D118: %s); %s",
+	            "tick from here on%s (%s); %s",  // D118
 	            g_check, boot ? "at the install" : "during play", g_why, g_tickMs,
 	            back ? ", the engine utility's vptr put back" : "",
-	            boot ? "the error report and the popup" : "the error report, no popup (MC #3503)", counters);
+	            boot ? "the error report and the popup" : "the error report, no popup", counters);  // MC #3503
 	if (g_log) g_log(line, true);
 	if (g_report) g_report(boot, g_check, line);
 }
@@ -814,9 +814,9 @@ void SkFail(bool boot)
 	char line[1400];
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "pacing: FAILED check %s %s: %s; [Performance] AiSkipVisualDrain = %d is not used: the frame waits for "
-	            "queue B as the EXE does from here on (D118: %s); %s",
+	            "queue B as the EXE does from here on (%s); %s",  // D118
 	            g_skCheck, boot ? "at the install" : "during play", g_skWhy, g_skOn,
-	            boot ? "the error report and the popup" : "the error report, no popup (MC #3503)", counters);
+	            boot ? "the error report and the popup" : "the error report, no popup", counters);  // MC #3503
 	if (g_log) g_log(line, true);
 	if (g_report) g_report(boot, g_skCheck, line);
 }
@@ -1118,10 +1118,10 @@ void DrFail(bool boot)
 	char line[1100];
 	_snprintf_s(line, sizeof(line), _TRUNCATE,
 	            "pacing: FAILED check %s %s: %s; [Performance] AiDrainUnordered = 1 is not used: queue B drains in the "
-	            "EXE's order from here on%s (D118: %s); %s",
+	            "EXE's order from here on%s (%s); %s",  // D118
 	            g_drCheck, boot ? "at the install" : "during play", g_drWhy,
 	            back ? ", the ordering byte set back to 1" : "",
-	            boot ? "the error report and the popup" : "the error report, no popup (MC #3503)", counters);
+	            boot ? "the error report and the popup" : "the error report, no popup", counters);  // MC #3503
 	if (g_log) g_log(line, true);
 	if (g_report) g_report(boot, g_drCheck, line);
 }
@@ -1839,11 +1839,12 @@ void GlueReport(bool boot, const char* check, const char* line)
 		if (Vp64Opt::DefaultPath(opt, sizeof(opt) / sizeof(opt[0])) != Vp64Opt::kPathNone) in.copiesW.push_back(opt);
 	}
 	in.tails.push_back(FindLogFile());
-	in.session.push_back(option4 ? "the pacing option 4 of D165 (ticket 4675) failed a check; the 64-bit path itself is not "
+	// D165 option 4 (ticket 4675), option 2 (ticket 4665), option 3 (ticket 4662)
+	in.session.push_back(option4 ? "the pacing option AiDrainUnordered failed a check; the 64-bit path itself is not "
 	                               "affected and the game goes on with the EXE's own order for its visual events"
-	                     : option2 ? "the pacing option 2 of D165 (ticket 4665) failed a check; the 64-bit path itself is not "
+	                     : option2 ? "the pacing option AiSkipVisualDrain failed a check; the 64-bit path itself is not "
 	                                 "affected and the game goes on with the EXE's own wait for its visual events"
-	                               : "the pacing option of D165 (ticket 4662) failed a check; the 64-bit path itself is not "
+	                               : "the pacing option AiUpdateTickMs failed a check; the 64-bit path itself is not "
 	                                 "affected and the game goes on with the EXE's own update tick");
 	std::wstring root, dir;
 	std::vector<std::string> lines;

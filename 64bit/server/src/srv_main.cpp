@@ -101,7 +101,7 @@ inline bool Check(const Database::Connection& db, const Totals& compiled, Limits
 		if(aiGot[i] != aiCompiled[i])
 		{
 			sprintf_s(sz, "the DLL's %s is %d, this server is built for %d: this server.exe cannot run this DLL "
-			          "(a DLL with other player totals needs a server built for them; player-limits.md 6.2)",
+			          "(a DLL with other player totals needs a server built for them)",   // player-limits.md 6.2
 			          kNames[i], aiGot[i], aiCompiled[i]);
 			why = sz;
 			return false;
@@ -311,7 +311,7 @@ void SrvLog(const char* szFormat, ...)
 		if(!s_stdout && s_pLog && !s_saidQ)
 		{
 			_snprintf_s(line, sizeof(line), _TRUNCATE, "[%9.3f] log: stdout is a console without a window (CREATE_NO_WINDOW): "
-			            "lines go to server.log only (issue 0417)\n", NowS());
+			            "lines go to server.log only\n", NowS());   // issue 0417
 			if(srvrender::LogQueueServer(line, strlen(line), false))
 				InterlockedExchange(&s_saidQ, 1);
 		}
@@ -685,7 +685,7 @@ namespace
 		if(nMajors > nMajorSlots)
 		{
 			char sz[256];
-			sprintf_s(sz, "majors=%d in server.cfg, but this DLL has %d major slots (Defines MAX_MAJOR_CIVS; issue 4253)",
+			sprintf_s(sz, "majors=%d in server.cfg, but this DLL has %d major slots (Defines MAX_MAJOR_CIVS)",   // issue 4253
 			          nMajors, nMajorSlots);
 			Fail(sz);
 			return;
@@ -1064,7 +1064,7 @@ namespace
 					s_bGameOver = true;
 					s_iEndTurn = t;
 					Report("GAME OVER at turn %d: winner team %d, victory type %d, winning turn %d (elapsed), game state %d "
-					       "(1 over, 2 extended); the turn loop ends here after %ld updates of this turn (bug 0094)", t,
+					       "(1 over, 2 extended); the turn loop ends here after %ld updates of this turn", t,   // bug 0094
 					       iWinner, iVictory, iWinTurn, iState, lTurnUpdates);
 					break;
 				}
@@ -1242,8 +1242,8 @@ int main(int argc, char** argv)
 	// reports (srv_exe_crash.cpp) read the logs after a sync; exits drain it (ReportAndExit, below), the crash path flushes it
 	srvrender::LogSetServerSink(s_pLog, &NowS);
 	SrvLog("server: %s", srvrender::LogWriterStart() ? "log writer started: render.log, server.log and stdout are written by one "
-	       "thread; a stalled disk makes it wait, not the render thread (queue 4096 lines / 4 MiB; ticket 5054)"
-	       : "LOUD: the log writer could not be started: the logs are written by each thread itself (ticket 5054)");
+	       "thread; a stalled disk makes it wait, not the render thread (queue 4096 lines / 4 MiB)"
+	       : "LOUD: the log writer could not be started: the logs are written by each thread itself");   // ticket 5054
 	SrvExeCrash::SetLogSync(&srvrender::LogSync);
 	SrvOptionsLoad();	// one-off 9042: the player's options file (server.cfg options_file=), both modes
 	StartPrefetchAndTestKeys();	// ticket 0922, both modes
@@ -1307,7 +1307,7 @@ int main(int argc, char** argv)
 	for(int i = 0; i < HI_COUNT; ++i)
 		for(int k = 0; k < HostGetIface(i).nMethods; ++k)
 			nUnserved += HostIfaceCalls(i, k) && !HostIfaceImplemented(i, k) ? 1 : 0;
-	Report("engine calls not served by the server: %d methods (listed at the end; issue 9007)", nUnserved);
+	Report("engine calls not served by the server: %d methods (listed at the end)", nUnserved);   // issue 9007
 	{
 		const std::string he = SrvHiddenEmbark::Summary();   // ticket 0573 ("" when the DLL has no export)
 		if(!he.empty())

@@ -45,8 +45,8 @@ Decision Decide(int optionValue, bool fromFile, bool hasExport, int exportVersio
 	if(hasExport && exportVersion == kVersion)
 	{
 		d.call = true;
-		d.line = Fmt("hidden-embark: [Performance] HiddenEmbarks = %d (%s); the DLL's feature version %d; told the DLL %s "
-		             "(ticket 0573)", optionValue, src, exportVersion, optionValue ? "on" : "off");
+		d.line = Fmt("hidden-embark: [Performance] HiddenEmbarks = %d (%s); the DLL's feature version %d; told the DLL %s",
+		             optionValue, src, exportVersion, optionValue ? "on" : "off");   // ticket 0573
 		return d;
 	}
 	const std::string what = hasExport ? Fmt("its export VP64HiddenEmbarkControl has version %d, this server wants %d",
@@ -56,11 +56,11 @@ Decision Decide(int optionValue, bool fromFile, bool hasExport, int exportVersio
 	{
 		d.report = remote;
 		d.line = Fmt("hidden-embark: LOUD: [Performance] HiddenEmbarks = 1 (%s) but the DLL cannot do it: %s; every embark "
-		             "is shown as in the stock game%s (ticket 0573)", src, what.c_str(),
-		             remote ? "; writing the D118 report" : "");
+		             "is shown as in the stock game%s", src, what.c_str(),
+		             remote ? "; writing the error report" : "");   // the D118 report, ticket 0573
 	}
 	else
-		d.line = Fmt("hidden-embark: [Performance] HiddenEmbarks = 0 (%s); the DLL: %s; nothing to do (ticket 0573)", src,
+		d.line = Fmt("hidden-embark: [Performance] HiddenEmbarks = 0 (%s); the DLL: %s; nothing to do", src,   // ticket 0573
 		             what.c_str());
 	return d;
 }
@@ -83,7 +83,7 @@ std::string Apply(HMODULE hDll, bool remote)
 	{
 		SrvExeCrash::ServerFailure f;
 		f.stage = "hidden-embark";
-		f.title = "the option HiddenEmbarks is on but the game's DLL does not have the feature, ticket 0573";
+		f.title = "the option HiddenEmbarks is on but the game's DLL does not have the feature";   // ticket 0573
 		f.code = 0;
 		f.codeName = "none (not a crash: the game goes on)";
 		f.summary = "The option HiddenEmbarks is on, but the patch's game DLL does not have that feature. The game goes on and "
@@ -105,7 +105,7 @@ std::string SummaryLine(const Stats& st)
 	const long long missed = st.aiFlushed[3];
 	return Fmt("hidden-embark: %s%s (source: %s), calls %lld: posted watched %lld, posted without graphics %lld, held back "
 	           "%lld, would hold back %lld; flushed by move %lld, reveal %lld, combat %lld; missed reveals %lld; dropped "
-	           "%lld, cleared %lld; pending now %lld, max %lld; facing overrides %lld; other-thread entries %lld (ticket 0573)",
+	           "%lld, cleared %lld; pending now %lld, max %lld; facing overrides %lld; other-thread entries %lld",   // ticket 0573
 	           missed > 0 ? "LOUD: " : "", st.iEnabled ? "on" : "off", SourceName(st.iSource), st.iCalls,
 	           st.iPostedWatched, st.iPostedNoGraphics, st.iDeferred, st.iWouldDefer, st.aiFlushed[0], st.aiFlushed[1],
 	           st.aiFlushed[2], missed, st.iDropped, st.iCleared, st.iPendingNow, st.iPendingMax, st.iFacingOverrides,
@@ -121,9 +121,9 @@ std::string Summary()
 	st.iSize = (int)sizeof(st);
 	s_pfn(-1, &st);
 	if(st.iSize == 0)
-		return "hidden-embark: the counters were not readable (the DLL's table was busy: a crash inside a hook?) (ticket 0573)";
+		return "hidden-embark: the counters were not readable (the DLL's table was busy: a crash inside a hook?)";   // ticket 0573
 	if(st.iSize != (int)sizeof(st))
-		return Fmt("hidden-embark: LOUD: the DLL filled %d bytes of its counters, this server reads %d (ticket 0573)", st.iSize,
+		return Fmt("hidden-embark: LOUD: the DLL filled %d bytes of its counters, this server reads %d", st.iSize,   // ticket 0573
 		           (int)sizeof(st));
 	return SummaryLine(st);
 }

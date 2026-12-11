@@ -264,6 +264,14 @@ struct SceneOptions
 	// failure; 0: no bound) and render_test_cut_fail=1 (the reader's install failure on purpose, a negative launch)
 	double forestCutWaitMs = 20000;
 	bool forestCutFail = false;
+	// ticket 5226 (research/08-performance/auto-cycle-pan-cost.md 10): render_forest_decal_async (ForestSceneOptions::
+	// asyncCompose: a change of the Tree_Shadow decals merged into the decal set on a worker, not in front of the camera's
+	// frame). false here (tools, the offline player, the scene tests); server.exe takes the key, default 1.
+	bool forestDecalAsync = false;
+	// ticket 5243 (research/08-performance/auto-cycle-pan-cost.md 12): render_forest_shadow_ahead (ForestSceneOptions::
+	// shadowAhead: every forest / jungle plot's Tree_Shadow decal made ahead, so a plot's first build in a view changes no
+	// decal). false here (tools, the scene tests); server.exe takes the key, default 1; the offline player the bundle's.
+	bool forestShadowAhead = false;
 	// epic 0528, ticket 4852: render_farmfields (1: the server lays out its own farm fields and tracks, srv_farmfields.h,
 	// and joins them to the decal tap's set; 0: none, the tap's set as it is). 0 here and in server.exe until 0528 D's option.
 	// farmKeepTap: render_farmfields_keep_tap=1 keeps the tap's own farm records (then a tap set that holds them is handed
@@ -303,6 +311,10 @@ struct SceneOptions
 	// render_frame_jobs=auto (srv_render_host.cpp); the offline player: the bundle's key, absent = 0. Read by init() once.
 	int frameJobs = 0;
 	bool frameJobsJitter = false;
+	// ticket 5250 (U2 step 2): render_frame_jobs_help resolved (srv_frame_jobs.h kFrameJobsHelp*: 0, join, all): who helps the
+	// units' evaluation range. 0 here (tools, scene tests); server.exe: auto; the offline player: the bundle's key, absent 0.
+	// Not a renderer input: the plan is byte-equal with any value (R5 as amended; rule A with 0, join, all, all + jitter)
+	int frameJobsHelp = 0;
 	// ticket 0753 (J3; research/07 architect-2026-11-25-frame-gap-route.md 5): render_record_ahead = auto (-1) | 0 | 1. On,
 	// the draw stage's end (FowScene::afterWorld, pathDraw) is recorded into a deferred context's command list while the
 	// units' job is forked (before its join) and the list is executed at the stage's place; the same calls in the same
@@ -531,6 +543,17 @@ public:
 	// Every loop iteration: the tap block, the bake tap. Never blocks for long (a tap copy is one memcpy of the field).
 	// Without a section (epic 0301, issue 3903: the offline player): only the overlay source and the residency's flag.
 	void poll();
+	// Ticket 5226: poll()'s time by step (ms, the section's path; a Qpc pair a step), summed since resetPollSplit(); the
+	// host logs it beside a `pass long:` line whose polls or prepare stage is long ("polls split:").
+	enum PollPart { kPpUnits = 0, kPpTap, kPpWater, kPpOverlay, kPpDecal, kPpShadow, kPpIce, kPpForest, kPpForestDecal, kPpRoads,
+	                kPpFarm, kPpModels, kPpResidency, kPpLiveTerrain, kPpTiles, kPpCount };
+	static const char* pollPartName(int i);
+	const double* pollSplit() const { return m_pollMs; }
+	void resetPollSplit()
+	{
+		for(double& v : m_pollMs)
+			v = 0;
+	}
 	// The camera block: true when a frame should be drawn now (new frameStamp, or the field / caches / target changed).
 	bool decide(SceneFrame& out);
 	void markDirty() { m_dirty = true; }
@@ -808,6 +831,7 @@ public:
 	const SceneIceCounters& iceCounters() const { return m_icec; }
 
 private:
+	double m_pollMs[kPpCount] = {};   // ticket 5226 (pollSplit)
 	// issue 4308
 	uint32_t exePid() const;
 	void shadowPoll();

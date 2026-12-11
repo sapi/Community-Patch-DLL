@@ -11,6 +11,7 @@
 #include <map>
 
 #include "c5r/gamefs/gamefiles.h"
+#include "c5r/units/pose.h"
 
 namespace c5r { namespace units {
 
@@ -103,6 +104,96 @@ struct UnitRenderer::Gpu {
         rel(alpha);
         rel(opaque);
         rel(sampler);
+    }
+};
+
+// ---------------------------------------------------------------------------------------------- 5240: the phases' work
+// One prepare call's work between its phases (units.h prepare; research/07-architecture-decisions/
+// architect-2026-12-05-units-prepare-split.md 4). Every container keeps its capacity between calls.
+namespace {
+
+// One placed figure's mesh: where the evaluation writes and what it writes from.
+struct MeshWork {
+    uint32_t draw = 0;          // index into the unit's draws (as resolve built them, before emit drops empty ones)
+    uint32_t at = 0;            // skinned: the block within the unit; static: the cb0 instance within the draw
+    int32_t pose = -1;          // the pose item (PoseResolve::items), -1: a static mesh without bones (yaw rows)
+    bool isStatic = false;
+    float yaw = 0;              // static without bones: yawRows(yaw, T)
+    float T[3] = {0, 0, 0};
+};
+
+// A unit that passed the resolve: its meshes, the inputs of its header and cb0 rows, its blocks as if every unit succeeds.
+struct UnitWork {
+    size_t plan = 0;            // index into FramePlan::units
+    size_t first = 0, count = 0;   // its MeshWork range
+    float colour[4] = {0, 0, 0, 0};
+    float fade_from = 0, fade_to = 0, fade = 0;
+    uint32_t first_block = 0, blocks = 0;
+    bool failForTests = false;
+};
+
+// The evaluation's output for one unit: its own palette region and draws; a status when it fails.
+struct UnitSlot {
+    Float4* palette = nullptr;  // the unit's blocks x kPaletteRows
+    MeshDraw* draws = nullptr;
+    UnitStatus status;
+};
+
+// The evaluation of one unit (design 4.2): const inputs, the claimer's scratch, the unit's own slot. No cache, no
+// counter, no log, no clock; the rows straight into the unit's palette region and cb0 slots.
+void evaluateUnit(const UnitWork& u, const MeshWork* meshes, const PoseResolve& poses, PoseScratch& scratch,
+                  UnitSlot& out) {
+    Float4 rows[kPaletteBones * 3];
+    for (size_t i = 0; i < u.count; ++i) {
+        const MeshWork& m = meshes[u.first + i];
+        Float4* dst = m.isStatic ? rows : out.palette + static_cast<size_t>(m.at) * kPaletteRows + 2;
+        if (m.pose >= 0 && !evaluatePose(poses, static_cast<size_t>(m.pose), scratch, dst, out.status)) return;
+        if (m.isStatic) {
+            Float4 world[3];
+            if (m.pose >= 0) {
+                world[0] = rows[0];
+                world[1] = rows[1];
+                world[2] = rows[2];
+            } else {
+                yawRows(m.yaw, m.T, world);
+            }
+            staticCb0(u.colour, u.fade_from, u.fade_to, u.fade, world,
+                      &out.draws[m.draw].cb0[static_cast<size_t>(m.at) * 16]);
+            continue;
+        }
+        paletteHeader(u.colour, u.fade_from, u.fade_to, u.fade, out.palette + static_cast<size_t>(m.at) * kPaletteRows);
+    }
+    if (u.failForTests) out.status = UnitStatus::fail(UnitCode::BadModel, "test: the unit fails in the evaluation (5240)");
+}
+
+}  // namespace
+
+const size_t UnitRenderer::kEvaluateSlots;
+
+void FrozenCaches::violation(const char* what) const {
+    violations_.fetch_add(1);
+    const std::string line = std::string("LOUD: units: ") + (what ? what : "?") +
+                             " changes a cache that is frozen while prepare's evaluation runs (ticket 5250; R5 as amended)";
+    if (on_) {
+        on_(line);
+    } else {
+        std::fprintf(stderr, "%s\n", line.c_str());
+        std::fflush(stderr);
+    }
+}
+
+struct UnitRenderer::PrepareWork {
+    std::vector<UnitWork> units;
+    std::vector<MeshWork> meshes;
+    std::vector<UnitSlot> slots;
+    PoseResolve pose;
+    PoseScratch scratch[kEvaluateSlots];
+    std::vector<uint16_t> memberOf;
+    std::vector<size_t> drawOf;   // first draw of each member (the draws are member-major, mesh-minor)
+    void clear() {
+        units.clear();
+        meshes.clear();
+        pose.clear();
     }
 };
 
@@ -213,6 +304,7 @@ Status UnitRenderer::open(ID3D11Device* dev, const gamefs::GameFiles& files, c5m
 // ---------------------------------------------------------------------------------------------- L0 and L1 per art row
 // Issue 4464 (units.h): the rule of a row is buildRow; loadRow keeps its result per row while the cache is on.
 UnitStatus UnitRenderer::rowOf(const UnitInput& u, const PlayerInput* owner, std::string& row) {
+    frozen_.check("UnitRenderer::rowOf");   // 5250: the art cache is frozen while the evaluation runs
     if (!u.art_row.empty()) {
         row = u.art_row;
         return UnitStatus::Ok();
@@ -276,6 +368,7 @@ void UnitRenderer::buildRow(const std::string& row, bool cachedArt, LoadedRow& o
 }
 
 const UnitRenderer::LoadedRow& UnitRenderer::loadRow(const std::string& row, LoadedRow& scratch) {
+    frozen_.check("UnitRenderer::loadRow");   // 5250
     if (!artCache_) {
         buildRow(row, false, scratch);
         return scratch;
@@ -302,7 +395,8 @@ UnitStatus UnitRenderer::loadUnit(const UnitInput& u, const PlayerInput* owner, 
     return lr.status;
 }
 
-Status UnitRenderer::prepare(const UnitScene& scene, const heightfield::HeightGrid* hf, FramePlan& out) {
+// 5240: the reference path (prepare before 5240, unchanged): one pass per unit, the pose source's rows() per mesh.
+Status UnitRenderer::prepareOnePass(const UnitScene& scene, const heightfield::HeightGrid* hf, FramePlan& out) {
     out.clear();
     if (!open_) return Status::fail(Err::NotFound, "unit renderer not opened");
     out.water_level = scene.water_level;
@@ -438,6 +532,252 @@ Status UnitRenderer::prepare(const UnitScene& scene, const heightfield::HeightGr
         for (auto& d : draws)
             if (d.instances() > 0) up.draws.push_back(std::move(d));
     }
+    return Status::Ok();
+}
+
+// 5240: resolve, evaluate, emit (units.h prepare). The resolve is prepareOnePass's loop with the arithmetic taken out:
+// the same checks, statuses, caches, placement and pose look-ups in the same order.
+Status UnitRenderer::prepare(const UnitScene& scene, const heightfield::HeightGrid* hf, FramePlan& out) {
+    if (reference_) return prepareOnePass(scene, hf, out);
+    out.clear();
+    if (!open_) return Status::fail(Err::NotFound, "unit renderer not opened");
+    out.water_level = scene.water_level;
+    PoseSource* pose = pose_ ? pose_ : ownPose_.get();
+    PlacementSource* place = place_ ? place_ : ownPlace_.get();
+    pose->watchFrozen(frozen_.armed() ? &frozen_ : nullptr);   // 5250: the frozen check reaches the source's caches
+    if (!work_) work_.reset(new PrepareWork());
+    PrepareWork& w = *work_;
+    w.clear();
+    const bool split = pose->splits();
+    std::map<int32_t, const PlayerInput*> players;
+    for (auto& p : scene.players) players[p.player] = &p;
+    Float4 rows[kPaletteBones * 3] = {};   // a source that does not split writes here, as in the one-pass rule
+    uint32_t blocks = 0;                   // the blocks of the units resolved so far, as if every one succeeds
+
+    // ------------------------------------------------------------------------------------------ resolve
+    for (auto& u : scene.units) {
+        out.units.emplace_back();
+        const size_t ui = out.units.size() - 1;
+        UnitPlan& up = out.units.back();
+        up.player = u.player;
+        up.id = u.id;
+        auto pi = players.find(u.player);
+        if (pi == players.end()) {
+            up.status = UnitStatus::fail(UnitCode::BadInput, "player " + std::to_string(u.player) + " not in the scene");
+            continue;
+        }
+        float colour[4];
+        up.status = art_.team_colour(pi->second->colour, colour);
+        if (!up.status.ok()) continue;
+        std::string row;
+        up.status = rowOf(u, pi->second, row);
+        if (!up.status.ok()) continue;
+        LoadedRow scratch;
+        const LoadedRow& lr = loadRow(row, scratch);
+        up.art = lr.art;
+        up.status = lr.status;
+        const std::vector<const UnitModel*>& models = lr.models;
+        const UnitArt& art = *up.art;
+        const std::vector<std::string> warnings = up.status.warnings;   // kept when the unit ends Ok
+        if (!up.status.ok()) continue;
+        std::vector<uint16_t>& memberOf = w.memberOf;   // figures in member order
+        memberOf.clear();
+        for (size_t m = 0; m < art.members.size(); ++m)
+            for (int k = 0; k < art.members[m].count; ++k) memberOf.push_back(static_cast<uint16_t>(m));
+        std::map<uint32_t, const FigureInput*> figIn;
+        for (auto& f : u.figures) {
+            if (f.figure >= memberOf.size()) {
+                up.status = UnitStatus::fail(UnitCode::BadInput, "figure " + std::to_string(f.figure) + " of " +
+                                             std::to_string(memberOf.size()) + " (" + art.art_row + ")");
+                break;
+            }
+            figIn[f.figure] = &f;
+        }
+        if (!up.status.ok()) continue;
+        PlacementRequest pr;
+        pr.unit = &u;
+        pr.art = &art;
+        pr.grid = hf;
+        pr.water_level = scene.water_level;
+        up.status = place->place(pr, up.placement);
+        if (!up.status.ok()) {
+            if (up.status.code != UnitCode::PlacementFailed)
+                up.status = UnitStatus::fail(UnitCode::PlacementFailed, up.status.str());
+            continue;
+        }
+        // draws: per member, per mesh, in the plan (cleared again if the unit fails); blocks figure-major
+        std::vector<MeshDraw>& draws = up.draws;
+        w.drawOf.clear();
+        for (size_t m = 0; m < art.members.size(); ++m) {
+            w.drawOf.push_back(draws.size());
+            for (uint32_t j = 0; j < models[m]->meshes.size(); ++j) {
+                MeshDraw d;
+                d.model = models[m];
+                d.mesh = &models[m]->meshes[j];
+                d.material = d.mesh->material;
+                d.member = static_cast<uint16_t>(m);
+                draws.push_back(d);
+            }
+        }
+        const size_t firstMesh = w.meshes.size();
+        const size_t markItems = w.pose.items.size(), markClips = w.pose.clips.size(), markRows = w.pose.rows.size();
+        uint32_t block = 0;   // within the unit
+        for (auto& fp : up.placement.placed) {
+            if (fp.figure >= memberOf.size()) {
+                up.status = UnitStatus::fail(UnitCode::PlacementFailed, "placement gave figure " +
+                                             std::to_string(fp.figure) + " of " + std::to_string(memberOf.size()));
+                break;
+            }
+            const uint16_t m = memberOf[fp.figure];
+            const UnitModel* model = models[m];
+            auto fi = figIn.find(fp.figure);
+            w.pose.beginFigure();
+            for (uint32_t j = 0; j < model->meshes.size() && up.status.ok(); ++j) {
+                const ModelMesh& mesh = model->meshes[j];
+                PoseRequest rq;
+                rq.unit = &u;
+                rq.member = &art.members[m];
+                rq.model = model;
+                rq.mesh = &mesh;
+                rq.figure = fp.figure;
+                rq.clip = fi != figIn.end() ? fi->second->clip : std::string();
+                rq.t = fi != figIn.end() ? fi->second->t : 0.0f;
+                rq.scale = art.members[m].scale;
+                rq.yaw = fp.yaw;
+                rq.T[0] = fp.x;
+                rq.T[1] = fp.y;
+                rq.T[2] = fp.z;
+                MeshWork mw;
+                mw.draw = static_cast<uint32_t>(w.drawOf[m] + j);
+                MeshDraw& d = draws[mw.draw];
+                const bool needPose = mesh.material != Material::Static || mesh.bones > 0;
+                if (needPose) {
+                    if (split) {
+                        up.status = pose->resolve(rq, w.pose);
+                    } else {   // the source's rows() now; the evaluation copies them
+                        up.status = pose->rows(rq, rows);
+                        if (up.status.ok()) {
+                            PoseWork pw;
+                            pw.kind = PoseWork::Rows;
+                            pw.rows = static_cast<uint32_t>(w.pose.rows.size());
+                            w.pose.rows.insert(w.pose.rows.end(), rows, rows + kPaletteBones * 3);
+                            w.pose.items.push_back(pw);
+                        }
+                    }
+                    if (!up.status.ok()) break;
+                    mw.pose = static_cast<int32_t>(w.pose.items.size() - 1);
+                }
+                if (mesh.material == Material::Static) {
+                    mw.isStatic = true;
+                    mw.yaw = fp.yaw;
+                    mw.T[0] = rq.T[0];
+                    mw.T[1] = rq.T[1];
+                    mw.T[2] = rq.T[2];
+                    mw.at = static_cast<uint32_t>(d.cb0.size() / 16);
+                    d.cb0.resize(d.cb0.size() + 16);
+                    w.meshes.push_back(mw);
+                    continue;
+                }
+                mw.at = block;
+                d.blocks.push_back(blocks + block);
+                ++block;
+                w.meshes.push_back(mw);
+            }
+            if (!up.status.ok()) break;
+        }
+        if (!up.status.ok()) {   // nothing of the unit is kept
+            w.meshes.resize(firstMesh);
+            w.pose.items.resize(markItems);
+            w.pose.clips.resize(markClips);
+            w.pose.rows.resize(markRows);
+            draws.clear();
+            continue;
+        }
+        up.status.warnings = warnings;
+        up.first_block = blocks;
+        up.blocks = block;
+        UnitWork uw;
+        uw.plan = ui;
+        uw.first = firstMesh;
+        uw.count = w.meshes.size() - firstMesh;
+        for (int c = 0; c < 4; ++c) uw.colour[c] = colour[c];
+        uw.fade_from = u.fade_from;
+        uw.fade_to = u.fade_to;
+        uw.fade = u.fade;
+        uw.first_block = blocks;
+        uw.blocks = block;
+        uw.failForTests = testFail_ && testFail_(u);
+        blocks += block;
+        w.units.push_back(uw);
+    }
+
+    // ------------------------------------------------------------------------------------------ evaluate
+    out.palette.resize(static_cast<size_t>(blocks) * kPaletteRows);
+    const size_t n = w.units.size();
+    w.slots.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        UnitSlot& s = w.slots[i];
+        s.palette = out.palette.data() + static_cast<size_t>(w.units[i].first_block) * kPaletteRows;
+        s.draws = out.units[w.units[i].plan].draws.data();
+        s.status = UnitStatus::Ok();
+    }
+    const MeshWork* meshes = w.meshes.data();
+    // 5250 (design 5.3): the caches the resolve filled are frozen while the evaluation runs (armed: tests, TEST keys)
+    // 5250: the units' items may run on several threads (the server's runner is the frame job's pure range, R5 as
+    // amended): each item reads the const work and writes only its own slot and the claimer's scratch
+    {
+        struct Freeze {
+            FrozenCaches& f;
+            explicit Freeze(FrozenCaches& c) : f(c) {
+                if (f.armed()) f.freeze(true);
+            }
+            ~Freeze() { f.freeze(false); }
+            Freeze(const Freeze&) = delete;
+            Freeze& operator=(const Freeze&) = delete;
+        } freeze(frozen_);
+        if (runner_) {
+            const EvaluateFn fn = [&w, meshes](size_t i, size_t slot) {
+                if (slot >= kEvaluateSlots) {
+                    w.slots[i].status = UnitStatus::fail(UnitCode::BadInput, "evaluate slot out of range");
+                    return;
+                }
+                evaluateUnit(w.units[i], meshes, w.pose, w.scratch[slot], w.slots[i]);
+            };
+            runner_(n, fn);
+        } else {
+            for (size_t i = 0; i < n; ++i) evaluateUnit(w.units[i], meshes, w.pose, w.scratch[0], w.slots[i]);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ emit
+    uint32_t lowered = 0;   // the blocks of the units that failed in the evaluation so far
+    for (size_t i = 0; i < n; ++i) {
+        const UnitWork& uw = w.units[i];
+        UnitPlan& up = out.units[uw.plan];
+        UnitSlot& s = w.slots[i];
+        if (!s.status.ok()) {   // nothing of the unit is kept, as in the one-pass rule
+            up.status = std::move(s.status);
+            up.draws.clear();
+            up.first_block = 0;
+            up.blocks = 0;
+            lowered += uw.blocks;
+            continue;
+        }
+        if (lowered) {   // the compaction: the region and every block number move down
+            Float4* p = out.palette.data();
+            std::memmove(p + static_cast<size_t>(uw.first_block - lowered) * kPaletteRows,
+                         p + static_cast<size_t>(uw.first_block) * kPaletteRows,
+                         static_cast<size_t>(uw.blocks) * kPaletteRows * sizeof(Float4));
+            up.first_block -= lowered;
+            for (auto& d : up.draws)
+                for (uint32_t& b : d.blocks) b -= lowered;
+        }
+        up.draws.erase(std::remove_if(up.draws.begin(), up.draws.end(),
+                                      [](const MeshDraw& d) { return d.instances() == 0; }),
+                       up.draws.end());
+    }
+    out.blocks = blocks - lowered;
+    out.palette.resize(static_cast<size_t>(out.blocks) * kPaletteRows);
     return Status::Ok();
 }
 

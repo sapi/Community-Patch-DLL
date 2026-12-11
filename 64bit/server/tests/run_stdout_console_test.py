@@ -34,7 +34,7 @@ CREATE_NO_WINDOW = 0x08000000
 CREATE_NEW_CONSOLE = 0x00000010
 STARTF_USESHOWWINDOW = 0x00000001
 SW_HIDE = 0
-SKIP_LINE = 'log: stdout is a console without a window (CREATE_NO_WINDOW): lines go to server.log only (issue 0417)'
+SKIP_LINE = 'log: stdout is a console without a window (CREATE_NO_WINDOW): lines go to server.log only'
 EXIT_LINE = 'remote: exit code 1 ('
 GENERIC_ALL = 0x10000000
 WAIT_TIMEOUT = 0x102
@@ -108,6 +108,11 @@ def raw_start(cmd, cwd, flags, desktop=None, timeout=30.0):
         k32.CloseHandle(pi.hProcess)
 
 
+def server_exe(b: Path) -> Path:
+    """Ticket 5135 (D366): the server in a bin folder: VP64Server.exe, else server.exe of a build before 5135."""
+    return next((b / n for n in ('VP64Server.exe', 'server.exe') if (b / n).is_file()), b / 'VP64Server.exe')
+
+
 def run_arm(arm, b: Path, out: Path, timeout: float, desktop: str):
     run = out / arm
     if run.exists():
@@ -115,7 +120,7 @@ def run_arm(arm, b: Path, out: Path, timeout: float, desktop: str):
     run.mkdir(parents=True)
     cfg = write_cfg(run, b)
     section = 'Local\\VP64StdoutTest_%d_%s' % (os.getpid(), arm)
-    cmd = [b / 'server.exe', '--remote', '--section', section, '--config', cfg]
+    cmd = [server_exe(b), '--remote', '--section', section, '--config', cfg]
     captured = None
     t0 = time.time()
     if arm == 'file':
@@ -177,8 +182,8 @@ def main():
     ap.add_argument('--timeout', type=float, default=30.0)
     a = ap.parse_args()
     b = a.bin.resolve()
-    if not (b / 'server.exe').is_file():
-        print('run_stdout_console_test: %s has no server.exe' % b)
+    if not server_exe(b).is_file():
+        print('run_stdout_console_test: %s has neither VP64Server.exe nor server.exe' % b)
         return 2
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -188,7 +193,7 @@ def main():
         print('run_stdout_console_test: CreateDesktopW failed: %d (nothing started)' % ctypes.get_last_error())
         return 2
     try:
-        print('server.exe %s; hidden desktop %s' % (b / 'server.exe', name), flush=True)
+        print('server %s; hidden desktop %s' % (server_exe(b), name), flush=True)
         ok = [run_arm(arm, b, out, a.timeout, name) for arm in ('file', 'pipe', 'hidden', 'window')]
     finally:
         u32.CloseDesktop(hdesk)

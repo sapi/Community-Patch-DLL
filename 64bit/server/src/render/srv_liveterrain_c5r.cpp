@@ -140,12 +140,12 @@ public:
 				if(!m_haveMapSeed)
 				{
 					out.reason = Wait::Water;
-					out.reasonText = "no map seed for this load (ticket 4912): a land/water change is never drawn without it";
+					out.reasonText = "no map seed for this load: a land/water change is never drawn without it";   // ticket 4912
 				}
 				else
 				{
 					out.reason = Wait::LandWaterInputs;
-					out.reasonText = "the land/water step is off for this load (ticket 4914): " + m_landWaterWhy;
+					out.reasonText = "the land/water step is off for this load: " + m_landWaterWhy;   // ticket 4914
 				}
 				return c5r::Status::Ok();
 			}

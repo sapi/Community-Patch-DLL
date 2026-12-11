@@ -77,6 +77,11 @@ public:
     // The rule itself, uncached: every call reads and parses the members' .fxsxml again (the tests' reference and
     // UnitRenderer's cache-off arm).
     UnitStatus resolve_uncached(const std::string& art_row, UnitArt& out);
+    // Ticket 5298 (unit-controller.md 22.4): take `art_row`'s resolution made by ANOTHER resolver opened on the same
+    // tables and files (its resolve_shared's status and art), so that this one's first resolve of the row reads no file.
+    // A row already cached here is kept (returns false). The caller vouches for the same inputs; the result is then what
+    // this resolver's own resolve would cache (test_art_cache.cpp adopted_rows_equal).
+    bool adopt(const std::string& art_row, const UnitStatus& status, std::shared_ptr<const UnitArt> art);
     // Drop every cached row (a caller whose files changed under the same tables). open() does it too.
     void clear_cache() { cache_.clear(); }
     size_t cached_rows() const { return cache_.size(); }

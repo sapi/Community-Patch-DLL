@@ -8,6 +8,7 @@
 // Synthetic effect definitions in memory (no game file); every record of every case goes through 4721's contract check
 // and 4722's stream check (trigger_checks.h): owners, handles, order.
 #include "effects/srv_effect_routes.h"
+#include "effects/srv_fight_geometry.h"   // 5358: FightGeometry::hitHeight
 #include "effects/srv_trigger_logsink.h"
 #include "trigger_checks.h"
 
@@ -117,6 +118,18 @@ public:
 	float figureScale(int32_t, int32_t, int32_t f) override { return f == unknownFigure ? 0.0f : memberScale; }
 	float memberScale = 1.0f;   // the figures' member scale (testHitScale sets it)
 	int32_t unknownFigure = -1; // a figure whose member scale is not known (0); -1: none
+	// 5358 (testHitOnGround sets them): the landing height at every point, + tallHeight for figure tallFigure, not known
+	// for unit airUnit (a flying target); groundKnown false (the other tests): not known anywhere
+	bool hitHeight(int32_t, int32_t u, int32_t f, float, float, float& z) override
+	{
+		if(!groundKnown || u == airUnit)
+			return false;
+		z = groundZ + (f == tallFigure ? tallHeight : 0.0f);
+		return true;
+	}
+	bool groundKnown = false;
+	float groundZ = 0, tallHeight = 0;
+	int32_t tallFigure = -1, airUnit = -1;
 };
 
 // Unit 2's plot is snow (no variant of FIRE_IMPACT: DIRT), every other DIRT; weapon METAL; player 9 has no value.
@@ -703,6 +716,166 @@ static void testHitScale()
 		printf("  hit scales: member %zu, 1.0 %zu, set %zu\n", at012, at1, at05);
 }
 
+// 5358 (effects-server.md 6): a one-shot hit (no flight) lands at FigurePositions::hitHeight, the EXE's landing height,
+// not at the core's z, which is 0 for a target on the ground (CombatHit::pos[2]) and put the artillery's and the cannon's
+// impacts about 12 units under flat land in route S. A flying target keeps the core's z; RouteParams::hitOnGround off
+// keeps the rule before 5358. Fails before 5358 (every z 0).
+static void hitOnGroundCase(bool on, bool known)
+{
+	RouteParams rp;
+	rp.hitOnGround = on;
+	Rig r(rp);
+	r.pos.groundKnown = known;
+	r.pos.groundZ = 12.0f;
+	r.pos.tallFigure = 1;
+	r.pos.tallHeight = 3.0f;
+	r.pos.airUnit = 3;
+	r.start(F(1, 1001, 0, 1, 1, 2));
+	r.begin();
+	const double t0 = r.routes->now();
+	std::vector<HitIn> hs;
+	HitIn a;
+	a.fightSeq = 1;
+	a.hit = H(0, 1, 1, 2, 0.1, 0.1, "FX_MG_HIT_DIRT");   // target figure 0 on the ground: z 12
+	a.hit.scale = 0.5f;
+	hs.push_back(a);
+	HitIn b = a;
+	b.hit.pos[0] = 51;
+	b.hit.target_figure = 1;                              // a member with a TargetHeight: z 12 + 3
+	hs.push_back(b);
+	HitIn c = a;
+	c.hit.pos[0] = 52;
+	c.hit.target_id = 3;                                  // a flying target: the core's z (its altitude) stays
+	c.hit.pos[2] = 90;
+	hs.push_back(c);
+	r.routes->hits(hs, t0 - kDt);
+	r.routes->endFrame();
+	r.em->endFrame();
+	for(int i = 0; i < 10; ++i)
+		r.step();
+	float za = -1, zb = -1, zc = -1;
+	size_t n = 0;
+	for(auto& x : r.sink.of(VPTRIG_EFFECT_START))
+	{
+		if(r.sink.nameOf(x.name) != "FX_MG_HIT_DIRT")
+			continue;
+		++n;
+		CHECK(x.pos[1] == 60 && x.orient[3] == 1.0f);   // x, y as the core gave them; the identity orientation
+		if(x.pos[0] == 50)
+			za = x.pos[2];
+		else if(x.pos[0] == 51)
+			zb = x.pos[2];
+		else if(x.pos[0] == 52)
+			zc = x.pos[2];
+	}
+	const bool put = on && known;
+	CHECK(n == 3);
+	CHECK(za == (put ? 12.0f : 0.0f));
+	CHECK(zb == (put ? 15.0f : 0.0f));
+	CHECK(zc == 90.0f);
+	const RouteCounters& k = r.routes->counters();
+	CHECK(k.hitOneShot == 3 && k.hitOnGround == (put ? 2u : 0u) && k.hitHeightKept == (put ? 1u : 3u));
+	if(!(za == (put ? 12.0f : 0.0f) && zb == (put ? 15.0f : 0.0f) && zc == 90.0f))
+		printf("  hitOnGround on=%d known=%d: z %.3f %.3f %.3f\n", (int)on, (int)known, za, zb, zc);
+	trigchecks::StreamCheck ck = r.check();
+	CHECK(ck.ok() && r.sink.bad == 0);
+}
+
+static void testHitOnGround()
+{
+	hitOnGroundCase(true, true);     // the product: on the ground, + TargetHeight; a flyer kept
+	hitOnGroundCase(false, true);    // the switch off: the rule before 5358
+	hitOnGroundCase(true, false);    // no height known (no grid): the core's z, counted
+}
+
+// The tables FightGeometry::open reads: no weapon rows; three members' combat rows (TargetHeight 3, NULL, 5).
+class GeoTables : public c5m::TableSource
+{
+public:
+	bool rows(const std::string& table, const std::vector<std::string>& columns, std::vector<c5m::DbRow>& out,
+	          c5m::Error* err) override
+	{
+		(void)err;
+		out.clear();
+		if(table != "ArtDefine_UnitMemberCombats" || columns.size() != 4)
+			return true;
+		auto row = [&](const char* member, const char* height) {
+			c5m::DbRow r(4);
+			r[0].null = false;
+			r[0].text = member;
+			if(height)
+			{
+				r[2].null = false;
+				r[2].text = height;
+			}
+			out.push_back(r);
+		};
+		row("M_TALL", "3.0");
+		row("M_PLAIN", nullptr);
+		row("M_AIR", "5.0");
+		return true;
+	}
+};
+
+// 5358: FightGeometry::hitHeight, the server's answer: the terrain (12 on land), the water level on water (never the
+// seabed), + the target member's TargetHeight, a city's hit with no member (+ 0) [I: what stock adds for a city is not
+// read], an aircraft refused (the core's z), no grid refused.
+static void testGeometryHitHeight()
+{
+	using c5r::units::MemberArt;
+	using c5r::units::UnitArt;
+	FightGeometry g;
+	GeoTables db;
+	std::string why;
+	CHECK(g.open(db, why));
+	auto foot = std::make_shared<UnitArt>();
+	MemberArt plain;
+	plain.member = "M_PLAIN";
+	plain.count = 1;
+	plain.domain = "Land";
+	MemberArt tall = plain;
+	tall.member = "M_TALL";
+	foot->members.push_back(plain);   // figure 0
+	foot->members.push_back(tall);    // figure 1
+	g.unitArt(1, 2, foot);
+	auto air = std::make_shared<UnitArt>();
+	MemberArt plane = plain;
+	plane.member = "M_AIR";
+	plane.domain = "Air";
+	air->members.push_back(plane);
+	g.unitArt(1, 3, air);
+	float z = -1;
+	CHECK(!g.hitHeight(1, 2, 0, 1.5f, 1.5f, z) && g.counters().hitHeightNoGrid == 1);   // no grid yet
+	// 8 x 8 samples of 1 unit: columns 0-3 land at 12.0 (15300 / 255 x 0.2), columns 4-7 a seabed at 2.0, water 10.117
+	c5r::heightfield::HeightGrid grid;
+	grid.mapW = 1;
+	grid.mapH = 1;
+	grid.samplesX = 8;
+	grid.samplesY = 8;
+	grid.sx = 1;
+	grid.sy = 1;
+	grid.sz = 0.2f;
+	grid.waterZ = 10.117f;
+	grid.h.assign(64, 0);
+	for(uint32_t y = 0; y < 8; ++y)
+		for(uint32_t x = 0; x < 8; ++x)
+			grid.h[grid.index(x, y)] = x < 4 ? 15300 : 2550;
+	g.setGrid(&grid);
+	auto approx = [](float a, float b) { return fabsf(a - b) < 1e-3f; };   // not "near": a Windows macro
+	CHECK(g.hitHeight(1, 2, 0, 1.5f, 1.5f, z) && approx(z, 12.0f));     // land, no TargetHeight
+	CHECK(g.hitHeight(1, 2, 1, 1.5f, 1.5f, z) && approx(z, 15.0f));     // land, TargetHeight 3
+	CHECK(g.hitHeight(1, 2, -1, 1.5f, 1.5f, z) && approx(z, 12.0f));    // no figure named: figure 0's member
+	CHECK(g.hitHeight(1, 2, 0, 5.5f, 1.5f, z) && approx(z, 10.117f));   // on water (embarked): the surface, not 2.0
+	CHECK(g.hitHeight(1, -1, -1, 1.5f, 1.5f, z) && approx(z, 12.0f));   // a city: no member, + 0
+	CHECK(g.hitHeight(1, 9, 0, 5.5f, 1.5f, z) && approx(z, 10.117f));   // a unit without art: the ground
+	const uint64_t given = g.counters().hitHeights;
+	z = -1;
+	CHECK(!g.hitHeight(1, 3, 0, 1.5f, 1.5f, z) && z == -1 && g.counters().hitHeightAir == 1);   // an aircraft
+	CHECK(!g.hitHeight(1, 2, 0, NAN, 1.5f, z) && z == -1);                                       // not finite
+	// rows found: M_PLAIN (NULL TargetHeight: 0) three times, M_TALL once; the city and the unit without art have none
+	CHECK(given == 6 && g.counters().hitHeights == 6 && g.counters().hitHeightRow == 4);
+}
+
 // ---------------------------------------------------------------------------------------------- 3. hits
 static void testHits()
 {
@@ -918,6 +1091,8 @@ int main(int argc, char** argv)
 	testHitSounds();
 	testHits();
 	testHitScale();
+	testHitOnGround();         // 5358
+	testGeometryHitHeight();   // 5358
 	testLateHitAndForcedEnd();
 	testOneShotApi();
 	testLogRoundTrip(dir);

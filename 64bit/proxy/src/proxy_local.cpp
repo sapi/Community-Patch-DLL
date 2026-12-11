@@ -338,7 +338,8 @@ void InitTables()
 		g_luaMode = g_on ? (st.luaMirror ? 2 : 1) : 0;
 		g_luaStale = g_on && st.localTest == "luastale";
 		ProxyRtInt::Log("local: UI-Lua mirror %s%s", g_luaMode == 2 ? "ON (lua_mirror=1)" : (g_luaMode == 1 ? "shadow only "
-		                "(lua_mirror=0: every Lua call crosses; would-hits counted)" : "off (local answers off)"),
+		                "(lua_mirror=0: Lua calls cross but the swept ones of ticket 5242; would-hits counted with "
+		                "local_verify=1 only)" : "off (local answers off)"),
 		                g_luaStale ? "; NEGATIVE TEST local_test=luastale: Lua entries are answered whatever their epoch" : "");
 	}
 	g_ready = true;
@@ -725,6 +726,38 @@ void LuaPut(const Token& t, const std::string& key, const std::string& value)
 	v.value = value;
 	v.epoch = t.epoch;
 	InterlockedIncrement(&g_nLuaStores);
+}
+
+bool LuaNow(long& epoch)
+{
+	if (LuaMode() == 0) return false;
+	const LONG e1 = LuaEpoch();
+	MemoryBarrier();
+	const LONG i = LuaInflight();
+	MemoryBarrier();
+	const LONG e2 = LuaEpoch();
+	if (i != 0 || e1 != e2 || g_genInflight != 0) return false;
+	epoch = e1;
+	return true;
+}
+
+bool LuaKeep(const Token& t)
+{
+	if (!t.ok) return false;
+	MemoryBarrier();
+	if (LuaEpoch() != t.epoch || LuaInflight() != 0 || g_genInflight != 0) return false;
+	if (EngineCalls() != t.engine)
+	{
+		InterlockedIncrement(&g_nLuaTainted);  // D30 condition 2, as LuaPut
+		return false;
+	}
+	return true;
+}
+
+void LuaAnswered()
+{
+	InterlockedIncrement(&g_nLuaHits);
+	ProxyRtInt::NoteLocal(vpw::kRt_LuaCall);
 }
 
 void LuaShadowMarkNext() { t_luaShadowNext = true; }

@@ -558,3 +558,375 @@ windowed identity and the client soak with the P3 package; the narrower lift rul
 timing is our own build of x64-batch5 (`72693B8E`, batch-4 version string), not the lock's `78355A75` (whose layout was not
 laid out); the define-off control shows the two are the same code.
 
+
+## 7. P3 on VP 5.5 (ticket 5321, epic 0562): the re-base on the trade package and the new items
+
+Written by impl-5321 (epic 0562 wave B, account B), 2026-12-06 from 13:27 EST. Fork clone `C:/c5-64bit-work/5321/fork`,
+branch **`perf/speed-p3-55`** cut from the trade package's head **`1ae1b885f`** (ticket 5320, on the x64 pin `bc9f5dde3`;
+both packages edit `CvTacticalAI.cpp`). Every record and command: `perf/evidence/0562/5321/` (`rebase.txt`, `exactness.txt`,
+`statics.txt`, `compare4809.txt`, the scripts). Line numbers are `1ae1b885f`'s, which are `bc9f5dde3`'s logical lines.
+Items are cited by the review's IDs (D179). Marks as in `research/README.md`.
+
+### 7.1 The re-base of TA14, MB2, A5 `[C]`
+
+4809's diff `1fd51353e..2e3c73c26` for `CvGame.h`, `CvPlayerAI.cpp`, `CvTacticalAI.cpp`, `CvTacticalAI.h` applied with
+`git apply --3way` **cleanly** (no conflict, no fuzz; only the places moved: TA14 3441 -> 3770, A5 4823 -> 4880, MB2
+12921 -> 13040). 4809's copy of the kit header was not taken (the pin carries the kit); its P3 parts moved to the
+package's own header **`VP64SpeedP3.h`** (statistics gate, counter macro, MB2's cap as `VP64P3_MB2_CAP_MIB`) and its
+`VP64SpeedInfo.txt` lines to the kit's per-package place in `VP64SpeedVerify.h`'s `Log::WriteInfo`, after TRADE's, with
+`#line 261` (the same kind of addition 5320 made; no kit change). Every other added line of 4809 is in the branch
+unchanged (`compare4809.txt`, `#line` masked). 5.5's changes that the three proofs read: section 1's replay still matches
+`GetBestCultureBombPlots` (3524-3741); A5's inputs unchanged (census-a 1.2); MB2's slots gained `pRootTactPlotSlots`
+(set by both inits, cleared by `wipeDerived` and `releaseScratch`) and the pool `rootTactPlotSlots` (rebuilt by every
+simulation) and the spare-buffer lists (a hard reset clears them, as before): "every slot re-initialised before it is
+read" holds, and MB2's kept-bytes count now adds `rootTactPlotSlots`. `#line` numbers set by 5320's `linecheck55.py`
+against `1ae1b885f`: OK, 5 files, no base line removed (`lines_5321.sh`).
+
+### 7.2 The new items `[C, by reading; the phase 2 runs are the check]`
+
+| Item | What the fast path does | Why it is exact (detail: `exactness.txt`) | Verify / negative control | Counter |
+|---|---|---|---|---|
+| MB1 | when a hard reset does wipe (MB2 at its cap), each of the three pools wipes only the slots handed out or peeked since its last wipe (`vp64Touched`, raised at every reset to `iCount + 1`) | slots above the mark are untouched since a wipe (empty containers); `wipe()` is idempotent; no slot is read before `peekNext` + init | by construction; identity | `P3_MB1` (slot wipes saved) |
+| TA2 | `UpdatePlotDistanceToTarget` also fills one `int` array per domain (land/hover, sea) with what `ReachablePlots::find` answers for every plot; `GetPlotDistanceToTarget` reads it (no hash lookup, no binary search) | `find` returns the first stored record of a plot (stable-sorted index from `createIndex`, made by both producers); the fill walks the records backwards; INT_MAX where none, for other domains and out-of-range indices; the arrays are read only while the map is non-empty, i.e. after the last update | `P3_TA2V`: every read against the original lookup, the original played; `_SPOIL` / `_SPOIL_EVERY` flip the answer's low bit | `P3_TA2` reads, `P3_TA2U` fills |
+| TA17 | on the headless host (`server.exe` without `--remote`, read once from the process) the two tactical `Sleep(1)` hand-overs are skipped, and with them TRADE's `LockYield` there | a sleep and a lock hand-over are not game state; the lock is never let go, so nothing can change the game there (LockYield keeps its meaning); in the client (`--remote`) the block runs as before | identity on headless runs | `P3_TA17` |
+| VX4 (plot-score copies) | `CvBasePosition::plotScores` is a sorted `vector<pair<int, short>>` (`VP64P3PlotScores`) instead of `map<int, short>` | only `UpdateScore` uses it (find by unit id, insert-or-set); nothing iterates, compares or hashes it; the flat form answers both the same way | by construction; identity | none |
+
+Counting build (`VP64_SPEED_P3_COUNT`, statistics only): **TA11** (`getPreferredAssignmentsForUnit`: calls, calls whose
+unit stats and count repeat an earlier call of the same simulation, and of those the ones whose candidate lists also
+repeat: the upper bound of an exact reuse) and **DG8** (`GetSimulatedDamageFromAttackOnUnit`: calls and calls with the
+inputs of an earlier call of the same simulation window). TA11 is built only if the count passes the value floor
+(the brief); DG8 is decided by the same count.
+
+### 7.3 Statics and two-thread answers
+
+`perf/evidence/0562/5321/statics.txt`: TA14 adds no state; MB2's flag and kept buffers as 4809 (re-read on 5.5); MB1's
+`vp64Touched` per pool (reset-only, core thread); TA2's two arrays beside the existing global map (same writer, same
+readers, tactical AI only); TA17's constant host flag; VX4 a container change. Statistics, diagnosis and counting
+statics exist only in their builds (the counting table of DG8 is reachable from a ui-thread danger query: counting
+builds run headless only).
+
+### 7.4 Builds `[L, workstation, 2026-12-06 15:25-16:20 EST, plain GAPs on 0136]`
+
+`perf/evidence/0562/5321/builds.txt`: the pin's release stubs, then nine fast builds (`fb_5321.sh`), each with the pin's
+seven marker defines and TRADE's four: trade `7AFA981F` (`1ae1b885f`, no P3), on `9A67DEA0`, verify `7C50DE4A`, spoil
+`03C082A4` (verify + `_SPOIL=1000`), spoilevery `364869F6` (`_SPOIL_EVERY=1`), count `1A475676` (`_COUNT`), and the
+43-civ trade43 `0726A669`, on43 `541BBCD2`, verify43 `F173E504` (fork `ac25ee4e1`). All rc 0, 0 errors; the warning
+summary of on and verify equals the trade base's (`-Wdeprecated-declarations` 220 / 84 sites): no new warning.
+
+### 7.5 Phase 2: headless identity, verify, negative controls and counts on the laptop
+
+Job `perf/evidence/0562/5321/job5321.py` (5320's `job5320.py` with P3's arms; `submit5321.py`, `inputs5321.py`,
+`inputs.json`, `test_job5321.py`): games G (VP55-HUGE_0350-B 350-355), L (HI-0771-LC21B55-T200 200-210), S (the Standard
+fixed-seed game 0-50) with arms trade, on, verify, spoil, spoilevery, count; V300 (the same game 0-300, trade and
+verify); C43 (30 majors, Large, 0-100, the 43-civ builds). Pass lines: the job's docstring. MC-B's grant #33577: J0 smoke
+then J1. Results below when run.
+
+**J0 smoke** `[L, laptop, job 20261206-162701-7b98, 16:27-16:34 EST; perf/evidence/0562/5321/laptop-J0/judge.txt]`: every
+game to start + 2, every series exit 0, no refusal; job exit 1 only from the short windows of S, V300 and C43 (turns
+0-2 have no tactical simulation, citadel scan or camp search, so their verify, spoil and count builds wrote no P3 row
+and spoilevery stays IDENTICAL; on,trade and on43,trade43 IDENTICAL). **G 350-352 and L 200-202 pass every line**:
+
+| Window | on / verify / spoil / count vs trade | verify: reads or checks, 0 differences | spoil | spoilevery |
+|---|---|---|---|---|
+| G 350-352 | IDENTICAL (14 tables, 22,511 rows) | P3_TA2V 791,844; P3_TA14V 25; P3_A5 26 verified skips (46 tests) | caught (TA2V 1 difference = 1 spoil) | DIFFERENT |
+| L 200-202 | IDENTICAL (14 tables, 12,544 rows) | P3_TA2V 329,195; P3_TA14V 37; P3_A5 52 (136 tests) | caught | DIFFERENT |
+
+Coverage in the count build (G / L, two turns): TA2 1,350,533 / 329,195 reads from 166 / 140 fills (about 8,100 and 2,350
+reads per fill); TA17 55 / 17 hand-overs skipped; TA14 49 / 37 scans skipped; MB2 43 kept / 6 wiped (G), 37 / 0 (L);
+MB1 25,481 slot wipes saved in G's 6 wipes (L had none); A5 54 / 52 skips of 94 / 136 tests.
+
+**The counts for TA11 and DG8** (count build, same two turns): TA11 `getPreferredAssignmentsForUnit` G 102,771 calls,
+99,548 (96.9 %) repeat an earlier call's unit stats and count within the same simulation, 79,866 (77.7 %) of them with
+the same candidate lists; L 25,580 / 23,806 (93.1 %) / 17,129 (67.0 %). That is the upper bound of an exact reuse keyed
+on the unit (the real key must also hold the position's inputs, census-a 1.1); on an inclusive share of 2.27 / 3.24 %
+(G / L, 0911) it is far above the 0.3 % floor, so **TA11 passes the count and is built next** (its own run: key, verify
+mode). DG8 `GetSimulatedDamageFromAttackOnUnit` G 215,713 calls, 115,504 (53.5 %) with the inputs of an earlier call in
+the same simulation window; L 42,731 / 21,268 (49.8 %); against 0.70 / 0.85 % for all callers (0.22 / 0.42 inside the
+simulation) a memo could remove at most about half: about 0.35 / 0.4 % `[I]`, at the floor: **DG8 dropped** (lead-0562 #33734, 2026-12-06; the counting code stays statistics-only).
+
+**Define-off byte check** `[L, workstation, 2026-12-06 17:22:41-17:33:53 EST, LTO START/END 5321 on 0136 (#33707)]`:
+**IDENTICAL-EXCEPT-BUILD-ID.** Route: **control** (main's `deps/dll.lock` names `bc9f5dde3` but its `release` line still
+names the previous pin's layout, not on disk; 5320's driver copied as `perf/evidence/0562/5321/defineoff_control.py`
+with `--ref` and `--define`), run by `defoff_5321.sh`: `perf/speed-p3-55` (`ac25ee4e1`) with P3 off against the trade
+head `1ae1b885f`, both built in the same run with the same tools (epoch of `957531e59`, offline, the pin's describe and
+release stubs), **both with the pin's seven marker defines and TRADE's four in `CL`**: branch `B5996112...`, reference
+`8BB31A90...`, both 16,699,904 B; only the PE and debug time stamps and the PDB GUID differ, the checksum is equal (links
+321 s and 302 s). Records `defineoff.txt`, `defineoff.json`. So with the define off the package changes no byte of the
+markers + TRADE DLL.
+
+**J1, the stage check of P3 without TA11** `[L, laptop, job 20261206-173625-bb6b, 17:36-18:10 EST, exit 0, job5321: PASS;
+perf/evidence/0562/5321/laptop-J1/]` (fast builds of 7.4; MC-B's grant #33599, word #33685):
+
+| Game | on vs trade | verify vs trade: IDENTICAL, P3 checks, 0 differences | spoil (verify on) | spoilevery | count vs trade |
+|---|---|---|---|---|---|
+| G 350-355 | IDENTICAL (15 tables, 56,752 rows) | TA2V 2,705,936; TA14V 101; A5 110 skips verified (177 tests) | caught (TA2V 1 = 1 spoil) | DIFFERENT | IDENTICAL |
+| L 200-210 | IDENTICAL (16, 64,693) | TA2V 4,460,008; TA14V 335; A5 591 (1,180) | caught | DIFFERENT | IDENTICAL |
+| S 0-50 | IDENTICAL (16, 20,249) | TA2V 113,214; TA14V 380; A5 0 skips (831 tests) | caught | DIFFERENT | IDENTICAL |
+| V300 0-300 | - | IDENTICAL (16, 1,012,228): TA2V 107,509,447; TA14V 5,132 with **TA14G 1** (the guard's replay path ran once, unforced, and the game stayed identical); A5 3,518 (13,334) | - | - | - |
+| C43 0-100 (43-civ builds) | IDENTICAL (16, 172,259) | IDENTICAL: TA2V 4,303,972; TA14V 2,924; A5 117 (3,960) | - | - | - |
+
+Coverage of the by-construction items in the same runs: MB1 50,407 / 105,740 / 1,603,262 slot wipes saved (G / L / V300),
+MB2 89 kept, 12 wiped (G) and 312 / 24 (L); TA17 114 / 241 / 4,322 hand-overs skipped; VX4 runs in every arm (no counter).
+TA11 count over the full windows: G 268,980 calls, 260,913 (97.0 %) same unit key, 217,938 (81.0 %) same lists; L
+369,940 / 351,906 (95.1 %) / 260,706 (70.5 %); S 12,843 / 8,713 / 6,752. DG8: G 513,135 / 245,329 (47.8 %), L 558,936 /
+312,184 (55.9 %). Not yet: TA11 (designed in STATE-5321.md, next run), D24, memory after 10 turns, timing (oldpc, PGO
+arms), a release define-on build in an identity window, the windowed pair and client soak.
+
+### 7.6 TA11 and the J2 laptop job (2026-12-07, sixth run)
+
+**TA11 as coded** `[C by reading; J2 is the check]` (fork `perf/speed-p3-55` @`8d0e3f956`, three commits on `ac25ee4e1`;
+own define `VP64_SPEED_P3_TA11`, only with `VP64_SPEED_P3`; `P3_COUNT` together with `P3_TA11` is an `#error`):
+`getPreferredAssignmentsForUnit` keeps each call's answer for the rest of the simulation under an exact key, the unit's
+stats and count, together with a record of every position input that the call read. A later call whose recorded inputs
+are all equal replays the answer into NEW slots with the same contents, consumed in the same number and order. The
+store is emptied at the tactical pool's reset and at each lock hand-over of the two searches (beside TRADE's
+LockYield). `_VERIFY` recomputes every reused list and compares it field by field (`P3_TA11V`). `_SPOIL` and
+`_SPOIL_EVERY` cover it. The count build (`P3_COUNT`) counts exact repeats and checks each one against the original
+(`P3_TA11X`). Argument: `perf/evidence/0562/5321/exactness.txt` "TA11 (second run)". Statics rows (store, recorder,
+scratch; no ui-thread path): `statics.txt`.
+
+**Builds** `[L, workstation, 2026-12-07 14:43:56-14:54:56 EST, plain GAP opened by the MC #35166, END #35189]`:
+seven fast builds of `8d0e3f956` (count2, on2, verify2, spoil2, spoilevery2, on243, verify243), each with the pin's
+seven marker defines and TRADE's four. All seven ended rc 0 and all are repeatable. The hashes are in `builds.txt`.
+Compared with the trade arm, the TA11 arms add no warning. count2's warning set equals the first run's count arm.
+
+**J2 stage 1, the value floor and the smoke check** `[L, laptop, job 20261207-150902-9d46, 15:09-15:14 EST, exit 0,
+job5321: PASS; perf/evidence/0562/5321/laptop-J2s/]` (the MC's grant #35220; G VP55-HUGE_0350-B from turn 350, L
+HI-0771-LC21B55-T200 from turn 200, `--smoke`):
+
+| Game | on2 vs trade | verify2 vs trade (TA11V checks, differences) | spoil2 (verify on) | spoilevery2 | count2 vs trade (TA11X exact repeats, differences) |
+|---|---|---|---|---|---|
+| G | IDENTICAL (14 tables, 22,511 rows) | IDENTICAL: 11,362, 0; TA2V 791,844; TA14V 25 | caught: TA11 1 spoil -> TA11V 1 difference; TA2 the same | DIFFERENT | IDENTICAL: 22,360 of 102,771 calls, 0 |
+| L | IDENTICAL (14, 12,544) | IDENTICAL: 3,299, 0; TA2V 329,195; TA14V 37 | caught (TA11 and TA2) | DIFFERENT | IDENTICAL: 3,299 of 25,580 calls, 0 |
+
+**Value floor** (`floor5321.py`, plan section 5): strict hit share (exact repeats / calls of count2) x TA11's
+inclusive share: G 21.76 % x 2.27 % = **0.49 %** of the turn, L 12.90 % x 3.24 % = **0.42 %**. Both are above the
+0.3 % floor, so **TA11 is kept** (for the next steps; corrected 2026-12-08 by 7.9: timed against P3 without it, TA11
+makes the turn slower, G +1.34 %, L +2.46 %, and is dropped). The verify arm gives the same share on the turn it recorded (G 11,362 / 52,517 =
+21.6 %, L 3,299 / 25,580 = 12.9 %). A recording note `[L]`: in G, count2's totals file ends at turn 351 and the other
+arms' files end at turn 350. The games are IDENTICAL, so this difference is in when the statistics file was written,
+not in the play. The strict count is far below the first run's loose counts (G 81.0 % same lists): an exact key on
+every position input the call reads leaves about a fifth of the G calls and an eighth of the L calls as repeats.
+
+**J2, the full check of P3 with TA11** `[L, laptop, job 20261207-151801-05df, 15:18-15:52 EST, exit 0, job5321: PASS
+(19 lines), perf/evidence/0562/5321/laptop-J2/]` (the same grant, on the MC's word #35247 after the stage-1 verdict):
+
+| Game | on2 vs trade | verify2 vs trade: IDENTICAL, TA11V checks (0 differences) | spoil2 | spoilevery2 | count2 vs trade: TA11X exact repeats / calls (0 differences) |
+|---|---|---|---|---|---|
+| G 350-355 | IDENTICAL (15 tables, 56,752 rows) | 49,840; TA2V 2,705,936; TA14V 101 | caught (TA11, TA2) | DIFFERENT | IDENTICAL: 70,131 / 268,980 (26.07 %) |
+| L 200-210 | IDENTICAL (16, 64,693) | 52,999; TA2V 4,460,008; TA14V 335 | caught | DIFFERENT | IDENTICAL: 52,999 / 369,940 (14.33 %) |
+| S 0-50 | IDENTICAL (16, 20,249) | 2,179; TA2V 113,214; TA14V 380 | caught | DIFFERENT | IDENTICAL: 2,179 / 12,843 (16.97 %) |
+| V300 0-300 | - | IDENTICAL (16, 1,012,228): 1,439,488 of 8,179,991 calls; TA2V 107,509,447; TA14V 5,132, TA14G 1 | - | - | - |
+| C43 0-100 (43-civ) | IDENTICAL (16, 172,259) | IDENTICAL: 57,884 of 353,723 calls; TA2V 4,303,972 | - | - | - |
+
+Over the full windows the floor holds with more margin than the smoke check: G 26.07 % x 2.27 % = **0.59 %**, L 14.33 % x
+3.24 % = **0.46 %**. The J1 items are unchanged (MB1, MB2, TA14, A5, TA2 and TA17 counters equal J1's on every game).
+TA11's gain is not measured yet. The share x inclusive figure is the most it could remove. Timing (grade A on oldpc
+with the PGO arms) gives the real figure. Not yet: the define-off confirming link at the final head (planned in the
+same START-REQUEST as the PGO links), D24 (`--jobs 1`), memory after 10 turns, timing, the windowed pair and the client
+soak.
+
+### 7.7 The define-off at the final head and the PGO arms (2026-12-07, seventh run)
+
+**Define-off at the final head** `[L, workstation, 2026-12-07 17:53-18:02 EST, LTO turn opened by the MC #35449, END
+#35461]`: `perf/speed-p3-55` @`8d0e3f956` with every P3 define off, against the trade head `1ae1b885f`, both release
+builds with the pin's seven marker defines and TRADE's four in CL, the same stubs, built in the same run by the control
+route (`defineoff_control.py --pin bc9f5dde3 --ref 1ae1b885f --markers-on`; epoch 1795654662, tools 957531e59, as the
+first run): **IDENTICAL-EXCEPT-BUILD-ID** (new DE16B5E1, ref E20531D5, 16,699,904 B each; only the time stamps and the
+PDB GUID differ). File: `perf/evidence/0562/5321/defineoff-final.txt`. This confirms the argument of the third run
+(TA11's commits touch only `VP64_SPEED_P3*` blocks and their `#line`s).
+
+**PGO arms.** Each arm has its own trained profile (plan section 5, PERFORMANCE.md):
+- pin = TRADE (`1ae1b885f` + markers + TRADE four) is **adopted** from 5322's own pin arm, with no link
+  (`pgo5321.py adopt pin rel`): release-pgo DLL E5B2047C (5322's 'pgo pin rel', 2026-12-07 16:51), profile e5346241
+  (5322's S6-2 training, oldpc job 20261207-010221-934b, 47,478 functions). Before the copy the script checked 5322's
+  build record (rc 0, commit, defines, config, DLL hash), the profile hash, and that 5322's `build_as_pin.py`
+  (49da7bf9), `defineoff.py` (066f83e2), `tools/x64-dll/build.py` (3902685b) and stubs tree (e3e35ce1) equal the ones
+  this ticket's on arm is built with (a detached worktree of 0a1cffe5f at `C:/c5-64bit-work/5321/r0960`). `[C]`
+- on = P3 with TA11 (`8d0e3f956` + markers + TRADE four + `VP64_SPEED_P3` + `VP64_SPEED_P3_TA11`): pgo-instr link
+  rc 0 in 317 s, DLL 8D3CC05D (17:53-18:08 turn). Training: laptop job, see below.
+- on training `[L, laptop, job 20261207-182341-3eb8, 18:23-18:27 EST, exit 0, tjob5321 train: PASS; the MC's GO
+  #35477]`: G 350-355 (40 s), L 200-210 (42 s), S 0-50 (17 s), one run each, one raw profile each (11.6 MB); merged on
+  the workstation: `vp64-5321-on.profdata` 29915fb6, 47,516 functions (the pin's: 47,478). The pin profile was trained
+  on oldpc and this one on the laptop. The training games are deterministic, so the counts should not depend on the
+  host `[I]`. The run times match 5322's oldpc training (33, 36 and 13 s).
+- on release-pgo link `[L, workstation, 2026-12-07 19:54-19:59 EST, LTO turn opened by the MC #35517, END #35566]`:
+  rc 0 in 300 s, DLL A569DB9E (profile 29915fb6). The pair for D24, memory and timing is pin E5B2047C / on A569DB9E.
+
+**D24 and the memory after 10 turns** `[L, laptop, 2026-12-07]` (release-pgo pin E5B2047C vs on A569DB9E, the pin's
+server layout ee255619; `tjob5321.py`, the code of tjob5320/5322):
+- Job 20261207-200007-6ac7 (20:02-20:24 EST, the MC's GO #35517, exit 0, `tjob5321 d24mem: PASS`;
+  `perf/evidence/0562/5321/laptop-D24M/`): **D24 PASS** (`run_d10.py --games tiny,standard --allow-subset --jobs 1`,
+  tiny and standard parts 1-3 pass, 1,078 s) against the 32-bit pin 24BD72DF. Memory, L 201-212, 3 runs per arm: pin
+  241.07 MB (sd 4.32), on 248.47 (sd 1.07), +7.40 MB (+3.07 %), Welch 95 % CI [-1.51, +7.65] %: the mean was just
+  above the +3 % bound (MC #33134), so the MC asked for 6 more runs per arm (#35588).
+- Job 20261207-202548-15eb (20:27-20:34 EST, exit 0; `laptop-mem6/`): pin 242.5, on 245.1, +2.6 MB (+1.07 %).
+- **All 9 runs per arm: pin 242.06 MB (sd 2.89), on 246.24 (sd 2.69), +4.19 MB = +1.73 %, Welch 95 % CI [+0.58,
+  +2.88] % (df 15.9): within the +3 % bound.** on,pin stats.db IDENTICAL in both jobs (16 tables, 78,158 rows).
+- Where the memory goes `[I, from counts]`: the difference is fixed from the first turn (turn 200 private: on about
+  +12 MB) and the growth per turn is the same (on 1.01-1.12, pin 0.92-1.23 MB per turn in the first job). MB2 keeps
+  the tactical pools' capacity up to its 16 MiB cap by design (section 6.5); J2's verify2 rows on L (job
+  20261207-151801-05df, `VP64P3Mb2.csv`) show 8 to 15 MiB kept at the end of each turn, with 0 to 5 wipes a turn.
+  TA11's store is emptied at every simulation's start, so it adds no memory that outlives a simulation.
+
+### 7.8 The oldpc D178 pair and grade A (2026-12-07, eighth run)
+
+Release-pgo pin E5B2047C (profile e5346241) against on A569DB9E (profile 29915fb6), the same server ee255619, on oldpc
+QUIET (alone), the MC's grant #35635; `tr_5321.py` / `tjob5321.py`, analysis `perf/tbjobs/analyze.py --ref pin`.
+Evidence `perf/evidence/0562/5321/oldpc-grade/`.
+
+**D178 dev pair** `[L, oldpc, job 20261207-220144-0bb9, 22:01-22:08 EST, exit 0, tjob5321 pair: PASS]`, 3 runs per arm,
+the start turn the save's turn + 1: G 351-356 on - pin -0.0876 s/turn (**-2.56 %**, 95 % CI [-0.148, -0.027] s),
+L 201-211 -0.0813 s/turn (**-3.99 %**, CI [-0.0875, -0.0751] s); on,pin stats.db IDENTICAL (G 15 tables 68,036 rows,
+L 16 tables 71,437 rows). No regression: the grade series may follow.
+
+**Grade A** `[L, oldpc, job 20261207-220837-c0e9, 22:08-22:30 EST, exit 0, tjob5321 grade: PASS]`, 12 runs per arm
+interleaved, quiet (alone=True; undisturbed=False, foreign cores 0.082), each arm its own trained profile:
+
+| Game | pin s/turn (cv) | on s/turn (cv) | on - pin | 95 % CI | Identity |
+|---|---|---|---|---|---|
+| G VP55-HUGE_0350-B 351-356 | 3.404 (0.72 %) | 3.333 (0.34 %) | -0.0709 s, **-2.08 %** | [-0.0876, -0.0543] s = [-2.57, -1.60] % | IDENTICAL, 15 tables 68,036 rows |
+| L HI-0771-LC21B55-T200 201-211 | 2.054 (1.44 %) | 1.975 (1.46 %) | -0.0785 s, **-3.82 %** | [-0.1033, -0.0537] s = [-5.03, -2.61] % | IDENTICAL, 16 tables 71,437 rows |
+
+Both significant and above the 0.3 % floor. The quiet log has over-bound windows from 22:23:55 to 22:27:38 (L rounds
+7-11); without the 9 runs that overlap them (`window5325.py`): L pin n=7 2.0355 (cv 0.24 %), on n=8 1.9563 (cv 0.37 %),
+**-3.89 %**, CI [-0.0861, -0.0723] s: the same answer with a tighter interval. G has no run in such a window.
+Files: `oldpc-grade/grade-{G,L}.txt`, `window-{G,L}.txt`; the fetched job in `C:/c5-64bit-work/5321/tb-j-grade`.
+
+**Sampled profile delta** (one sampled run per arm and game, in the same job; `profile_delta.py --top 30`,
+`oldpc-grade/delta-{G,L}.txt`): sample totals G 53.84 -> 53.79 G cycles (-0.1 %), L 70.78 -> 69.29 (-2.1 %).
+- **The function that moved: `ntdll!NtDelayExecution`, self 0.66 -> 0 G cycles (G, -1.23 % of the pin's total) and
+  0.99 -> 0 (L, -1.40 %).** The pin's L stacks show it as `KERNELBASE!SleepEx <- TacticalAIHelpers::FindBestUnitAssignments
+  <- FindAndExecuteBestUnitAssignments <- ExecuteAttackWithUnits <- ProcessDominanceZones` `[C, from the stacks]`: the
+  tactical `Sleep(1)` hand-over that TA17 skips on the headless host. The sampler counts the sleeping thread's wall time,
+  so this is wall time, not CPU work.
+- L: `FindBestUnitAssignments` inclusive 11.31 -> 9.81 G (-2.12 %), `FindAndExecuteBestUnitAssignments` 12.79 -> 11.03,
+  `ProcessDominanceZones` 20.86 -> 18.95; `FindBestUnitAssignments` self 0.94 -> 0.37. G: `FindBestUnitAssignments`
+  inclusive 4.71 -> 4.77 (no move in this one sample).
+- **TA11 does not show as a gain in these samples** `[I]`: `CvTacticalPosition::getPreferredAssignmentsForUnit`
+  inclusive L 2.65 -> 3.00 G (G: on 1.65 G; the pin's G report does not list it among its top inclusive entries), its self time about equal (G 0.72 -> 0.69,
+  L 1.47 -> 1.54), and TA11's recorder `VP64P3Ta11Call::~VP64P3Ta11Call` is new at 0.32 G self in both games. One
+  sampled run per arm cannot separate this from noise; TA11's own net value is not measured (it would need an arm with
+  `VP64_SPEED_P3` on and `VP64_SPEED_P3_TA11` off). Measured 2026-12-08 in 7.9: TA11 costs G +1.34 %, L +2.46 %.
+- Moves of trade functions (`UpdateTradePathCache`, `AddTradePathToCache`, `TradePathLandValid`) and of functions that
+  go from 0 to a value or back are inlining differences between the two separately trained PGO links (TRADE is in both
+  arms); they are not attributed to P3.
+
+### 7.9 The player's case: TA17 behind its own define, P3 without TA17, and TA11's own value (ticket 5362)
+
+Result first: P3 without TA17 and without TA11 (what a player would get) is **G -1.91 %, L -3.72 %** turn time on oldpc
+(grade A, identical games); **TA11 makes the turn slower (G +1.34 %, L +2.46 %) and is dropped**. Details below.
+
+Written by impl-5362 (epic 0562, account B), 2026-12-07 from 23:18 EST. Why: 7.8's grade A (G -2.08 %, L -3.82 %) is
+headless turn time and its measured mover is the tactical `Sleep(1)` that TA17 skips only on the headless host; in the
+product (the server with `--remote`) that block runs as before. So what players get (TA14, MB1, MB2, TA2, VX4, TA11
+without TA17) was not measured, nor TA11's own gain (lead-0562 #35691, MC-B #35694). Records and drivers:
+`perf/evidence/0562/5362/`.
+
+**TA17's own define** `[C]`: fork branch **`perf/speed-p3-55-ta17`**, one commit **`4df231818`** on `8d0e3f956`
+(describe `0.1b5h3-49-g4df2318185`, the handle identity). TA17's two blocks in `CvTacticalAI.cpp`
+(`FindBestUnitAssignments`, `AddSupportMoves`) are now `#if defined(VP64_SPEED_P3) && defined(VP64_SPEED_P3_TA17)`;
+`VP64SpeedP3.h` compiles the headless-host read (`VP64P3HeadlessHost`) only with the new define and documents it;
+`VP64SpeedVerify.h` writes `define VP64_SPEED_P3_TA17` into a statistics build's info file (inside the P3 block, before
+its `#line`). No other line changes, and no line count changes inside `CvTacticalAI.cpp`. Without the define, a P3
+build keeps every tactical lock hand-over on every host, as the client does; with it, the headless host skips them as
+in 5321. The define stays OFF in product builds until the MC's word.
+
+**Fast builds** `[L, workstation, 2026-12-07 23:51 - 2026-12-08 00:03 EST, one plain GAP on the MC's GO #35769]`: the
+pin's stubs, then trade (`1ae1b885f`), on3 (P3 + TA11), onn3 (P3 only), verify3, spoil3, spoilevery3, each with the
+pin's seven markers and TRADE's four, TA17 off in every P3 arm; all rc 0, repeatable (`perf/evidence/0562/5362/builds.txt`).
+Trap found: main's `deps/dll.lock` pins b2690b0e1 since 5277, so the bc9f5dde3 stubs build only from a worktree whose
+lock pins bc9f5dde3 (0a1cffe5f); the first try from main failed at the stubs step (runbook updated).
+
+**J2, the identity of P3 with TA17 off** `[L, laptop, job 20261208-000525-87b3, 00:05-00:17 EST, exit 0, job5362: PASS;
+the MC's grant #35800; perf/evidence/0562/5362/laptop-J2/]`, headless (the host on which TA17 would act):
+
+| Game | on3 / onn3 vs trade | verify3 vs trade: checks, 0 differences | spoil3 (verify on) | spoilevery3 | TA17 skips |
+|---|---|---|---|---|---|
+| G 350-355 | IDENTICAL / IDENTICAL (15 tables, 56,752 rows) | IDENTICAL: TA11V 49,604; TA2V 2,705,936; TA14V 101; A5 110 | caught: TA11 1 spoil -> TA11V 1 difference; TA2 the same | DIFFERENT | 0 |
+| L 200-210 | IDENTICAL / IDENTICAL (16, 64,693) | IDENTICAL: TA11V 52,624; TA2V 4,460,008; TA14V 335; A5 591 | caught (TA11, TA2) | DIFFERENT | 0 |
+| S 0-50 | IDENTICAL / IDENTICAL (16, 20,249) | IDENTICAL: TA11V 2,179; TA2V 113,214; TA14V 380 | caught (TA11, TA2) | DIFFERENT | 0 |
+
+The other counters equal 5321's J2 (MB1 50,407 / 105,740 slot wipes saved, MB2 89/12 and 312/24, TA2 reads, TA11N calls
+211,118 / 369,940). TA11's reuses are slightly fewer than with TA17 (G 49,604 against 49,840, L 52,624 against 52,999,
+S equal): with TA17 off the hand-overs run on the headless host too, and TA11's store is emptied at each one (7.6). This
+is the expected trace of TA17 being off `[I, from the counts]`.
+
+**The two define checks** `[L, workstation, 2026-12-08 03:23-03:41 EST, LTO turn L1 on the MC's GO #35943, START #35962,
+END #35979]`, both by the control route (`defineoff_control.py`, epoch 1795654662, tools 957531e59), both sides with the
+pin's seven markers and TRADE's four in CL, this ticket's stubs (tree e3e35ce1 = 5321's):
+- **define-off**: `4df231818` with every P3 define off against the trade head `1ae1b885f`: **IDENTICAL-EXCEPT-BUILD-ID**
+  (new C8BD0BA6, ref E20531D5, 16,699,904 B each; the reference hash equals 5321's own define-off reference of 7.7, so
+  the route reproduces). `perf/evidence/0562/5362/defineoff-off.txt`.
+- **define-on**: `4df231818` against `8d0e3f956` (5321's head), both with `VP64_SPEED_P3`, `_TA11` and `_TA17` (the old
+  head has no TA17 define and runs TA17 unconditionally): **IDENTICAL-EXCEPT-BUILD-ID** (new F55212A3, ref 38DDC3D8,
+  16,720,384 B each). So with the new define on, the package is byte for byte 5321's; the define only removes TA17
+  when it is off. `perf/evidence/0562/5362/defineon.txt`.
+- The PGO instrumented links in the same turn: on (P3 + TA11, TA17 off) D730EF97 (338 s), onn (P3 only) 60D8B48A
+  (323 s); the base arm is 5321's release-pgo pin, adopted (`builds.txt`).
+- Training `[L, laptop, job 20261208-041919-84be, 04:21-04:25 EST, exit 0, tjob5362 train: PASS; the MC's GO #35991]`:
+  G 350-355, L 200-210, S 0-50, one run per arm (on, onn), one raw profile each (11.6 MB); merged on the workstation:
+  on `vp64-5362-on.profdata` 2bbf68b0 (47,515 functions), onn `vp64-5362-onn.profdata` 10f0e747 (47,478). The pin's
+  profile e5346241 was trained on oldpc (5322); the training games are deterministic `[I]` (as 7.7).
+- Release-pgo links `[L, workstation, 2026-12-08 05:56-06:07 EST, LTO turn L2 on the MC's GO #36027, START #36050, END
+  #36054]`: on A6D3D23B (profile 2bbf68b0, 312 s), onn 1E6D661D (profile 10f0e747, 296 s). The three timed arms are
+  pin E5B2047C / on A6D3D23B / onn 1E6D661D, each with its own profile, the same server ee255619.
+
+**D178 dev pair** `[L, oldpc QUIET, job 20261208-062332-d7bf, 06:23-06:33 EST, exit 0, tjob5362 pair: PASS; the MC's grant
+#36077]`, 3 runs per arm, three arms interleaved, the start turn the save's turn + 1, on,pin and onn,pin stats.db
+IDENTICAL (G 15 tables 68,036 rows, L 16 tables 71,437 rows):
+
+| Game | pin s/turn | on (P3 + TA11) - pin | onn (P3 only) - pin |
+|---|---|---|---|
+| G 351-356 | 3.400 | -0.0311 s, **-0.91 %**, CI [-0.0587, -0.0034] | -0.0621 s, **-1.83 %**, CI [-0.1068, -0.0175] |
+| L 201-211 | 2.041 | -0.0397 s, **-1.95 %**, CI [-0.0551, -0.0243] | -0.0720 s, **-3.53 %**, CI [-0.0915, -0.0525] |
+
+No regression against the base; P3 without TA17 still gains. Notable already here `[I, 3 runs]`: the arm without TA11
+is FASTER than the one with it. Files `oldpc-grade/pair-{G,L}.txt`, `pair-judge.txt`. The grade series followed.
+
+**Grade A, three arms** `[L, oldpc QUIET, job 20261208-063308-d0f8, 06:33-07:1x EST, exit 0, tjob5362 grade: PASS; the
+MC's grant #36077]`, 12 runs per arm interleaved, release-pgo each with its own profile (pin E5B2047C / e5346241, on
+A6D3D23B / 2bbf68b0, onn 1E6D661D / 10f0e747), the same server ee255619; on,pin and onn,pin stats.db IDENTICAL in both
+games (G 15 tables 68,036 rows, L 16 tables 71,437 rows). `perf/tbjobs/analyze.py --ref pin` and `--ref onn`:
+
+| Game | pin s/turn (cv) | on (P3 + TA11, TA17 off) - pin | onn (P3 only) - pin | on - onn (TA11's own value) |
+|---|---|---|---|---|
+| G 351-356 | 3.397 (0.23 %) | -0.0203 s, **-0.60 %**, CI [-0.0267, -0.0140] | -0.0650 s, **-1.91 %**, CI [-0.0767, -0.0533] | **+0.0447 s, +1.34 %**, CI [+0.0329, +0.0565] |
+| L 201-211 | 2.049 (1.03 %) | -0.0277 s, **-1.35 %**, CI [-0.0506, -0.0049] | -0.0763 s, **-3.72 %**, CI [-0.0952, -0.0574] | **+0.0486 s, +2.46 %**, CI [+0.0254, +0.0717] |
+
+All significant. The quiet log has two over-bound windows in L (06:54:20-06:57:38 and 07:01:43-07:02:31); without the
+10 runs that overlap them (`perf/evidence/0562/5362/window5362.py`, `oldpc-grade/window-L.txt`): pin n=9 2.0425 (cv
+0.24 %), on n=9 2.0053, onn n=8 1.9640: on - pin **-1.82 %** CI [-0.0432, -0.0312] s, onn - pin **-3.84 %** CI
+[-0.0831, -0.0738] s, on - onn **+2.10 %** CI [+0.0357, +0.0468] s: the same answer with tighter intervals. G has no run
+in such a window. Files `oldpc-grade/grade-{G,L}.txt` (ref pin), `grade-{G,L}-ta11.txt` (ref onn), `window-{G,L}.txt`.
+
+**Sampled profile delta** (one sampled run per arm and game in the same job; `profile_delta.py --top 30`,
+`oldpc-grade/delta-{G,L}-pin-onn.txt` and `delta-{G,L}-onn-on.txt`) `[I for single-sample moves]`:
+- pin -> onn (what the player's P3 moves): totals G 53.69 -> 52.56 G cycles (-2.1 %), L 69.99 -> 67.98 (-2.9 %).
+  **`TacticalAIHelpers::FindBestUnitAssignments` inclusive G 5.17 -> 3.85 (-2.47 % of the pin's total), L 11.53 ->
+  9.78 (-2.50 %)**, with `ProcessDominanceZones` G 12.29 -> 10.86, L 20.44 -> 18.29 and
+  `CvTacticalPosition::addAssignment` L 2.66 -> 2.20 inclusive: the tactical simulation itself is cheaper (MB1/MB2's
+  kept pools, TA2's dense distance arrays, VX4), not a skipped sleep. The tactical `Sleep(1)` is in every arm here
+  (TA17 is off), and its sampled wall time still moves (`NtDelayExecution` self G 0.64 -> 0.27, L 1.95 -> 1.10 G) although
+  the number of hand-overs is the same game logic in every arm: a `Sleep(1)` lasts as long as the system timer's period
+  allows, so this row is sampling noise of one run, not P3 `[I]`.
+- onn -> on (what TA11 adds): totals G +1.5 %, L +2.1 %. `ProcessDominanceZones` inclusive L 18.29 -> 20.75 (+3.63 %);
+  `CvTacticalPosition::getPreferredAssignmentsForUnit` is not cheaper with TA11 (L self 1.28 -> 1.26, inclusive 2.27 ->
+  2.47 G); TA11's recorder `VP64P3Ta11Call::~VP64P3Ta11Call` costs 0.36 G self in L; heap free calls rise (`free_base`,
+  `RtlFreeHeap` inclusive 0 -> 2.8 / 2.7 G in L, partly an inlining difference of the two PGO links). The record of every
+  call's position inputs costs more than the about 14-26 % of calls it lets TA11 replay (7.6's counts).
+- Moves from 0 to a value or back (trade functions, `PathValid`, diplomacy rows) are inlining differences between the
+  separately trained PGO links, as in 7.8.
+
+**Verdict and recommendation for the pin batch** (`[L]` for the numbers, the advice is ticket 5362's):
+1. **P3 for players: default ON, without TA17's effect and without TA11.** The player's case (P3 with TA17 off, the
+   server `--remote` path) is measured as the arm onn on the headless host, where the hand-over then runs as in the
+   client: G **-1.91 %**, L **-3.72 %** (-3.84 % without the over-bound windows), identical games (J2 and the grade's
+   stats.db), above the 0.3 % floor. 5321's -2.08 % / -3.82 % with TA17 is the same size: the sleep TA17 skips is wall
+   time on the headless host only; what P3 saves in the product is the simulation's CPU work.
+2. **TA11: DROP.** With TA11 the turn is slower than without it: G +1.34 %, L +2.46 % (+2.10 % windowed), significant
+   in both games. Its define stays out of product builds; its code can stay behind `VP64_SPEED_P3_TA11` (off) or be
+   left out when the pin batch re-makes the package.
+3. **TA17 (`VP64_SPEED_P3_TA17`)**: it changes only the headless host (tests, timing, the server's own headless runs),
+   never a player's game; turning it on is a matter for the headless tooling, not for the product. It stays OFF in
+   product builds until the MC's word.

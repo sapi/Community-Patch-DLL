@@ -255,6 +255,7 @@ struct Config
 	int modelFilterNote = 0;             // 1 = not a name (auto used, CONFIG ERROR)
 	wchar_t modelFilterText[24] = L"";
 	int modelTapPassed = 0;              // ticket 4874: model_tap_passed (TEST ONLY): tap the passed family draws as well
+	int particleTap = 0;                 // ticket 4788: particle_tap (TEST ONLY): the particle tap (particle_tap.h)
 	int modelTapSlotKb = VPSHELL_MODELTAP_SLOT_KB_DEFAULT;   // ticket 4874: model_tap_slot_kb, a multiple of 64 in the header's range
 	int modelTapSlotNote = 0;            // 1 = not used as given (CONFIG ERROR, the default used)
 	wchar_t modelTapSlotText[24] = L"";
@@ -510,6 +511,7 @@ static void ReadConfig(Config& c, int sources = CFG_ALL)
 		if (c.modelFilter < 0) { c.modelFilter = UF_MODE_AUTO; c.modelFilterNote = 1; }
 	}
 	if (get(L"model_tap_passed", v, MAX_PATH) && v[0]) c.modelTapPassed = _wtoi(v) != 0;   // ticket 4874 (TEST ONLY)
+	if (get(L"particle_tap", v, MAX_PATH) && v[0]) c.particleTap = _wtoi(v) != 0;   // ticket 4788 (TEST ONLY)
 	if (get(L"model_tap_slot_kb", v, MAX_PATH) && v[0])   // ticket 4874
 	{
 		wcsncpy_s(c.modelTapSlotText, v, _TRUNCATE);
@@ -3832,7 +3834,7 @@ static void LkxHungEnd(int r, double stallMs, double hbAgeMs, int64_t want)
 	else
 		_snprintf_s(reason, _TRUNCATE, "no frame delivered for %.1f s, heartbeat alive (heartbeat age %.1f s)", stallMs / 1000.0, hbAgeMs / 1000.0);
 	Log("LOUD: lockstep: the server is HUNG: %s; frame %lld not drawn, the wait ended (lockstep_hung_ms=%d, hung end %lld); no wait until a frame "
-		"is ready at the insertion; the proxy's failure route (D118/D240) is asked for", reason, want, g_cfg.hungMs, g_lkxHungEnds);
+		"is ready at the insertion; the proxy's failure route is asked for", reason, want, g_cfg.hungMs, g_lkxHungEnds);   // D118, D240
 	LkxSinkAsk(reason);
 }
 
@@ -3942,8 +3944,8 @@ static void LkHeldSkip(int64_t want, uint32_t reasons, double waitedMs)
 		_snprintf_s(reason, _TRUNCATE, "server held frame %lld for EXE inputs for %.1f s while the EXE presented %lld frames (hold reasons %s)",
 			want, runMs / 1000.0, g_lkHeldRunFrames, why);
 		Log("LOUD: lockstep: the server's HOLD is STUCK: %s; lockstep_hung_ms=%d, held fault %lld; the run's clock counts its lockstep "
-			"frames only (%.1f s wall, %lld frames without UpdateViews not counted; ticket 0880); the proxy's failure route (D118/D240) "
-			"is asked for", reason, g_cfg.hungMs, g_lkHeldFaults, wallMs / 1000.0, g_lkHeldRunNoUv);
+			"frames only (%.1f s wall, %lld frames without UpdateViews not counted); the proxy's failure route "
+			"is asked for", reason, g_cfg.hungMs, g_lkHeldFaults, wallMs / 1000.0, g_lkHeldRunNoUv);   // ticket 0880; D118, D240
 		LkxSinkAsk(reason);
 	}
 }
@@ -4338,6 +4340,150 @@ static void DumpBackBuffer(IDXGISwapChain* sc, int listK = -1)
 	}
 	src->Release();
 	bb->Release();
+}
+
+// ===========================================================================
+// Interface probe (ticket 5224, TEST ONLY: "shell_composite.uiprobe" trigger file)
+// ===========================================================================
+// Every Present of the next N frames: a few rectangles of the back buffer (the frame as presented, after composition, with
+// the EXE's interface) are copied side by side into one small staging texture of a 4-deep ring and read back 3 Presents
+// later without a stall (D3D11_MAP_FLAG_DO_NOT_WAIT; the last ones at the end of the series). One log line per frame:
+//   uiprobe f=<frame index> qpc=<QPC at the Present> r<i>=<mean R>,<mean G>,<mean B>/<luma sd x10>/<FNV-1a 64 hash>
+// so a capture taken from outside (PrintWindow, its own QPC) can be paired with the presents it fell between. Without the
+// trigger file nothing here runs (g_upRequest and g_upLeft are 0 and no slot is pending). Trigger file:
+//   [uiprobe] frames=N  rects=x,y,w,h;x,y,w,h;...  step=S
+// x, y in back-buffer pixels, negative = from the right or bottom edge; at most kUpMaxRects; step = every S-th pixel in
+// both directions for the means and the hash (default 2). MSAA back buffers are refused (one line).
+static const int kUpMaxRects = 6, kUpRing = 4;
+struct UpRect { int x, y, w, h; };
+struct UpSlot { ID3D11Texture2D* tex; int64_t frame, qpc; bool pending; };
+static UpRect g_upReqRects[kUpMaxRects]; static int g_upReqN, g_upReqStep;   // written by the tick thread before g_upRequest
+static volatile LONG g_upRequest;   // frames requested
+static UpRect g_upRects[kUpMaxRects]; static int g_upN, g_upStep, g_upLeft, g_upTexW, g_upTexH;
+static DXGI_FORMAT g_upFmt; static bool g_upRgba;
+static UpSlot g_upRing[kUpRing]; static int g_upNext;
+static int64_t g_upLogged;
+
+static void UiProbeFree()
+{
+	for (auto& s : g_upRing) { SafeRelease(s.tex); s.pending = false; }
+	g_upLeft = 0; g_upNext = 0;
+}
+
+static void UiProbeRead(UpSlot& s, bool wait)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	HRESULT hr = g_ctx->Map(s.tex, 0, D3D11_MAP_READ, wait ? 0 : D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+	if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return;
+	s.pending = false;
+	if (FAILED(hr)) { Log("uiprobe: f=%lld Map failed 0x%08X", s.frame, (unsigned)hr); return; }
+	char line[1024]; int n = _snprintf_s(line, _TRUNCATE, "uiprobe f=%lld qpc=%lld", s.frame, s.qpc);
+	int ox = 0;
+	for (int i = 0; i < g_upN && n > 0; ++i)
+	{
+		const UpRect& r = g_upRects[i];
+		uint64_t h = 1469598103934665603ULL, sum[3] = {}, cnt = 0; double l1 = 0, l2 = 0;
+		for (int y = 0; y < r.h; y += g_upStep)
+		{
+			const unsigned char* row = (const unsigned char*)m.pData + (size_t)y * m.RowPitch + (size_t)ox * 4;
+			for (int x = 0; x < r.w; x += g_upStep)
+			{
+				const unsigned char* p = row + (size_t)x * 4;
+				const unsigned R = g_upRgba ? p[0] : p[2], G = p[1], B = g_upRgba ? p[2] : p[0];
+				sum[0] += R; sum[1] += G; sum[2] += B; ++cnt;
+				const double l = 0.299 * R + 0.587 * G + 0.114 * B; l1 += l; l2 += l * l;
+				h = (h ^ R) * 1099511628211ULL; h = (h ^ G) * 1099511628211ULL; h = (h ^ B) * 1099511628211ULL;
+			}
+		}
+		const double mean = cnt ? l1 / cnt : 0, var = cnt ? l2 / cnt - mean * mean : 0;
+		const int k = _snprintf_s(line + n, sizeof(line) - n, _TRUNCATE, " r%d=%llu,%llu,%llu/%d/%016llx", i,
+			cnt ? sum[0] / cnt : 0, cnt ? sum[1] / cnt : 0, cnt ? sum[2] / cnt : 0, (int)(sqrt(var > 0 ? var : 0) * 10.0 + 0.5), h);
+		n = k < 0 ? -1 : n + k;
+		ox += r.w;
+	}
+	g_ctx->Unmap(s.tex, 0);
+	Log("%s", line);
+	++g_upLogged;
+}
+
+static void UiProbeOnPresent(IDXGISwapChain* sc, int64_t now)
+{
+	if (!g_dev || !g_ctx) return;
+	const LONG req = g_upRequest;
+	if (req)
+	{
+		UpRect want[kUpMaxRects]; const int nWant = g_upReqN, wantStep = g_upReqStep;
+		for (int i = 0; i < nWant; ++i) want[i] = g_upReqRects[i];
+		InterlockedExchange(&g_upRequest, 0);   // after the copy: the tick thread writes the next request only once it is 0
+		UiProbeFree();
+		ID3D11Texture2D* bb = nullptr;
+		if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb))) { Log("uiprobe: no back buffer, refused"); return; }
+		D3D11_TEXTURE2D_DESC td; bb->GetDesc(&td); bb->Release();
+		const bool rgba = td.Format == DXGI_FORMAT_R8G8B8A8_UNORM || td.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || td.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
+		const bool bgra = td.Format == DXGI_FORMAT_B8G8R8A8_UNORM || td.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || td.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
+			td.Format == DXGI_FORMAT_B8G8R8X8_UNORM;
+		if (!rgba && !bgra) { Log("uiprobe: unsupported back-buffer format %u, refused", td.Format); return; }
+		if (td.SampleDesc.Count > 1) { Log("uiprobe: MSAA back buffer (%u samples), refused", td.SampleDesc.Count); return; }
+		g_upN = 0; g_upTexW = 0; g_upTexH = 1;
+		for (int i = 0; i < nWant; ++i)
+		{
+			UpRect r = want[i];
+			if (r.x < 0) r.x += (int)td.Width;
+			if (r.y < 0) r.y += (int)td.Height;
+			if (r.x < 0) { r.w += r.x; r.x = 0; }
+			if (r.y < 0) { r.h += r.y; r.y = 0; }
+			r.w = std::min(r.w, (int)td.Width - r.x); r.h = std::min(r.h, (int)td.Height - r.y);
+			if (r.w <= 0 || r.h <= 0) { Log("uiprobe: rect %d outside the %ux%u back buffer, dropped", i, td.Width, td.Height); continue; }
+			g_upRects[g_upN++] = r; g_upTexW += r.w; g_upTexH = std::max(g_upTexH, r.h);
+		}
+		if (!g_upN) { Log("uiprobe: no rect inside the back buffer, refused"); return; }
+		D3D11_TEXTURE2D_DESC sd = {};
+		sd.Width = (UINT)g_upTexW; sd.Height = (UINT)g_upTexH; sd.MipLevels = 1; sd.ArraySize = 1; sd.Format = td.Format;
+		sd.SampleDesc.Count = 1; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		for (auto& s : g_upRing)
+			if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &s.tex))) { Log("uiprobe: staging texture %dx%d failed, refused", g_upTexW, g_upTexH); UiProbeFree(); return; }
+		g_upFmt = td.Format; g_upRgba = rgba; g_upStep = std::max(1, wantStep); g_upLeft = (int)req; g_upLogged = 0;
+		char rs[400] = ""; for (int i = 0; i < g_upN; ++i) { char one[64]; _snprintf_s(one, _TRUNCATE, "%s%d,%d,%d,%d", i ? ";" : "", g_upRects[i].x, g_upRects[i].y, g_upRects[i].w, g_upRects[i].h); strcat_s(rs, one); }
+		Log("uiprobe: start frames=%d rects=%s step=%d bb=%ux%u fmt=%u qpc_freq=%lld frame=%lld", g_upLeft, rs, g_upStep, td.Width, td.Height, td.Format, g_freq.QuadPart, g_frameIndex);
+	}
+	bool any = g_upLeft > 0;
+	for (auto& s : g_upRing) any = any || s.pending;
+	if (!any) return;
+	// the slots of earlier frames, oldest first (g_upNext is the oldest): read when ready from 2 Presents on, waited for from
+	// 3 on (the slot is needed again next) and at the end of the series
+	for (int k = 0; k < kUpRing; ++k)
+	{
+		UpSlot& s = g_upRing[(g_upNext + k) % kUpRing];
+		const int64_t age = g_frameIndex - s.frame;
+		if (s.pending && (age >= 2 || g_upLeft <= 0)) UiProbeRead(s, age >= 3 || g_upLeft <= 0);
+	}
+	if (g_upLeft > 0)
+	{
+		UpSlot& s = g_upRing[g_upNext];
+		if (s.pending) UiProbeRead(s, true);
+		ID3D11Texture2D* bb = nullptr;
+		if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)))
+		{
+			int ox = 0;
+			for (int i = 0; i < g_upN; ++i)
+			{
+				const UpRect& r = g_upRects[i];
+				D3D11_BOX b = { (UINT)r.x, (UINT)r.y, 0, (UINT)(r.x + r.w), (UINT)(r.y + r.h), 1 };
+				g_ctx->CopySubresourceRegion(s.tex, 0, (UINT)ox, 0, 0, bb, 0, &b);
+				ox += r.w;
+			}
+			bb->Release();
+			s.frame = g_frameIndex; s.qpc = now; s.pending = true;
+		}
+		g_upNext = (g_upNext + 1) % kUpRing;
+		if (--g_upLeft == 0) Log("uiprobe: last frame %lld copied", g_frameIndex);
+	}
+	else
+	{
+		bool left = false;
+		for (auto& s : g_upRing) left = left || s.pending;
+		if (!left) { Log("uiprobe: done, %lld frames logged", g_upLogged); UiProbeFree(); }
+	}
 }
 
 // ===========================================================================
@@ -5690,6 +5836,7 @@ static void DropTarget(const char* why)
 {
 	InterlockedExchangePointer((PVOID volatile*)&g_vtTarget, nullptr);   // ticket 0895: its copy stays (never freed), unchecked
 	g_vtTargetCopy = nullptr;
+	UiProbeFree();   // ticket 5224: its staging ring belongs to the device
 	ReleaseAll(why);
 	LkDeleteSource(why);   // issue 3304: a source belongs to one device
 	UiArtReleaseDevice();  // the UI art switch's objects and slot references on this device
@@ -6048,7 +6195,8 @@ static void OnPresent(IDXGISwapChain* sc)
 			g_cfg.mode == MODE_COMPOSITE && !g_disabled ? 1 : 0, g_cfg.unitFilter, Log,
 			g_cfg.handover == HO_RING ? 1 : 0, g_fs ? VPFRAME_SERVER(g_fs) : nullptr,   // issue 4761: the ring's liveness
 			g_cfg.modelFilter, g_cfg.modelTapPassed, g_cfg.modelTapSlotKb, g_swOn[SW_MODELS] ? 1 : 0, g_swOn[SW_UNITS] ? 1 : 0,   // ticket 4874
-			g_thaw.at };   // ticket 0997: the last thaw
+			g_thaw.at,   // ticket 0997: the last thaw
+			g_cfg.particleTap };   // ticket 4788
 		UnitFilter_OnPresent(ue);
 	}
 	// ticket 0713: the last tap of this Present is written (<base>.Tap); ticket 0876: once the model publication's worker has
@@ -6111,6 +6259,7 @@ static void OnPresent(IDXGISwapChain* sc)
 		q.pending = false;
 	}
 	if (g_shotRequest) { InterlockedExchange(&g_shotRequest, 0); t_inComposite = 1; DumpBackBuffer(sc); t_inComposite = 0; }
+	if (g_upRequest || g_upLeft > 0 || g_upRing[0].tex) { t_inComposite = 1; UiProbeOnPresent(sc, now); t_inComposite = 0; }   // ticket 5224 (TEST ONLY)
 	// issue 3005: listshot (one dump per frame, after list #k, k = from..to over successive frames)
 	if (g_listShotK > 0)
 	{
@@ -7219,6 +7368,7 @@ static void LogConfig(const char* what, const Config& c)
 			c.modelFilter == UF_MODE_ON ? "the city and landmark colour draws in the identity set are dropped whatever the mode word says"
 			                            : "no city or landmark draw is dropped whatever the mode word says", c.hookSw[SW_MODELS]);
 	if (c.modelTapPassed) Log("%s: model_tap_passed=1 - TEST ONLY: the passed city and landmark draws are tapped as well", what);
+	if (c.particleTap) Log("%s: particle_tap=1 - TEST ONLY: the Fork draws are copied into the particle tap (effects-server.md 5)", what);   // ticket 4788
 	// the UI art switch (its stores are loaded once at start, before the hooks; ui_art_misses is read then)
 	if (c.uiArtNote) Log("%s: CONFIG ERROR ui_art='%ls' is neither 0 nor 1 - %d used", what, c.uiArtText, c.uiArt);
 	if (c.uiArtMissesNote) Log("%s: CONFIG ERROR ui_art_misses='%ls' is neither 0 nor 1 - %d used", what, c.uiArtMissesText, c.uiArtMisses);
@@ -7352,6 +7502,7 @@ static int ConfigValues(const Config& c, CfgKV* kv)
 	add("unit_filter", "%s", kUnitFilterModeNames[c.unitFilter >= 0 && c.unitFilter <= 2 ? c.unitFilter : 0]);   // issue 4752
 	add("model_filter", "%s", kUnitFilterModeNames[c.modelFilter >= 0 && c.modelFilter <= 2 ? c.modelFilter : 0]);   // ticket 4874
 	add("model_tap_passed", "%d", c.modelTapPassed);
+	add("particle_tap", "%d", c.particleTap);   // ticket 4788
 	add("model_tap_slot_kb", "%d", c.modelTapSlotKb);
 	add("max_fps", "%d", c.maxFps);   // ticket 0959
 	add("minimap_probe", "%d", c.minimapProbe);   // ticket 5200 (TEST ONLY)
@@ -7530,6 +7681,29 @@ static DWORD WINAPI ControlThread(LPVOID)
 		UnitFilter_ControlTick(Log);   // issue 4752: a latch without a Present for 1 s is cleared
 		int frames = 0;
 		if (TakeTrigger(L"shell_composite.shot", nullptr)) { InterlockedExchange(&g_shotRequest, 1); Log("shot requested"); }
+		{
+			// ticket 5224 (TEST ONLY): shell_composite.uiprobe, [uiprobe] frames=N rects=x,y,w,h;... step=S (UiProbeOnPresent)
+			wchar_t up[MAX_PATH]; _snwprintf_s(up, _TRUNCATE, L"%sshell_composite.uiprobe", g_dir);
+			if (GetFileAttributesW(up) != INVALID_FILE_ATTRIBUTES && !g_upRequest)
+			{
+				const int n = GetPrivateProfileIntW(L"uiprobe", L"frames", 150, up);
+				const int step = GetPrivateProfileIntW(L"uiprobe", L"step", 2, up);
+				wchar_t rs[512] = L""; GetPrivateProfileStringW(L"uiprobe", L"rects", L"0,0,-1,32", rs, 512, up);
+				DeleteFileW(up);
+				int nr = 0; wchar_t* ctx = nullptr;
+				for (wchar_t* t = wcstok_s(rs, L";", &ctx); t && nr < kUpMaxRects; t = wcstok_s(nullptr, L";", &ctx))
+				{
+					UpRect r = {};
+					if (swscanf_s(t, L"%d,%d,%d,%d", &r.x, &r.y, &r.w, &r.h) != 4) { Log("uiprobe: rect '%ls' unreadable, dropped", t); continue; }
+					if (r.w < 0) r.w = 1 << 20;   // -1: to the right edge (clipped at the Present)
+					if (r.h < 0) r.h = 1 << 20;
+					g_upReqRects[nr++] = r;
+				}
+				g_upReqN = nr; g_upReqStep = step;
+				if (n > 0 && nr > 0) { InterlockedExchange(&g_upRequest, std::min(n, 100000)); Log("uiprobe requested: frames %d, %d rects, step %d", n, nr, step); }
+				else Log("uiprobe: trigger refused (frames %d, rects %d)", n, nr);
+			}
+		}
 		{
 			// issue 3005: shell_composite.listshot, [listshot] from=A to=B: the back buffer right after ExecuteCommandList #k,
 			// one k per frame (k = A..B over successive frames; keep the camera still). Nothing is inserted or drawn.

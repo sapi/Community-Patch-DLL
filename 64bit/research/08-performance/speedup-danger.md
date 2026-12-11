@@ -1643,3 +1643,99 @@ Two counts that bear on the list's own description:
   node data that a skipped rebuild would leave different (section 4's second consequence): an exact skip would have to
   prove that too.
 - No cut was built; the bounds assume a free check.
+
+## 10. VS7, the unit danger query's hoistable part: measured, under the floor, not built (ticket 5331, epic 0562, 2026-12-08)
+
+impl-5331 (account B), 2026-12-08 07:1x-07:4x EST. Measure-first child of epic 0562 (plan
+`speedup-second-tier-plan.md` 3.9; census-b row VS7). **Verdict: under the 0.3 % floor on both G and L; nothing built**,
+no fork branch, no machine job. Line numbers in this section are `CvDangerPlots.cpp` at the coming pin `bc9f5dde3`
+(`x64-0960-on-0.1b7`), read in the fork's object store `[C]`; the danger package's code is not involved (VS7 is the
+query `CvDangerPlotContents::GetDanger(const CvUnit*, ...)`, :773-944, not the rebuild).
+
+### 10.1 What VS7 would hoist
+
+"Hoistable" (the brief's definition): work repeated per call that depends only on the plot and the turn's danger
+state, not on the queried unit. The query `[C]`: entry checks (:775), air units go to `GetAirUnitDamage` (:779),
+`isFriendlyCity(*pUnit)` (:785, reads `kUnit.getCombatOwner`, so per unit), the civilian branch (:788-844:
+`isEnemyUnit(owner)` :791, the capture loop :804-809, an attack loop with `GetSimulatedDamageFromAttackOnUnit` :812-823
+and `IsKnownVisibleToTeam` :819, static damage :826-827, city loop :834-841), the garrison branch (:847-867, the city
+overload), then the combat loop (:872-911: lookup and liveness :874-875, extra-damage skip :879-881, range and distance
+:886-890, `GetSimulatedDamageFromAttackOnUnit` :894, AoE :897, visibility factor :903-904), the city loop (:914-932,
+`rangeCombatDamage(pUnit)` :926) and the static damage (:936-940). Only the attacker lookups, liveness, range, AoE,
+the plot tests and the visibility factor do not take the queried unit; the simulated damage, the city damage and the
+terrain damage do.
+
+The danger map's lists (`m_apUnits`, `m_apCaptureUnits`, `m_apCities`) are fixed between rebuilds: the explicit one per
+player turn and the lazy one after `SetDangerPlotsDirty` (only a war-state change: `CvPlayerManager.cpp`:37,
+`CvTeam.cpp`:2156) `[C]`. But what the query reads per call is live state that changes inside a turn: an attacker's
+death or delayed death (kills), its plot (withdrawal), the owner team's visibility of the plot (every move of the
+owner's units), the units on the plot (`isEnemyUnit`), the queried unit's combat owner (`isFriendlyCity`). A per-plot
+hoist would have to be voided by all of these (4807-style plot, team-plot and unit stamps).
+
+### 10.2 The split `[L, the lead's confirmation profile, oldpc job 20261205-235107-000f, 2026-12-05]`
+
+Profile: x64 `bc9f5dde3` `release-pgo` (DLL 34333393, profile vp64-bc9f5dde3), G = `VP55-HUGE_0350-B` 351-354, three
+runs, 11,522 walks; L = `HI-0771-LC21B55-T200` 201-209, two runs, 9,481 walks; AI logging off, statistics log on (as
+0911). Method: `perf/evidence/0562/5331/vs7_lines.py` symbolizes the raw `samples.json` stacks with llvm-symbolizer
+`--inlining` against the profiled DLL and PDB (`inline0911.py`'s method, keeping each frame's source line) and charges
+each sample to the line of the outermost `CvDangerPlotContents::GetDanger` frame (the leaf's line, or the call site's).
+Workstation, light, one symbolizer call (about 6 min). The inline-expanded folded stacks
+(`C:/c5-64bit-work/0562/inline/{G,L}-pgo/folded.txt`) give the same totals by callee (`vs7_split.py`). Outputs:
+`perf/evidence/0562/5331/lines-under-unit-getdanger.txt`, `split-under-unit-getdanger.txt`, `split-all-callers.txt`.
+The commands (from the worktree root; `P=C:/c5-64bit-work/0562/oldpc-000f/out/profile`):
+
+```
+python -I -X utf8 perf/evidence/0562/5331/vs7_lines.py --dll F:/c5-64bit-work/0562/inputs-bc9f5dde3/bin/CvGameCore_Expansion2.dll \
+  G=$P/G-pgo-1,$P/G-pgo-2,$P/G-pgo-3 L=$P/L-pgo-1,$P/L-pgo-2      # --root '' = every caller of the query
+python -I -X utf8 perf/evidence/0562/5331/vs7_split.py C:/c5-64bit-work/0562/inline/G-pgo/folded.txt \
+  C:/c5-64bit-work/0562/inline/L-pgo/folded.txt                    # --root '' = every caller
+```
+
+Share of the window's sampled cycles (= of an average turn of the window), the query under `CvUnit::GetDanger`:
+
+| Lines (`CvDangerPlots.cpp`) | What | Depends on the unit? | G % | L % |
+|---|---|---|---|---|
+| 894, 818 | `GetSimulatedDamageFromAttackOnUnit(pUnit, pAttacker, ...)` | yes | 0.703 | 1.325 |
+| 926, 849 | city damage on the unit, the garrison's city query | yes | 0.049 | 0.062 |
+| 775 | entry (prologue, first touch of the plot's contents entry) | per call | 0.245 | 0.211 |
+| 785, 791 | `isFriendlyCity(*pUnit)`, `isEnemyUnit(owner)` | per unit / units on the plot | 0.127 | 0.125 |
+| 804-808 | civilian capture loop (lookup, liveness) | no | 0.050 | 0.120 |
+| 815, 872-875 | attack loops: lookup, liveness | no | 0.050 | 0.094 |
+| 819, 903-904 | visibility factor (`IsKnownVisibleToTeam`) | no (but changes with every own move) | 0.026 | 0.088 |
+| 826 | improvement damage | no | 0 | 0.031 |
+| 886-890, 897 | range, distance, AoE | no | 0 | 0 |
+| **all** | the query under `CvUnit::GetDanger` | | **1.249** | **2.056** |
+
+Above the query, under `CvUnit::GetDanger`: the wrappers (`CvPlayer::GetPlotDanger`, `CvDangerPlots::GetDanger`) 0.127 /
+0.063 and the lazy rebuild 0.025 / 0 (P13's cost, section 9). Callers of `CvUnit::GetDanger`: `PathEndTurnCost` 1.131 /
+1.367, `GetUnitDangerForPlot` 0.118 / 0.689, `CvHomelandAI::GetWeightedDirectives` 0.126 / 0.031. All callers of the
+query together: 1.274 / 2.212 (plus `IsInDangerFromPlayers`' city overload 0.094 L and three small ones). L's lines are
+3-9 samples each (about +-15 % relative near the floor, census-b).
+
+### 10.3 Verdict `[I]`
+
+- **Strict upper bound** (every sample on a line that does not take the unit, as if a hoist were free and those lines
+  vanished; 785 and 791 counted although they are per unit or per plot occupant): **0.253 % of G, 0.458 % of L**.
+- **What a hoist removes exactly**: the capture loop as a per-plot "any live capture unit" flag voided at a death
+  (0.050 / 0.120) plus the attack loops' own instructions (at most 0.050 / 0.094). The liveness and lookup cost is
+  mostly the first touch of the attacker unit, and `GetSimulatedDamageFromAttackOnUnit` reads the same
+  `isDelayedDeath`/`IsDead` fields at once (`CvTacticalAI.cpp`:6483), so that cost moves rather than vanishes. The
+  visibility factor cannot be kept across the owner's moves, the entry cost is per call, and 785/791 take the unit or
+  the plot's occupants. **Removable <= 0.10 % of an average G turn and <= 0.21 % of an average L turn**: below the
+  floor on both. VS7 is measured-only (lead-0562 accepted the verdict, #36125); 5039's last item is answered (plan 3.9).
+- The census's estimate (0.2-0.4 `[I]`, plan 3.9) was the upper bound's range; the split puts the exact part at half of
+  it or less.
+- **Open idea, no ticket (lead-0562 #36125): where the query's cost is.** The simulated damage per (unit, plot) is
+  0.703 % of G and 1.325 % of L (56 % of G's query, 64 % of L's), and the query is reached mostly from `PathEndTurnCost`
+  (the path finder's end-turn danger per node: 1.131 % of G, 1.367 % of L). Only a memo of the whole answer per
+  (unit, plot, state) could reach it, which needs the unit's own inputs closed as well as the live per-call state of
+  10.1 (section 9's VU1 class); its repeat rate is not counted.
+
+### 10.4 Not verified
+
+- One profile (the lead's confirmation profile); no second profile was split. The 0911 profile's folded stacks are no
+  longer on the workstation, so census-b's 1.21 / 1.28 (0911) could not be split the same way.
+- Line attribution of a PGO build: samples can land on a neighbouring line (skid; 904's 0.026 G is a multiplication
+  line), and inlined helpers are charged to their call site's line. The split by callee in the folded stacks agrees on
+  the totals (simulated damage 0.703 / 1.294-1.325, self 0.295 / 0.419 ~ the entry line plus loop lines).
+- The "moves rather than vanishes" reading of the liveness cost is inferred from the code, not measured.

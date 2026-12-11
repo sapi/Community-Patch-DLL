@@ -7,6 +7,8 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 #include "c5r/units/pose.h"
@@ -665,6 +667,166 @@ C5R_TEST(memo_rows_byte_equal) {
     CHECK_EQ(lm.calls, lr.calls);   // the same clip files read, once each
 }
 
+// 5298 (unit-controller.md 22): the server's drawing-renderer worker warms the controller's pose module before the first
+// drawn frame after a load: rows() at the default clip (no clip, figure 0, no placement) for every mesh of each loaded
+// member. A warmed module then answers the first frame's requests (the default clip at other times and figures, the
+// controller's programs) byte for byte as a cold one does, and the warmed clip is not read again.
+C5R_TEST(warmed_module_answers_as_cold) {
+    Loader lc, lw;
+    ModulePose cold(lc.fn()), warm(lw.fn());
+    MemberArt member = memoMember("Unit.fxsxml", anims());
+    UnitModel um = memoModel("unit.gr2", false);
+    UnitInput still;   // the worker's warm unit: no flags
+    Float4 a[kPaletteBones * 3], b[kPaletteBones * 3];
+    for (const ModelMesh& mesh : um.meshes) {
+        PoseRequest w;
+        w.unit = &still;
+        w.member = &member;
+        w.model = &um;
+        w.mesh = &mesh;
+        w.scale = member.scale;
+        CHECK(warm.rows(w, a).ok());
+    }
+    const int warmReads = lw.calls;
+    CHECK(warmReads >= 1);
+    CHECK_EQ(warm.models(), static_cast<size_t>(1));
+    const size_t warmBinds = warm.cache().stats().binds;
+    CHECK(warmBinds >= 1u);
+    size_t requests = 0;
+    for (int fig = 0; fig < 6; ++fig) {
+        UnitInput unit;
+        unit.flags = static_cast<uint8_t>(fig == 4 ? kFlagFortified : 0u);
+        PoseRequest req;
+        req.unit = &unit;
+        req.member = &member;
+        req.model = &um;
+        req.figure = static_cast<uint32_t>(fig);
+        req.t = 0.4f * fig + 0.1f;
+        req.scale = 0.14f;
+        req.yaw = 0.3f * fig - 1.0f;
+        req.T[0] = kT[0] + 12.0f * fig;
+        req.T[1] = kT[1];
+        req.T[2] = kT[2];
+        const unitanim::PoseProgram progs[] = {sampleProgram("Unit_IdleA.gr2", 0.7f * fig),
+                                               blendProgram(0.2f * fig, 0.1f * fig, 0.3f, false)};
+        for (const ModelMesh& mesh : um.meshes) {
+            req.mesh = &mesh;
+            const UnitStatus sc = cold.rows(req, a), sw = warm.rows(req, b);
+            CHECK(sc.code == sw.code && sc.text == sw.text);
+            CHECK(same96(a, b));
+            ++requests;
+            for (const unitanim::PoseProgram& prog : progs) {
+                const UnitStatus pc = cold.rowsProgram(req, prog, a), pw = warm.rowsProgram(req, prog, b);
+                CHECK(pc.code == pw.code && pc.text == pw.text);
+                CHECK(pc.ok());
+                CHECK(same96(a, b));
+                ++requests;
+            }
+        }
+    }
+    CHECK(requests > 30u);
+    CHECK_EQ(lw.calls, lc.calls);   // the same clip files read in all: the warm's reads are not made again
+    CHECK_EQ(warm.cache().stats().binds, cold.cache().stats().binds);
+}
+
+// 5347 (unit-controller.md 23): the worker also binds the clips of the controller's start states (ModulePose::warmClip per
+// mesh). A module warmed so answers the first frame's programs (samples and blends of those clips, rows and the resolve
+// half) byte for byte as a cold one does, reads no clip file during them, and its counters of samples and dropped
+// requests are the cold one's: warmClip computes no row and counts nothing. Its refusals: a request without member,
+// model or mesh (BadInput), a clip the .fxsxml does not name (ClipNotFound, not kept: asked again reads nothing more
+// either, it is a name look-up), a clip whose file is missing (its binding's status).
+C5R_TEST(warmed_clips_answer_as_cold) {
+    Loader lc, lw;
+    ModulePose cold(lc.fn()), warm(lw.fn());
+    MemberArt member = memoMember("Unit.fxsxml", anims());
+    UnitModel um = memoModel("unit.gr2", false);
+    UnitInput still;
+    const char* startClips[] = {"Unit_IdleA.gr2", "Fidget", "Units\\Unit_Fortify_Idle.gr2"};
+    size_t warmed = 0;
+    for (const ModelMesh& mesh : um.meshes) {
+        PoseRequest w;
+        w.unit = &still;
+        w.member = &member;
+        w.model = &um;
+        w.mesh = &mesh;
+        w.scale = member.scale;
+        for (const char* c : startClips) {
+            CHECK(warm.warmClip(w, c).ok());
+            ++warmed;
+        }
+    }
+    CHECK(warmed >= 3u);
+    const int warmReads = lw.calls;
+    CHECK(warmReads >= 3);   // the three clip files (the model is parsed already: memoModel)
+    CHECK_EQ(warm.samples(), static_cast<size_t>(0));
+    CHECK_EQ(warm.droppedRequests(), static_cast<size_t>(0));
+    const size_t warmBinds = warm.cache().stats().binds;
+    CHECK(warmBinds >= 3u);
+    // again: found, nothing read or bound
+    {
+        PoseRequest w;
+        w.unit = &still;
+        w.member = &member;
+        w.model = &um;
+        w.mesh = &um.meshes[0];
+        CHECK(warm.warmClip(w, "Unit_IdleA.gr2").ok());
+        CHECK_EQ(lw.calls, warmReads);
+        CHECK_EQ(warm.cache().stats().binds, warmBinds);
+    }
+    Float4 a[kPaletteBones * 3], b[kPaletteBones * 3];
+    size_t requests = 0;
+    for (int fig = 0; fig < 6; ++fig) {
+        UnitInput unit;
+        unit.flags = static_cast<uint8_t>(fig == 4 ? kFlagFortified : 0u);
+        PoseRequest req;
+        req.unit = &unit;
+        req.member = &member;
+        req.model = &um;
+        req.figure = static_cast<uint32_t>(fig);
+        req.scale = 0.14f;
+        req.yaw = 0.3f * fig - 1.0f;
+        req.T[0] = kT[0] + 12.0f * fig;
+        req.T[1] = kT[1];
+        req.T[2] = kT[2];
+        const unitanim::PoseProgram progs[] = {sampleProgram("Unit_IdleA.gr2", 0.7f * fig),
+                                               sampleProgram("Units\\Unit_Fortify_Idle.gr2", 0.3f * fig),
+                                               blendProgram(0.2f * fig, 0.1f * fig, 0.3f, false)};
+        for (const ModelMesh& mesh : um.meshes) {
+            req.mesh = &mesh;
+            for (const unitanim::PoseProgram& prog : progs) {
+                const UnitStatus pc = cold.rowsProgram(req, prog, a), pw = warm.rowsProgram(req, prog, b);
+                CHECK(pc.code == pw.code && pc.text == pw.text);
+                CHECK(pc.ok());
+                CHECK(same96(a, b));
+                PoseResolve rc, rw;
+                const UnitStatus qc = cold.resolveProgram(req, prog, rc), qw = warm.resolveProgram(req, prog, rw);
+                CHECK(qc.code == qw.code && qc.text == qw.text);
+                CHECK_EQ(rc.items.size(), rw.items.size());
+                ++requests;
+            }
+        }
+    }
+    CHECK(requests > 30u);
+    CHECK_EQ(lw.calls, warmReads);   // the first frame's programs read nothing on the warmed module
+    CHECK_EQ(lw.calls, lc.calls);    // and the same files as the cold one read in all
+    CHECK_EQ(warm.cache().stats().binds, cold.cache().stats().binds);
+    CHECK_EQ(warm.cache().stats().binds, warmBinds);
+    CHECK_EQ(warm.samples(), cold.samples());
+    CHECK_EQ(warm.droppedRequests(), cold.droppedRequests());
+    // refusals
+    PoseRequest bad;
+    bad.unit = &still;
+    bad.member = &member;
+    bad.model = &um;
+    CHECK(warm.warmClip(bad, "Unit_IdleA.gr2").code == UnitCode::BadInput);   // no mesh
+    bad.mesh = &um.meshes[0];
+    const int r0 = lw.calls;
+    CHECK(warm.warmClip(bad, "Unit_NoSuchClip.gr2").code == UnitCode::ClipNotFound);
+    CHECK(warm.warmClip(bad, "Unit_NoSuchClip.gr2").code == UnitCode::ClipNotFound);
+    CHECK_EQ(lw.calls, r0);   // a name the .fxsxml does not list: no file read
+    CHECK(!warm.warmClip(bad, "Unit_Missing.gr2").ok());   // named, its file in no source
+}
+
 C5R_TEST(memo_errors_as_before) {
     Loader lm, lr;
     ModulePose pose(lm.fn());
@@ -985,6 +1147,206 @@ C5R_TEST(dropped_clip_no_usable_clip_still_fails) {
     noFile.gr2 = "unread.gr2";
     const UnitStatus s = pose.bindAll(m, noFile);
     CHECK(s.code == UnitCode::BadModel && hasText(s.text, "no parsed .gr2"));
+}
+
+// ---------------------------------------------------------------------------------------------- 5240: resolve, evaluate
+
+// Ticket 5240 (U2 step 1): ModulePose::resolve / resolveProgram, then evaluatePose, against rows() / rowsProgram() of
+// a second module, request by request: the same code and message, and the same 96 rows byte for byte. As prepare does,
+// a frame resolves every figure's meshes first (the memo per figure: Body and Legs share skeleton 0, Cart has
+// skeleton 1, Prop none) and evaluates every item afterwards, in order, on one scratch. Poses: the clip forms, the
+// default (fortified too), dropped clips (5215), a clip in no source and one not named (failures), y-up clips on the
+// stock and the y-up model, programs (one Sample, blends with and without a mask, a five-node chain, a dropped clip's
+// Sample), and the programs that fail: not earlier nodes, a weight not finite, a mask out of range, a clip not named,
+// a blend of clips in different file bases, a rest bone against a clip in another basis (only on the stock model; on
+// the y-up model the same program poses).
+C5R_TEST(split_rows_byte_equal) {
+    Loader lr, ls;
+    auto withPart = [](ClipFileLoader base) {
+        return ClipFileLoader([base](const std::string& name, c5m::FileInfo& out, bool& missing, std::string& why) {
+            if (name == "unit_yup_part.gr2") {   // y-up keys of Root and Spine only: Arm stays at rest
+                missing = false;
+                out = makeClip("part", 5.0f, true, false);
+                out.track_groups.back().transform_tracks.pop_back();
+                return true;
+            }
+            return base(name, out, missing, why);
+        });
+    };
+    ModulePose ref(withPart(lr.fn())), split(withPart(ls.fn()));
+    std::vector<c5m::FxsAnimation> list = anims();
+    list.push_back(fxsAnim("Unit_Yup_Part.gr2", 3005));
+    MemberArt member = memoMember("Unit.fxsxml", list);
+    UnitModel um = memoModel("unit.gr2", false), uy = memoModel("yup.gr2", true);
+    auto node = [](const char* clip, float t) {
+        unitanim::PoseNode n;
+        n.clip = clip;
+        n.t = t;
+        return n;
+    };
+    auto blend = [](int a, int b, float w, int mask) {
+        unitanim::PoseNode n;
+        n.kind = unitanim::PoseNode::Blend;
+        n.a = a;
+        n.b = b;
+        n.w = w;
+        n.mask = mask;
+        return n;
+    };
+    unitanim::PoseProgram chain = blendProgram(0.3f, 0.9f, 0.4f, true);
+    chain.nodes.push_back(node("Unit_Fortify_Idle", 1.7f));
+    chain.nodes.push_back(blend(2, 3, 0.65f, -1));
+    unitanim::PoseProgram yupMix;   // stock and y-up clips: a blend of clips in different file bases
+    yupMix.nodes = {node("Unit_IdleA", 0.5f), node("unit_yup", 1.5f), blend(0, 1, 0.5f, -1)};
+    unitanim::PoseProgram yupRest;   // y-up and y-up without Arm: on the stock model a rest bone against a y-up clip
+    yupRest.nodes = {node("unit_yup", 0.25f), node("Unit_Yup_Part", 2.0f), blend(0, 1, 0.3f, -1)};
+    unitanim::PoseProgram yupBoth;   // two full y-up clips: poses on both models (no bone at rest in one input only)
+    yupBoth.nodes = {node("unit_yup", 0.25f), node("unit_yup", 3.0f), blend(0, 1, 0.3f, -1)};
+    unitanim::PoseProgram dropped = blendProgram(0.2f, 0.4f, 0.5f, false);
+    dropped.nodes[1].clip = "Unit_Bad";
+    unitanim::PoseProgram notEarlier = blendProgram(0.1f, 0.2f, 0.5f, false);
+    notEarlier.nodes[2].b = 2;
+    unitanim::PoseProgram badWeight = blendProgram(0.1f, 0.2f, std::nanf(""), false);
+    unitanim::PoseProgram badMask = blendProgram(0.1f, 0.2f, 0.5f, false);
+    badMask.nodes[2].mask = 4;
+    unitanim::PoseProgram notNamed = blendProgram(0.1f, 0.2f, 0.5f, false);
+    notNamed.nodes[1].clip = "Unit_Run";
+    const std::vector<unitanim::PoseProgram> progs = {
+        sampleProgram("Unit_FidgetA", 0.7f), blendProgram(0.2f, 0.5f, 0.3f, false), blendProgram(0.4f, 0.1f, 0.7f, true),
+        chain, yupMix, yupRest, yupBoth, dropped, notEarlier, badWeight, badMask, notNamed, sampleProgram("Unit_Bad", 0.3f)};
+    const char* clips[] = {"", "Fidget", "unit_idlea", "ec:1040", "Unit_Front.gr2", "Unit_Bad", "Unit_Broken",
+                           "Unit_Missing", "Unit_Run", "unit_yup"};
+    const size_t nclips = sizeof clips / sizeof clips[0];
+    struct Want {
+        UnitStatus st;
+        Float4 rows[kPaletteBones * 3];
+        long item;   // -1: the resolve failed
+        std::string at;
+    };
+    size_t compared = 0, failures = 0, hits = 0, samples = 0, identities = 0;
+    std::set<std::string> messages;
+    PoseResolve ctx;
+    PoseScratch scratch;
+    UnitInput unit;
+    for (int frame = 0; frame < 4; ++frame) {
+        ctx.clear();
+        std::vector<std::unique_ptr<Want>> wants;
+        // the frame's programs live until its evaluation (items point at them, as at the controller's entries)
+        std::vector<std::unique_ptr<unitanim::PoseProgram>> live;
+        for (int fig = 0; fig < static_cast<int>(progs.size() + nclips); ++fig) {
+            unit.flags = static_cast<uint8_t>((fig % 3 == 1) ? kFlagFortified : 0u);
+            const bool y = fig % 4 == 3;
+            const bool program = fig < static_cast<int>(progs.size());
+            const size_t pick = program ? (static_cast<size_t>(fig) + static_cast<size_t>(frame)) % progs.size()
+                                        : (static_cast<size_t>(fig) + static_cast<size_t>(frame)) % nclips;
+            live.emplace_back(new unitanim::PoseProgram(progs[pick]));
+            unitanim::PoseProgram& prog = *live.back();
+            for (unitanim::PoseNode& n : prog.nodes) n.t += 0.37f * static_cast<float>(frame);
+            PoseRequest req;
+            req.unit = &unit;
+            req.member = &member;
+            req.model = y ? &uy : &um;
+            req.figure = static_cast<uint32_t>(fig);
+            req.clip = program ? std::string() : std::string(clips[pick]);
+            req.t = (fig % 2 == 0) ? 0.37f * frame : 0.37f * frame + 0.11f * fig;
+            req.scale = 0.14f;
+            req.yaw = 0.3f * fig - 1.0f;
+            req.T[0] = kT[0] + 12.0f * fig;
+            req.T[1] = kT[1] - 3.0f * frame;
+            req.T[2] = kT[2];
+            ctx.beginFigure();
+            for (const ModelMesh& mesh : req.model->meshes) {
+                req.mesh = &mesh;
+                std::unique_ptr<Want> w(new Want());
+                w->at = "frame " + std::to_string(frame) + " figure " + std::to_string(fig) + " mesh " + mesh.name +
+                        (program ? " program " + std::to_string(pick) : std::string(" clip ") + clips[pick]) +
+                        (y ? " (y-up model)" : "");
+                w->st = program ? ref.rowsProgram(req, prog, w->rows) : ref.rows(req, w->rows);
+                const size_t before = ctx.items.size();
+                const UnitStatus got = program ? split.resolveProgram(req, prog, ctx) : split.resolve(req, ctx);
+                if (got.code != w->st.code || got.text != w->st.text)
+                    test::fail(__FILE__, __LINE__, w->at + ": resolve " + got.str() + " / rows " + w->st.str());
+                if (got.ok() != (ctx.items.size() == before + 1))
+                    test::fail(__FILE__, __LINE__, w->at + ": an item for each success, none for a failure");
+                w->item = got.ok() ? static_cast<long>(before) : -1;
+                if (!got.ok()) {
+                    ++failures;
+                    messages.insert(got.text.substr(got.text.find(':') + 1));
+                } else {
+                    const PoseWork::Kind k = ctx.items.back().kind;
+                    hits += k == PoseWork::Reuse ? 1 : 0;
+                    samples += (k == PoseWork::Sample || k == PoseWork::Program) ? 1 : 0;
+                    identities += k == PoseWork::Identity ? 1 : 0;
+                }
+                wants.push_back(std::move(w));
+            }
+        }
+        // the evaluation, after the whole frame resolved
+        for (const auto& w : wants) {
+            if (w->item < 0) continue;
+            Float4 b[kPaletteBones * 3];
+            UnitStatus fail;
+            CHECK(evaluatePose(ctx, static_cast<size_t>(w->item), scratch, b, fail));
+            if (!same96(w->rows, b)) test::fail(__FILE__, __LINE__, w->at + ": rows differ");
+            ++compared;
+        }
+    }
+    std::printf("split rows: %zu requests evaluated and equal, %zu failures equal (%zu distinct messages), %zu memo "
+                "reuses, %zu samples, %zu identity; rows(): samples %zu, ring hits %zu, ring samples %zu, dropped %zu; "
+                "resolve: dropped %zu\n",
+                compared, failures, messages.size(), hits, samples, identities, ref.samples(), ref.worldHits(),
+                ref.worldSamples(), ref.droppedRequests(), split.droppedRequests());
+    for (const std::string& m : messages) std::printf("  failure:%s\n", m.c_str());
+    CHECK(compared > 200u);
+    CHECK(failures > 50u);
+    CHECK(hits > 40u);
+    CHECK_EQ(hits + samples + identities, compared);
+    CHECK_EQ(split.samples(), ref.samples());
+    CHECK_EQ(split.worldHits(), hits);
+    CHECK_EQ(split.worldSamples(), samples);
+    CHECK_EQ(lr.calls, ls.calls);   // the same clip files read, once each
+    bool basisMix = false, restMix = false;
+    for (const std::string& m : messages) {
+        basisMix = basisMix || hasText(m, "blend of clips in different file bases");
+        restMix = restMix || hasText(m, "a rest bone and a clip in different file bases");
+    }
+    CHECK(basisMix);
+    CHECK(restMix);
+}
+
+// The memo per figure: a request whose figure already sampled its skeleton reuses the slot; another skeleton (Cart) or
+// another figure samples again; a mesh without bindings is identity and asks no clip.
+C5R_TEST(split_memo_per_figure) {
+    Loader ld;
+    ModulePose pose(ld.fn());
+    MemberArt member = memoMember("Unit.fxsxml", anims());
+    UnitModel um = memoModel("unit.gr2", false);
+    UnitInput unit;
+    PoseRequest req;
+    req.unit = &unit;
+    req.member = &member;
+    req.model = &um;
+    req.scale = 0.14f;
+    std::memcpy(req.T, kT, sizeof kT);
+    PoseResolve ctx;
+    for (int fig = 0; fig < 2; ++fig) {
+        ctx.beginFigure();
+        req.figure = static_cast<uint32_t>(fig);
+        for (const ModelMesh& mesh : um.meshes) {
+            req.mesh = &mesh;
+            CHECK(pose.resolve(req, ctx).ok());
+        }
+    }
+    CHECK_EQ(ctx.items.size(), static_cast<size_t>(8));
+    const PoseWork::Kind want[] = {PoseWork::Sample, PoseWork::Reuse, PoseWork::Sample, PoseWork::Identity};
+    const int worlds[] = {0, 0, 1, 0};
+    for (size_t i = 0; i < ctx.items.size() && i < 8; ++i) {
+        CHECK_EQ(static_cast<int>(ctx.items[i].kind), static_cast<int>(want[i % 4]));
+        if (want[i % 4] != PoseWork::Identity) CHECK_EQ(static_cast<int>(ctx.items[i].world), worlds[i % 4]);
+    }
+    CHECK_EQ(pose.worldHits(), static_cast<size_t>(2));
+    CHECK_EQ(pose.worldSamples(), static_cast<size_t>(4));
+    CHECK_EQ(pose.samples(), static_cast<size_t>(8));
 }
 
 // ---------------------------------------------------------------------------------------------- negative

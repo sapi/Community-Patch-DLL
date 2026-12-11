@@ -396,6 +396,8 @@ not apply on the 5.5 i0 pin 8f588d2ea (CvGame.cpp, Lua/CvLuaSupport.cpp/.h; `git
 
 ### 6.8 Pin-move proposal for the MC (after beta 6; not done by this ticket)
 
+(2026-12-04: carried out by ticket 0960 on the 0.1b6h1 pins, with more fixes and the speed packages: 6.11.)
+
 Recommendation [I]: move both pins to the revised form at the next pin change. It reads every value the pinned form
 reads (6.3), plays identical games (6.4), compiles clean in both toolchains with the stricter const (6.7), needs no save
 change, is the form upstream's reviewer has accepted (6.5), and (6.6) does not give back any of the saving. Steps, in the
@@ -442,3 +444,306 @@ order the earlier pin moves ran them (0939's for 79e4e8100, `upstream-fix-batch-
   (6.8), not run here. The 32-bit identity was not run separately (the dumps of 6.3 are x64).
 - The crash of 6.6 (bug placeholder `0956-exe-crash-ui-load-huge55.md`, 0956 at the merge) is not root-caused.
 - Nothing pushed to the fork; the branches of 6.2 and the scratch trees live in `C:/c5-64bit-work/0929/fork` (6.8 step 1).
+
+### 6.11 The pin move (ticket 0960, 2026-12-04)
+
+Ticket 0960 (account B, impl-0960, branch `task-0960-pins-revised-13522` from main 2bbb352ae, merged with main 19d56e0fc;
+started 2026-12-04 11:58 EST, workstation; beta 7's take ran its heavy stages beside it). 6.8's steps on the pins of
+hotfix 0.1b6h1 (x64 d351d20b3, i0 fa720bb48), plus the fixes and speed packages the MC added to the same move.
+Scripts: `server/evidence/0960/` (copies of the work folder `C:/c5-64bit-work/0960/`).
+
+#### 6.11.1 The fork branches [C, 2026-12-04 12:06-12:31 EST]
+
+Own `--shared` clone `C:/c5-64bit-work/0960/fork` (`fork_setup.sh`; upstream's master and the PR heads fetched
+12:0x). Local branches, **not pushed** (the MC pushes, D322); committer the public handle (D329) on every commit,
+upstream authors kept, no cherry-pick lines; `make_branches.sh`, `fix_i0.sh`, `finish_x64.sh`, `pick_infokey.sh`,
+`commit_lines.sh`.
+
+Upstream state read 2026-12-04 12:1x (`gh api .../pulls/N`): #13725, #13732, #13733 **merged** into master on 2026-12-02
+(squash commits 5475edfaf, 883644a4e, a9343f76b: taken in that form; 5475edfaf and a9343f76b have the PR heads' diffs
+byte for byte, 883644a4e differs from head 25d210eaf only in hunk offsets); #13522 (head e789f930d), #13720 (fbf093eed),
+#13728 (f967433c1), #13737 (799a725c3, azum4roll's question of 2026-12-01 unanswered) **open**, latest heads taken.
+Update 2026-12-04 13:1x [C] (MC #30110): upstream **merged #13522** at 12:50 as master's squash commit e0be729c4 (parent
+8f0e709b8); its patch-id `7bbcdd6f...` equals e789f930d's, and the two diffs differ in nothing but index lines and hunk
+offsets (`check13522.sh`): the pick stays, and the pins now carry upstream master's form of #13522.
+
+| Branch | Head | Commits on the old pin |
+|---|---|---|
+| `i0-0960-pin-move` | **bcbb674b1e416f6840023a8e717c3757e5cfa719** (`Release-5.5-40-gbcbb674b1e`, fingerprint v1 5ded03c5...b044 485 files) | fa720bb48 + revert of 9a28b7cf2 (62cd49e91) + e789f930d (a80797f08) + #13725, #13732, #13733 (e6a702786, 271a78219, 517076aaf) + #13720, #13728, #13737 (960d2018b, 0016d58a3, bcbb674b1); every pick clean |
+| `x64-0960-pin-move` | **1e0c8d013dbc82b853ffb9f234b66c0023008957** (`Release-5.5-65-g1e0c8d013d`, fingerprint v1 72341adb...2f6f 497 files) | d351d20b3 + the same eight (6fee67cd0 ... 0323ccb64, clean) + 0964's `VP64_SPEED_POLICY` (d5e3cf44a, patch-id = bd553a7af's) + 0976's `VP64_SPEED_MISSIONARY` (43559fea2, re-authored, message without the ticket id; `VP64SpeedVerify.h` conflict below) + a marker header `VP64SpeedMissionary.h` (9b5ac7dd5) + ticket 5181's eight `VP64_SPEED_SMALLHEAP` commits (446a95b9b ... cd46c4752, re-authored, each patch-id equal to 14c410a23 ... 9e5b62b06) + one `#line` fix (1e0c8d013) |
+
+- **The speed packages are on the x64 pin only** [C]: the i0 pin has no `VP64SpeedVerify.h` (bd553a7af's pick on i0
+  stopped there: modify/delete), the 32-bit build (`build_vp_clang.py`) never sets a `VP64_SPEED_*` define, and the
+  danger package (2b70ae03d) set the pattern (x64 only, D104). Their code is behind defines that the 32-bit build
+  never sets, so carrying them on i0 would be dead code.
+- **On in the x64 build** by `tools/x64-dll/build.py` `MARKER_DEFINES` (MC #30041): `VP64SpeedSmallHeap.h` ->
+  `VP64_SPEED_SMALLHEAP` (after the deferred-diplomacy row), `VP64SpeedPolicy.h` -> `VP64_SPEED_POLICY`,
+  `VP64SpeedMissionary.h` -> `VP64_SPEED_MISSIONARY`; a source without those headers keeps its compile line
+  (`tools/x64-dll/tests/test_marker_defines.py` 14 passed). 0976's commit has no header of its own, hence the marker
+  commit (a header no file includes).
+- **`VP64SpeedVerify.h` conflict** [C]: 0964 and 0976 add their four define lines at the same place of `WriteInfo`;
+  kept both (policy first), then `#line 211`, so the lines after them keep d351d20b3's numbers (0964's own commit had
+  shifted them by 12 with no `#line`).
+- **`#line` check** [C] (`linecheck.py`, `out/linecheck.out`): every `#line N` the packages add must be followed by
+  line N of the file without them (0323ccb64, the last upstream pick). 44 directives; 2 were wrong before the fix:
+  5181's `getInfoTypeForString` block in `CvGlobals.cpp` named 7969/7970, but e789f930d adds one line above it
+  (`Lazy2DArray::FreeZeroTables` in `CvGlobals::uninit`); 1e0c8d013 makes them 7970/7971. After it: 44 OK, 0 BAD. A
+  package written on one pin and picked onto a pin whose upstream picks change the same file needs this check.
+- 6.8 step 2's `carry.tsv` row 94 is the 5.4.8 series' (71381245e on Release-5.4.8) and is left as it is: this move is
+  of the 5.5 pins; the 5.4.8 installer's branches keep their own form.
+
+#### 6.11.2 Gates without a build [C/L, 2026-12-04 12:2x-12:4x EST]
+
+- **-ia patch** [L]: `iapatch.py --fork <clone> --commit bcbb674b1 --patch ia-fa720bb48.patch`: 1 of 1 apply, 26
+  files; copied as `tools/release/ia/ia-bcbb674b1.patch` (SHA-256 `3b267270...`, the same bytes) with its README row.
+- **Purity re-audit** [C/L]: 2 rows dropped and re-audited by hand, both still pure; re-baselined at 1e0c8d013
+  (`proxy-design.md` 17.5d).
+- **leave-out.tsv**: the 9a28b7cf2 line of `tools/export/evidence/0948/leave-out.tsv` (D339) removed (a comment line
+  says so); D344 ended pr-dll pushes, so no branch is rebuilt from it.
+
+#### 6.11.3 Builds and the retrain [L, 2026-12-04, workstation, MC-B's GO #30088/#30192, one link at a time]
+
+| Step | When (EST) | Result |
+|---|---|---|
+| i0 32-bit release of bcbb674b1 (`build_x86.sh`: 0902's `build_x86.sh` through `quietlock.py run` and the link place) | 13:48-13:54 | compile 119 s, link 264 s, 0 warnings; DLL **`5559a2621624894d1dfe61f0cae6388ecbce55ecadca978d5f093db9ebc5b88d`**, 13,481,984 B (+4,608 B over fa720bb48's 13,477,376), "Release-5.5-40-gbcbb674b1e Clean"; with its PDB in `F:/c5-64bit-work/0960/layouts/i0ship-bcbb674b/` for the MC |
+| x64 pgo-instr of 1e0c8d013 (`instr.sh`: `build.py --config pgo-instr --shorten --jobs 8`, stubs of `keep/pins-5.5`) | 13:55-14:04 | marker defines `VP64_HIDDEN_EMBARK, VP64_SPEED_DANGER, VP64_SPEED_DANGER_DG7, VP64_DEFER_AI_DIPLOMACY, VP64_SPEED_SMALLHEAP, VP64_SPEED_POLICY, VP64_SPEED_MISSIONARY`; compile 84 s, 0 errors; narrowing 799 sites / baseline 808, **0 new**; link 343.5 s, peak private 12,157 MB; repeatability OK (188 inputs); DLL `be669e7d54a1220f82d6d0525127e5547b259511bca274b174e45c17f684797b`, 39,107,072 B |
+| training G, L, S (`train.sh`: `train.py --release Release-5.5`, saves 0981's copies, template the 0.1b6h1 ship bin `F:/c5-64bit-work/5087/ship/bin`) | 14:06-14:08 | G 350->355 passed (8.09 s/turn instrumented), L 200->210 passed (4.20 s/turn), S 0->50 passed (0.219 s/turn); Lua errors 0 |
+| merge | 14:08 | **`vp64-1e0c8d013.profdata`, 11,245,280 B, SHA-256 `6971b8266a4b21ca907c6ab014eadad67dab262e672de8431cc122b06abd2fdd`**, 47,448 functions (126d6de1a's: 47,436); kept in `C:/c5-64bit-work/keep/pgo/` with a README line; deps/dll.lock `profile`/`profile-file` and `tools/x64-dll/pgo/pgo.lock` |
+| check_profile | 14:08 | FAILED on the known false positives only (text form `provenance: disassembl` = `CvPlayer::disassembleSpaceship`; binary form `_N@Z.d`/`_N@Z.p`; release-builds.md 14); 0944's private-set scan: 5 terms, **hits none** |
+
+Link 3 (release-pgo) is held (MC-B #30227): ticket 5214 (upstream #13778, a culture-bomb crash) rides on these heads
+too, and a profile is bound to the pin commit, so the i0 link, the pgo-instr link and the training run again on the
+heads with 5214, then the release-pgo link. (The table above is therefore of superseded heads; its profile
+`vp64-1e0c8d013.profdata` stays in `keep/pgo` but is not the locked one.)
+
+#### 6.11.4 The final heads: 5214's #13778 and 5217's #13779 on top [C/L, 2026-12-04 14:2x-15:xx EST]
+
+- **5214** (upstream #13778, culture bombs skipped when no city receives the tiles; CvUnit.cpp +3; author kept) was
+  picked by its own implementer onto these heads and pushed as `x64-5214-culture-bomb-no-city-0960` 496cba85a /
+  `i0-5214-culture-bomb-no-city-0960` 577716785, both fast-forwards; taken by fast-forward (`take5214.sh`). Then **5217**
+  (upstream #13779, fallout restored when a nuclear blast hits an empty area; CvUnitCombat.cpp +4/-6; author kept) the
+  same way: `x64-5217-nuke-fallout-empty-area` **e52cc6540e69730972e738fde4252a1913360424** (`Release-5.5-67-ge52cc6540e`,
+  fingerprint v1 3c0272b1...2a34 497 files) and `i0-5217-nuke-fallout-empty-area` **91b71e458089f9d661794cc2ccdca86a6bed9e70**
+  (`Release-5.5-42-g91b71e4580`, v1 45519642...cf01 485 files) (`take5217.sh`). These are the heads the locks name.
+- At each new head [C]: the `#line` check 44 / 0 wrong; purity derive 169 kept / 0 dropped (AUDITED_AT moved to
+  e52cc6540, baseline 0 unresolved, identical to 496cba85a's in all 169 entries); the -ia patch applies (renamed
+  `ia-91b71e458.patch`, the same bytes).
+- The i0 link of 577716785 (14:30-14:36, `445a0132...`) was made before 5217 came and is superseded too.
+
+| Step | When (EST) | Result |
+|---|---|---|
+| i0 32-bit release of 91b71e458 | 14:43-14:51 | compile 85 s, link 365 s, 0 warnings; **`020f32cc8ab67b47af389efea5d4e8d45f263aa8a0bb42b54d1271890886ed9b`**, 13,481,984 B, "Release-5.5-42-g91b71e4580 Clean"; `F:/c5-64bit-work/0960/layouts/i0ship-91b71e45/` with its PDB |
+| x64 pgo-instr of e52cc6540 | 14:52-14:58 | the seven marker defines; 0 errors; narrowing 799 / 808, **0 new**; link 320.9 s, peak private 12,153 MB; repeatability OK; `6a3fa6b8f771ab73f16ee113f8d34d60b352e7ce46347ea8ff691b67114f4dc9`, 39,107,584 B |
+| training G, L, S (after 5097's live journey arm ended, MC-B #30308/#30334; beside 5097's headless D10) | 15:34-15:35 | all passed, Lua errors 0 |
+| merge | 15:35 | **`vp64-e52cc6540.profdata`, 11,245,280 B, SHA-256 `710bc2763fbb72055daa9f5202ecbe30d88a2ba0ba920305a8826532fd2efb33`**, 47,448 functions; kept in `keep/pgo` with a README line; deps/dll.lock and `pgo.lock`. check_profile: the same known false positives only; private-set scan: hits none |
+| x64 release-pgo (`relpgo.sh`: `build_all.py --config release-pgo --offline`, the take's form) | 15:37-15:44 | build_all OK in 401 s (dll 341 s, link 286.7 s, peak private 10,935 MB); PGO diagnostics all 0; **retrain rule current (0 of 47,448 unmatched)**; narrowing 0 new; smoke "Supporting 22 major civilizations", "Release-5.5-67-ge52cc6540e Copy"; DLL **`9ffe8f9bc3096171da8721cce5d75ef2fe1f65f9281ca681f761baf34cb32706`**, 19,173,888 B (+34,816 B over 126d6de1a's release-pgo 19,139,072) |
+| `build_server.py` over it, with the proxy | 15:44-15:51 | proxy step 7 (the full purity test at the source): **98/98 passed in 300 s**; build_proxy OK, proxy `a51eed30...`, 1,846,784 B; server.exe `b7badd53...`; bin `F:/c5-64bit-work/0960/srv-pgo/bin` |
+| the take's PGO gates (`server/evidence/0960/pgo_gates.py`: 0981's script with the descriptor field `pgo_commit_override` that `pgo_plan` reads since 5087) | 15:5x | `pgo_plan` e52cc6540 no stop, `pgo_check_built` no stop; 496cba85a, 1e0c8d013, d351d20b3 stop ("the locked profile was trained on e52cc6540"): **PGO GATES OK** (`out/pgo_gates.txt`) |
+
+**Identity against the old pin** [L] (`ident.sh`, `tools/x64-dll/pgo/identity.py --release Release-5.5 --sets G,L,S`,
+15:52-15:55; arms old = the 0.1b6h1 x64 DLL of d351d20b3 (`F:/c5-64bit-work/5087/ship/bin`, `250d5509...`, release-pgo
+with 126d6de1a's profile), pgo = `9ffe8f9b...`, instr = `6a3fa6b8...` with its training runs; the same template bin;
+evidence `F:/c5-64bit-work/0960/ident/`, log `F:/c5-64bit-work/0960/logs/ident.log`; every build and run log of this
+ticket is in `F:/c5-64bit-work/0960/logs/`, not committed: they hold machine paths):
+
+| Window | Rows | old = pgo | old = instr | pgo = instr |
+|---|---|---|---|---|
+| G 350-355 | 56,752 in 15 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+| L 200-210 | 64,684 in 16 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+| S 0-50 | 20,249 in 16 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+
+The row counts equal 0981's (16.2) and 0929's (6.4) on every window: the revised #13522, the six upstream fixes,
+#13778, #13779 and the three speed packages change no play of these windows [L]. #13720's thread rule does not change
+these headless games either: the server answers `IsGameCoreThread` true only inside `Update` (server-host.md), and
+nothing in these windows rebuilt the danger plots outside it [I: inferred from the identical rows]. The autoplay times
+the identity runs print (old / pgo: G 7.09 / 6.12 s per turn, L 2.96 / 2.42, S 0.171 / 0.119) are an indication from
+one run each on a busy workstation, not a timing result (PERFORMANCE.md, COMMON 23); the speed packages' own
+measurements are `../08-performance/turn-time-0964.md`, `turn-time-0976.md` and ticket 5181's.
+
+**D24 save test (D10)** [L] (`d24.sh v1`: `tools/d10/run_d10.py --games tiny,standard --allow-subset --jobs 4`,
+`C5_RELEASE=Release-5.5`, x86 = the i0 release `020f32cc...` of 91b71e458, x64 = `srv-pgo/bin` with `9ffe8f9b...`;
+15:56-16:12, beside other teams' work; report `F:/c5-64bit-work/0960/d24-v1/report.txt`): **PASS**, tiny and standard,
+parts 1, 2 and 3 each (part 1: writer identity, IDENTICAL UNDER EXCEPTIONS (the version string) on every pair and
+IDENTICAL on all four round trips per game; part 2: x86 direct = x64 direct, tiny 32,901 rows, standard 364,463 rows in 16
+tables; part 3: each side continues the other's save identically). Huge not run (as 0939, 0981). So #13720's thread
+rule, which the 32-bit headless host does not see (it answers `IsGameCoreThread` true always), makes no x86/x64
+difference in these games either [L].
+
+#### 6.11.5 The other gates, and what is not verified [L/C, 2026-12-04 16:1x-16:25 EST]
+
+- **Proxy model** [L] (`model.sh`: `proxy/gen/regen_model.py --src <plain copy of e52cc6540> --lock deps/dll.lock
+  --write`, 204 s): `interfaces.json` EQUAL, `slot-proof.json` EQUAL, `policy-table.tsv` EQUAL, generated runtime EQUAL;
+  `lua.json`/`model.json` differ only in source line numbers (one line more in `Lua/CvLuaCity.cpp` from #13732) and the
+  source commit: with `line`, the commit and the path-dependent counts removed, the two `lua.json` are equal (checked by a
+  JSON walk). The written model files are committed.
+- **test_proxy_rt** on the new build (`--build F:/c5-64bit-work/0960/srv-pgo`): **245/245** in 183 s.
+- **Tool tests** (`tests.sh`): `tools/x64-dll/tests` 195 passed (with `test_marker_defines.py`'s new case),
+  `test_take_release_pgo.py` 15, `test_iapatch.py` 21, `test_purity_drops.py` 19, `tools/d10/tests` 74, `proxy/gen/tests`
+  34. The export check of the two locks (`tools/export/check.py --tree`, as 0774): PASS, 0 findings.
+- **K57** in `../06-tooling-and-workflows/known-crash-causes.md`: #13728 and #13732 (as the ticket asked for #13728).
+- **Not verified.** No live game on the product path (the gates are headless, as 0939's and 0981's were); the huge D24
+  game; the 43-civ build of these pins; the speed packages' combined speed (each was measured alone on an older pin;
+  the identity runs' times above are indications); #13720 under a real UI thread (the EXE's path preview and tooltips
+  now read the last danger plots until the next `Update`: upstream's stated behaviour, not observed here); #13737's
+  turn-0 city screen gain (upstream's numbers only). The lock's `tools`/`verified`/`release` keys still describe
+  a2627c8ac's take, as after every pin move since 0854: the next take writes them. Nothing pushed by 0960: the
+  local branches `x64-0960-pin-move` / `i0-0960-pin-move` equal 5217's pushed `x64-5217-nuke-fallout-empty-area` /
+  `i0-5217-nuke-fallout-empty-area`, so the MC can fast-forward `x64-vp55-defer-render-events` (now 126d6de1a) and
+  `i0-vp55` (77812123a) to e52cc6540 / 91b71e458, or push the 0960 names at those SHAs (D322). The release layout of
+  the x64 DLL is the take's job; the i0 release layout is in `F:/c5-64bit-work/0960/layouts/i0ship-91b71e45/`.
+
+### 6.12 The pin move rebuilt on beta 7's released pins (ticket 0960's successor, 2026-12-05)
+
+**Why [C].** MC #30774 (2026-12-05 00:0x) held 6.11's branch: its heads sat on 0.1b6h1's pins (x64 d351d20b3, i0
+fa720bb48), and by patch id they carried only 4 of the 17 commits of beta 7's released line d351d20b3..35ed84e90
+(x64) / fa720bb48..74b8a6bf1 (i0, 18 commits with #13754's i0-only EBP walk). D346 makes the released line the base
+of every later pin. So 6.11's heads e52cc6540 / 91b71e458 were never locked on main; this section's heads replace them.
+Successor impl-0960r, branch `task-0960-pins-on-release-line` (from 6.11's 429d90ce7, merged with main 5b2daf8f2,
+then 80b55984d). Scripts: `server/evidence/0960/rebuild/` (copies of `C:/c5-64bit-work/0960/r2/`).
+
+#### 6.12.1 Per-commit table: the released line against upstream [C, 2026-12-05 00:3x-00:5x EST]
+
+Upstream (VoxPopuliTeam/Vox-Populi, D378) fetched read only into 0960's own clone at 00:3x (`fetch.sh`; master
+e0be729c4, unchanged since 6.11's update) and every pull request's state read with `gh api` (`prstate.sh`,
+`prstate.txt`). `pids.sh` takes `git patch-id --stable` of every commit of the released lines, of 6.11's heads, of each
+PR's commits over its merge base and of master's squash commits; `table.py` lists, per commit, every other commit with
+the same patch id (`patch-id-table.txt`).
+
+| Released x64 commit (i0 twin) | Upstream | Same patch id as | In the rebuilt pins |
+|---|---|---|---|
+| 9e76bea9b (768c48256) embarked sight refresh | #13740 open | PR head da9a5c952 | kept |
+| a6a934c7d (09cdbd0d1) no-missionary civilizations | #13757 open | PR head 0d67060af | kept |
+| - (fcb96e4c3, i0 only) crash handler EBP walk | #13754 open | PR head c09e26dba | kept (i0) |
+| f84c263d0 (5eb924b25) | #13731 merged | master c1dcb6ba7 | kept |
+| a97e5eb0a (cd4b7f345) | #13725 merged | master 5475edfaf, 6.11's 1a63b1da2 | kept; 6.11's pick dropped |
+| 52f500fb2 (4bd0027c0) | #13732 merged | master 883644a4e, 6.11's 68309d426 | kept; 6.11's pick dropped |
+| 26da8bfd5 (825dd8bae) | #13733 merged | master a9343f76b, 6.11's 4aa979486 | kept; 6.11's pick dropped |
+| 0b61a791c (35c4ed874) | #13722 merged | master b765f9d20 | kept |
+| 9e1c90083 (ff3a98a40) | #13719 merged | master 00833805b | kept |
+| 293268179 (62fb16d79) | #13746 merged | master 8f0e709b8, PR head 4120e9fff | kept |
+| abab951c2 (6e27faf10) | #13747 open | PR head c5997bc52 | kept |
+| 691d75577 (d501a19a0) net-message guards (K51) | ours (5132) | - | kept |
+| 93d733ba9 (02d0f7e20) | #13761 open | PR head bc7817fc7 | kept |
+| c56d45f3a (a520dbfe7) | #13763 merged | master 3537ba4bf | kept |
+| 59478fe41 (0026402b5) | #13764 merged | master 00af66c14 | kept |
+| 85dd5e8ca (85780a8d4) | #13765 merged | master f0209e59c | kept |
+| 9455eae6c (ded1ba2c5) | #13766 open (no merge commit) | none: head e272c8b08 differs in one context line only (#13763's rename of `GAMEEVENT_CityFlipRecipientChance` sits above the hunk; `git range-diff`, `diff13766.sh`) | kept |
+| 35ed84e90 (74b8a6bf1) | #13778 open | PR head 6e6002e42, 6.11's 496cba85a | kept; 6.11's pick dropped |
+
+**Result: every released commit is kept; none is replaced by an upstream form.** Each merged one has the patch id of
+master's squash commit exactly, and each open one has the patch id of its current head (no head moved since it was
+taken). 6.11's picks of #13725, #13732, #13733 and #13778 are dropped as duplicates (the same patch id is already on the
+line).
+
+#### 6.12.2 The fork branches [C, 2026-12-05 00:4x-00:53 EST]
+
+`make_branches.sh` in 0960's clone: plain `git cherry-pick` of 6.11's own commits onto the released pins, in 6.11's
+order, without the four duplicates (authors and author dates kept, committer the public handle, D329; 0 cherry-pick
+lines). Every pick clean. Local branches, **not pushed** (the MC: push under new names after the identity passes,
+#30839).
+
+| Branch | Head | Commits on the released pin |
+|---|---|---|
+| `x64-0960-on-0.1b7` | **bc9f5dde3b4ca9f491ebb0734a93fa21ce3e2e06** (`Release-5.5-81-gbc9f5dde3b`, fingerprint v1 4a7329b5...00c0 497 files) | 35ed84e90 + revert of 9a28b7cf2 (8644b9894) + #13522 (6e0d33605) + #13720, #13728, #13737 heads (fc5a02a31, d56f880ae, 76ffde2e3) + policy (917d4dfba), missionary (319856080) and its marker (8236b9755) + 5181's eight (2d3258f5c ... 6a24df0a5) + the CvGlobals.cpp `#line` fix (daa83faf4) + #13779 (b5d43bce7) + **a new `#line` fix in CvCity.cpp (bc9f5dde3)** |
+| `i0-0960-on-0.1b7` | **536ab00f14d56567078b1e9738582f3824621e64** (`Release-5.5-56-g536ab00f14`, v1 7a5bba67...5980 485 files) | 74b8a6bf1 + revert (74edbb97e) + #13522 (e665816e5) + #13720, #13728, #13737 (046e4b8b7, 3493c8d8d, 401a6ad54) + #13779 (536ab00f1) |
+
+- **The new `#line` fix** [C] (`linecheck.sh`, the 6.11.1 check against 76ffde2e3, the last upstream pick): 4 of 44
+  directives were wrong after the picks: the released #13757 pick (a6a934c7d) adds four lines to `CvCity.cpp` above
+  two of 5181's blocks (`HasAccessToArea`, `getYieldRateTimes100`), so `#line 16254/16255/23107/23108` became
+  16258/16259/23111/23112 (`fix_lines.py`, commit bc9f5dde3, public handle). After it: 44 directives, 0 wrong. The
+  rule of 6.11.1 holds again: a package with `#line` directives picked onto a line whose other commits change the same
+  file needs this check.
+- **Tree check** [C] (`treecheck.sh`): the x64 head's tree equals `git merge-tree --merge-base d351d20b3 e52cc6540
+  35ed84e90` (6.11's head merged with the released pin, rc 0) except that `#line` fix (CvCity.cpp, 4 lines); the i0
+  head's tree equals the same merge of 91b71e458 with 74b8a6bf1 exactly. Both heads have the released pins as
+  ancestors. The x64 diff over the released pin names the i0 diff's 27 files plus the speed packages' 16.
+- **Purity** [C/L] (`purity.sh`): derive at bc9f5dde3 against beta 7's baseline (AUDITED_AT 35ed84e90): 167 kept, 2
+  dropped, the same two rows and cause as 6.11.2 (`IsOption`, `CountNumHumanGameTurnActive`: callee `GetGameOption`
+  changed by #13737). 6.11's hand audit holds: `CvPreGame.cpp/.h`, `CvGame.cpp` and `CvDllGame.cpp` are byte-equal
+  between e52cc6540 and bc9f5dde3, and no hunk of the release line touches `isHuman`, `isPitBoss` or `GetGameOption`
+  (`auditcheck.sh`). AUDITED_AT = bc9f5dde3; `--make-baseline`: 169 entries, 0 unresolved; `cmp_baselines.py` against
+  beta 7's baseline: 167 identical (66 with moved lines), the 2 re-audited rows differ; derive again: 169 kept, 0
+  dropped; `gen_pure_list.py --check` holds; `test_purity_drops.py` 19 passed, with `C5_VP_RELEASE=5.4.8` 18 + 1 skipped.
+- **Proxy model** [L] (`model.sh`: `regen_model.py --src <plain copy of bc9f5dde3> --lock deps/dll.lock --write`, 512 s
+  on a loaded machine): **EQUAL in every file** (interfaces, slot proof, lua, model, policy table, generated runtime);
+  only the source commit and the path-dependent counts change. (6.11's lua.json moved lines for #13732; that line is
+  now beta 7's already.)
+- **-ia patch** [L]: `iapatch.py --fork <clone> --commit 536ab00f1 --patch ia-74b8a6bf1.patch`: 1 of 1 apply, 26
+  files; copied as `tools/release/ia/ia-536ab00f1.patch` (SHA-256 `3b267270...`, the same bytes) with its README row.
+
+#### 6.12.3 Builds and the retrain [L, 2026-12-05, workstation, MC-B's GO #30978 after 5097s2b's journey, one link at a time, LTO START/END posts on 0136]
+
+| Step | When (EST) | Result |
+|---|---|---|
+| i0 32-bit release of 536ab00f1 (`build_x86.sh`: 0902's `build_x86.sh` in the clean fork worktree, through `quietlock.py run` and the link place) | 03:12-03:20 | cpps 139 s, link 284 s, 0 warnings; DLL **`24bd72df0fea0179f1e33ee0b7b10be84af1464f4f34162e1f155c88670fad61`**, 13,487,104 B (+5,120 B over 6.11's 91b71e458 build), "Release-5.5-56-g536ab00f14 Clean"; with its PDB in `F:/c5-64bit-work/0960/r2/layouts/i0ship-536ab00f/` for the MC |
+| x64 pgo-instr of bc9f5dde3 (`instr_train.sh`: `build.py --config pgo-instr --shorten --jobs 8`, stubs of `keep/pins-5.5`) | 03:21-03:30 | the seven marker defines (`VP64_HIDDEN_EMBARK, VP64_SPEED_DANGER, VP64_SPEED_DANGER_DG7, VP64_DEFER_AI_DIPLOMACY, VP64_SPEED_SMALLHEAP, VP64_SPEED_POLICY, VP64_SPEED_MISSIONARY`); compile 73 s, 0 errors; narrowing 799 / 808, **0 new**; link 360.5 s, peak private 12,141 MB; repeatability OK (188 inputs); DLL `cfae28a31438e25429e82bca79697b451021fbfadf2f11cc74a446bd75535077`, 39,110,144 B |
+| training G, L, S (`train.py --release Release-5.5`, saves 0981's copies, template beta 7's released bin, copied from 5083r's cut3 take to `F:/c5-64bit-work/0960/r2/b7bin`, DLL b6246f42..., server.exe 65035121...) | 03:30-03:32 | G 350->355 passed (9.50 s/turn instrumented), L 200->210 passed (4.89 s/turn), S 0->50 passed (0.269 s/turn); Lua errors 0 |
+| merge | 03:32 | **`vp64-bc9f5dde3.profdata`, 11,245,856 B, SHA-256 `9766958fb7d40d8990d426e3b78e682336261f3b29dd1a969812a90633b91708`**, 47,450 functions; kept in `C:/c5-64bit-work/keep/pgo/` with a README line; deps/dll.lock `profile`/`profile-file` (`lockprofile.py`) and `tools/x64-dll/pgo/pgo.lock` |
+| check_profile | 03:32 | FAILED on the known false positives only (`provenance: disassembl`; binary `_N@Z.d`/`_N@Z.p`; release-builds.md 14); 0944's private-set scan (author file `keep/fork-author.txt`; `0759/author.txt` is gone): 5 terms, **hits none** |
+| x64 release-pgo (`relpgo.sh`: `build_all.py --config release-pgo --offline`, the take's form) | 03:34-03:44 | build_all OK in 606 s (dll 417 s, link 311.7 s, peak private 10,927 MB); PGO diagnostics all 0; **retrain rule current (0 of 47,450 unmatched)**; narrowing 0 new; smoke "Supporting 22 major civilizations", "Release-5.5-81-gbc9f5dde3b Copy"; DLL **`343333930c620979d6c38d73a30f0734c975aa584dc2f1267eebaf8e7a1cf77f`**, 19,171,840 B |
+| `build_server.py` over it, with the proxy | 03:44-03:51 | server OK in 164 s; proxy step 7 (the full purity test at the source): **98/98 passed in 160 s**; build_proxy OK, proxy `0b3af025...`, 1,846,784 B; server.exe `ee255619...`; bin `F:/c5-64bit-work/0960/r2/srv-pgo/bin` |
+
+#### 6.12.4 Identity against beta 7's released x64 DLL, the D24 save test, the tool tests [L, 2026-12-05]
+
+(Account B stopped on its usage limit at about 04:00 and came back at 11:3x; the headless steps ran after MC-B's GO
+#31238 behind 5226's rule A END, one at a time through `quietlock.py run`.)
+
+**Identity** (`ident.sh`, `tools/x64-dll/pgo/identity.py --release Release-5.5 --sets G,L,S`, 12:00-12:05; arms old =
+**beta 7's released x64 DLL of 35ed84e90**, `b6246f42...` (the cut3 take's bin `C:/c5-64bit-work/5083r/std/hot/build/
+x64-35ed84e9/bin`, named by MC #30839, copied to `F:/c5-64bit-work/0960/r2/b7bin` and its hash checked; release-pgo with
+126d6de1a's profile under the override), pgo = `34333393...`, instr = `cfae28a3...` with its training runs; template
+bin the same beta 7 bin; evidence `F:/c5-64bit-work/0960/r2/ident/`):
+
+| Window | Rows | old = pgo | old = instr | pgo = instr |
+|---|---|---|---|---|
+| G 350-355 | 56,752 in 15 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+| L 200-210 | 64,693 in 16 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+| S 0-50 | 20,249 in 16 tables | **IDENTICAL** | **IDENTICAL** | IDENTICAL |
+
+The revised #13522, #13720, #13728, #13737, #13779 and the three speed packages change no play of these windows on top of
+beta 7 [L]. L has 64,693 rows where 6.11 (on d351d20b3) had 64,684: beta 7's own commits change that window (its old arm
+is beta 7 too, so the comparison is like with like). Times printed by the runs are indications on a busy machine, not a
+timing result.
+
+**D24 save test (D10)** [L] (`d24.sh v1`: `tools/d10/run_d10.py --games tiny,standard --allow-subset --jobs 4`,
+`C5_RELEASE=Release-5.5`, x86 = the i0 release `24bd72df...` of 536ab00f1, x64 = `srv-pgo/bin` with `34333393...`;
+12:05-12:27; report `F:/c5-64bit-work/0960/r2/d24-v1/report.txt`): **PASS**, tiny (693 s) and standard (1,310 s),
+parts 1, 2 and 3 each (part 1: writer identity, IDENTICAL or IDENTICAL UNDER EXCEPTIONS (the version string) on every
+pair; part 2: x86 direct = x64 direct, tiny 32,901 rows, standard 364,228 rows in 16 tables; part 3: each side continues
+the other's save identically). Huge not run (as 0939, 0981 and 6.11).
+
+**Tool tests** [L] (`tests.sh`, 12:28-12:33): `tools/x64-dll/tests` 195 passed, `test_take_release_pgo.py` 15,
+`test_iapatch.py` 21, `test_purity_drops.py` 19, `tools/d10/tests` 74, `proxy/gen/tests` 34. **PGO gates** (6.11's
+`server/evidence/0960/pgo_gates.py`): `pgo_plan` bc9f5dde3 no stop, `pgo_check_built` no stop; 35ed84e90 and e52cc6540
+stop ("the locked profile was trained on bc9f5dde3"): PGO GATES OK. Export check of the two locks
+(`tools/export/check.py --tree` on a copy holding only them): PASS, 0 findings.
+
+#### 6.12.5 Push, and what is not verified
+
+- **Pushed** 2026-12-05 12:3x (MC #30839: after the identity, under new names; `push.sh`, no `--force`, no existing
+  branch changed; the commit messages over the released pins carry no internal id and no cherry-pick line):
+  `x64-0960-on-0.1b7` = bc9f5dde3, `i0-0960-on-0.1b7` = 536ab00f1 (`git ls-remote` shows both). The MC fast-forwards
+  `x64-vp55-defer-render-events` / `i0-vp55` to them at its judgement (each is a descendant of beta 7's released pin).
+- 6.11's local branches `x64-0960-pin-move` / `i0-0960-pin-move` (e52cc6540 / 91b71e458, on d351d20b3 / fa720bb48) are
+  superseded; they stay in 0960's clone only. Their profile `vp64-e52cc6540` and i0 build `020f32cc...` were never locked.
+- **Not verified**: a live product-path game; the Huge D24 game; the 43-civ build of these pins; the speed packages'
+  combined speed; #13720 under a real UI thread (as 6.11.5). The lock's `tools`/`verified`/`release` keys still describe
+  an older take, as after every pin move: the next take writes them. The x64 release layout is the take's job; the i0
+  release layout is `F:/c5-64bit-work/0960/r2/layouts/i0ship-536ab00f/`.
+
+#### 6.12.6 The merge gate: rule A, the full run_all [L, 2026-12-06 06:34-07:41 EST]
+
+MC #31272 / MC-B #31273: `run_all.py` WITHOUT `--only` plus `tools/d10/tests/test_pin_defaults.py`, alone in the rule A
+queue (MC-B's GO after impl-5320's LTO END), `rulea.sh` (through `quietlock.py run`, below-normal priority, output on C:
+`C:/c5-64bit-work/0960/r2/rulea/`), head 2190d39d6 = 78808bb37's tree + main fb71d34dc (0960 changes nothing under
+`server/` but its evidence, nor `render/`, `shell/`, `models/`). 14 suites (unchanged-vs-main needs `--main`): **12 PASS**
+(render-host 321, cut-tap 1, decal-tap 14, ice-reader 11, overlay-reader 41, shadow-reader 40, fow-scene 3, overlay-scene 3,
+shadow-ice-scene 6, water-scene 29, scenebundle-programs 5, scenebundle-py 42); **2 FAIL, both main's**:
+- offline-equals-live 17 passed, 1 failed: only `C5H-0742-OVERTAKE_0009` (frame 1497 equal, 1547-1897 differ); its 9
+  COMPARE lines equal main's recorded ones over every recorded character (`cmp_overtake.py` against
+  `perf/evidence/5239/rulea-main-oel.txt`): clean under the OVERTAKE rule (5262).
+- forest-scene 2 passed, 1 failed: `test_forest_scene_every_case_is_listed_here` [C]: main's `test_forest_scene.cpp`
+  lists 5226's two new cases `shadow_async` and `shadow_async_off_fails` (both PASS in this run), main's
+  `test_forest_scene.py` `CASES` does not (at fb71d34dc and at 194410d77). A main defect from 5226's merge 7772d2e72, not
+  0960's.
+`test_pin_defaults.py`: 6 passed.

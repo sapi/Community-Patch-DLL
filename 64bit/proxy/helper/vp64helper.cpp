@@ -12,6 +12,7 @@
 //   vp64helper terrain-cap on|off|status [--graphics <GraphicsSettingsDX11.ini>] [--config <config.ini>]
 //   vp64helper report [--config <config.ini>] [--options <vpproxy.ini>] [--vp64-options <VP64Options.ini>] [--no-ui]
 //   vp64helper                 (no argument, no console: a double-click in Explorer) asks, then makes the report
+//                              (ticket 0930: under Wine with no argument always, console or not; see UnderWine)
 //
 // report  (ticket 0861) the diagnostic report on demand, for a problem that is not a failure (a wrong picture, a
 //         stutter): the error report's kind of folder, made by the player after the game. Written to
@@ -126,6 +127,7 @@
 #include "../../shell/common/vp_overlays.h"  // header only, by path (ticket 0877: RTSS and the known overlays)
 #include "../../shell/common/vp_adapters.h"  // header only, by path (ticket 0942: the DXGI adapters; dxgi.dll by name)
 #include "../../shell/common/vp_build_origin.h"  // header only, by path (ticket 0953: the DLL build's origin)
+#include "../../shell/common/vp_native_machine.h"  // header only, by path (ticket 5365: the native machine, IsWow64Process2)
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -139,8 +141,10 @@
 namespace
 {
 const wchar_t* const kTitle = L"Vox Populi 64-bit patch: error report";
+// D393/D394 (ticket 5382): the patch's issues are on its repository in the VoxPopuliTeam organisation (was the owner's
+// fork, D337); an options file's handin= still replaces this line
 const wchar_t* const kDefaultHandin =
-	L"Hand it in as a new issue with the report attached: https://github.com/artemigkh/Community-Patch-DLL/issues/new";
+	L"Hand it in as a new issue with the report attached: https://github.com/VoxPopuliTeam/VP64/issues/new";
 const wchar_t* const kPublic =
 	L"Issues there are public: look the report over before you attach it, and leave out anything you do not want to share.";
 const wchar_t* const kDefaultSummary =
@@ -171,6 +175,15 @@ const char* const kStageSaveIncomplete = "save-incomplete";
 const wchar_t* const kSaveIncompleteHead =
 	L"This save file is incomplete, so the game could not load it: the game stopped while it was writing this save. The "
 	L"64-bit patch stays on.";
+// Ticket 5371 (from 5367, fork #68): stage multiplayer, code mixed-lobby (proxy_rt.cpp MixedLobbyRoute): another machine
+// of a network game is not running the 64-bit patch, so the proxy ended the game before the EXE's sync compare could
+// crash. Not a failure of the patch on this computer: its own first line, and the D240 choice worded for this case
+// ("Remove 64bit patch" is how this computer joins a game of players without the patch; "Close" keeps it on).
+const char* const kStageMultiplayer = "multiplayer";
+const wchar_t* const kMixedLobbyHead =
+	L"A player in this multiplayer game is not running the 64-bit patch, so the game was ended before it could crash. "
+	L"Games that mix players with and without the patch are not supported yet: play with the 64-bit patch on every "
+	L"machine or on none. This is not a failure of the patch on this machine.";
 const wchar_t* const kRemoveLabel = L"Remove 64bit patch";   // D240 (ticket 0682): the failed popup's opt-in off switch
 // D240 (ticket 0682, MC #10736): the exe-build stage keeps the switch-off, and its popup says why.
 const wchar_t* const kExeBuildHead =
@@ -1042,7 +1055,11 @@ void ReportLines(Popup& p, const std::wstring& reportArg, const std::wstring& op
 			p.lines.insert(p.lines.begin(), std::wstring(kReasonHead) + why);
 			if (!sum.empty()) sum = L"Details: " + sum;
 		}
-		p.lines.push_back(sum.empty() ? std::wstring(kDefaultSummary) : sum);
+		// Ticket 5371: the mixed-lobby stop's summary (proxy_rt.cpp kMixedLobbyWords) says what kMixedLobbyHead says, in
+		// nearly the same words; the popup does not say it twice (the file stays in the report folder). Without the file
+		// the default summary (what the report holds) is shown as for every stage.
+		const bool headSaysIt = st == kStageMultiplayer && why.empty() && !sum.empty();
+		if (!headSaysIt) p.lines.push_back(sum.empty() ? std::wstring(kDefaultSummary) : sum);
 		if (!why.empty() && saveMods) p.lines.push_back(L"Details: " + why);
 		if (HasDump(p.report)) p.lines.push_back(kDump);
 		p.lines.push_back(L"Report: " + p.report);
@@ -1240,6 +1257,7 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 	// (above) and exe-build (ticket 0588: this EXE build is not supported, so every start would end with no play).
 	const bool switchOff = offSwitch || stage == kStageExeBuild;
 	const bool notDx11 = stage == kStageNotDx11;  // ticket 0863: nothing restored or set, no Remove button
+	const bool mixedLobby = stage == kStageMultiplayer;  // ticket 5371: stays on, Remove offered, its own words
 	if (stage != kStageFallbackDll && !notDx11)  // ticket 0721: that stage says its own line below (0863: this one too)
 	log(switchOff ? L"stage " + Widen(stage) + L": the patch is switched off after the EXE's end (no Remove button)"
 	              : L"stage " + (stage.empty() ? std::wstring(L"(none named)") : Widen(stage)) +
@@ -1280,6 +1298,11 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 			                             : L"The 64-bit part of the patch failed, and the game did not close within ") +
 			                  Num(deadlineS) + L" seconds. Close the game, then run \"vp64helper off\" (beside the patch's DLL) "
 			                  L"so that the next start is the normal game; config.ini was not changed yet.");
+		else if (mixedLobby)  // ticket 5371: the same D240 way, in this case's words
+			p.lines.push_back(std::wstring(kMixedLobbyHead) + L" The game did not close within " + Num(deadlineS) +
+			                  L" seconds. The patch stays on: the next start uses the 64-bit patch again. To play with "
+			                  L"players who do not run the patch, close the game, then run \"vp64helper off\" (beside the "
+			                  L"patch's DLL); the next start is then the normal game.");
 		else  // D240: no Remove button while the game may still run (the EXE writes config.ini at its start)
 			p.lines.push_back(L"The 64-bit part of the patch failed, and the game did not close within " + Num(deadlineS) +
 			                  L" seconds. The patch stays on: the next start uses the 64-bit patch again. To remove the "
@@ -1314,14 +1337,24 @@ int CmdFailed(DWORD pid, const std::wstring& reportArg, const std::wstring& cfg,
 		// Ticket 0681: a save made with other mods: its own plain first line, then the same D240 choice
 		// (ticket 5245: a cut save file likewise, with its own first line)
 		const bool cutSave = stage == kStageSaveIncomplete;
-		p.lines.push_back(std::wstring(stage == kStageSaveMods || cutSave
-		                                   ? std::wstring(cutSave ? kSaveIncompleteHead : kSaveModsHead) +
-		                                         L" The game was ended; the next start uses the 64-bit patch again. \""
-		                                   : std::wstring(L"The 64-bit part of the patch failed, so the game was ended. The "
-		                                                  L"patch stays on: the next start uses the 64-bit patch again. \"")) +
-		                  kRemoveLabel + L"\" switches the patch off and puts your own game settings back, so that the next "
-		                  L"start is the normal 32-bit game (vp64helper.exe on switches it on again later). \"Close\" keeps "
-		                  L"the patch on.");
+		if (mixedLobby)
+			// Ticket 5371: Remove is offered here although the patch is not at fault: "on none" needs the patch off on this
+			// machine, and the button is that switch (the report's paragraph, proxy_report.cpp, names it too).
+			p.lines.push_back(std::wstring(kMixedLobbyHead) + L" The patch stays on: the next start uses the 64-bit patch "
+			                  L"again. \"Close\" keeps the patch on, for a game in which every player runs it. \"" +
+			                  kRemoveLabel + L"\" switches the patch off on this machine and puts your own game settings "
+			                  L"back, so that the next start is the normal 32-bit game, for a game with players who do not "
+			                  L"run the patch (vp64helper.exe on switches it on again later).");
+		else
+			p.lines.push_back(std::wstring(stage == kStageSaveMods || cutSave
+			                                   ? std::wstring(cutSave ? kSaveIncompleteHead : kSaveModsHead) +
+			                                         L" The game was ended; the next start uses the 64-bit patch again. \""
+			                                   : std::wstring(L"The 64-bit part of the patch failed, so the game was ended. "
+			                                                  L"The patch stays on: the next start uses the 64-bit patch "
+			                                                  L"again. \"")) +
+			                  kRemoveLabel + L"\" switches the patch off and puts your own game settings back, so that the "
+			                  L"next start is the normal 32-bit game (vp64helper.exe on switches it on again later). \"Close\" "
+			                  L"keeps the patch on.");
 		p.remove = true;
 	}
 	else
@@ -1680,7 +1713,8 @@ std::string SystemLines()
 		s += "windows: RtlGetVersion not available\n";
 	SYSTEM_INFO si;
 	GetNativeSystemInfo(&si);
-	s += FmtA("processors: %lu (native architecture %u)\n", si.dwNumberOfProcessors, si.wProcessorArchitecture);
+	// ticket 5365: the native machine beside GetNativeSystemInfo's (emulated on ARM64) architecture
+	s += FmtA("processors: %lu (%s)\n", si.dwNumberOfProcessors, VpNativeMachine::ArchText(si.wProcessorArchitecture).c_str());
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
 	if (GlobalMemoryStatusEx(&ms))
@@ -1768,7 +1802,7 @@ OverlayCheck CheckOverlays(const std::wstring& compositeLog)
 		            L"(shell_composite.log): with RTSS the 64-bit patch's world stays grey. ";
 	if (!c.warning.empty())
 		c.warning += L"Close RivaTuner Statistics Server (and MSI Afterburner, which starts it) before you start the game, "
-		             L"or set RTSS's Application detection level to None for CivilizationV_DX11.exe and server.exe.";
+		             L"or set RTSS's Application detection level to None for CivilizationV_DX11.exe and VP64Server.exe.";   // ticket 5135 (D366)
 	return c;
 }
 
@@ -1955,7 +1989,7 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 	{
 		const std::wstring logsUser = UserFolderFor(x64Dir + L"\\run", cfg);
 		runRoot = logsUser.empty() ? x64Dir + L"\\run" : logsUser + L"\\Logs\\VP64\\run";
-		runRule = logsUser.empty() ? L"beside the patch, which is not under MODS" : L"the player's Logs folder, issue 0148";
+		runRule = logsUser.empty() ? L"beside the patch, which is not under MODS" : L"the player's Logs folder";  // issue 0148
 	}
 	const std::wstring compositeUser = UserFolderFor(self + L"\\shell_composite.dll", cfg);
 	const std::wstring compositeLog = (compositeUser.empty() ? self : compositeUser + L"\\Logs") + L"\\shell_composite.log";
@@ -2093,7 +2127,8 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 
 	// report.txt
 	std::string r;
-	r += "VP64 diagnostic report (Vox Populi 64-bit patch; made on request by vp64helper report, ticket 0861)\n";
+	// ticket 0861; no ids in the text (ticket 0859)
+	r += "VP64 diagnostic report (Vox Populi 64-bit patch; made on request by vp64helper report)\n";
 	r += FmtA("written %04u-%02u-%02u %02u:%02u:%02u (local time)\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
 	          t.wSecond);
 	r += "folder: " + ToUtf8(dir) + "\n";
@@ -2125,7 +2160,7 @@ int CmdReport(const std::wstring& cfg, const std::wstring& ini, const std::wstri
 		r += "vpproxy.ini failed: " + (IniGet(ini, "failed", &failed) ? failed : std::string("(not set)")) + "\n";
 		// ticket 0872: the DLL the game would load (K15's grey world)
 		const GameDll g = CheckGameDll(self, cfg, ini, cst == cfgini::State::On || cst == cfgini::State::Partial);
-		r += "\n[game DLL] (ticket 0872: is the game's DLL the patch's?)\n";
+		r += "\n[game DLL] (is the game's DLL the patch's?)\n";   // ticket 0872
 		for (size_t i = 0; i < g.lines.size(); ++i) r += ToUtf8(g.lines[i]) + "\n";
 		// The EXE writes config.ini early in its front end at every start, and nowhere else (release-driver.md W3c.2), and
 		// the proxy's run folders are named by their local start time: the two times side by side tell a reader whether the
@@ -2306,6 +2341,42 @@ bool MayUseDefault(const std::wstring& cfg, const std::wstring& options)
 	const std::wstring self = FullPath(ExeDir());
 	return cfgini::InstalledFor(self, FullPath(cfg), GameDirFor(self, options));
 }
+
+// Ticket 0930 (fork #18: "I can't run vp64helper.exe using wine or protontricks"): Wine gives every process started
+// from Linux (a shell, a file manager, protontricks, Steam) standard handles made from the Unix descriptors 0, 1 and 2,
+// whatever its subsystem (Wine's dlls/ntdll/unix/env.c get_initial_console), so there an output handle does not mean a
+// console: a start with no argument printed the usage to a stdout nobody sees and ended with exit 2, no window. Under
+// Wine (ntdll exports wine_get_version, the test of shell/frame/ring_common.h ring::UnderWine) a start with no argument
+// therefore asks as a double-click does. TEST ONLY: VP64HELPER_TEST_WINE=yes or no makes UnderWine true and answers
+// every box of that path with its word, printing the box as one "box: <text>" line instead of showing it (the report
+// then prints its open line as --no-ui does).
+bool UnderWine()
+{
+	const HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+	return nt != NULL && GetProcAddress(nt, "wine_get_version") != NULL;
+}
+
+std::wstring TestWineAnswer()
+{
+	wchar_t v[8];
+	const DWORD n = GetEnvironmentVariableW(L"VP64HELPER_TEST_WINE", v, 8);
+	if (n == 0 || n >= 8) return std::wstring();
+	const std::wstring a(v, n);
+	return a == L"yes" || a == L"no" ? a : std::wstring();
+}
+
+// MessageBoxW, or under the test seam its "box: " line and the seam's answer (IDYES / IDNO for MB_YESNO, else IDOK).
+int Box(const std::wstring& text, UINT flags, const std::wstring& testAnswer)
+{
+	if (testAnswer.empty())
+		return MessageBoxW(NULL, text.c_str(), L"Vox Populi 64-bit patch: diagnostic report", flags);
+	std::wstring one(text);
+	for (size_t i = 0; i < one.size(); ++i)
+		if (one[i] == L'\r' || one[i] == L'\n') one[i] = L' ';
+	Out(L"box: " + one);
+	if ((flags & 0xF) == MB_YESNO) return testAnswer == L"yes" ? IDYES : IDNO;
+	return IDOK;
+}
 }  // namespace
 
 int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (release-driver.md W3c.3); CommandLineToArgvW
@@ -2323,7 +2394,10 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 	LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	// Ticket 0861: started with no argument and no console (a double-click in Explorer, where the usage lines would go
 	// nowhere): ask whether to make the diagnostic report. With a console or an output handle: the usage, as before.
-	if (argv && argc < 2 && !console)
+	// Ticket 0930: under Wine every start has output handles (UnderWine above), so there a start with no argument asks.
+	const std::wstring testWine = TestWineAnswer();
+	const bool wine = !testWine.empty() || UnderWine();
+	if (argv && argc < 2 && (!console || wine))
 	{
 		std::wstring cfg;
 		int cfgSource = 0;
@@ -2332,25 +2406,34 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		if (cfgini::ConfigIniPath(&cfg, &cfgSource) && cfgSource == cfgini::kFromDocuments &&
 		    !MayUseDefault(cfg, FullPath(ExeDir() + L"\\vpproxy.ini")))
 		{
-			MessageBoxW(NULL, CopyRefusal(FullPath(ExeDir()), FullPath(cfg)).c_str(),
-			            L"Vox Populi 64-bit patch: diagnostic report", MB_OK | MB_ICONWARNING);
+			Box(CopyRefusal(FullPath(ExeDir()), FullPath(cfg)), MB_OK | MB_ICONWARNING, testWine);
 			return kExitCopyRefused;
 		}
-		if (MessageBoxW(NULL,
-		                L"Make a diagnostic report of the Vox Populi 64-bit patch?\r\n\r\nIt collects the patch's logs of the "
-		                L"last game, its settings, your game's graphics settings and system details (Windows version, graphics "
-		                L"card and driver, memory) into one folder and one zip file under My Games\\Sid Meier's Civilization "
-		                L"5\\VP64\\reports, for an issue about a wrong picture, a stutter or another problem. It holds no "
-		                L"saves, no user or computer names and no Steam id. Close the game first.",
-		                L"Vox Populi 64-bit patch: diagnostic report", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES)
+		if (Box(L"Make a diagnostic report of the Vox Populi 64-bit patch?\r\n\r\nIt collects the patch's logs of the "
+		        L"last game, its settings, your game's graphics settings and system details (Windows version, graphics "
+		        L"card and driver, memory) into one folder and one zip file under My Games\\Sid Meier's Civilization "
+		        L"5\\VP64\\reports, for an issue about a wrong picture, a stutter or another problem. It holds no "
+		        L"saves, no user or computer names and no Steam id. Close the game first.",
+		        MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND, testWine) != IDYES)
 			return 0;
 		if (!cfgini::ConfigIniPath(&cfg))
 		{
-			MessageBoxW(NULL, L"The Documents folder cannot be found, so no report was made.",
-			            L"Vox Populi 64-bit patch: diagnostic report", MB_OK | MB_ICONWARNING);
+			Box(L"The Documents folder cannot be found, so no report was made.", MB_OK | MB_ICONWARNING, testWine);
 			return 2;
 		}
-		return CmdReport(cfg, FullPath(ExeDir() + L"\\vpproxy.ini"), FullPath(cfgini::OptionsIniPath(cfg)), false, true);
+		// Ticket 0930: a Wine prefix other than the game's (plain "wine" uses ~/.wine) has no config.ini of the game: say
+		// where to run the helper instead of making a report without the game's files
+		if (wine && !FileThere(cfg))
+		{
+			Box(L"No config.ini of the game was found at " + cfg + L", so no report was made.\r\n\r\nUnder Wine or Proton the "
+			    L"helper must run inside the game's own prefix, for example: protontricks-launch --appid 8930 vp64helper.exe "
+			    L"(from the game's folder). Without the helper, zip the newest folder under Documents\\My Games\\Sid Meier's "
+			    L"Civilization 5\\Logs\\VP64\\run inside the game's prefix: it holds the patch's logs, shell_composite.log "
+			    L"included.", MB_OK | MB_ICONWARNING, testWine);
+			return 5;
+		}
+		return CmdReport(cfg, FullPath(ExeDir() + L"\\vpproxy.ini"), FullPath(cfgini::OptionsIniPath(cfg)),
+		                 !testWine.empty(), testWine.empty());
 	}
 	if (!argv || argc < 2) return Usage();
 	std::wstring verb = argv[1];
@@ -2475,6 +2558,10 @@ int main()  // narrow entry: a wide one does not link with VC9 libcmt + lld (rel
 		// Ticket 0863: the game was started in its DirectX 9 or Touch version (config.ini stock: it goes on as 32-bit)
 		else if (stage == kStageNotDx11)
 			p.lines.push_back(kNotDx11Head);
+		// Ticket 5371: a player of this network game is not on the 64-bit patch (the proxy sends this stage to failed;
+		// the popup verb shows the same first line if it ever gets the report)
+		else if (stage == kStageMultiplayer)
+			p.lines.push_back(kMixedLobbyHead);
 		else
 			p.lines.push_back(L"The 64-bit part of the patch could not run. This game goes on as the normal (32-bit) game.");
 		ReportLines(p, report, options);

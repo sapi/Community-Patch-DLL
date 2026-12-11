@@ -140,6 +140,8 @@ proxy at its first start, not by the installer (11.2).
 
 No administrator rights (`PrivilegesRequired=lowest`; changed from VP's `admin`). 64-bit Windows only. Nothing is
 written to the registry.
+*(Added 2026-12-04, ticket 5161, fork #38: pages 3 and 4 offer first the folders of the last successful install, when
+they still hold the game; they are kept in a file under `%LOCALAPPDATA%`, never in the registry. Section 22.)*
 
 ### 4.2 Refused while the game runs (new; VP's installer does not check)
 
@@ -219,9 +221,10 @@ option set does not override a value the file sets (ticket 0733, 2026-11-24, sec
 2. Every file the record lists as added is deleted when its hash still matches; a file changed since is left and named.
 3. Every replaced file is restored from its backup and checked by its SHA-256; VP's DLL is back under its own name,
    byte for byte.
-4. The record and the backups are removed last. `VP64Options.ini`, `Logs\VP64`, the compositor's
-   `Logs\shell_composite*` files and `VP64\reports` stay unless the player ticks "also remove the patch's logs, reports
-   and VP64Options.ini" (caption corrected 2026-11-20, ticket 0623, MC #8776; was "... logs and reports").
+4. The record and the backups are removed last. `VP64Options.ini`, `Logs\VP64` and `VP64\reports` stay unless the
+   player ticks "also remove the patch's logs, reports and VP64Options.ini" (caption corrected 2026-11-20, ticket 0623,
+   MC #8776; was "... logs and reports"). Without the tick the compositor's `Logs\shell_composite*` files are moved into
+   `Logs\VP64\old\<stamp>\` (ticket 5199, 2026-12-04, section 22; until then they stayed directly in `Logs`).
 A hand install (`INSTALL-FIRST-PLAYABLE.md`, no record) is recognised by `vpproxy.ini` and a kept
 `CvGameCore_Expansion2_x86.dll` whose hash is in the version table, and removed the same way. A record whose files are
 gone (VP was reinstalled over the patch, 11.3) is treated as "not installed" and removed.
@@ -1221,8 +1224,105 @@ before deleting them.
    leaves a copy of itself running 700 ms after `off` (a running image cannot be deleted, error 5); before the fix ok=0
    with `cannot delete` 5 ms after the helper's exit, after it 7 retry lines and `deleted` (2026-12-03 06:26 EST,
    branch `task-5162-remover-retry`). A prebuilt stand-in helper from before 5162 (no `hold` verb) skips the test.
-5. `VP64Options.ini`, `Logs\VP64`, the compositor's files in `Logs` and `VP64\reports` stay unless RemoveLogs; with
-   it they are deleted file by file, never following a reparse point. **Corrected 2026-11-20 (ticket 0623; MC #8718,
+   **A refused rename is retried (ticket 5233, 2026-12-05)** [C code; L hermetic test]: on c5h-new-b (impl-5097s2b,
+   #30888 on ticket 0136, 2026-12-05 01:44) an install exited 20 at step 40 with `cannot rename
+   ...\VP64\install\record.partial.p64tmp to ...\record.partial: Access is denied` and rolled back cleanly. `record.partial`
+   is the install's journal: `P64Step` rewrites it (temporary file, then `MoveFileEx` with replace and write-through) after
+   every step, about 40 times in 1 s; a process that opens the file without sharing delete for an instant (a real-time
+   antivirus scan or the search indexer, `[I]`: nothing on c5h-new-b named the holder) makes the replace fail with
+   ERROR_ACCESS_DENIED (5) while it holds the target, ERROR_SHARING_VIOLATION (32) when it holds the source (`[L]`
+   2026-12-05 on the workstation, Windows 11 26100: `MoveFileExW(src, dest, REPLACE_EXISTING | WRITE_THROUGH)` with a
+   Python `open(dest, "rb")` held gives 5, with `open(src, "rb")` held 32, free 1). A player's
+   antivirus can hit the same race. Every `MoveFileEx` of `install.iss` now goes through `P64MoveFileRetry`: seven sites
+   (the first count, five, missed two): `P64PlaceFile` (every placed file, backup and the removal's put-back),
+   `P64PlaceIniModeOff`, `P64WriteRecord` (record.partial and record.txt), `P64BackupBytes`, the stale-record removal's
+   `GraphicsSettingsDX11.ini` (`P64TerrainCapStaleOff`), the move of the compositor's logs (`P64MoveCompositeLogs`, 5199)
+   and `P64WriteOptions`. On code 5 or 32 it tries again 25 times, 200 ms apart (about 5 s), one log line per retry:
+   `P64: LOUD: rename refused (error <n>: <text>; another process holds the file for a moment, an antivirus scan or the
+   indexer?), retry <k> of 25 in 200 ms: <src> -> <dest>`; a success after a retry logs `P64: LOUD: rename done at retry
+   <k>: <src> -> <dest>`; after the last try `P64: LOUD: rename still refused after 25 retries ...` and the caller fails
+   with the same message as before 5233 (the error code is the last try's, carried out of the helper, not re-read by
+   `DLLGetLastError`). Not retried: any other code, and code 5 when the target has the read-only attribute
+   (`GetFileAttributesW`; logged `rename refused (error 5), not retried: the target is read-only: <dest>`), which is
+   permanent; so the read-only cases of 13.6 (`test_read_only_target_rolls_back`, `TerrainCap`'s read-only
+   GraphicsSettingsDX11.ini) fail at once as before. Writing the record less often was considered and not done: the
+   journal after every step is what lets an install stopped from outside be removed (13.2), and the retry covers every
+   other rename as well. The bound (5 s per rename) costs nothing on a healthy machine; a rename that never succeeds
+   delays the failure by 5 s.
+
+   Tests (`tools/installer/tests/test_install_removal.py`, class `RenameRetry`; the stand-in holder is a thread of the
+   test process that opens the file as the C runtime's `open()` does, sharing read and write but not delete; never a real
+   antivirus):
+   - `test_install_record_held_for_a_moment`: `record.partial` held from its first appearance until the installer's first
+     retry line appears in the Inno log (at most 1.5 s); the install completes, the tree is as installed, the removal
+     gives the original tree back.
+   - `test_removal_target_held_for_a_moment`: the proxy in the Community Patch folder held from before the removal starts
+     until its first retry line (at most 3 s); putting VP's DLL back over it is retried, the removal gives the original
+     tree back.
+   - `test_read_only_target_is_not_retried`: an install over a read-only VP DLL fails at once with the `not retried` line
+     and no retry.
+   Negative control: two new mutations in `negative_control.py` (`no-move-retry`, `no-read-only-skip`), and the three tests
+   compiled against `main`'s install.iss before 5233 (`P64TEST_INSTALL_ISS`).
+
+   Results (2026-12-05, workstation, through quietlock, branch `task-5233-installer-rename-retry`) `[L]`: against main's
+   install.iss the three tests fail (03:39; the install with `cannot rename ...record.partial.p64tmp to ...record.partial:
+   Access is denied`, the c5h-new-b failure reproduced; the removal `NOT restored: ...CvGameCore_Expansion2.dll: cannot
+   rename`); with the fix they pass (record.partial held 12 ms, the proxy 374 ms, one `error 5` retry each, then `rename
+   done at retry 1`; the read-only install refused at once). The Inno log is written through line by line: the holder saw
+   the first retry line and released at once both times. Installer suites (238 tests, 27 min) and the negative control (14
+   mutations, all caught, `no-move-retry` and `no-read-only-skip` new) pass; details and the suite's environment notes
+   (lupa only outside `-I`; one test's own write of vp64helper.exe refused for a moment right after a helper call, passed
+   on rerun) in `server/evidence/5233/acceptance.txt`. Not verified: a live install with a real antivirus.
+   **The tests' own touches retry too (ticket 5258, 2026-12-05)** `[L]` hermetic: that one refusal
+   (`TerrainCap.test_side_file_without_helper_refuses_the_removal`, PermissionError on the test's own write of the
+   installed vp64helper.exe right after the install's `terrain-cap on`) was the tests' fault, not the installer's.
+   `test_install_removal.py` now has `touch_retry(op, path, fn)`: PermissionError retried every 150 ms for at most 5 s,
+   one stderr line per retry (`P64test: retry <op> <name> after PermissionError (errno <n>, winerror <n>), retry <k> in
+   150 ms`), the last error raised after the bound; `P64TEST_TOUCH_RETRY_S` sets the bound (0 = one try, the negative
+   control). Used at every touch a test makes of an installed helper that has just run: the TerrainCap test's chmod and
+   write, `test_missing_helper_with_side_files_refuses_removal`'s unlink (after an i2 install's `on`), and inside
+   `on_rm_error`, so the `shutil.rmtree` of a Community Patch folder right after an install (`vp_reinstall`,
+   `test_stale_record_after_vp_reinstall`) and the fixture's cleanup wait out a hold as well. Not touches: the
+   hand-install tests copy the payload's helper into a folder where none has run. Measured on the workstation (Windows 11
+   26100): a running image refuses a write (`open(..., "wb")`: errno 13, no winerror from the C runtime's open) and a
+   delete, not a chmod; the Holder's open (sharing read and write) refuses only the delete (winerror 32). The write
+   stayed refused about 0.5 s after the stand-in's `hold 1500` should have ended (done at 2021 ms, 11 retries), which
+   is the window 5233's suite met. Class `TouchRetry` (two tests, an installed thin payload, stand-in helper with
+   `hold`): the helper running `hold 1500` from its own file, chmod and write; the Holder for 1.5 s, unlink. With
+   `P64TEST_TOUCH_RETRY_S=0` both fail with PermissionError (23:10); with the retry both pass (unlink 10 retries, done
+   at 1519 ms). Results (2026-12-06, workstation, through quietlock): `-k TerrainCap` three times in a row 11/11 OK
+   (02:12, 04:01, 04:03), `-k RenameRetry` 3/3, the negative control 14 mutations all caught (04:06), the whole module
+   73/73 on C: (04:44-04:49, 303 s; main's file without 5258 71/71 the same way, 323 s). **Disk trap** `[L]`: with
+   `P64TEST_WORK` on F: (a USB drive, 100% busy that night) the module took 4683 s for 73 tests and `-k TerrainCap`
+   3352 s (on C: 77-79 s, about 7 s per test), and four TerrainCap tests timed out in the driver itself (`hidden_run`'s
+   180 s). Run these tests with `P64TEST_WORK` on C: (`C:/c5-64bit-work/<ticket>/tests`, under 100 MB even with
+   `P64TEST_KEEP=1`). **5233's `RenameRetry.test_removal_target_held_for_a_moment` is load-sensitive** `[L]` failure,
+   `[I]` cause: it failed (no retry line) in the two slowest whole-module runs (4683 s on F:, 852 s on a busy C:) and
+   passed in the four quick ones (303-383 s, branch and main alike) and in `-k RenameRetry`; most likely its Holder's
+   3 s bound ends before a slow removal reaches the put-back (its Inno log was not kept). Evidence:
+   `server/evidence/5258/` (acceptance.txt, the outputs, `run_5258.sh` and `run_main_copy.sh` with the exact commands).
+   **The hold has no timer any more (ticket 5266, 2026-12-06, branch `task-5266-renameretry-bound`)** `[L]` hermetic,
+   cause confirmed: in the quick runs the proxy was held 382-1068 ms from the open to the first retry line, so a removal
+   about three times slower already reached the put-back after the 3 s bound; a larger timer only moves the load at
+   which the test fails. `Holder(..., max_ms=None)` has no timer: the hold ends on the signal it already watched (the removal's
+   first `LOUD: rename refused` line in the Inno log) or on `stop()`, which the test calls once the driver has returned
+   (an installer without the retry fails at once or after its 5 s window, the file still held; the `no-move-retry`
+   mutation is still caught). The other two Holders (1.5 s, `test_install_record_held_for_a_moment` and `TouchRetry`)
+   are unchanged. `P64TEST_RR_SLOW_S=<s>` (test only, default 0) sleeps between the Holder's open and the removal's
+   start, the forced-slow case; the test prints a timeline (holder close, removal start and end in ms after the open,
+   the first refused line's Inno time). Results (2026-12-06, workstation, the runbook's testrun.py -> `quietlock.py run`
+   form, `P64TEST_WORK` on C:): with `P64TEST_RR_SLOW_S=4` the test at 360ed842e (the 3 s timer) fails as 5258 saw
+   (holder closed at 3007 ms, released by the log line False, removal 4001-4506 ms, no refused line); with the change it
+   passes at 4 s (holder closed 4360 ms, released by the line) and at 20 s (20403 ms); `-k RenameRetry` 3/3 (one of the
+   three on a loaded moment, 66 s instead of 9-14 s, held 2663 ms: close to the old bound); the whole module 73/73 on C:
+   (273 s); the negative control 14 mutations all caught, `no-move-retry` failing both hold tests. Exact commands and
+   outputs: `server/evidence/5266/acceptance.txt`. A shell script that set its own priority
+   with powershell.exe before these runs was refused by the permission system (2026-12-06 about 05:13, "Undermining
+   Oversight") and was dropped: `quietlock.py run` lowers its job's priority itself; run the stages one at a time.
+5. `VP64Options.ini`, `Logs\VP64` and `VP64\reports` stay unless RemoveLogs; with it they are deleted file by file,
+   never following a reparse point. Without RemoveLogs the compositor's files in `Logs` are moved into
+   `Logs\VP64\old\<stamp>\` (an update excepted) **(corrected 2026-12-04, ticket 5199, section 22; was "the compositor's
+   files in `Logs` ... stay unless RemoveLogs")**. **Corrected 2026-11-20 (ticket 0623; MC #8718,
    #8776)** [C code and hermetic test; L for the gap it closes]: the compositor writes its log, its rotated logs and its
    records into `Logs` itself, outside `Logs\VP64` (`VPSHELL_OUT_DIR = <My Games>\...\Logs` in both forms since 0623,
    `research/02-exe-internals/new-exe-build-26577625.md` C.7.4 A), and no removal deleted them: one run left
@@ -1312,6 +1412,12 @@ no rollback at all), each with its tests: **5/5 caught** (each a test failure, n
 `python -I -m pytest tools/harness/tests/test_safety_static.py`: 55 passed (2026-11-16 23:01).
 First run (22:58-23:02): 30/32; two faults of the tests themselves (a hand edit of `vpproxy.ini` that also changed a
 comment line, so the ini was correctly left as changed; a `Logs` folder the fixture lacked), fixed.
+
+`RenameRetry` (ticket 5233): a file held by another process for a moment during an install
+(`record.partial`) and a removal (the proxy) is renamed after a retry; a read-only target is not retried.
+
+`TouchRetry` (ticket 5258): the tests' own write and unlink of an installed vp64helper.exe held for a moment (the
+helper running, or the Holder) succeed through `touch_retry` (13.4 item 4, after 5233's results).
 
 ### 13.7 Open points
 
@@ -2678,6 +2784,9 @@ So the detection is the helper's `status` and `report` and the installer's pages
 
 ## 18. Report links back to the fork (ticket 0950, D337, 2026-11-29)
 
+*Corrected 2026-12-08 (ticket 5382, D393/D394): the address below is replaced in every player link by
+`https://github.com/VoxPopuliTeam/VP64` (section 24); the route (the patch's own issues) is unchanged.*
+
 D337 reverses D260's issues link: every player-facing bug-report link names `https://github.com/artemigkh/Community-Patch-DLL/issues/new` again. Changed: `proxy/helper/vp64helper.cpp` (popup line), `tools/installer/notices.py REPORT_URL`, `patch64.iss` (`AppSupportURL`, the URL function), `docs/INSTALL.md`, `docs/BETA-TESTERS.md` (wording now "the patch's GitHub, the project's fork of Vox Populi"), `test_vp64helper.py` assertion. `UPSTREAM_REPO` in notices.py stays (credits). Not touched: the VP 5.5 release link (it is upstream's), the stock DLL's own crash popups (they name upstream and are the DLL's text). [C] test_vp64helper 311/311 on 2026-11-29 (builds the helper, the test prints the popup); no installer test names the URL; test_options_schema OK; test_vp55 did not finish in 110 s on the workstation (not run to a result, not URL related).  The D260 text above is superseded for the issues link only.
 
 ## 19. Vox Populi in MODS and in one modpack: the choice; a modpack made from patched mods (ticket 0955, fork #16, 2026-11-30)
@@ -2941,3 +3050,445 @@ page, `GameDir`; the test driver's `/VPFIXGAME=`), leaves any other `UI_bc1` row
 that the installer does not change)") and counts the row "not installed" without a game folder; the VPUI text now names
 this one file. Hermetic tests: `tools/installer/tests/test_vpfix.py` `VpGameFolderFix` (mods) and
 `VpGameFolderFixModpack` [L, 2026-12-03, 37 tests OK].
+
+## 22. The removal moves the compositor's logs out of `Logs` (ticket 5199, fork #15 / upstream #13717, 2026-12-04)
+
+**Why** [L, `../05-graphics-composition/fork15-banners-min-terrain.md` sections 3 and 4]: with the logs box unticked
+(the default) the removal left `Logs\shell_composite.log` and its rotated logs directly in `Logs`, and the game never
+clears a file there that it does not write. A stock player's Logs zip then held the last patched session's compositor
+log, whose first line names `MODS\(1) Community Patch\` as the folder it was loaded from; on upstream #13717 a VP
+developer read that as the patch still being loaded.
+
+**The choice** [I, ticket 5199's options]: (b), the fix in the remover. Not (a) (the compositor writing under
+`Logs\VP64\`): about 900 lines in the repository read `Logs\shell_composite*` (the helper's diagnostic and error
+reports, `proxy_report.cpp`, the perf ledger's and the pacing report's adapters, drivers), the compositor and the proxy
+are beta 7's payload, and (a) alone leaves the files earlier releases wrote. Not "the box ticked by default": the box
+also deletes `VP64Options.ini` and `VP64\reports`, against D240's keeping of diagnostics. No key (D255: a fault fix).
+
+**As built** [C, `tools/installer/install.iss` `P64MoveCompositeLogs`, `P64RemovalLogs`; branch
+`task-5199-compositor-logs-outlive-removal`]:
+- A removal without RemoveLogs (by the record, a stale record, or a hand install: all three call `P64RemovalLogs`)
+  moves every file directly in `Logs` whose name fits 0623's rule (`P64IsCompositeLog`: `shell_composite.` + anything +
+  `.log` or `.csv`, any case; no folder, no reparse point) into a new folder `Logs\VP64\old\<yyyymmdd-hhnnss>\`
+  (`-2`, `-3`, ... when that folder exists), by `MoveFileExW` (same volume, no copy), and writes `VP64-removed.txt`
+  there: the removal's date and time, that these are the compositor's logs from patched sessions before it, that they do
+  not mean the patch is still installed, and the moved names.
+- Nothing is made when there is nothing to move. A file that cannot be moved stays and is named in the removal's notes;
+  a folder that cannot be made leaves every file in `Logs` with one note.
+- An update (`P64ForUpdate`: install over an install) moves nothing: the patch stays in place and its logs with it.
+- With RemoveLogs nothing changes: 0623's delete of the files in `Logs`, then `Logs\VP64` as a whole, the `old` folders
+  with it.
+- The player's look-alikes (`my_shell_composite.log`, `shell_composite.log.bak`, a `shell_composite.old\` folder) and
+  the game's logs stay byte for byte.
+- `Logs\VP64\old` is beside the run root, not in it [C]: the proxy prunes only `Logs\VP64\run\` and only names of its
+  run-folder form (`proxy_rt.cpp` `MakeRunFolder`, `proxy_rt_logic.cpp` `RunFoldersToPrune`), and the helper's reports
+  take the newest folder of the run root and `Logs\shell_composite*.log` (`vp64helper.cpp`), so a later install neither
+  deletes the old folders nor attaches them to a report.
+
+**Tests** [L, 2026-12-04, hermetic, `tools/installer/tests/test_install_removal.py`, temp folders under
+`C:\c5-64bit-work\5199\tests` only, through `quietlock.py run`]: `test_removal_moves_the_compositors_logs_out_of_logs`
+(an update moves nothing; a removal moves exactly the four files byte for byte into one stamped folder with the note,
+`Logs\VP64\run\...` kept; a second removal in the same second gets a folder of its own and the first stays; a removal
+with nothing to move makes no folder; RemoveLogs afterwards gives the player's tree before the first install) and
+`test_hand_removal_moves_the_compositors_logs`; both failed on main 6bb8e373f (`server/evidence/5199/failing-first.txt`:
+`left directly in Logs: shell_composite.log`). 0623's `test_remove_logs_takes_the_compositors_files_in_logs_only`
+now expects the move without RemoveLogs. Whole file: 68 tests OK in 465 s, exit 0 (2026-12-04 08:44-08:52 EST,
+`server/evidence/5199/acceptance.txt`).
+
+**Not verified**: a live removal on a test instance followed by a stock start (no game copy was asked for; the half
+"the game leaves files in `Logs` that it does not write" is [L] in 5193 section 4, s9). Players who removed the patch
+with an earlier installer keep their old `Logs\shell_composite*` files; only a removal by this installer or later
+moves them. The off switch and the failure popup's "Remove 64bit patch" (D240) are not removals: the patch stays
+installed and the logs stay where they are.
+
+## 23. The remembered folders: the last install's My Games and game folder offered first (ticket 5161, fork #38, 2026-12-04) (numbered 23 at the merge: 5199 took 22)
+
+**The report.** Fork #38 (2026-12-03, VP 5.5 and EUI under Linux/Proton) said the installer offers its own defaults on
+every run, so the player browses again at every update to
+`Z:\Data\SteamLibrary\steamapps\common\Sid Meier's Civilization V` and to the Proton prefix's
+`Documents\My Games\Sid Meier's Civilization 5`. The default (`{userdocs}`) is the Documents folder of the Wine prefix
+the installer runs in, not of the game's Proton prefix. Detection (section 12.5) finds no Steam library on `Z:\`.
+
+### 23.1 Where they are kept, and why there [C: the script; I: Inno's documentation]
+
+- **The file:** `{localappdata}\Vox Populi 64-bit patch\installer-folders.txt` (Windows: `%LOCALAPPDATA%`; Wine/Proton:
+  the prefix's `drive_c\users\<user>\AppData\Local`, which persists with the prefix, so the same prefix gets the same
+  folders on the next run). The file is UTF-8 with a BOM (`SaveStringsToUTF8File`, read with `LoadStringsFromFile`, BOM
+  stripped as for the install record, 13.2). Its first line is `VP64-INSTALLER-FOLDERS<TAB>1`, followed by
+  `mygames<TAB><folder>`, `gamedir<TAB><folder>` and `release<TAB><release>` (informational). Format 1; any other first
+  line is not read.
+- **Not the install record:** the record lies at `<My Games>\VP64\install\record.txt` (13.2), so it cannot tell the
+  installer where My Games is. It could hold the game folder only.
+- **Not Inno's previous data:** `UsePreviousAppDir`, `RegisterPreviousData` and `GetPreviousData` read and write the
+  uninstall key (`...\Uninstall\<AppId>_is1`), and this installer has `Uninstallable=no` and `CreateUninstallRegKey=no`
+  [I: Inno Setup 6 documentation; not tried]. Writing that key would also break 4.1's "nothing is written to the
+  registry" and `docs/INSTALL.md`'s "changes nothing in Windows' registry". The static test checks that the script has
+  no registry write and no previous-data call.
+- **When it is written:** only after a successful install or update (`CurStepChanged`, right after `installed:`),
+  with the folders that install used. A refusal (exit 7), a failed install (20) or a damaged payload (22) writes
+  nothing and leaves an older file as it was. A failed write is one log line (`folders: ... could not be written ...`)
+  and the install stands.
+- **On removal:** a removal leaves the file. A successful removal with "also remove logs, reports and your settings"
+  (`/REMOVELOGS=1`) deletes it, and its folder when that is empty. A failed removal (21) leaves it.
+
+### 23.2 What the next run does [C: the script; L: the self-test, 23.3]
+
+- `InitializeWizard` reads the file once (`RememberLoad`). A remembered My Games folder is offered when it exists and
+  holds `config.ini` or `MODS`. A remembered game folder is offered when it passes the game folder page's own check
+  (`GameFolderOk`: `Assets\DLC\Expansion2` and `CivilizationV_DX11.exe`). Each one that passes is put into its field
+  (`RememberApply`): `WizardForm.DirEdit` (the My Games page) unless `/DIR` was given, and the game folder field unless
+  `/GAMEDIR` was given. A game folder field left empty is filled by today's detection when its page is shown (VP's
+  pre-fill, then the Steam libraries, 12.5).
+- One log line per folder: `folders: the My Games folder of the last install is offered: ...`, or for a folder that is
+  gone or no longer holds the game, `folders: the remembered My Games folder ... no longer exists or holds neither
+  config.ini nor MODS: today's detection` and `folders: the remembered game folder no longer holds the game (<the
+  check's text>): today's detection`. A missing file gives `folders: none remembered (no <file>): today's detection`,
+  and a file of another format one line saying so.
+- Because the My Games field is filled before the page "What to do", the Update and Remove choices there are found
+  under the remembered folder too (they look under the My Games folder chosen so far, 12.5).
+- A silent run without `/DIR` or `/GAMEDIR` takes the remembered folders as well.
+- **Test mode** (`/P64TEST=1`) always names `/DIR` and `/GAMEDIR` (4.7), so the fields are never changed there. It reads
+  and writes only `/P64REMEMBERFILE=<file>`, and without it reads and writes nothing (no `folders:` line). Its
+  `/P64FOLDERTEST=<file>` sets the fields as a run without `/DIR` and `/GAMEDIR` has them (`DefaultDirName`'s text, an
+  empty game folder), runs `RememberApply` on them, reads them back (`mygames|<folder>|remembered|detection`,
+  `gamedir|<folder>|remembered|detection`, UTF-8), and then puts the test's own values back.
+
+### 23.3 Tests
+
+`tools/installer/tests/test_remember_folders.py` [L, 2026-12-04 14:19-14:21 EST, branch task-5161-installer-folders,
+Inno Setup 6.2.2, install_stub.iss, silent test-mode runs on a hidden desktop]: **22/22 OK**, together with
+`test_arm64.py` 11/11 (33 tests, 100 s, `python -I perf/quietlock/quietlock.py run --who <id> --what "installer tests"
+-- python -I -X utf8 -m unittest discover -v -s tools/installer/tests -p "test_[ra][er]*.py"`), no skips.
+`tools/harness/tests/test_safety_static.py`: 55 passed (53 s).
+- **Static (6):** no registry write and no previous-data call anywhere in the script; `UsePreviousAppDir`,
+  `Uninstallable` and `CreateUninstallRegKey` stay `no`; the real file only outside test mode and `/P64REMEMBERFILE`
+  read once; the fields changed only outside test mode; one `RememberSave`, right after `installed:`, and one
+  `RememberForget`, under the removal's settings box; the self-test's default equals `DefaultDirName`.
+- **Silent runs (16):** an install with Proton-like folders (`...\steamapps\common\Sid Meier's Civilization V` and
+  `...\compatdata\8930\pfx\drive_c\users\steamuser\Documents\My Games\Sid Meier's Civilization 5`) writes them (UTF-8
+  with a BOM). The next run, whose own `/DIR` and `/GAMEDIR` name another place, offers both, read back from the
+  wizard's fields. Further cases: a non-ANSI user name (Cyrillic and Danish letters) round trips; the same folders are
+  offered again on an update; folders that are gone give two fall-back lines, one each; folders that exist but no longer
+  hold the game (no `config.ini` or `MODS`; no `CivilizationV_DX11.exe`) fall back too; a My Games folder with only
+  `config.ini` is still offered; one folder good and the other gone; no file; three files of another format; a file
+  without a BOM and with a trailing backslash; a refused install writes nothing; a failed install keeps the old file
+  byte for byte; an unwritable file is one line and the install stands (exit 0); a plain removal keeps the file and
+  `/REMOVELOGS=1` deletes it and its folder; a failed removal keeps it; test mode without `/P64REMEMBERFILE` writes no
+  `folders:` line, reads nothing and leaves the real `%LOCALAPPDATA%` file as it was.
+- **Trap found while building:** `{localappdata}` written inside a `{ ... }` comment of the `[Code]` section ends that
+  comment at its `}`, and ISCC then reports a syntax error on that line (exit 2). Write `%LOCALAPPDATA%` in comments.
+
+### 23.4 Not verified
+
+- The pages on screen, as in sections 19 and 20: every run is silent on a hidden desktop. The fields' values are read
+  back from the wizard's own controls by the self-test.
+- A real Wine or Proton run: no Linux machine here. What `{localappdata}` expands to under Wine and whether it persists
+  between runs is [I] (Wine's user profile folders live in the prefix). Whether the reporter runs the installer in the
+  game's own Proton prefix (then `{userdocs}` is already the right Documents) or in another prefix is not known; the
+  remembered folders help in both cases.
+
+## 24. The player links name the patch's repository in the VoxPopuliTeam organisation (ticket 5382, D393/D394, 2026-12-08)
+
+Written 2026-12-08 13:0x-13:3x EST by impl-5382 (account B, branch `task-5382-org-move-links`). D393 (beta 8 is the first
+release from the organisation) and D394 (the repository is `VoxPopuliTeam/VP64`) replace the fork address of section 18
+(D337) in every player-facing link. The meaning is unchanged: updates on the patch's releases page (D263), reports on its
+new-issue page (D337).
+
+### 24.1 Where the address is written now [C]
+
+| Component | Where | Links |
+| --- | --- | --- |
+| Error popup (helper) | `proxy/helper/vp64helper.cpp` `kDefaultHandin` | `https://github.com/VoxPopuliTeam/VP64/issues/new` (an options file's `handin=` still replaces the line) |
+| Proxy, unknown or unsupported EXE build | `proxy/src/proxy_session.cpp` `kWhere` in `DecideBoot` | `.../VP64/releases` |
+| Installer script | `tools/installer/patch64.iss`: one ISPP define `P64Repo`, and `P64Releases` / `P64Issues` built from it | `AppPublisherURL`, both EXE-build messages and links (`{#P64Releases}`, 5 uses); `AppSupportURL` and `ReportLink` (`{#P64Issues}`, 2 uses). ISPP expands `{#...}` inside the `[Code]` string literals too, as `'{#P64Config}'` already did. TRAP `[L]` 2026-12-08: the defines and their `;` comment sit under `[Setup]`; placed before it they followed the include `payload.iss`, which ends in its `[Code]` section, and ISCC stopped with "Error on line 40 ... 'BEGIN' expected" (every installer fixture build failed) |
+| Installer notice | `tools/installer/notices.py` `PATCH_REPO`, `REPORT_URL = PATCH_REPO + '/issues/new'` | "Reporting problems:" line |
+| Exported README | `README.md` "Bug reports" | `<https://github.com/VoxPopuliTeam/VP64/issues/new>`; it named upstream's issues before (5218's rename of D260's text, never moved to the fork by D337) |
+| Player docs (not shipped, not exported) | `docs/INSTALL.md` section 6, `docs/BETA-TESTERS.md` section 8 | both links; the words "the project's fork of Vox Populi ... until the patch becomes part of Vox Populi" dropped (D344: no upstream merge is coming) |
+
+Tests that pin the strings: `proxy/tools/test_vp64helper.py` (the default line names the new page; no line names
+`Community-Patch-DLL`; the `handin=` override drops the default), `proxy/tools/rt_tests/session_unit.cpp` (the summary
+names `.../VP64/releases` and not `Community-Patch-DLL`), `tools/harness/tests/test_installer.py`
+(`test_support_link_is_the_fork`: the script's only GitHub address is the `P64Repo` define, the defines and their use
+counts, none of `Community-Patch-DLL`, `LoneGazebo`, `Vox-Populi/releases`; the compiled fixtures' logs and notice name
+the expanded links: `test_0588_*`, `test_payload_option_set_and_compositor`), `tools/export/tests/test_package.py`
+(README), `tools/harness/tests/test_dialogwatch_signature_detail.py` (the dialog watcher's upstream rewrite leaves the
+new address alone). The static installer test, run on its own, passes on the branch's script and fails on main's
+42daa83ca script (2026-12-08 13:1x, `[C]`).
+
+### 24.2 What still names the old fork address, and why [C]
+
+- `deps/dll.lock` and the other locks' `repository =` lines, and the release setting `fork_url`
+  (`deps/local-settings.ini`; it feeds the lock stage, `publish_check.py --fork` and the installer notice's "Source code"
+  line through `build_installer.py --source-repo`): the release tools' address of the fork. After the owner's transfer the
+  old address redirects (GitHub's documented behaviour for a transferred repository, as the ticket says; `[I]`, not
+  tried), so they keep working; changing them is a
+  release-pipeline step for the beta 8 take (5381), not a player link. A notice built before `fork_url` changes names the
+  old address in its "Source code" line unless `--source-repo https://github.com/VoxPopuliTeam/VP64` is passed.
+- `tools/export/check.py` `PUBLIC_FORK_*`: the export check's named exception for the old address (the handle inside
+  it); still needed while the locks carry it. The new address holds no private term and needs no exception.
+- The fork's own files on its `master` (read with `gh api` 2026-12-08 13:2x): `.github/ISSUE_TEMPLATE/config.yml`
+  (contact link `.../Community-Patch-DLL/releases`), `.github/ISSUE_TEMPLATE/bug_report_v5.yml` line 8 (the Releases page
+  link), and the README line 27 (upstream's old releases page, the upstream README's own text). The fork's `master`
+  changes only by the MC's release process (D344-D348), so these are left to 5381's release steps.
+- History (tracker, research, decision log, evidence logs) keeps the old address on purpose.
+
+### 24.3 Not verified
+
+- The links resolve only after the owner's transfer (D394); before it, `https://github.com/VoxPopuliTeam/VP64` is not the
+  fork. A build with these links is therefore released only after the transfer (5381 step 6).
+- No live run: the popup and the installer pages were checked by the hermetic suites only (results in the ticket's log).
+
+## 25. Vox Populi 5.5.1 (ticket 5384, D396, 2026-12-08)
+
+Written 2026-12-08 from 15:23 EST by impl-5384 (account B, branch `task-5384-vp551`). D396: beta 8 supports VP 5.5.1
+only. Upstream released 5.5.1 at 14:57 EST (tag `Release-5.5.1` = `7b6fd986427f`, master aca3e581e plus the version
+commit; D395).
+
+### 25.1 What 5.5.1 is, for the installer [C: GitHub release and compare reads, the project clone through the project's
+Python readers; 2026-12-08 15:2x-15:5x EST]
+
+- **The download**: `Vox.Populi.5.5.1.exe`, 109,910,159 B, SHA-256 `2155a983f93e9d66f67f94df5cbecaf5263f6925d40500f7ab17a9f289dd04f4`
+  (equal to GitHub's asset digest), kept at `C:/c5-64bit-work/5384/dl/` (never committed, D83). Not run: since 5.5.1
+  VP's installer finds the game folder by itself (registry `LastKnownPath`, the default Steam folder, then every Steam
+  library of `libraryfolders.vdf`), so a silent run on a test machine would aim at the real install.
+- **VP's installer script**: `VPSetupData.iss` 5.5 -> 5.5.1 changes `MyAppVersion` (5.5.0 -> 5.5.1), `MyAppPublisher`
+  ("Vox Populi Team"), the folder search above and two message boxes made suppressible. `[Files]` and `[InstallDelete]`
+  are unchanged, so section 1 and 17.1 hold, and `vp_release_tree.py`'s component list stands.
+- **The 32-bit DLLs** (`vp_releases.py` from the clone, two new rows, every other row unchanged): 22 majors
+  `68737006f15c...` 10,267,648 B, 43 majors `892d0763de86...` 10,270,208 B. The same bytes are in upstream's source
+  tarball of the tag (pax comment = the tag's commit).
+- **Mod versions**: CP v152, VP v17, (3a)/(4a)/(5) v1, the same `.modinfo` names as 5.5: a 5.5 game names the same mods.
+- **Saves**: no DLL change of Release-5.5..Release-5.5.1 touches what a save writes or reads (5381's upstream-table.md
+  H2, impl-5381b; the GitHub compare shows `visitor(`/`Serialize` lines only in `CvDll*::Write`, now through a buffered
+  stream, same bytes). The live check is 25.4's loads.
+- **VPUI**: `VPUI/Core/Highlights.xml` is the same blob as 5.5's (`c2dbd07e...`, 60 styles, `WorkerPlanSelected`);
+  `vpui_styles.tsv` row `5.5.1 60 WorkerPlanSelected ...`; `vpui_check.py --check` ok for all three rows.
+
+### 25.2 What changed in the installer [C: code]
+
+- `vp_releases.tsv` regenerated (the two rows). A 5.5.1 build therefore names 5.5.1 and the Release-5.5.1 page, and
+  refuses 5.5 with the generic text of 4.3 ("This patch is for Vox Populi 5.5.1. Your Vox Populi is 5.5. Install Vox
+  Populi 5.5.1 from <link> and run this installer again.").
+- `build_installer.py SAVE_NOTES['5.5.1'] = ('5.4.8', ...)`: a 5.4.8 refusal adds "Games saved under Vox Populi 5.4.8 do
+  not load under Vox Populi 5.5.1 ...". A 5.5 refusal has NO save sentence on purpose (the ticket's text says "the save
+  sentence" for 5.5 as well; 5.5's saves load on 5.5.1, 25.1, so the sentence would be false).
+- **The helper needs no change** [C: `proxy/helper/vp64helper.cpp` `CheckGameDll`]: it holds no VP version or DLL hash
+  table; its game-DLL lines compare the DLL beside it with the proxy hash of `shell_composite.sha256` and with the kept
+  `CvGameCore_Expansion2_x86.dll`, whatever release that is.
+- **The Lua fix table (4b)**: `vp_lua_fixes.tsv` had rows for 5.4.8 and 5.5 only; `build_installer.py` finds rows by
+  the build's DLL release, so a 5.5.1 build would have had no fixes box, no `payload/vpfix`, and none of the patch's own
+  changes (0917/0918's EUI unit panel, 5158's PopulateUniques.lua), without any test noticing. Now: `RELEASES` gains
+  Release-5.5.1; `vp_own_fixes.OWN_FIXES` carries the three 5.5 fixes to 5.5.1 (both files are unchanged from 5.5; the
+  edits apply to 5.5.1's files from the tag tarball: UnitPanel.lua `ac00cbcd...` -> `30c75f02...`, PopulateUniques.lua
+  `8503eaad...` -> `db14cab0...`, LF form); `MERGED_AS` names the squash merge commits of #13748 #13755 #13756 #13760
+  #13803 #13805 (GitHub `merge_commit_sha`; their pinned head commits are never ancestors of a later tag, so without it
+  5.5.1 would get misleading `left` rows); `DROPPED[13809]['Release-5.5.1']` (MC #36791): #13809 was merged at 20:28Z,
+  after the tag, and reverted by #13821 one minute later, so beta 8 leaves it out with a `left` row (**corrected
+  2026-12-09, section 27: lifted; 5.5.1 takes the re-submission #13827, which ADDS LoadMenu.lua**). #13759 (still open)
+  was refused by the generator for 5.5.1 (exit 4: its commits were made on files 5.5.1 does not have, so 5131's
+  three-way rule cannot place them), so `DROPPED[13759]['Release-5.5.1']` makes it a `left` row too (MC told, #36800s).
+  Upstream state on 2026-12-08 15:4x EST: in 5.5.1 by ancestry #13463 #13467 #13539
+  #13750 #13723 #13706 #13672 #13735; by squash merge the six above; not in 5.5.1 #13759 (open) and #13809 (reverted).
+- **The table is regenerated** (2026-12-08 16:0x EST) from impl-5381a's clone `C:/c5-64bit-work/5381/fork`, which has
+  the pinned pull request heads (MC #36798; the project clone lacks at least `e1297faf3`, #13803). 38 `file` rows: the
+  5.4.8 and 5.5 rows unchanged; Release-5.5.1 has the two own rows only (hashes equal to 5.5's) and three `left` rows
+  (MapmakerUtilities.lua and AssignStartingPlots.lua for #13759, VPUI/FrontEnd/LoadMenu.lua for #13809; since
+  2026-12-09, section 27: 39 rows, 5.5.1 adds #13827's LoadMenu.lua and has a `.luacheckrc` `left` row instead). The installer
+  suites need the same clone: `C5_VP_CLONE=C:/c5-64bit-work/5381/fork` (test_vp55 fails at its build without it, a
+  state of the project clone, not of the branch).
+- `open_pr_refused` accepts a moved `refs/remotes/upstream/pr/N` for a `MERGED_AS` pull request when the pinned commit
+  is an ancestor of the ref (#13760's ref moved after its merge).
+- **The VPUI warning's last sentence** (5295) said "its Lua fixes may add one file to it, VPUI\FrontEnd\LoadMenu.lua"
+  in every build. A 5.5.1 build adds no such file, so `patch64.iss` now says it only when the generated include has
+  `#define P64VpFixAddsFile 1` (`build_installer.py`: some fix row has installed hash `-`, a file added to the game
+  folder); otherwise "This installer does not change that folder. The only file of the game folder it may change is
+  EUI's ...PopulateUniques.lua ...". ISPP trap found on the way: a Pascal comment line that starts with `#` (after
+  spaces) is read as a preprocessor directive (ISCC exit 2, "Unknown preprocessor directive").
+
+### 25.3 Tests
+
+`tools/installer/tests/test_vp551.py` (new): test_vp55's form one release on, with the real DLLs of 5.4.8, 5.5 and
+5.5.1 from the clone: the table rows, the build's version, link, VPUI row and save define, both 5.5.1 variants install,
+5.5 (22 and 43) refused with the link and no save sentence and nothing written, 5.4.8 refused with the sentence, no VP,
+the 5.5.1 build's Lua fixes (own rows, `left` rows, staged hashes, `P64VpFixAddsFile 0`) and its VPUI warning
+without LoadMenu.lua, and a negative control: a 5.5 build meeting a 5.5.1 DLL names it ("Your Vox Populi is 5.5.1")
+with the committed table and calls it "not one of a Vox Populi release" with the table before 5384. (A 5.5.1 build with
+the old table still installs 5.5.1, by the pack's own DLL hashes: the rows are what NAMES a release, not what accepts
+it.) Suites run on 2026-12-08 through `tools/instances/evidence/5384/suites551.sh` (quietlock, MC GO #36856): results in
+the ticket's log.
+
+### 25.4 VP 5.5.1 on the testbed [L, 2026-12-08 16:15-16:30 EST]
+
+- Copies: oldpc `tb1-551`, `tb2-551`, laptop `tb1-551`, profile `mods551` (commission.py), bases item `vp551` in
+  `base/vp-release-551` (the tag's tree, manifest `26a7dcf8b99a...`, -ia DLLs 22 `5b131612...` and 43 `8af34a59...`),
+  laid by `tools/instances/evidence/5384/lay551.sh`; `saves55` now also holds L (`HI-0771-LC21B55-T200`).
+- Loads (`load551.sh`, stock route, Release-5.5.1 -ia DLL, one turn each, job rc 0): G `VP55-HUGE_0350-B` 350 -> 351
+  (in game: CP v152, VP v17, EUI v1, MAX_MAJOR_CIVS 22, map 128) and L `HI-0771-LC21B55-T200` 200 -> 201 (map 87), on
+  both machines. So 5.5 saves load and play on 5.5.1 [L], as 25.1 predicted.
+- `tb.py submit` needs `--grant ENTRY` or `TB_GRANT=ENTRY`: the queue id of the MC or MC-B post that granted the job
+  (ticket 0977); a ticket's claim is not a grant. Without it the submit is refused before anything is sent.
+
+## 26. A range option's offer: the number box's value while the option is off (ticket 5388, D392, 2026-12-08)
+
+Written 2026-12-08 from 18:00 EST by impl-5388 (account B, branch `task-5388-installer-offer-value`). D392 wants
+`[Extras] AirAnimationMaxSeconds` shipped at 0 (off) with 3 offered in its number box.
+
+### 26.1 Why the option set alone could not say it [C: patch64.iss before 5388, lead-5381's reading in 5381 #37036]
+
+The page (16.4) fills an "a to b" radio button's number box in `OptLoad` only when the option's starting value lies in
+that button's range; otherwise the box stays empty, and choosing the button with an empty box writes the range's low
+end (`OptClickCheck`: `StrToIntDef(OptRowText[J], Lo)`). So a start of 0 gave an empty "1 to 20" box and a click on it
+wrote 1. The release's option set (`options`, `VP64/release-options.txt`) holds one integer per key: no place for a
+second value.
+
+### 26.2 Where the offer lives, and why there [C: code]
+
+In the **release descriptor**, as its own field `option_offers`, the same form as `options` and like it only with
+`shell_config` i3:
+
+```
+"options":       {"Extras": {"AirAnimationMaxSeconds": 0}, ...},
+"option_offers": {"Extras": {"AirAnimationMaxSeconds": 3}}
+```
+
+- Not inside `options` (for example `{"value": 0, "offer": 3}`): `options` is read as plain integers by
+  `descriptor.parse_options`, the pack stage's inputs, the manifest, `release-options.txt`, install.iss and several
+  release and evidence scripts; a second field leaves all of them as they were.
+- Not in the server's option table (`options/src/vp64_options.cpp`, the schema of 16.1): the offer is a release choice
+  (D392), like the set, and a schema change would have meant a server rebuild and an 11-field schema.
+- The path: descriptor `option_offers` (`descriptor.parse_options`: names, integers, not ServerRenderer; refused
+  without i3) -> the testdata stage's candidate descriptor carries it -> the pack stage writes
+  `<work>/inputs/option_offers.json` and calls `pack.py --option-offers <file>` (inputs and outputs gain
+  `option_offers` only when present, so a take without offers keeps its inputs hash) -> the manifest's
+  `option_offers` (absent without the flag: the manifest of before) -> `build_installer.py` (`Work.offers`, i3 only;
+  the variants must carry the same offers; record key `option_offers`, and `options_page.option_offers`) ->
+  `options_schema.build_page(..., offers)`.
+- The check against the code (at installer build time, exit 4 `REFUSED`): the offer's option must be a radio option
+  (not a checkbox, not a text option, not ServerRenderer, a key of the schema in that section) and the offer must lie in
+  one of its "a to b" value lines; `AirAnimationMaxSeconds` = 0, 21 or 25 is refused ("lies in none of its "a to b"
+  value lines (1 to 20)"): 0 is the single value line "0 = off", not a range.
+- The page data: that button's `Vals` row gets a fifth field, `'option|lo|hi|caption|offer'` (captions never hold
+  `|`, 16.2); every other row keeps four fields, so a build without offers writes the `P64OptData` of before byte for
+  byte. The build record's tree line reads `AirAnimationMaxSeconds = 0 (radio 0, 1..20, box offers 3)`.
+- The page (`patch64.iss` `OptLoad`): a box whose option's value lies in its range shows that value (as before); else
+  it shows the row's offer when it has one. Choosing the button then writes the box's value (the unchanged
+  `OptClickCheck`), typing still wins, and a value of the player's own `VP64Options.ini` in the range keeps its box.
+  The offer writes nothing by itself: an untouched page leaves the option at the set's value (0).
+- The page self-test (16.4, test mode only) gained the click form `Key@V` (choose the button holding V without typing)
+  and `box|Key|lo|hi|text` output lines for every "a to b" button.
+
+For beta 8 (lead-5381): add `"option_offers": {"Extras": {"AirAnimationMaxSeconds": 3}}` beside
+`"AirAnimationMaxSeconds": 0` in the options of `Release-5.5.1.json`. A changed descriptor changes the testdata stage's
+inputs (its hash covers the whole raw descriptor), as any descriptor edit does; the pack stage then passes the offers.
+
+### 26.3 Tests [results: 26.4]
+
+- `tools/installer/tests/test_options_schema.py` class `Offers`: start 0 with offer 3 (row with `|3` on "1 to 20"
+  only, the tree line), start 7 in the range with offer 3 (start kept), no offer (the Pascal data equal to the call
+  without offers; every `Vals` row four fields), offers refused (21, 0, -1; unknown key, wrong section, ServerRenderer,
+  a checkbox, a text option), `build_installer.options_page` with the works' offers (record, row; 25 refused as
+  `Refused`), the descriptor and pack checks (`pack.check_offers` i3 only, bad values).
+- `tools/release/tests/test_descriptor.py` `test_i3_option_offers`; `tools/release/tests/test_take_release_shell_config.py`
+  `test_i3_option_offers` (pack.py CLI: the manifest key, absent without the flag, exit 2 without i3, exit 1 and nothing
+  written for a bad value).
+- `tools/harness/tests/test_installer.py` class `InstallerI3BuildTests` (its fixture packs now carry
+  `I3_OFFERS = {"Extras": {"AirAnimationMaxSeconds": 3}}`): `test_options_page_offer` (the built `payload.iss` row; the
+  page self-test of the compiled installer: no player file -> "0 = off" ticked, box 3, choice 0; the switch on and
+  `AirAnimationMaxSeconds@1` -> choice 3; `=12` typed -> 12; the player's 7 -> box 7, choice 7; the player's 0 -> box 3;
+  BakedTileCameraRadius without an offer -> empty box) and `test_refusals_of_option_offers` (25, a checkbox, offers in
+  an i2 manifest, two variants with different offers: exit 4, nothing compiled).
+
+### 26.4 Results [L hermetic, 2026-12-08, branch `task-5388-installer-offer-value`, desk GO #37072]
+
+`bash tools/installer/evidence/5388/run_tests.sh C:/c5-64bit-work/5388/logs a b` (each step through
+`quietlock.py run --who impl-5388`), 18:1x EST: (a) `test_options_schema.py` 41 passed in 4.4 s, exit 0 (the stand-in
+server built from the real `vp64_options.cpp` and `srv_write_options.cpp`, so the offer is checked against the real
+AirAnimationMaxSeconds row "0 = off" / "1 to 20"); (b) `test_installer.py` 69 tests OK in 175 s, none skipped, exit 0:
+the fixture installers are compiled by ISCC 6.2.2 from the changed `patch64.iss`, and the page self-test of the
+compiled installer gave box 3 with the option off, choice 3 after choosing "1 to 20" without typing, 12 when typed, box
+and choice 7 for a player's 7, box 3 for a player's 0. This is the "headless run" the ticket allows; no installer was
+built from a real take (no take with the offers exists before lead-5381's), and the page was not seen on a screen.
+Not run as a negative control: the self-test against `patch64.iss` without the `OptLoad` change (it would show an
+empty box and write 1, 26.1 [I]).
+(c) on GO #37086, 18:18 EST: `test_descriptor.py` and `test_take_release_shell_config.py::TestPackShellConfig` 49 passed
+in 7.6 s, exit 0. Its first run failed one test: `Fields.test_wrong_types` lists every descriptor field and checks the
+list against `_REQUIRED | _OPTIONAL`, so a new descriptor field must be added there too (done).
+
+## 27. VP 5.5.1's load menu fix: upstream #13827 in place of #13809 (ticket 5381, K52, D223, MC #37589, 2026-12-09)
+
+Beta 8 (VP 5.5.1) had no K52 fix: 25.2 left #13809 out for 5.5.1 (`DROPPED`, MC #36791) because upstream merged it
+after the 5.5.1 tag and reverted it a minute later (#13821). JohnsterID re-submitted it as #13827; the MC put it into
+beta 8 by D223 (a known crash with a known fix). Worker impl-5381k, branch `task-5381-k52-loadmenu`.
+
+### 27.1 The fetch [L, 2026-12-09 08:5x EST]
+
+Into the KEEP clone `C:/c5-64bit-work/5381/fork` (the one `build_installer.py --vp-clone` and the suites read; refs
+added only, MC #36798's footing), the same form as #13809's:
+`git fetch -q https://github.com/VoxPopuliTeam/Vox-Populi.git +refs/pull/13827/head:refs/remotes/upstream/pr/13827`
+(run from inside the clone; this worktree's guard refuses `git -C` to a path outside it, and refuses compound git
+lines). Not refused. `refs/remotes/upstream/pr/13827` = `7151a94ebc7dca65c2cfb286aa404ae72c87ce89`; `cdc69f1a4` and
+`ac4708618` resolve. The clone also holds `refs/remotes/pr/13827` (same commit), fetched there at 08:46 EST by someone
+else (its reflog); the generator reads only the `upstream/pr/` ref.
+
+### 27.2 The three commits [C: `git show --stat`, `git diff`, 2026-12-09]
+
+| Commit | Parent | Files | What |
+|---|---|---|---|
+| `ac4708618` | `30c62b947` (upstream master, #13810) | VPUI/FrontEnd/LoadMenu.lua, new | the game's load menu unchanged: no diff against #13809's `c629229e8` |
+| `cdc69f1a4` | `ac4708618` | VPUI/FrontEnd/LoadMenu.lua | the K52 change: no diff against #13809's `5b596238a` |
+| `7151a94eb` | `cdc69f1a4` | LoadMenu.lua (+9 -11), `.luacheckrc` (+1) | the luacheck fixes |
+
+**The diff `5b596238a..7151a94eb` of LoadMenu.lua is lint only** [C for the diff; I for "no behaviour change", from
+reading it, not run]. It holds exactly: the four `Matchmaking.Host*Game` calls of `OnStartButton` lose their unused
+result locals (the calls stay); three `for i, v in ipairs` loops name the unused index `_`; in `SetSelected` the first
+of three assignments to `info` becomes `local info` (the other two, in the same block, now write that local, so the
+global `info` no longer leaks; nothing else in the file reads it); `InputHandler` drops its unused third parameter;
+the last line, which set the global `g_IsModVersion`, is removed (no file of the clone's VPUI or the four VP mod folders
+reads `g_IsModVersion` at `7151a94eb`: `git grep`). The MC's reading (#37589) is confirmed, with one count corrected:
+one local is declared (`info`), not two. `.luacheckrc` adds one global name (`MapUtilities`); it is not part of any mod
+and gets a `left` row (`LEFT_OUT`).
+
+### 27.3 The generator (`tools/installer/vp_lua_fixes.py`)
+
+- `FIXES` + the three #13827 commits; `OPEN_PRS[13827]` pins `7151a94eb`; `PR_WORDS` / `PR_AUTHORS` as #13809's
+  (JohnsterID; "the crash of a save loaded while its mods are not active").
+- `DROPPED[13809]['Release-5.5.1']` lifted (the whole 13809 entry; #13759's stays).
+- New `RELEASES_OF = {13809: (5.4.8, 5.5), 13827: (5.5.1,)}`: a pull request named there is skipped for any other
+  release. It is needed because lifting the drop alone is not enough: #13809's and #13827's commits both add the same
+  file, so on one release their chains run into each other (`ac4708618`'s parent has no file, so `added_row` refuses,
+  exit 4); the synthetic test `GameAddedTest.test_releases_of_takes_one_of_two_pull_requests_per_release` shows both.
+- `GAME_ADDED['VPUI/FrontEnd/LoadMenu.lua']` = (Release-5.5, Release-5.5.1); `GAME_ADDED_LEFT` names both.
+- `LEFT_OUT['.luacheckrc']`.
+- Regenerated with `python -I tools/installer/vp_lua_fixes.py --fork C:/c5-64bit-work/5381/fork`: 39 `file` rows
+  (was 38). Changes: Release-5.5.1 gets `file VPUI FrontEnd/LoadMenu.lua - 092e7a01... 27554` (commits ac4708618,
+  cdc69f1a4, 7151a94eb; pr 13827) and `left - .luacheckrc`, and loses 5384's `left` LoadMenu row; Release-5.4.8's
+  `left` LoadMenu row has the new `GAME_ADDED_LEFT` text; Release-5.5 unchanged (still `cb4ee628...` 27718 at
+  `5b596238a`). The fixed files differ in size by the lint (27718 vs 27554 bytes, installed CRLF form).
+- So a 5.5.1 build now has `P64VpFixAddsFile 1` (the VPUI warning names LoadMenu.lua again), `payload/vpfix/VPUI/
+  FrontEnd/LoadMenu.lua`, and `vp_fixes.prs` = [13827]. `install.iss` needed no change (its added-file rule names the
+  path, not a release or pull request).
+
+### 27.4 Suites [L, 2026-12-09, workstation, quietlock, `C5_VP_CLONE=C:/c5-64bit-work/5381/fork`]
+
+Run 08:53-09:07 EST, one after the other, each `python -I perf/quietlock/quietlock.py run --who impl-5381k -- python
+-I -X utf8 <suite> -v` (script `C:/c5-64bit-work/5381k/suites.sh`, logs beside it, not in git); all exit 0:
+
+| Suite | Tests | Time |
+|---|---|---|
+| `test_vpfix_build.py` (incl. the new RELEASES_OF test and its negative control) | 32 OK | 43 s |
+| `test_vp551.py` (incl. its version-table negative control) | 9 OK | 35 s |
+| `test_vpfix.py` | 61 OK | 287 s |
+| `test_vpui.py` | 13 OK | 31 s |
+| `test_install_removal.py` | 74 OK | 274 s |
+| `test_vp55.py` (5.5 unchanged) | 11 OK | 103 s |
+| `negative_control.py` (install.iss mutations) | 14 of 14 caught, PASS | 68 s |
+
+`vp_lua_fixes.py --check` against the clone: up to date (39 files), exit 0. The 5.5.1 tests changed in this ticket:
+`test_the_5_5_1_build_carries_the_own_fixes_13827_and_leaves_13759` (vp_fixes.prs [13827], the LoadMenu.lua row first,
+staged in `payload/vpfix/VPUI/FrontEnd/`, `P64VpFixAddsFile 1`, the crash words in the include) and
+`test_the_vpui_warning_names_load_menu` (replaces 5384's `..._does_not_name_load_menu`).
+
+### 27.5 Not verified
+
+- K52 live on VP 5.5.1 with the built installer (the greyed Load Game in the plain main menu); 19.6's list applies.
+- That `7151a94eb` stays #13827's head: the build refuses if the pull request moves (`open_pr_refused`).

@@ -190,6 +190,77 @@ void Run(bool bHandler)
 	      !ok && lua_gettop(L) == base);
 	lua_settop(L, base);
 
+	// ---- ticket 5369: the error's text as the engine's handler makes it (Lua.log's), kept for the server ----
+	// the global quicktraceback as it was before (raw), to see it put back
+	lua_pushliteral(L, "quicktraceback");
+	lua_rawget(L, LUA_GLOBALSINDEX);
+	const int qtBefore = luaL_ref(L, LUA_REGISTRYINDEX);
+	std::string handled;   // what the engine's own handler gives for the same error (the stand-in without the hook)
+	if (bHandler)
+	{
+		lua_getfield(L, LUA_GLOBALSINDEX, "quicktraceback");
+		if (!lua_isfunction(L, -1))
+		{
+			lua_pop(L, 1);
+			lua_getfield(L, LUA_GLOBALSINDEX, "debug");
+			lua_getfield(L, -1, "traceback");
+			lua_remove(L, -2);
+		}
+		lua_pushcfunction(L, ProxyLuaMultret::Pack);
+		lua_getfield(L, LUA_GLOBALSINDEX, "fails");
+		if (lua_pcall(L, 1, 1, base + 1) != 0 && lua_isstring(L, -1)) handled = lua_tostring(L, -1);
+		lua_settop(L, base);
+	}
+	PushCall(L, "fails", 0);
+	int box = ProxyLuaMultret::HookErrorText(L);
+	ok = CallAll(L, base, 0);
+	std::string text;
+	ProxyLuaMultret::UnhookErrorText(L, box, text);
+	Check(("an error of the callee: the hook leaves the stack as before it" + tag).c_str(), !ok && lua_gettop(L) == base);
+	Check(("an error of the callee: its message and line are kept" + tag).c_str(),
+	      text.find("setup:6: map script error") != std::string::npos &&
+	      (text.find("setup:6: in function") != std::string::npos || !bHandler), text);
+	if (bHandler)
+		Check(("an error of the callee: the kept text is the engine's handler's own (message and stack traceback)" + tag).c_str(),
+		      text == handled && text.find("stack traceback:") != std::string::npos, text + " | " + handled);
+	else
+		Check(("an error of the callee without a handler: the message as it is" + tag).c_str(),
+		      text.find("stack traceback:") == std::string::npos && text.find(": map script error") != std::string::npos, text);
+	lua_pushliteral(L, "quicktraceback");
+	lua_rawget(L, LUA_GLOBALSINDEX);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, qtBefore);
+	Check(("the global quicktraceback is put back as it was" + tag).c_str(), lua_rawequal(L, -1, -2) != 0);
+	lua_settop(L, base);
+	// a call that succeeds keeps no text; a nested hook (a call inside the call) keeps its own text
+	PushCall(L, "three", 3);
+	box = ProxyLuaMultret::HookErrorText(L);
+	ok = CallAll(L, base, 3);
+	text = "x";
+	ProxyLuaMultret::UnhookErrorText(L, box, text);
+	Check(("a call that succeeds keeps no text and its results" + tag).c_str(),
+	      ok && text.empty() && lua_gettop(L) == base + 3 && lua_tointeger(L, base + 1) == 3);
+	lua_settop(L, base);
+	lua_pushliteral(L, "quicktraceback");
+	lua_rawget(L, LUA_GLOBALSINDEX);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, qtBefore);
+	Check(("the global quicktraceback is put back after a call that succeeds" + tag).c_str(), lua_rawequal(L, -1, -2) != 0);
+	lua_settop(L, base);
+	const int outer = ProxyLuaMultret::HookErrorText(L);
+	PushCall(L, "fails", 0);
+	const int inner = ProxyLuaMultret::HookErrorText(L);
+	ok = CallAll(L, base, 0);
+	std::string innerText, outerText;
+	ProxyLuaMultret::UnhookErrorText(L, inner, innerText);
+	ProxyLuaMultret::UnhookErrorText(L, outer, outerText);
+	Check(("nested hooks: the inner call's error is the inner hook's, the outer keeps none" + tag).c_str(),
+	      !ok && innerText.find("map script error") != std::string::npos && outerText.empty(), innerText + " | " + outerText);
+	lua_pushliteral(L, "quicktraceback");
+	lua_rawget(L, LUA_GLOBALSINDEX);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, qtBefore);
+	Check(("the global quicktraceback is put back after nested hooks" + tag).c_str(), lua_rawequal(L, -1, -2) != 0);
+	lua_settop(L, base);
+	luaL_unref(L, LUA_REGISTRYINDEX, qtBefore);
+
 	// ---- Unpack refuses what Pack did not make ----
 	lua_pushinteger(L, 7);
 	Check(("Unpack refuses a value that is not a table" + tag).c_str(),

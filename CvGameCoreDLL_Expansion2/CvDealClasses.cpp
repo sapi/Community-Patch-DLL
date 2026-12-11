@@ -1431,6 +1431,10 @@ bool CvDeal::BlockTemporaryForPermanentTrade(TradeableItems eItemType, PlayerTyp
 		if (!MOD_DEALAI_HUMAN_PERMANENT_FOR_AI_TEMPORARY || bFromHuman || bNoHumans)
 		{
 			vector<TradeableItems> vProhibitedItems;
+#if defined(VP64_SPEED_SMALLHEAP)
+			vProhibitedItems.reserve(9); // VP64 (ticket 5181): one block for the at most 7 items, not one per growth step
+#endif
+#line 1434
 			vProhibitedItems.push_back(TRADE_ITEM_GOLD);
 			vProhibitedItems.push_back(TRADE_ITEM_CITIES);
 			vProhibitedItems.push_back(TRADE_ITEM_TECHS);
@@ -1451,6 +1455,10 @@ bool CvDeal::BlockTemporaryForPermanentTrade(TradeableItems eItemType, PlayerTyp
 		if (!MOD_DEALAI_HUMAN_PERMANENT_FOR_AI_TEMPORARY || !bFromHuman || bNoHumans)
 		{
 			vector<TradeableItems> vProhibitedItems;
+#if defined(VP64_SPEED_SMALLHEAP)
+			vProhibitedItems.reserve(9); // VP64 (ticket 5181): one block for the at most 9 items, not one per growth step
+#endif
+#line 1454
 			vProhibitedItems.push_back(TRADE_ITEM_GOLD_PER_TURN);
 			vProhibitedItems.push_back(TRADE_ITEM_RESOURCES);
 			vProhibitedItems.push_back(TRADE_ITEM_OPEN_BORDERS);
@@ -3112,7 +3120,13 @@ bool CvDeal::ContainsItemType(TradeableItems eItemType, PlayerTypes eFrom /* = N
 	return false;
 }
 
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 3115
 bool CvDeal::ContainsItemTypes(vector<TradeableItems> vItemTypes, PlayerTypes eFrom /* = NO_PLAYER */)
+#else
+bool CvDeal::ContainsItemTypes(const vector<TradeableItems>& vItemTypes, PlayerTypes eFrom /* = NO_PLAYER */) // VP64 (ticket 5181): no copy; only read
+#endif
+#line 3116
 {
 	TradedItemList::iterator it;
 	for (it = m_TradedItems.begin(); it != m_TradedItems.end(); ++it)

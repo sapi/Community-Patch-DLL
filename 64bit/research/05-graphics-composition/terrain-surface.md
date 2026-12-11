@@ -1264,6 +1264,10 @@ system. Naming each pair for certain needs the shaders' owners (the EXE's materi
 it with no list change: there is no `server/CMakeLists.txt`), tests `shell/tests/test_shadow_tap.py`,
 `server/tests/render/shadow/` (`build_shadow_tests.py`, `shadow_reader_tool.cpp`, `test_reader_shadow.py`), live driver
 `shell/evidence/0169/4304/run_4304.py` with `summarize_4304.py` and `summary_live.txt`.
+(Ticket 5291, 2026-12-07 `[L]`): `shadow_reader_tool.exe` writes stdout unbuffered, as the overlay reader tool: its last
+`result:` line could otherwise be lost at exit while the exit code stayed right; tests-only flag `--end-hard` and the test
+`test_output_survives_an_end_without_dll_detach`. Cause and probe:
+[test-health-on-main.md](../06-tooling-and-workflows/test-health-on-main.md) section 9.
 
 **Layout [C].** Its own section `Local\VPShellShadowTap.<exe pid>` of 4096 bytes (the main section is full, as 0166's
 decal tap): control block `VPShellShadowTap` (320 bytes at 0: magic 'SHDW', layout version 1, header and slot sizes, pid,

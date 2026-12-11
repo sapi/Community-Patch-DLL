@@ -215,6 +215,14 @@ UnitStatus ArtResolver::resolve_shared(const std::string& art_row, std::shared_p
     return it->second.status;
 }
 
+bool ArtResolver::adopt(const std::string& art_row, const UnitStatus& status, std::shared_ptr<const UnitArt> art) {
+    if (!art || cache_.count(art_row)) return false;
+    Cached c;
+    c.status = status;
+    c.art = std::move(art);
+    return cache_.emplace(art_row, std::move(c)).second;
+}
+
 UnitStatus ArtResolver::resolve(const std::string& art_row, UnitArt& out) {
     std::shared_ptr<const UnitArt> a;
     UnitStatus s = resolve_shared(art_row, a);

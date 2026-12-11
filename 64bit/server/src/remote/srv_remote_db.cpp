@@ -530,6 +530,12 @@ const char* const kNeutral[] = {
 	"?ColumnCount@Results@Database@@QEBAHXZ", "?ColumnName@Results@Database@@QEAAPEBDH@Z",
 	"?ColumnType@Results@Database@@QEAA?AW4ColumnTypes@2@H@Z", "?GetInt64@Results@Database@@QEAA_JH@Z",
 	"?GetDouble@Results@Database@@QEAANH@Z", "?ErrorCode@Connection@Database@@QEBAHXZ",
+	// ticket 5381 (beta 8's pin, 2026-12-09): upstream #13791 and #13800 call Connection::LogError and LogMessage from the
+	// foreign key validation. The x64 library's own source (tools/x64-dll/cvgamedatabase/src/Connection.cpp lines
+	// 554-570, [C]): LogMessage, LogWarning and LogError are const and only hand the string to the installed
+	// IDatabaseLogger (nothing when none is set); no database write. LogWarning is listed with its two siblings.
+	"?LogError@Connection@Database@@QEBAXPEBD@Z", "?LogMessage@Connection@Database@@QEBAXPEBD@Z",
+	"?LogWarning@Connection@Database@@QEBAXPEBD@Z",
 };
 
 // Every import the DLL has from szDll, by name.

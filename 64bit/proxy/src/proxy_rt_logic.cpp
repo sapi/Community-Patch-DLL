@@ -56,6 +56,16 @@ std::string X64DllName(const std::string& x64Dir, const std::string& manifestFil
 	return VP64_X64_DLL_FILE_OLD;
 }
 
+// Ticket 5135 (D366): the new name unless only the old file is there.
+std::string ServerExeName(const std::string& x64Dir)
+{
+	const DWORD at = U8::Attributes(x64Dir + "\\" VP64_SERVER_EXE_FILE);
+	if (at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY)) return VP64_SERVER_EXE_FILE;
+	const DWORD old = U8::Attributes(x64Dir + "\\" VP64_SERVER_EXE_FILE_OLD);
+	if (old != INVALID_FILE_ATTRIBUTES && !(old & FILE_ATTRIBUTE_DIRECTORY)) return VP64_SERVER_EXE_FILE_OLD;
+	return VP64_SERVER_EXE_FILE;
+}
+
 // True when the folder component of p at [i, i+n) equals name (any case) and is a whole component.
 static bool IsComponent(const std::string& p, size_t i, const char* name)
 {
@@ -269,7 +279,7 @@ void ParseSettings(const std::string& text, bool found, const std::string& iniPa
 	}
 	s.fallbackDll = ResolvePath(proxyDir, fallback.empty() ? std::string("CvGameCore_Expansion2_x86.dll") : fallback);
 	s.x64Dir = ResolvePath(proxyDir, x64Dir.empty() ? std::string("VP64") : x64Dir);
-	s.serverExe = serverExe.empty() ? s.x64Dir + "\\server.exe" : ResolvePath(proxyDir, serverExe);
+	s.serverExe = serverExe.empty() ? s.x64Dir + "\\" + ServerExeName(s.x64Dir) : ResolvePath(proxyDir, serverExe);  // 5135
 	s.runRoot = runRoot.empty() ? s.x64Dir + "\\run" : ResolvePath(proxyDir, runRoot);
 	s.x64Dll = s.x64Dir + "\\" + X64DllName(s.x64Dir, std::string());  // issue 2606
 	if (s.gameDir.empty()) s.gameDir = exeDir;
@@ -841,5 +851,343 @@ size_t ReturnRing::Capacity() const
 	size_t c = 0;
 	for (uint32_t i = 0; i < (uint32_t)kSlots; ++i) c += m_bufs[i].capacity();
 	return c;
+}
+
+// ticket 5235: the header's comment
+const wchar_t kDxvkHeapOffEntry[] = L"dxvk.enableDescriptorHeap = False";
+
+namespace
+{
+// DXVK's parseUserConfigLine (config.cpp): its blank and key characters
+bool DxvkBlank(wchar_t c)
+{
+	return c == L' ' || c == L'\t' || c == L'\r';
+}
+bool DxvkKeyChar(wchar_t c)
+{
+	return (c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') || c == L'.' || c == L'_';
+}
+}  // namespace
+
+// ticket 5260: the header's comment
+bool DxvkConfigHeapOff(const wchar_t* cur, std::wstring* out)
+{
+	static const wchar_t kKey[] = L"dxvk.enableDescriptorHeap";
+	const size_t keyLen = wcslen(kKey);
+	const wchar_t* p = cur ? cur : L"";
+	for (;;)
+	{
+		const wchar_t* end = wcschr(p, L';');
+		if (!end) end = p + wcslen(p);
+		// one entry [p, end): blanks, a key, blanks, '=' (a '[' entry has no key: its first character is no key character)
+		const wchar_t* k = p;
+		while (k < end && DxvkBlank(*k)) ++k;
+		const wchar_t* ke = k;
+		while (ke < end && DxvkKeyChar(*ke)) ++ke;
+		const wchar_t* eq = ke;
+		while (eq < end && DxvkBlank(*eq)) ++eq;
+		if ((size_t)(ke - k) == keyLen && wcsncmp(k, kKey, keyLen) == 0 && eq < end && *eq == L'=') return false;
+		if (!*end) break;
+		p = end + 1;
+	}
+	std::wstring v = kDxvkHeapOffEntry;
+	if (cur && *cur) v += std::wstring(L"; ") + cur;
+	*out = v;
+	return true;
+}
+
+// ---- ticket 5270: the header's comments ----
+std::string GpuVendorName(uint32_t vendor)
+{
+	if (vendor == kGpuVendorNvidia) return "NVIDIA";
+	if (vendor == kGpuVendorAmd) return "AMD";
+	if (vendor == kGpuVendorIntel) return "Intel";
+	if (vendor == 0) return "unknown";
+	char b[16];
+	_snprintf_s(b, sizeof(b), _TRUNCATE, "0x%X", (unsigned)vendor);
+	return b;
+}
+
+namespace
+{
+const int kVkTypeIntegrated = 1, kVkTypeDiscrete = 2, kVkTypeVirtual = 3, kVkTypeCpu = 4;
+// the rank of a device type in DXVK's adapter order (discrete, integrated, virtual, then the rest)
+int DxvkTypeRank(int type)
+{
+	return type == kVkTypeDiscrete ? 0 : type == kVkTypeIntegrated ? 1 : type == kVkTypeVirtual ? 2 : 3;
+}
+}  // namespace
+
+uint32_t HeapGpuVendor(const std::vector<GpuSeen>& gpus)
+{
+	bool anyGpu = false;
+	for (size_t i = 0; i < gpus.size(); ++i) anyGpu = anyGpu || gpus[i].type != kVkTypeCpu;
+	const GpuSeen* first = NULL;
+	for (size_t i = 0; i < gpus.size(); ++i)
+	{
+		if (anyGpu && gpus[i].type == kVkTypeCpu) continue;   // DXVK skips CPU devices when there is a GPU
+		if (gpus[i].vendor == kGpuVendorNvidia) return kGpuVendorNvidia;
+		if (!first || DxvkTypeRank(gpus[i].type) < DxvkTypeRank(first->type)) first = &gpus[i];
+	}
+	return first ? first->vendor : 0;
+}
+
+bool DxvkHeapOffWanted(int value, uint32_t vendor)
+{
+	if (value == 0) return false;
+	if (value == 2) return vendor == kGpuVendorNvidia || vendor == 0;
+	return true;
+}
+
+std::string GpuListText(const std::vector<GpuSeen>& gpus)
+{
+	if (gpus.empty()) return "none";
+	static const char* const kTypes[] = {"other", "integrated", "discrete", "virtual", "CPU"};
+	std::string t;
+	for (size_t i = 0; i < gpus.size(); ++i)
+	{
+		const int ty = gpus[i].type;
+		t += (i ? ", " : "") + GpuVendorName(gpus[i].vendor) + " '" + gpus[i].name + "' " +
+		     (ty >= 0 && ty <= 4 ? kTypes[ty] : "other");
+	}
+	return t;
+}
+
+// The Vulkan 1.0 declarations the read needs, written here from the Vulkan specification (no Vulkan header in the
+// proxy's build). On 32-bit Windows Vulkan's entry points are __stdcall (VKAPI_CALL).
+namespace
+{
+typedef void(__stdcall* VkVoidFn)(void);
+typedef VkVoidFn(__stdcall* VkGetInstanceProcAddrFn)(void* instance, const char* name);
+struct VkAppInfo5270
+{
+	uint32_t sType;   // VK_STRUCTURE_TYPE_APPLICATION_INFO = 0
+	const void* pNext;
+	const char* pApplicationName;
+	uint32_t applicationVersion;
+	const char* pEngineName;
+	uint32_t engineVersion;
+	uint32_t apiVersion;
+};
+struct VkInstanceInfo5270
+{
+	uint32_t sType;   // VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1
+	const void* pNext;
+	uint32_t flags;
+	const VkAppInfo5270* pApplicationInfo;
+	uint32_t enabledLayerCount;
+	const char* const* ppEnabledLayerNames;
+	uint32_t enabledExtensionCount;
+	const char* const* ppEnabledExtensionNames;
+};
+typedef int32_t(__stdcall* VkCreateInstanceFn)(const VkInstanceInfo5270*, const void* alloc, void** instance);
+typedef void(__stdcall* VkDestroyInstanceFn)(void* instance, const void* alloc);
+typedef int32_t(__stdcall* VkEnumeratePhysicalDevicesFn)(void* instance, uint32_t* count, void** devices);
+typedef void(__stdcall* VkGetPhysicalDevicePropertiesFn)(void* device, void* properties);
+// VkPhysicalDeviceProperties begins: apiVersion, driverVersion, vendorID, deviceID (uint32 each), deviceType (int32),
+// deviceName[256]; the whole structure is under 1 KB, the buffer 4 KB.
+const size_t kPropsBuf = 4096, kVendorAt = 8, kTypeAt = 16, kNameAt = 20, kNameMax = 256;
+const uint32_t kMaxDevices = 16;
+
+struct VkRawRead
+{
+	VkGetInstanceProcAddrFn gipa;
+	int32_t result;        // the failing call's VkResult
+	const char* failed;    // the failing step, NULL when the read went through
+	uint32_t count;
+	uint64_t props[kMaxDevices][kPropsBuf / 8];
+};
+
+// The Vulkan calls, with no C++ object in the frame (SEH): a fault inside the driver is caught and named.
+void VkRawReadDevices(VkRawRead* r)
+{
+	void* inst = NULL;
+	__try
+	{
+		VkCreateInstanceFn create = (VkCreateInstanceFn)r->gipa(NULL, "vkCreateInstance");
+		if (!create)
+		{
+			r->failed = "vkGetInstanceProcAddr(vkCreateInstance) gave NULL";
+			return;
+		}
+		VkAppInfo5270 app = {0, NULL, "VP64 proxy GPU vendor read", 1, "VP64", 1, 1u << 22};   // Vulkan 1.0
+		VkInstanceInfo5270 ci = {1, NULL, 0, &app, 0, NULL, 0, NULL};
+		r->result = create(&ci, NULL, &inst);
+		if (r->result != 0 || !inst)
+		{
+			r->failed = "vkCreateInstance failed";
+			inst = NULL;
+			return;
+		}
+		VkDestroyInstanceFn destroy = (VkDestroyInstanceFn)r->gipa(inst, "vkDestroyInstance");
+		VkEnumeratePhysicalDevicesFn en = (VkEnumeratePhysicalDevicesFn)r->gipa(inst, "vkEnumeratePhysicalDevices");
+		VkGetPhysicalDevicePropertiesFn props = (VkGetPhysicalDevicePropertiesFn)r->gipa(inst, "vkGetPhysicalDeviceProperties");
+		if (!en || !props)
+			r->failed = "vkGetInstanceProcAddr gave NULL for vkEnumeratePhysicalDevices or vkGetPhysicalDeviceProperties";
+		else
+		{
+			void* devs[kMaxDevices];
+			uint32_t n = kMaxDevices;
+			r->result = en(inst, &n, devs);
+			if (r->result < 0)   // VK_INCOMPLETE (5) still gives the first kMaxDevices
+				r->failed = "vkEnumeratePhysicalDevices failed";
+			else
+			{
+				r->count = n < kMaxDevices ? n : kMaxDevices;
+				for (uint32_t i = 0; i < r->count; ++i) props(devs[i], r->props[i]);
+			}
+		}
+		if (destroy) destroy(inst, NULL);
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		r->failed = "a fault inside the Vulkan driver (caught)";
+		r->result = (int32_t)GetExceptionCode();
+	}
+}
+}  // namespace
+
+bool ReadVulkanGpus(std::vector<GpuSeen>* gpus, std::string* source, std::string* why, const wchar_t* const* dlls,
+                    size_t ndlls)
+{
+	static const wchar_t* const kDxvkOrder[] = {L"winevulkan.dll", L"vulkan-1.dll"};
+	if (!dlls)
+	{
+		dlls = kDxvkOrder;
+		ndlls = 2;
+	}
+	gpus->clear();
+	std::string tried;
+	HMODULE lib = NULL;
+	VkGetInstanceProcAddrFn gipa = NULL;
+	std::string name;
+	for (size_t i = 0; i < ndlls && !gipa; ++i)
+	{
+		name = U8::FromWide(dlls[i]);
+		lib = LoadLibraryW(dlls[i]);   // kept loaded: the EXE's DXVK loads the same library
+		if (!lib)
+		{
+			char e[32];
+			_snprintf_s(e, sizeof(e), _TRUNCATE, " (error %lu)", (unsigned long)GetLastError());
+			tried += (tried.empty() ? "" : ", ") + name + " not loaded" + e;
+			continue;
+		}
+		gipa = (VkGetInstanceProcAddrFn)(void*)GetProcAddress(lib, "vkGetInstanceProcAddr");
+		if (!gipa)
+		{
+			tried += (tried.empty() ? "" : ", ") + name + " has no vkGetInstanceProcAddr";
+			FreeLibrary(lib);   // not a Vulkan library: our reference is given back
+		}
+	}
+	if (!gipa)
+	{
+		*why = "no Vulkan library: " + tried;
+		return false;
+	}
+	VkRawRead* r = (VkRawRead*)calloc(1, sizeof(VkRawRead));
+	if (!r)
+	{
+		*why = "out of memory";
+		return false;
+	}
+	r->gipa = gipa;
+	VkRawReadDevices(r);
+	if (r->failed)
+	{
+		char b[256];
+		_snprintf_s(b, sizeof(b), _TRUNCATE, "%s: %s (%ld / 0x%08lX)", name.c_str(), r->failed, (long)r->result,
+		            (unsigned long)r->result);
+		*why = b;
+		free(r);
+		return false;
+	}
+	for (uint32_t i = 0; i < r->count; ++i)
+	{
+		const unsigned char* p = (const unsigned char*)r->props[i];
+		GpuSeen g;
+		memcpy(&g.vendor, p + kVendorAt, 4);
+		int32_t ty;
+		memcpy(&ty, p + kTypeAt, 4);
+		g.type = ty;
+		const char* nm = (const char*)p + kNameAt;
+		g.name.assign(nm, strnlen(nm, kNameMax));
+		gpus->push_back(g);
+	}
+	free(r);
+	*source = name;
+	return true;
+}
+
+std::vector<EnvAssign> ServerDxvkEnv(bool underWine, const std::wstring& runDir, const wchar_t* curLevel,
+                                     const wchar_t* curPath, const wchar_t* curConfig, int heapOff, uint32_t gpuVendor)
+{
+	std::vector<EnvAssign> out;
+	if (!underWine) return out;
+	if (!curLevel || !*curLevel || _wcsicmp(curLevel, L"none") == 0)
+	{
+		EnvAssign a;
+		a.name = L"DXVK_LOG_LEVEL";
+		a.value = L"warn";
+		out.push_back(a);
+	}
+	if ((!curPath || !*curPath) && !runDir.empty())
+	{
+		EnvAssign a;
+		a.name = L"DXVK_LOG_PATH";
+		a.value = runDir;
+		out.push_back(a);
+	}
+	EnvAssign c;
+	if (DxvkHeapOffWanted(heapOff, gpuVendor) && DxvkConfigHeapOff(curConfig, &c.value))
+	{
+		c.name = L"DXVK_CONFIG";
+		out.push_back(c);
+	}
+	return out;
+}
+
+std::vector<wchar_t> MergeEnvBlock(const wchar_t* parent, const std::vector<EnvAssign>& set)
+{
+	std::vector<wchar_t> b;
+	for (const wchar_t* e = parent; e && *e; e += wcslen(e) + 1)
+	{
+		// the name ends at the first '=' after the first character (Windows keeps "=C:=C:\..." entries: their name
+		// starts with '=')
+		const wchar_t* eq = wcschr(e + 1, L'=');
+		const size_t nameLen = eq ? (size_t)(eq - e) : wcslen(e);
+		bool replaced = false;
+		for (size_t i = 0; i < set.size() && !replaced; ++i)
+			replaced = set[i].name.size() == nameLen && _wcsnicmp(set[i].name.c_str(), e, nameLen) == 0;
+		if (!replaced) b.insert(b.end(), e, e + wcslen(e) + 1);
+	}
+	for (size_t i = 0; i < set.size(); ++i)
+	{
+		const std::wstring kv = set[i].name + L"=" + set[i].value;
+		b.insert(b.end(), kv.begin(), kv.end());
+		b.push_back(0);
+	}
+	if (b.empty()) b.push_back(0);
+	b.push_back(0);
+	return b;
+}
+
+std::string WireMismatchText(uint32_t mine, uint32_t theirs)
+{
+	char sz[640];
+	if (theirs == 0)
+		_snprintf_s(sz, sizeof(sz), _TRUNCATE,
+		            "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks "
+		            "wire protocol %u, the patch's server (VP64\\server.exe) sends no wire protocol number (it is older "
+		            "than this check). The two files come from different VP64 versions (a partial update, a copied file "
+		            "or a mixed set). Run the VP64 patch installer again.",
+		            mine);
+	else
+		_snprintf_s(sz, sizeof(sz), _TRUNCATE,
+		            "wire protocol mismatch: the patch's proxy (CvGameCore_Expansion2.dll in the game's folder) speaks "
+		            "wire protocol %u, the patch's server (VP64\\server.exe) speaks wire protocol %u. The two files come "
+		            "from different VP64 versions (a partial update, a copied file or a mixed set). Run the VP64 patch "
+		            "installer again.",
+		            mine, theirs);
+	return sz;
 }
 }  // namespace ProxyLogic

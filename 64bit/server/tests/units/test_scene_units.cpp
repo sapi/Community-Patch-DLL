@@ -34,6 +34,7 @@
 #include "units/srv_units_anim.h"   // issue 4456
 #include "effects/srv_trigger_stream.h"   // ticket 5062 (W107): fight_city_flight counts the routes' flights
 #include "effects/srv_effect_routes.h"
+#include "effects/srv_particle_scene.h"   // ticket 4790 stage 4: particles_after_units (test_scene_units_particles.inc)
 #include "units/srv_units_mode.h"   // issue 4755: the mode word writer's source (positions_switch)
 #include "srv_scene_sources.h"       // issue 4456: FeedSource (the recording port)
 #include "feed/srv_feed_server.h"    // issue 4463: ResetForTest, GetCounters2 (the live feed)
@@ -5069,6 +5070,275 @@ bool CaseWalkHeadingHost()
 #include "test_scene_units_routework.inc"   // ticket 5222: a worker on Route To keeps its work (the routework_* cases)
 #include "test_scene_units_moveend.inc"     // ticket 5165: a plain move whose arrive is dropped (the moveend_* cases)
 #include "test_scene_units_fogattack.inc"   // ticket 5129: an attack out of the fog (the fogattack_* cases)
+#include "test_scene_units_fightend.inc"    // ticket 5117: the fights' end lines, a queued fight, dead entries (fightend_*)
+#include "test_scene_units_heldembark.inc"  // ticket 5118: a unit embarked out of view and held in a fight (heldembark_*)
+#include "test_scene_units_particles.inc"   // ticket 4790 stage 4: the particles drawn after the units (particles_after_units)
+
+// Ticket 5256 (unit-combat-server.md 18.96, "The second record"): the logs must name a fight that ends with owner 0.
+// (1) 25 AnimFailed notes of another kind use up the per-status limit (the first 20, then every 100th), as the embarked-art
+// lines did on c5h-55-d; then a fight without its EXE event id ends with owner 0: its line 'fight seq 4 ends ... with no
+// EXE event id' is still in the log (once key per fight seq; on main it is suppressed). (2) The trigger totals line prints
+// late_rec= and late_fight= apart, applied= unchanged (their sum): a late result taken by the record (fight 6), then one
+// taken by the playing fight (fight 8). (3) The units totals line's coreless group in mode exe, absent in mode own.
+// Through UnitsHost on the install (the product's path: AnimFeed, FightClock, AnimRunner's note loop, trigLine).
+bool CaseFightOwnerZeroLog()
+{
+	const uint16_t lateFlags = (uint16_t)(kFightFlags & ~SrvFeed::kCombatReturnedKnown & ~SrvFeed::kCombatAttackerAdvances);
+	char tmp[MAX_PATH];
+	GetTempPathA(MAX_PATH, tmp);
+	UnitsOptions uo;
+	uo.triggerLog = std::string(tmp) + "c5_5256_" + std::to_string(GetCurrentProcessId()) + ".log";
+	uo.install = c5r::gamefs::fromUtf8(g_game);
+	char line[4096];
+	std::string trig1, trig2;
+	size_t ownerZeroLines = 0, fillers = 0;
+	uint64_t emitted = 0;
+	bool ended4 = false, ended6 = false, started8 = false, ended8 = false;
+	{
+		Host h(TestEnvCombat(), uo);   // FightEndScene's set-up, with the trigger stream open (triggerLog)
+		h.port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		h.u->poll();
+		h.probe->waitPrecheck();
+		EXPECT(h.probe->precheckPassed());
+		Target t;
+		const c5r::heightfield::HeightGrid g = Grid();
+		float cx = 0, cy = 0;
+		cu::plotCentre(g, 2, 2, cx, cy);
+		UnitsCamera cam = LookAt(cx, cy);
+		auto draw = [&]() {
+			t.clear();
+			h.u->drawScene(g_ctx, t.rtv, t.dsv, t.w, t.h, cam, &g);
+			h.t += 1000.0 / 30.0;
+			cam.frameId++;
+		};
+		h.port.units = {Rec(0, 1001, 7, 22, 1, cu::kFlagVisible, 0, 100, 1), Rec(1, 2001, 7, 23, 4, cu::kFlagVisible, 0, 100, 2)};
+		h.u->feed(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 22), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7, 0, 23)}));
+		h.u->setDevice(g_dev);
+		for(int k = 0; k < 3; ++k)
+			draw();
+		srveffects::TriggerStream* ts = h.probe->triggerStream();
+		EXPECT(ts && ts->emitter());
+		for(int i = 0; i < 25; ++i)   // another kind of AnimFailed note (as the embarked-art lines): the limit is used up
+			h.probe->core().note(Status::kAnimFailed, "", "test filler (5256) %d", i);
+		fillers = LogCount("test filler (5256)");
+		// fight 4: no event id ever (the record without kCombatReturnedKnown, no late result): it ends with owner 0
+		auto fight = [&](uint32_t seq, int dmg) {
+			h.port.units = {Rec(0, 1001, 7, 22, 1, cu::kFlagVisible, 0, 100, 1),
+			                Rec(1, 2001, 7, 23, 4, cu::kFlagVisible, dmg, 100, (int)seq + 1)};
+			SrvFeed::Batch b = BatchOf({});
+			AddCombat(b, seq, 0, 1001, 1, 2001, lateFlags, 0, 0, dmg);
+			b.events.push_back(Ev(seq + 1, SrvFeed::kUnitSetDamage, 1, 2001, dmg, 0));
+			h.u->feed(b);
+		};
+		auto late = [&](uint32_t seq, uint32_t id) {
+			SrvFeed::Batch b = BatchOf({});
+			b.lateResults.push_back(SrvFeed::LateCombatResult{seq, id});
+			h.u->feed(b);
+		};
+		auto untilEnd = [&](uint32_t seq) {
+			const std::string needle = "fight end (5117): seq " + std::to_string(seq) + " ";
+			for(int k = 0; k < 30 * 20 && !LogCount(needle); ++k)
+				draw();
+			return LogCount(needle) > 0;
+		};
+		auto trigTotals = [&]() {
+			h.u->totalsLine(line, sizeof(line));
+			std::string last;
+			for(const std::string& l : g_log)
+				if(l.find("units trigger totals: ") != std::string::npos)
+					last = l;
+			return last;
+		};
+		fight(4, 20);
+		ended4 = untilEnd(4);
+		ownerZeroLines = LogCount("fight seq 4 ends (OwnerEnd");
+		// fight 6: its id comes before the close that adds its record (lateToRecord)
+		fight(6, 40);
+		late(6, 4606);
+		ended6 = untilEnd(6);
+		trig1 = trigTotals();
+		// fight 8: its id comes while it plays (lateToFight)
+		fight(8, 60);
+		for(int k = 0; k < 30 * 5 && !started8; ++k)
+		{
+			draw();
+			started8 = ts->emitter()->counters().fights >= 3;
+		}
+		late(8, 4608);
+		ended8 = untilEnd(8);
+		trig2 = trigTotals();
+		emitted = ts->emitter()->counters().fights;
+	}
+	DeleteFileA(uo.triggerLog.c_str());
+	printf("fight_owner_zero_log: fillers said %zu, owner-0 lines %zu, fights %llu\n  %s\n  %s\n", fillers, ownerZeroLines,
+	       (unsigned long long)emitted, trig1.c_str(), trig2.c_str());
+	EXPECT(fillers == 20);                 // the limit was used up before the fight
+	EXPECT(ended4 && ownerZeroLines == 1);   // (1) the owner-0 end is said anyway, once
+	EXPECT(ended6 && started8 && ended8 && emitted == 3);
+	// (2) applied= is the sum, as before; late_rec= / late_fight= apart, right after late_nofight=
+	EXPECT(trig1.find(" late=1 applied=1 late_nofight=0 late_rec=1 late_fight=0 oz=1 ") != std::string::npos);
+	EXPECT(trig2.find(" late=2 applied=2 late_nofight=0 late_rec=1 late_fight=1 oz=1 ") != std::string::npos);
+	// (3) the coreless group: mode exe (5219's AnimFeed::setCorelessWalkEnds on by default), and absent in mode own
+	for(int exe = 0; exe < 2; ++exe)
+	{
+		UnitsOptions o;
+		o.positionsExe = exe != 0;
+		Host h(TestEnvCombat(), o);
+		h.port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		h.u->poll();
+		h.probe->waitPrecheck();
+		h.u->totalsLine(line, sizeof(line));
+		EXPECT((strstr(line, " coreless=0/0/0/0") != nullptr) == (exe != 0));
+	}
+	return true;
+}
+
+// Ticket 5364 (lead-0042's condition #35564 on 5358; effects-server.md 6.1): the trigger line ('units trigger 1s' and
+// 'units trigger totals') ends with ' hh=A/B', 5358's RouteCounters::hitOnGround / hitHeightKept: the APPLIED one-shot hits
+// put at FigurePositions::hitHeight / left at the core's z. A melee fight whose warriors' weapon names a HitEffect (the
+// artillery's impact, so every landing is a OneShot hit, planHitEffect), through UnitsHost on the install with the fight
+// geometry's columns (the effect routes open) and the height grid: hh equals the route counters, A > 0, and A + B is
+// hitOneShot less the hits applied to no running fight (hitNoFight; an ended fight's pending hits are dropped, so A + B <=
+// hitOneShot always). Without the geometry's columns the routes stay closed and the field is absent. Fails before 5364 (no
+// hh= on the line).
+bool CaseTrigLineHitHeights()
+{
+	EnvOpener base = TestEnvCombat(false, false, true);
+	EnvOpener env = [base](const std::wstring& p, Env& out, std::string& why) {
+		if(!base(p, out, why))
+			return false;
+		c5m::TsvTables* db = dynamic_cast<c5m::TsvTables*>(out.db.get());
+		if(!db)
+		{
+			why = "trig_line_hit_heights: not a TsvTables database";
+			return false;
+		}
+		// TestEnvCombat's geometry weapon table again, with a HitEffect on each warrior's weapon (TsvTables::add replaces it)
+		const char* n = "\\N";
+		const char* fx = "ART_DEF_VEFFECT_ARTILLERY_IMPACT_$(TERRAIN)";
+		c5m::Error e;
+		db->add("ArtDefine_UnitMemberCombatWeapons",
+		        Tsv({{"UnitMemberType", "Index", "SubIndex", "ID", "ProjectileSpeed", "ProjectileTurnRateMin", "ProjectileTurnRateMax",
+		              "HitEffect", "HitEffectScale", "HitRadius", "ProjectileChildEffectScale", "AreaDamageDelay", "ContinuousFire",
+		              "WaitForEffectCompletion", "TargetGround", "IsDropped", "WeaponTypeTag", "MissTargetSlopRadius",
+		              "WeaponTypeSoundOverrideTag"},
+		             {"ART_DEF_UNIT_MEMBER_WARRIOR_V2", "0", "0", n, n, n, n, fx, n, n, n, n, "0", "0", "0", "0", "BLUNT", n, n},
+		             {"ART_DEF_UNIT_MEMBER_WARRIOR", "0", "0", n, n, n, n, fx, n, n, n, n, "0", "0", "0", "0", "BLUNT", n, n},
+		             {"ART_DEF_UNIT_MEMBER_WARRIOR_V4", "0", "0", n, n, n, n, fx, n, n, n, n, "0", "0", "0", "0", "BLUNT", n, n}}),
+		        &e);
+		return true;
+	};
+	char tmp[MAX_PATH];
+	GetTempPathA(MAX_PATH, tmp);
+	UnitsOptions uo;
+	uo.triggerLog = std::string(tmp) + "c5_5364_" + std::to_string(GetCurrentProcessId()) + ".log";
+	uo.install = c5r::gamefs::fromUtf8(g_game);
+	char line[4096];
+	std::string trig, oneSecond;
+	bool ended = false;
+	srveffects::RouteCounters rc;
+	{
+		Host h(env, uo);
+		h.port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		h.u->poll();
+		h.probe->waitPrecheck();
+		EXPECT(h.probe->precheckPassed());
+		Target t;
+		const c5r::heightfield::HeightGrid g = Grid();
+		float cx = 0, cy = 0;
+		cu::plotCentre(g, 2, 2, cx, cy);
+		UnitsCamera cam = LookAt(cx, cy);
+		auto draw = [&]() {
+			t.clear();
+			h.u->drawScene(g_ctx, t.rtv, t.dsv, t.w, t.h, cam, &g);
+			h.t += 1000.0 / 30.0;
+			cam.frameId++;
+		};
+		h.port.units = {Rec(0, 1001, 7, 22, 1, cu::kFlagVisible, 0, 100, 1), Rec(1, 2001, 7, 23, 4, cu::kFlagVisible, 0, 100, 2)};
+		h.u->feed(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 22), Ev(2, SrvFeed::kUnitCreated, 1, 2001, 7, 0, 23)}));
+		h.u->setDevice(g_dev);
+		for(int k = 0; k < 3; ++k)
+			draw();
+		srveffects::TriggerStream* ts = h.probe->triggerStream();
+		const bool routes = ts && ts->routes();
+		if(!routes)
+			printf("trig_line_hit_heights: no effect routes (%s)\n", ts ? ts->effectsWhy().c_str() : "no trigger stream");
+		EXPECT(routes);
+		// 1001 attacks 2001 in melee, the defender retaliates; no kill, no advance (CaseFightController's fight)
+		h.port.units = {Rec(0, 1001, 7, 22, 1, cu::kFlagVisible, 10, 100, 5), Rec(1, 2001, 7, 23, 4, cu::kFlagVisible, 40, 100, 4)};
+		SrvFeed::Batch b = BatchOf({});
+		AddCombat(b, 3, 0, 1001, 1, 2001,
+		          (uint16_t)((kFightFlags & ~SrvFeed::kCombatAttackerAdvances) | SrvFeed::kCombatDefenderRetaliates), 5364, 10, 40);
+		b.events.push_back(Ev(4, SrvFeed::kUnitSetDamage, 1, 2001, 40, 0));
+		b.events.push_back(Ev(5, SrvFeed::kUnitSetDamage, 0, 1001, 10, 0));
+		h.u->feed(b);
+		const std::string needle = "fight end (5117): seq 3 ";
+		for(int k = 0; k < 30 * 20 && !LogCount(needle); ++k)
+			draw();
+		ended = LogCount(needle) > 0;
+		for(int k = 0; k < 30 * 2; ++k)   // the hits planned at the end have landed or been dropped
+			draw();
+		rc = ts->routes()->counters();
+		h.u->secondLine(line, sizeof(line));   // the 1 s line's trigger part (said when a count moved since the last)
+		h.u->totalsLine(line, sizeof(line));
+		for(const std::string& l : g_log)
+		{
+			if(l.find("units trigger totals: ") != std::string::npos)
+				trig = l;
+			if(l.find("units trigger 1s: ") != std::string::npos)
+				oneSecond = l;
+		}
+	}
+	DeleteFileA(uo.triggerLog.c_str());
+	char want[64];
+	snprintf(want, sizeof want, " hh=%llu/%llu", (unsigned long long)rc.hitOnGround, (unsigned long long)rc.hitHeightKept);
+	printf("trig_line_hit_heights: ended %d, hits %llu one-shot %llu refused %llu none %llu no-fight %llu, on ground %llu, kept %llu\n"
+	       "  %s\n  last 1s: %s\n", ended ? 1 : 0, (unsigned long long)rc.hits, (unsigned long long)rc.hitOneShot,
+	       (unsigned long long)rc.hitRefused, (unsigned long long)rc.hitNone, (unsigned long long)rc.hitNoFight,
+	       (unsigned long long)rc.hitOnGround, (unsigned long long)rc.hitHeightKept, trig.c_str(), oneSecond.c_str());
+	EXPECT(ended);
+	EXPECT(rc.hitOnGround > 0);   // the grid answers hitHeight for a target on the ground
+	EXPECT(rc.hitOnGround + rc.hitHeightKept <= rc.hitOneShot);
+	EXPECT(rc.hitOnGround + rc.hitHeightKept == rc.hitOneShot - rc.hitNoFight);
+	// the totals line ends with hh= (the last field); the last 1 s line carries it too
+	const size_t at = trig.rfind(want);
+	EXPECT(at != std::string::npos && at + strlen(want) == trig.size());
+	EXPECT(oneSecond.find(" hh=") != std::string::npos);
+	// without the geometry's columns the routes stay closed: no hh= field
+	{
+		Host h(TestEnvCombat(), uo);
+		h.port.players = {Player(0, 3, 5, 0), Player(1, 3, 5, 0)};
+		h.u->poll();
+		h.probe->waitPrecheck();
+		Target t;
+		const c5r::heightfield::HeightGrid g = Grid();
+		float cx = 0, cy = 0;
+		cu::plotCentre(g, 2, 2, cx, cy);
+		UnitsCamera cam = LookAt(cx, cy);
+		h.port.units = {Rec(0, 1001, 7, 22, 1, cu::kFlagVisible, 0, 100, 1)};
+		h.u->feed(BatchOf({Ev(1, SrvFeed::kUnitCreated, 0, 1001, 7, 0, 22)}));
+		h.u->setDevice(g_dev);
+		for(int k = 0; k < 3; ++k)
+		{
+			t.clear();
+			h.u->drawScene(g_ctx, t.rtv, t.dsv, t.w, t.h, cam, &g);
+			h.t += 1000.0 / 30.0;
+			cam.frameId++;
+		}
+		srveffects::TriggerStream* ts = h.probe->triggerStream();
+		const size_t before = g_log.size();
+		h.u->totalsLine(line, sizeof(line));
+		std::string off;
+		for(size_t i = before; i < g_log.size(); ++i)
+			if(g_log[i].find("units trigger totals: ") != std::string::npos)
+				off = g_log[i];
+		printf("  routes closed: stream %d routes %d: %s\n", ts ? 1 : 0, ts && ts->routes() ? 1 : 0, off.c_str());
+		EXPECT(ts && !ts->routes());
+		EXPECT(!off.empty() && off.find(" hh=") == std::string::npos);
+	}
+	DeleteFileA(uo.triggerLog.c_str());
+	return true;
+}
 
 struct Case
 {
@@ -5160,6 +5430,24 @@ const Case kCases[] = {
     {"fight_refused", CaseFightRefused, false},
     {"fight_overflow", CaseFightOverflow, false},
     {"fight_late_result", CaseFightLateResult, false},   // issue 4783: a late event id through Batch::lateResults
+    {"fight_owner_zero_log", CaseFightOwnerZeroLog, true},   // ticket 5256: the owner-0 line past the limit, late_rec/late_fight
+    {"trig_line_hit_heights", CaseTrigLineHitHeights, true},   // ticket 5364: hh=<on ground>/<kept> ends the trigger line
+    {"particles_after_units", CaseParticlesAfterUnits, true},   // ticket 4790 stage 4: drawParticles after drawScene draws
+    {"particles_instance_line", CaseParticlesInstanceLine, true},   // ticket 4790 stage 4 (W287): the TEST ONLY line per instance
+    {"particles_one_shot", CaseParticlesOneShot, true},   // ticket 4790 stage 4 (W288): a 0.010 s one-shot draws
+    {"particles_stop_before_tick", CaseParticlesStopBeforeTick, true},   // ticket 4790 stage 4 (W289): a stop before the first tick draws
+    {"fightend_lines", CaseFightEndLines, false},       // ticket 5117 (1): one end line per fight, every reason
+    {"fightend_queued", CaseFightEndQueued, false},     // ticket 5117 (1): a blitz's queued fight and a Reset
+    {"fightend_queued_controller", CaseFightEndQueuedController, true},   // ticket 5117 (2): the queue refuses nothing
+    {"fightend_queued_not_held", CaseFightEndQueuedNotHeld, true},        // ticket 5117 (2): a side not held: Refused, named
+    {"fightend_dead_entry", CaseFightEndDeadEntry, true},                 // ticket 5117 (4): 5102's repair line and count
+    {"heldembark_plain", CaseHeldEmbarkPlain, true},           // ticket 5118: the flushed Embark and the attack in one drain
+    {"heldembark_teleport_hold", CaseHeldEmbarkTeleportHold, true},   // ticket 5118: behind 0973's queue
+    {"heldembark_barrier", CaseHeldEmbarkBarrier, true},       // ticket 5118: a fight names the unit before its Embark passes
+    {"heldembark_walk", CaseHeldEmbarkWalk, true},             // ticket 5118: behind its open walk (5066 a)
+    {"heldembark_disembark", CaseHeldEmbarkDisembark, true},   // ticket 5118: the reverse (galley figures, land row)
+    {"heldembark_disembark_hold", CaseHeldEmbarkDisembarkHold, true},   // ticket 5118: the reverse behind 0973's queue
+    {"heldembark_off", CaseHeldEmbarkOff, true},               // ticket 5118: the switch off is the rule before 5118
     {"fight_controller", CaseFightController, true},
     {"fight_strike_rule", CaseFightStrikeRule, true},   // 4783 (W33, C1; MC #8906)
     {"fight_limit_line", CaseFightLimitLine, true},     // 4733 (W36): the 12 s line's types and figure states

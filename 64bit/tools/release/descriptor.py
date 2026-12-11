@@ -31,6 +31,11 @@ shell_config "i3" (ticket 0574, D195, release 0.1b): the build and files of "i2"
 field options: the VP64Options.ini values the installer writes for the player, {"<Section>": {"<Key>": <int>, ...}, ...}
 (section and key names as in docs/OPTIONS.md; integers; [Renderer] ServerRenderer is refused: vp64helper on owns it).
 options is allowed only with "i3"; d.options is then a dict of dicts (empty when absent), else None.
+Ticket 5388 (D392): the optional field option_offers, the same form as options, also only with "i3": the value the
+installer's options page puts in an "a to b" radio button's number box when the option's value lies outside that range,
+for example {"Extras": {"AirAnimationMaxSeconds": 3}} with options' AirAnimationMaxSeconds = 0 (off; choosing "1 to 20"
+then writes 3). d.option_offers is the dict, or None when absent. Whether an offer lies in one of its option's ranges is
+checked by the installer build against the server's own option table (tools/installer/options_schema.py), not here.
 
 The DLL builds under test are not here: they stay in deps/i0.lock and deps/dll.lock (`release` keys, issue 0133).
 C5_RELEASE=<tag> in the environment makes load() without a tag read that release instead of current.json. C5_RELEASE may
@@ -117,6 +122,7 @@ class Descriptor:
     notes: str | None = None
     shell_config: str | None = None   # issue 2602: 'thin' | 'i2' | 'i3'; None = absent (= thin)
     options: dict | None = None       # ticket 0574: {section: {key: int}} for 'i3' ({} when absent), else None
+    option_offers: dict | None = None  # ticket 5388: {section: {key: int}}, the options page's number boxes; i3 only
     purity_allowed_drops: tuple | None = None   # ticket 0574: ((kind, key), ...) audited purity rows the pins may drop
     pgo_commit_override: dict | None = None     # ticket 5087: {'commit': 40 hex, 'ruling': text}; see parse_pgo_override
     raw: dict = field(default_factory=dict, compare=False, repr=False)
@@ -177,7 +183,7 @@ _REQUIRED = ('format', 'tag', 'upstream_commit', 'mods', 'game_dir', 'test_db', 
              'reference_saves', 'reference_counts', 'economic_strategies')
 _OPTIONAL = ('loc_db_sha256', 'stock_x86_dll', 'stock_x86_dll_sha256', 'player_dll_sha256', 'player_dll_43_sha256',
              'test_db_source', 'reference_counts_pins', 'notes', 'shell_config', 'options', 'purity_allowed_drops',
-             'pgo_commit_override')
+             'pgo_commit_override', 'option_offers')
 
 
 def _str(src, fld, v, pattern=None, what='a string'):
@@ -331,6 +337,10 @@ def parse(data, source='<data>', expect_tag: str | None = None) -> Descriptor:
                               f'(this descriptor: {shell or "absent = thin"})')
     if shell in OPTION_CONFIGS and options is None:
         options = {}
+    offers = opt('option_offers', parse_options)   # ticket 5388
+    if offers is not None and shell not in OPTION_CONFIGS:
+        raise DescriptorError(src, 'option_offers', f'only with shell_config {", ".join(OPTION_CONFIGS)} '
+                              f'(this descriptor: {shell or "absent = thin"})')
 
     return Descriptor(
         file=Path(source), tag=tag,
@@ -348,7 +358,7 @@ def parse(data, source='<data>', expect_tag: str | None = None) -> Descriptor:
         player_dll_43_sha256=opt('player_dll_43_sha256', lambda s, k, v: _str(s, k, v, _HEX64, '64 hex digits')),
         test_db_source=opt('test_db_source', _str), reference_counts_pins=opt('reference_counts_pins', _str),
         notes=opt('notes', _str),
-        shell_config=shell, options=options,
+        shell_config=shell, options=options, option_offers=offers or None,
         purity_allowed_drops=opt('purity_allowed_drops', parse_allowed_drops),
         pgo_commit_override=opt('pgo_commit_override', parse_pgo_override), raw=data)
 

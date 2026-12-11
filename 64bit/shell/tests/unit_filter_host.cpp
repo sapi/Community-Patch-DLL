@@ -44,6 +44,8 @@
 // back buffer and N times into the offscreen model target, alternating, on a deferred context of its own (MBbWorker); the
 // back buffer's own Release is counted per thread (its vtable slot, BbRelease); one "BB <f> draws= rel_worker= rel_main="
 // line per frame.
+// --fork (ticket 4788, with --fake-exe and particle_tap=1): the Fork-like draws and the particle tap's reader (FRead below);
+// --fake-bad fblob breaks a Fork program's blob (the tap's path 2 must refuse alone).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -61,6 +63,8 @@
 #include "shell_model_scene.h"
 #include "vp_frame.h"
 #include "exe_camera.h"
+#include "shell_particle_tap.h"   // ticket 4788 (--fork)
+#include "fork_programs.h"
 #include "../composite/tail_read.h"   // ticket 0758: --tailread (the composite's tail read, offline)
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
@@ -90,9 +94,9 @@ static const wchar_t* kSrvNames[] = { L"ok", L"pid0", L"pidother", L"stale", L"n
 enum { RING_NONE, RING_OK, RING_STALE, RING_PIDOTHER, RING_FAILED, RING_STOPPED, RING_NOMAGIC, RING_REBUILDING, RING_COUNT };
 static const wchar_t* kRingNames[] = { L"none", L"ok", L"stale", L"pidother", L"failed", L"stopped", L"nomagic", L"rebuilding" };
 enum { BAD_NONE, BAD_LEVEL, BAD_BLOB, BAD_PUSH, BAD_CALL, BAD_STORE, BAD_PATTERN, BAD_HANDLE, BAD_NULLOBJ, BAD_STAGE, BAD_VSPTR, BAD_DEVICE,
-	BAD_MBLOB, BAD_MSTORE, BAD_COUNT };   // ticket 4874: mblob, mstore break a model program's site only
+	BAD_MBLOB, BAD_MSTORE, BAD_FBLOB, BAD_COUNT };   // ticket 4874: mblob, mstore break a model program's site only
 static const wchar_t* kBadNames[] = { L"none", L"level", L"blob", L"push", L"call", L"store", L"pattern", L"handle", L"nullobj", L"stage", L"vsptr", L"device",
-	L"mblob", L"mstore" };
+	L"mblob", L"mstore", L"fblob" };
 // ticket 4874: --mset KIND, the identity set the host (as the server) publishes
 enum { MSET_OK, MSET_NONE, MSET_TORN, MSET_BADHASH, MSET_BADMAGIC, MSET_PIDOTHER, MSET_BADVERSION, MSET_BOUNDS, MSET_GEN, MSET_COUNT };
 static const wchar_t* kMsetNames[] = { L"ok", L"none", L"torn", L"badhash", L"badmagic", L"pidother", L"badversion", L"bounds", L"gen" };
@@ -134,10 +138,14 @@ static struct
 	int mapMode = 0;
 	int mapPad = 0;
 	bool mapDef = false;
+	// ticket 5234: --map-def-one ids|pal: the deferred context maps ONLY that buffer (WRITE_DISCARD), with contents of its own
+	// (ids 2, 1, 0; the palette's values negated), before its cells; the other buffer stays the immediate context's
+	int mapDefOne = 0;               // 0 none, 1 ids, 2 pal
 	bool mapCheck = false;
 	int tailRead = 0;                // ticket 0758: --tailread ROUNDS (TailReadBench below; no composite, no section)
 	int trAdapter = -1;              // ticket 0758: --tr-adapter N (DXGI order; -1 = the default adapter)
 	int directRead = 0;              // ticket 0878: --directread ROUNDS (DirectReadBench below; no composite, no section)
+	bool fork = false;               // ticket 4788: --fork (the Fork-like draws and the particle tap's reader)
 } O;
 enum { MM_WHOLE, MM_SPLIT, MM_NOOVER, MM_COUNT };
 static const wchar_t* kMapModeNames[] = { L"whole", L"split", L"noover" };
@@ -149,15 +157,17 @@ static const wchar_t* kCpuSetNames[] = { L"held", L"never", L"always" };
 // 4874: ids 14..23 = the ten model programs (shell_model_scene.h order: 0 VS, 1 PS, 2 PS, 3 VS, 4 VS, 5 VS, 6 PS, 7 PS,
 // 8 VS, 9 VS), compiled and created always (the fake image holds their sites too), drawn only with --models
 // ---------------------------------------------------------------------------------------------------------------------
-enum { NSH = 24, MSH0 = 14 };
+enum { NSH = 36, MSH0 = 14, FSH0 = 24 };   // ticket 4788: ids 24..35 = the 12 Fork-like programs (kVPForkPrograms order)
 static const bool kIsVs[NSH] = { true, true, false, false, false, true, false, false, true, false, true, false, true, false,
-	true, false, false, true, true, true, false, false, true, true };
+	true, false, false, true, true, true, false, false, true, true,
+	true, true, false, false, false, false, false, false, false, false, false, false };
 static ID3DBlob* g_code[NSH];
 static ID3D11VertexShader* g_vsObj[NSH];
 static ID3D11PixelShader* g_psObj[NSH];
 
 static void Colour(int id, float c[3])
 {
+	if (id >= FSH0) { c[0] = 230.0f / 255.0f; c[1] = (float)(10 + (id - FSH0) * 19) / 255.0f; c[2] = 60.0f / 255.0f; return; }   // ticket 4788
 	if (id >= MSH0) { c[0] = (float)(20 + (id - MSH0) * 23) / 255.0f; c[1] = 90.0f / 255.0f; c[2] = (float)(240 - (id - MSH0) * 20) / 255.0f; return; }
 	c[0] = (float)((id + 1) * 17) / 255.0f; c[1] = 200.0f / 255.0f; c[2] = (float)(250 - id * 13) / 255.0f;
 }
@@ -199,8 +209,8 @@ static bool CreateShaders(ID3D11Device* dev)
 // ---------------------------------------------------------------------------------------------------------------------
 struct Site { uint32_t va, pushAt, callAt, storeAt, handleGlobal; };
 // 0..11 the units' programs; 12..21 (ticket 4874) the model programs, from render/evidence/0561/4874/p5_sites.txt
-static const int kNSites = 22;
-static inline int SiteShader(int i) { return i < 12 ? i : MSH0 + (i - 12); }   // the host's shader id of site i
+static const int kNSites = 34;   // ticket 4788: 22..33 the Fork programs, from render/evidence/0042/4788/fork_sites.py's output
+static inline int SiteShader(int i) { return i < 12 ? i : i < 22 ? MSH0 + (i - 12) : FSH0 + (i - 22); }   // the host's shader id of site i
 static const Site kSites[kNSites] = {
 	{ 0x6803140u, 0x4ee8e2u, 0x4ee8edu, 0x4ee907u, 0x2de1d5cu }, { 0x68005d0u, 0x4ee885u, 0x4ee890u, 0x4ee89au, 0x2de1d50u },
 	{ 0x6813630u, 0x4eea2bu, 0x4eea36u, 0x4eea4bu, 0x2de1d8cu }, { 0x6811108u, 0x4ee9f5u, 0x4eea00u, 0x4eea15u, 0x2de1d84u },
@@ -213,6 +223,12 @@ static const Site kSites[kNSites] = {
 	{ 0x61a0cb0u, 0x4ebc28u, 0x4ebc33u, 0x4ebc4du, 0x2de1594u }, { 0x61a0320u, 0x4ebc08u, 0x4ebc13u, 0x4ebc2du, 0x2de1590u },
 	{ 0x61a9c98u, 0x4ebccfu, 0x4ebcdau, 0x4ebcf1u, 0x2de15acu }, { 0x61a76f8u, 0x4ebc99u, 0x4ebca4u, 0x4ebcb9u, 0x2de15a4u },
 	{ 0x619e9b0u, 0x4ebbceu, 0x4ebbd9u, 0x4ebbf0u, 0x2de1588u }, { 0x61a2bb8u, 0x4ebc48u, 0x4ebc53u, 0x4ebc68u, 0x2de1598u },
+	{ 0x67712a8u, 0x4ed81bu, 0x4ed826u, 0x4ed840u, 0x2de1a04u }, { 0x6772b50u, 0x4ed83bu, 0x4ed846u, 0x4ed85bu, 0x2de1a08u },
+	{ 0x6774468u, 0x4ed856u, 0x4ed861u, 0x4ed876u, 0x2de1a0cu }, { 0x6774918u, 0x4ed871u, 0x4ed87cu, 0x4ed891u, 0x2de1a10u },
+	{ 0x6774ef0u, 0x4ed88cu, 0x4ed897u, 0x4ed8acu, 0x2de1a14u }, { 0x6775550u, 0x4ed8a7u, 0x4ed8b2u, 0x4ed8c7u, 0x2de1a18u },
+	{ 0x6775ca0u, 0x4ed8c2u, 0x4ed8cdu, 0x4ed8e2u, 0x2de1a1cu }, { 0x6776230u, 0x4ed8ddu, 0x4ed8e8u, 0x4ed8fdu, 0x2de1a20u },
+	{ 0x67768b0u, 0x4ed8f8u, 0x4ed903u, 0x4ed918u, 0x2de1a24u }, { 0x6776e80u, 0x4ed913u, 0x4ed91eu, 0x4ed933u, 0x2de1a28u },
+	{ 0x6777578u, 0x4ed92eu, 0x4ed939u, 0x4ed94eu, 0x2de1a2cu }, { 0x6777f30u, 0x4ed949u, 0x4ed954u, 0x4ed96bu, 0x2de1a30u },
 };
 static const uint32_t kCreateVs = 0x8bbc40u, kCreatePs = 0x8bbbf0u, kRenderer = 0x3010570u, kDevice = 0x301057cu, kLevel = 0x2e49edcu,
 	kPsObj = 0x300df68u, kVsObj = 0x300ef68u, kVsBc = 0x3006f68u, kVsSize = 0x3005f68u, kImageEnd = 0x6848000u;
@@ -245,6 +261,7 @@ static bool FakeExe(ID3D11Device* dev)
 	ok = ok && Commit(0x8bbbf0u, 0xC0) && Commit(0x4e5c20u, 8) && Commit(0x4e6099u, 8) && Commit(0x4edb50u, 0xE0) && Commit(0x4ee880u, 0x200);
 	ok = ok && Commit(0x2de1a90u, 0x400) && Commit(kLevel, 4) && Commit(kVsSize, 0x1000) && Commit(kVsBc, 0x1000) && Commit(kPsObj, 0x2000) && Commit(kRenderer, 0x10);
 	ok = ok && Commit(0x4ebb80u, 0x180) && Commit(0x2de1580u, 0x40);   // ticket 4874: the model programs' sites and handles
+	ok = ok && Commit(0x4ed800u, 0x180) && Commit(0x2de1a00u, 0x40);   // ticket 4788: the Fork programs' sites and handles
 	for (int i = 0; i < kNSites; ++i) ok = ok && Commit(kSites[i].va, g_code[SiteShader(i)]->GetBufferSize());
 	if (!ok) { Log("fake EXE: commit failed %u", GetLastError()); return false; }
 	uint8_t* b = g_fake;
@@ -296,6 +313,7 @@ static bool FakeExe(ID3D11Device* dev)
 		if (O.bad == BAD_BLOB && i == 2) FA(s.va)[size - 3] ^= 0x01;
 		if (O.bad == BAD_MBLOB && i == 14) FA(s.va)[size - 3] ^= 0x01;   // ticket 4874: a model program's blob (PS f0e1f0a6's site)
 		if (O.bad == BAD_MSTORE && i == 16) store[0] = 0x90, Put(s.storeAt, store, 6);   // a model program's handle store
+		if (O.bad == BAD_FBLOB && i == 24) FA(s.va)[size - 3] ^= 0x01;   // ticket 4788: a Fork program's blob (PS 70ed01e8's site)
 		if (vs)
 		{
 			Put32(kVsObj + 4 * h, (uint32_t)(uintptr_t)g_vsObj[sh]);
@@ -521,6 +539,11 @@ static ID3D11Buffer* g_bStage;                      // ticket 0719: --map-check'
 static float g_cb1Data[88];
 static float g_cb0Data[2][16];                      // [0] immediate, [1] deferred: rows 0-3 of the single cell
 static uint32_t g_idsData[3] = { 1, 0, 2 };         // cell 3: id 1; cell 4: ids 0, 2
+static uint32_t g_idsDef[3] = { 2, 1, 0 };          // ticket 5234: --map-def-one ids: the deferred context's own ids
+static std::vector<float> g_palDef;                 // ticket 5234: --map-def-one pal: the deferred context's own palette
+// ticket 5234: what a context's skinned draws read this frame (the deferred one's own buffer under --map-def-one)
+static const uint32_t* IdsOf(bool deferred) { return deferred && O.mapDefOne == 1 ? g_idsDef : g_idsData; }
+static const float* PalOf(bool deferred) { return deferred && O.mapDefOne == 2 ? g_palDef.data() : g_palData.data(); }
 static const int kMInstLand = 1;                    // instances of the landmark cells
 static HANDLE g_msetMap;
 static VPModelSetHeader* g_mset;
@@ -654,8 +677,9 @@ static void MCheckBuffers(int f)
 	if (!g_instPad.empty()) memcpy(inst.data() + g_instData.size() * 4, g_instPad.data(), g_instPad.size());
 	char a[32], b[32], c[32], d[32];
 	MCheckOne(g_mInst, inst.data(), (UINT)inst.size(), a, sizeof(a));
-	MCheckOne(g_mIds, g_idsData, (UINT)sizeof(g_idsData), b, sizeof(b));
-	MCheckOne(g_mPal, g_palData.data(), (UINT)(g_palData.size() * 4), c, sizeof(c));
+	// ticket 5234: after the deferred list ran, a buffer it mapped holds its contents
+	MCheckOne(g_mIds, IdsOf(true), (UINT)sizeof(g_idsData), b, sizeof(b));
+	MCheckOne(g_mPal, PalOf(true), (UINT)(g_palData.size() * 4), c, sizeof(c));
 	MCheckOne(g_mCb1, g_cb1Data, (UINT)sizeof(g_cb1Data), d, sizeof(d));   // ticket 0925: a constant buffer written whole each frame
 	Log("B %d inst=%s ids=%s pal=%s cb1=%s", f, a, b, c, d);
 }
@@ -669,6 +693,8 @@ static void MFrameMaps(int f)
 	for (size_t k = 0; k < g_instPad.size(); ++k) g_instPad[k] = (uint8_t)(f * 7 + k * 13 + 1);
 	g_palData.assign(3 * 96 * 4, 0.0f);
 	for (size_t i = 0; i < g_palData.size(); ++i) g_palData[i] = (float)(f * 100000 + (int)i) * 0.5f;
+	g_palDef.assign(g_palData.size(), 0.0f);   // ticket 5234
+	for (size_t i = 0; i < g_palDef.size(); ++i) g_palDef[i] = -1.0f - g_palData[i];
 	for (int i = 0; i < 88; ++i) g_cb1Data[i] = (float)(f * 7 + i) * 0.25f;
 	MInstMaps(f);
 	MMap(g_imm, g_mIds, g_idsData, sizeof(g_idsData));
@@ -683,6 +709,8 @@ static void MDrawCells(ID3D11DeviceContext* c, int firstCell, int f, int ctxIdx)
 		MMap(c, g_mIds, g_idsData, sizeof(g_idsData));
 		MMap(c, g_mPal, g_palData.data(), g_palData.size() * 4);
 	}
+	if (O.mapDefOne == 1 && ctxIdx == 1) MMap(c, g_mIds, g_idsDef, sizeof(g_idsDef));   // ticket 5234
+	if (O.mapDefOne == 2 && ctxIdx == 1) MMap(c, g_mPal, g_palDef.data(), g_palDef.size() * 4);
 	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	c->IASetInputLayout(nullptr);
 	ID3D11Buffer* cbs[2] = { g_mCb0, g_mCb1 };
@@ -1250,9 +1278,11 @@ static void MReadTap(int f, const char* imm, const char* def, char* res, size_t 
 		else if (c.cls == MC_SKIN)
 		{
 			const int n0 = cell == 3 ? 0 : 1, cnt = cell == 3 ? 1 : 2;
-			if (x.instRows != 96 || x.instanceCount != (uint32_t)cnt || x.skinId0 != g_idsData[n0]) { _snprintf_s(res, resN, _TRUNCATE, "record %u (cell %d): skinned form", r, cell); return; }
+			const uint32_t* ids = IdsOf(deferred);   // ticket 5234: the ids and the palette this context's draws read
+			const float* pal = PalOf(deferred);
+			if (x.instRows != 96 || x.instanceCount != (uint32_t)cnt || x.skinId0 != ids[n0]) { _snprintf_s(res, resN, _TRUNCATE, "record %u (cell %d): skinned form", r, cell); return; }
 			for (int q = 0; q < cnt; ++q)
-				if (!RowsEq(rows[x.instRow + 96 * q], g_palData.data() + (size_t)96 * 4 * g_idsData[n0 + q], 96 * 4))
+				if (!RowsEq(rows[x.instRow + 96 * q], pal + (size_t)96 * 4 * ids[n0 + q], 96 * 4))
 					{ _snprintf_s(res, resN, _TRUNCATE, "record %u (cell %d): palette rows", r, cell); return; }
 		}
 		if (x.vsCb1 >= fr->constCount || x.psCb1 != x.vsCb1 || k[x.vsCb1].rows != 22 || !RowsEq(rows[k[x.vsCb1].firstRow], g_cb1Data, 88))
@@ -1273,6 +1303,241 @@ static void MReadTap(int f, const char* imm, const char* def, char* res, size_t 
 struct Prologue { const char* what; const uint8_t* addr; uint8_t orig[5]; };
 static Prologue g_pro[8];
 static int g_nPro;
+// ---------------------------------------------------------------------------------------------------------------------
+// Ticket 4788 (E3a, the particle tap; effects-server.md 5): --fork draws Fork-like draws every frame from one dynamic index
+// buffer (R16, quads of 6 indices 4q, 4q+1, 4q+2, 4q+2, 4q+1, 4q+3), one dynamic vertex buffer (stride 68, the EXE's Fork
+// vertex size) and one dynamic VS/PS cb1 (128 bytes), all written by WRITE_DISCARD maps on the immediate context with
+// contents that name the frame (vertex v of frame f: u32 f, u32 v, then bytes (f * 7 + v * 13 + k) & 0xFF; cb1: u32 f, then
+// (f * 5 + k) & 0xFF). The draws (the host's Fork-like programs, shader ids FSH0 + the kVPForkPrograms index):
+//   immediate  A (0, 2) DII 6 at 0;  B (0, 4) DII 12 at 6, additive blend;  C (1, 10) DrawIndexed 18 at 18 (its quads
+//              begin 2 vertices later, 4788 a3: FIndex; the tap copies one quad more on each side: FFirst, FCount);  D (1, 2) DII 6
+//              at 36: no Fork pair (not recorded, counted as not_pair)
+//   deferred   E (0, 3) DII 6 at 42;  F (0, 8) DII 24 at 48 (recorded, finished and executed with the units' deferred cells)
+// After each Present the host reads the tap's section as a reader would (shell_particle_tap.h) and checks the newest frame:
+// the records are A, B, C, E, F in that order (E and F deferred), their bytes equal what the frame named by the vertex
+// bytes wrote, and the hash. 4788 a3: B and F bind a second t0 equal to the first in size, format, mips and content (another
+// object); every record's t0 session key (texKey[0], VPPTAP_VERSION 2) is set and stays the same for its texture over the
+// frames (ka: the first texture's, kb: the second's). One line per frame: "PT <f> seq=<s> new=<0|1> nd=<n> imm=<k> def=<k>
+// hf=<frame> nobytes=<k> notpair=<k> rf=<record 0's frame> ka=<key> kb=<key> check=<ok|...>", or "PT <f> section=none".
+// ---------------------------------------------------------------------------------------------------------------------
+static ID3D11Buffer* g_fIb;
+static ID3D11Buffer* g_fVb;
+static ID3D11Buffer* g_fCb;
+static ID3D11Texture2D* g_fRt;
+static ID3D11RenderTargetView* g_fRtv;
+static ID3D11Texture2D* g_fTex;
+static ID3D11ShaderResourceView* g_fSrv;
+static ID3D11Texture2D* g_fTex2;             // 4788 a3: a second t0 of the same size, format, mips and content (another object)
+static ID3D11ShaderResourceView* g_fSrv2;
+static ID3D11BlendState* g_fAdd;
+static const UINT kFQuads = 64, kFStride = 68, kFCb = 128;
+struct FDrawDef { uint8_t vs, ps; bool deferred, dii; UINT count, start; bool additive; bool tex2; };
+static const FDrawDef kFDraws[] = {
+	{ 0, 2, false, true, 6, 0, false, false }, { 0, 4, false, true, 12, 6, true, true }, { 1, 10, false, false, 18, 18, false, false },
+	{ 1, 2, false, true, 6, 36, false, false }, { 0, 3, true, true, 6, 42, false, false }, { 0, 8, true, true, 24, 48, false, true } };
+static const int kFDrawN = (int)(sizeof(kFDraws) / sizeof(kFDraws[0]));
+static const int kFRecN = 5;   // D is no pair
+static uint64_t g_fSeenSeq;
+static uint32_t g_fKey[2];                   // 4788 a3: the session keys the reader saw for t0 (texture 1, texture 2)
+
+static bool FResources()
+{
+	D3D11_BUFFER_DESC bd = {};
+	bd.Usage = D3D11_USAGE_DYNAMIC; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	bd.ByteWidth = kFQuads * 6 * 2; bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fIb))) return false;
+	bd.ByteWidth = kFQuads * 4 * kFStride; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fVb))) return false;
+	bd.ByteWidth = kFCb; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	if (FAILED(g_dev->CreateBuffer(&bd, nullptr, &g_fCb))) return false;
+	D3D11_TEXTURE2D_DESC td = {};
+	td.Width = 16; td.Height = 16; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_RENDER_TARGET;
+	if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &g_fRt)) || FAILED(g_dev->CreateRenderTargetView(g_fRt, nullptr, &g_fRtv))) return false;
+	std::vector<uint32_t> px(8 * 8, 0x80FF8040u);
+	D3D11_SUBRESOURCE_DATA sd = { px.data(), 8 * 4, 0 };
+	td.Width = 8; td.Height = 8; td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	if (FAILED(g_dev->CreateTexture2D(&td, &sd, &g_fTex)) || FAILED(g_dev->CreateShaderResourceView(g_fTex, nullptr, &g_fSrv))) return false;
+	if (FAILED(g_dev->CreateTexture2D(&td, &sd, &g_fTex2)) || FAILED(g_dev->CreateShaderResourceView(g_fTex2, nullptr, &g_fSrv2))) return false;
+	D3D11_BLEND_DESC bl = {};
+	bl.RenderTarget[0].BlendEnable = TRUE; bl.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; bl.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+	bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD; bl.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bl.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+	bl.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; bl.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	return SUCCEEDED(g_dev->CreateBlendState(&bl, &g_fAdd));
+}
+
+// 4788 a3: quads 3..5 (draw C) begin 2 vertices later, as J1 found 1,073 live draws do (effects-server.md 5.10)
+static uint16_t FIndex(UINT i) { const UINT q = i / 6, k = i % 6; static const uint8_t c[6] = { 0, 1, 2, 2, 1, 3 }; return (uint16_t)(4 * q + c[k] + (q >= 3 && q <= 5 ? 2 : 0)); }
+// the tap's copied vertex range of a quad draw (one quad more on each side, clamped to the buffer)
+static UINT FFirst(UINT start) { const UINT q0 = start / 6 * 4; return q0 >= 4 ? q0 - 4 : 0; }
+static UINT FCount(UINT start, UINT count) { const UINT f = FFirst(start), e = start / 6 * 4 + count / 6 * 4 + 4; return (e > kFQuads * 4 ? kFQuads * 4 : e) - f; }
+static uint8_t FVtxByte(uint32_t f, uint32_t v, uint32_t k)
+{
+	if (k < 4) return (uint8_t)(f >> (8 * k));
+	if (k < 8) return (uint8_t)(v >> (8 * (k - 4)));
+	return (uint8_t)((f * 7u + v * 13u + k) & 0xFFu);
+}
+static uint8_t FCbByte(uint32_t f, uint32_t k) { return k < 4 ? (uint8_t)(f >> (8 * k)) : (uint8_t)((f * 5u + k) & 0xFFu); }
+
+static void FMaps(int f)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	if (SUCCEEDED(g_imm->Map(g_fIb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+	{
+		for (UINT i = 0; i < kFQuads * 6; ++i) ((uint16_t*)m.pData)[i] = FIndex(i);
+		g_imm->Unmap(g_fIb, 0);
+	}
+	if (SUCCEEDED(g_imm->Map(g_fVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+	{
+		uint8_t* p = (uint8_t*)m.pData;
+		for (UINT v = 0; v < kFQuads * 4; ++v) for (UINT k = 0; k < kFStride; ++k) p[v * kFStride + k] = FVtxByte((uint32_t)f, v, k);
+		g_imm->Unmap(g_fVb, 0);
+	}
+	if (SUCCEEDED(g_imm->Map(g_fCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+	{
+		for (UINT k = 0; k < kFCb; ++k) ((uint8_t*)m.pData)[k] = FCbByte((uint32_t)f, k);
+		g_imm->Unmap(g_fCb, 0);
+	}
+}
+
+static void FDraw(ID3D11DeviceContext* c, bool deferred)
+{
+	c->OMSetRenderTargets(1, &g_fRtv, nullptr);
+	const D3D11_VIEWPORT vp = { 0, 0, 16, 16, 0, 1 };
+	c->RSSetViewports(1, &vp);
+	c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	c->IASetInputLayout(nullptr);
+	c->IASetIndexBuffer(g_fIb, DXGI_FORMAT_R16_UINT, 0);
+	const UINT stride = kFStride, off = 0;
+	c->IASetVertexBuffers(0, 1, &g_fVb, &stride, &off);
+	c->VSSetConstantBuffers(1, 1, &g_fCb);
+	c->PSSetConstantBuffers(1, 1, &g_fCb);
+	c->PSSetShaderResources(0, 1, &g_fSrv);
+	for (int i = 0; i < kFDrawN; ++i)
+	{
+		const FDrawDef& d = kFDraws[i];
+		if (d.deferred != deferred) continue;
+		c->OMSetBlendState(d.additive ? g_fAdd : nullptr, nullptr, 0xFFFFFFFFu);
+		c->PSSetShaderResources(0, 1, d.tex2 ? &g_fSrv2 : &g_fSrv);
+		c->VSSetShader(g_vsObj[FSH0 + d.vs], nullptr, 0);
+		c->PSSetShader(g_psObj[FSH0 + d.ps], nullptr, 0);
+		if (d.dii) c->DrawIndexedInstanced(d.count, 1, d.start, 0, 0);
+		else c->DrawIndexed(d.count, d.start, 0);
+	}
+	c->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+	ID3D11Buffer* nb = nullptr; ID3D11ShaderResourceView* ns = nullptr; const UINT z = 0;
+	c->IASetVertexBuffers(0, 1, &nb, &z, &z);
+	c->VSSetConstantBuffers(1, 1, &nb);
+	c->PSSetConstantBuffers(1, 1, &nb);
+	c->PSSetShaderResources(0, 1, &ns);
+}
+
+// the reader: the newest published frame, checked whole (seqlock, header, hash, records, bytes)
+static void FRead(int f)
+{
+	wchar_t name[64]; _snwprintf_s(name, _TRUNCATE, VPPTAP_SECTION_FMT, GetCurrentProcessId());
+	HANDLE h = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
+	if (!h) { Log("PT %d section=none", f); return; }
+	char why[160] = "ok";
+	uint64_t seq = 0; uint32_t nd = 0, nimm = 0, ndef = 0, nob = 0, notPair = 0; uint32_t hf = 0xFFFFFFFFu; int isNew = 0; uint32_t rf0 = 0;   // rf0: record 0's recordFrame (4788 a3)
+	const VPParticleTapControl* ctl = (const VPParticleTapControl*)MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(VPParticleTapControl));
+	std::vector<uint8_t> img;
+	if (!ctl) _snprintf_s(why, _TRUNCATE, "control view failed");
+	else
+	{
+		VPParticleTapControl c = {};
+		for (int tries = 0; tries < 100; ++tries)
+		{
+			const uint32_t s0 = ctl->seq;
+			if (s0 & 1) { Sleep(1); continue; }
+			memcpy(&c, (const void*)ctl, sizeof(c));
+			MemoryBarrier();
+			if (ctl->seq == s0) break;
+		}
+		seq = c.frameSeq;
+		if (c.magic != VPPTAP_MAGIC || c.version != VPPTAP_VERSION) _snprintf_s(why, _TRUNCATE, "control magic/version");
+		else if (c.state != VPPTAP_STATE_RUNNING) _snprintf_s(why, _TRUNCATE, "state %u", c.state);
+		else if (seq && seq != g_fSeenSeq)
+		{
+			isNew = 1;
+			g_fSeenSeq = seq;
+			const uint64_t off = (uint64_t)c.slotOffset + (uint64_t)c.slot * c.slotBytes;
+			const uint8_t* v = (const uint8_t*)MapViewOfFile(h, FILE_MAP_READ, (DWORD)(off >> 32), (DWORD)off, c.frameBytes);
+			if (!v) _snprintf_s(why, _TRUNCATE, "slot view failed");
+			else { img.assign(v, v + c.frameBytes); UnmapViewOfFile(v); }
+			if ((ctl->seq & 1u) || ctl->frameSeq != seq) _snprintf_s(why, _TRUNCATE, "torn (moved while read)");
+			else if (!img.empty())
+			{
+				const VPParticleTapFrame* fr = (const VPParticleTapFrame*)img.data();
+				if (img.size() < sizeof(*fr) || fr->magic != VPPTAP_MAGIC || fr->headerBytes != sizeof(*fr) || fr->drawBytes != sizeof(VPParticleTapDraw)
+				    || fr->frameSeq != seq || fr->imageBytes != img.size())
+					_snprintf_s(why, _TRUNCATE, "frame header");
+				else if (VPPTapFnv(img.data() + fr->headerBytes, fr->imageBytes - fr->headerBytes) != fr->fnv1a64 || fr->fnv1a64 != c.fnv1a64)
+					_snprintf_s(why, _TRUNCATE, "hash");
+				else if ((uint64_t)fr->drawOffset + (uint64_t)fr->drawCount * sizeof(VPParticleTapDraw) > fr->imageBytes)
+					_snprintf_s(why, _TRUNCATE, "draws out of the image");
+				else
+				{
+					nd = fr->drawCount; notPair = fr->notPair;
+					if (nd) rf0 = ((const VPParticleTapDraw*)(img.data() + fr->drawOffset))->recordFrame;
+					const VPParticleTapDraw* d = (const VPParticleTapDraw*)(img.data() + fr->drawOffset);
+					static const int kRec[kFRecN] = { 0, 1, 2, 4, 5 };   // kFDraws rows recorded, in execution order
+					if (nd != (uint32_t)kFRecN) _snprintf_s(why, _TRUNCATE, "%u records, want %d", nd, kFRecN);
+					for (uint32_t i = 0; i < nd && i < (uint32_t)kFRecN && !strcmp(why, "ok"); ++i)
+					{
+						const FDrawDef& w = kFDraws[kRec[i]];
+						const VPParticleTapDraw& r = d[i];
+						(r.flags & VPPTAP_F_DEFERRED ? ndef : nimm)++;
+						if (r.vs != w.vs || r.ps != w.ps || !(r.flags & VPPTAP_F_DEFERRED) != !w.deferred || r.indexCount != w.count || r.startIndex != w.start
+						    || r.order != i || r.vbStride != kFStride || r.ibFormat != (uint32_t)DXGI_FORMAT_R16_UINT)
+							{ _snprintf_s(why, _TRUNCATE, "record %u differs (vs %u ps %u flags 0x%X count %u start %u)", i, r.vs, r.ps, r.flags, r.indexCount, r.startIndex); break; }
+						if (r.blendEnable != (w.additive ? 1u : 0u) || (w.additive && (r.srcBlend != D3D11_BLEND_ONE || r.destBlend != D3D11_BLEND_ONE)))
+							{ _snprintf_s(why, _TRUNCATE, "record %u blend %u %u %u", i, r.blendEnable, r.srcBlend, r.destBlend); break; }
+						if (r.tex[0].width != 8 || r.tex[0].height != 8 || r.tex[1].width != 0)
+							{ _snprintf_s(why, _TRUNCATE, "record %u textures %ux%u %ux%u", i, r.tex[0].width, r.tex[0].height, r.tex[1].width, r.tex[1].height); break; }
+						// 4788 a3: t0's session key (VPPTAP_VERSION 2): set, stable over frames, one per texture object (the two
+						// textures are equal in size, format, mips and content), its first-use frame at most the record's; no t1
+						{
+							uint32_t& want = g_fKey[w.tex2 ? 1 : 0];
+							const uint32_t k = r.texKey[0];
+							if (k == 0 || k == VPPTAP_KEY_FULL || r.texKey[1] != 0 || (k >> 8) > r.recordFrame)
+								{ _snprintf_s(why, _TRUNCATE, "record %u keys 0x%X 0x%X (record frame %u)", i, k, r.texKey[1], r.recordFrame); break; }
+							if (!want) want = k;
+							if (k != want) { _snprintf_s(why, _TRUNCATE, "record %u key 0x%X, earlier 0x%X", i, k, want); break; }
+						}
+						if (r.flags & VPPTAP_F_NOBYTES) { ++nob; continue; }
+						if (r.idxSize != w.count * 2 || r.firstVertex != FFirst(w.start) || r.vertexCount != FCount(w.start, w.count)
+						    || r.vtxSize != FCount(w.start, w.count) * kFStride || r.cbSize != kFCb || !(r.flags & VPPTAP_F_VTX_QUADS)
+						    || (r.flags & (VPPTAP_F_VTX_OUTSIDE | VPPTAP_F_STALE | VPPTAP_F_TRACK_MISMATCH)))
+							{ _snprintf_s(why, _TRUNCATE, "record %u sizes %u %u %u first %u count %u flags 0x%X", i, r.idxSize, r.vtxSize, r.cbSize, r.firstVertex, r.vertexCount, r.flags); break; }
+						if ((uint64_t)r.cbOffset + r.cbSize > img.size() || (uint64_t)r.vtxOffset + r.vtxSize > img.size() || (uint64_t)r.idxOffset + r.idxSize > img.size())
+							{ _snprintf_s(why, _TRUNCATE, "record %u bytes out of the image", i); break; }
+						const uint16_t* ix = (const uint16_t*)(img.data() + r.idxOffset);
+						for (UINT k = 0; k < w.count && !strcmp(why, "ok"); ++k)
+							if (ix[k] != FIndex(w.start + k)) _snprintf_s(why, _TRUNCATE, "record %u index %u", i, k);
+						const uint8_t* vb = img.data() + r.vtxOffset;
+						const uint32_t rf = *(const uint32_t*)vb;
+						if (hf == 0xFFFFFFFFu) hf = rf;
+						if (rf != hf || (int)rf > f || (int)rf < f - 6) { if (!strcmp(why, "ok")) _snprintf_s(why, _TRUNCATE, "record %u names frame %u (frame %d, first %u)", i, rf, f, hf); break; }
+						const UINT v0 = r.firstVertex;   // 4788 a3: the copied range starts one quad before the draw's
+						for (UINT v = 0; v < r.vtxSize / kFStride && !strcmp(why, "ok"); ++v)
+							for (UINT k = 0; k < kFStride; ++k)
+								if (vb[v * kFStride + k] != FVtxByte(rf, v0 + v, k)) { _snprintf_s(why, _TRUNCATE, "record %u vertex %u byte %u", i, v, k); break; }
+						const uint8_t* cbp = img.data() + r.cbOffset;
+						for (UINT k = 0; k < kFCb && !strcmp(why, "ok"); ++k)
+							if (cbp[k] != FCbByte(rf, k)) _snprintf_s(why, _TRUNCATE, "record %u cb byte %u", i, k);
+					}
+					if (!strcmp(why, "ok") && notPair != 1) _snprintf_s(why, _TRUNCATE, "not_pair %u, want 1", notPair);
+				}
+			}
+		}
+		UnmapViewOfFile(ctl);
+	}
+	CloseHandle(h);
+	Log("PT %d seq=%llu new=%d nd=%u imm=%u def=%u hf=%d nobytes=%u notpair=%u rf=%u ka=%u kb=%u check=%s", f, (unsigned long long)seq, isNew, nd, nimm, ndef,
+	    hf == 0xFFFFFFFFu ? -1 : (int)hf, nob, notPair, rf0, g_fKey[0], g_fKey[1], why);
+}
+
 static void Remember(const char* what, void* obj, int slot)
 {
 	Prologue& p = g_pro[g_nPro++];
@@ -1351,6 +1616,7 @@ static int Run()
 	}
 	Log("hooks in place after %.0f ms", (double)(Qpc() - t0) * 1000.0 / g_freq.QuadPart);
 	if (!O.fakeExe && !CreateShaders(g_dev)) return 4;
+	if (O.fork && !FResources()) { Log("--fork: resources failed"); return 4; }   // ticket 4788 (after the hooks: t0's creation is hashed)
 	// ticket 4874: the model meshes and textures are created after the composite's hooks are in place (as the EXE's game
 	// load comes after the composite), so their creations are hashed
 	if (O.models && ((!O.early && !MResources()) || !MMakeSet())) { Log("model resources or set section failed"); return 4; }
@@ -1389,6 +1655,7 @@ static int Run()
 			MDrawCells(g_imm, 0, f, 0);
 			if (O.cpu) { g_cLateNow = f < O.cpuLate; CDraw(f); }   // ticket 4879 (0597: --cpu-late)
 		}
+		if (O.fork) { FMaps(f); FDraw(g_imm, false); }   // ticket 4788
 		DrawCells(g_imm, 0);
 		ApplyWords(f, true);
 		// DrawAuto with the pair (0, 2): counted (dropped or passed), draws nothing (the buffer was never a stream-output target)
@@ -1399,6 +1666,7 @@ static int Run()
 		g_imm->DrawAuto();
 		ID3D11Buffer* nullVb = nullptr;
 		g_imm->IASetVertexBuffers(0, 1, &nullVb, &stride, &off);
+		if (O.fork) FDraw(g_def, true);   // ticket 4788
 		DrawCells(g_def, 12);
 		if (O.models && !O.deferEarly) MDrawCells(g_def, kMCells, f, 1);
 		ID3D11CommandList* cl = nullptr;
@@ -1426,6 +1694,7 @@ static int Run()
 		VPShellMode* md = Mode();
 		Log("F %d imm=%s def=%s latched=%u lpresent=%u dropped=%u passed_set=%u fstate=0x%X", f, imm, def, md ? md->latchedWord : 0,
 			md ? md->latchedPresent : 0, md ? md->droppedTotal : 0, md ? md->passedSetTotal : 0, md ? md->filterState : 0);
+		if (O.fork) FRead(f);   // ticket 4788
 		if (O.models)
 		{
 			D3D11_MAPPED_SUBRESOURCE mm;
@@ -1728,6 +1997,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--ring")) { O.ring = pick(kRingNames, RING_COUNT); ++i; if (O.ring < 0) return 2; }
 		else if (!wcscmp(a, L"--fake-bad")) { O.bad = pick(kBadNames, BAD_COUNT); ++i; if (O.bad < 0) return 2; }
 		else if (!wcscmp(a, L"--models")) O.models = true;
+		else if (!wcscmp(a, L"--fork")) O.fork = true;   // ticket 4788
 		else if (!wcscmp(a, L"--mset")) { O.mset = pick(kMsetNames, MSET_COUNT); ++i; if (O.mset < 0) return 2; }
 		else if (!wcscmp(a, L"--want")) { O.want = (uint32_t)wcstoul(v, nullptr, 0); ++i; }
 		else if (!wcscmp(a, L"--defer-early")) O.deferEarly = true;
@@ -1743,6 +2013,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int)
 		else if (!wcscmp(a, L"--map-mode")) { O.mapMode = pick(kMapModeNames, MM_COUNT); ++i; if (O.mapMode < 0) return 2; }
 		else if (!wcscmp(a, L"--map-pad")) { O.mapPad = _wtoi(v); ++i; if (O.mapPad < 0 || O.mapPad > (1 << 22) || (O.mapPad & 15)) return 2; }
 		else if (!wcscmp(a, L"--map-def")) O.mapDef = true;
+		else if (!wcscmp(a, L"--map-def-one"))   // ticket 5234
+		{
+			if (!v) return 2;
+			O.mapDefOne = !wcscmp(v, L"ids") ? 1 : !wcscmp(v, L"pal") ? 2 : -1;
+			++i;
+			if (O.mapDefOne < 0) return 2;
+		}
 		else if (!wcscmp(a, L"--race")) { O.race = _wtoi(v); ++i; if (O.race < 1 || O.race > 100000) return 2; }   // ticket 5221
 		else if (!wcscmp(a, L"--bb-worker")) { O.bbWorker = _wtoi(v); ++i; if (O.bbWorker < 1 || O.bbWorker > 100000) return 2; }   // ticket 5246
 		else if (!wcscmp(a, L"--map-check")) O.mapCheck = true;

@@ -34,6 +34,11 @@ beside stock are DIAGNOSTIC (D112) only (`research/05-graphics-composition/arrow
 
 ## 2. Where players report (D195) [C, 2026-11-18]
 
+*Current (2026-12-08, ticket 5382, D393/D394): every player link names the patch's repository in the VoxPopuliTeam
+organisation, `https://github.com/VoxPopuliTeam/VP64` (`/issues/new`, `/releases`); sites and tests in
+[installer-notes.md](installer-notes.md) section 24. D337 (2026-11-29) had moved them back to the fork; the text below
+is history.*
+
 *Corrected 2026-11-25 (D260, ticket 0767): the installer, its notice and both player docs now name upstream's
 issues (`https://github.com/LoneGazebo/Community-Patch-DLL/issues/new`) and releases; the helper popup's line is
 0761's (installer-notes 17.2). What follows is the D195 state it replaced.*
@@ -264,6 +269,19 @@ strips `#line` on `perf/speed-danger-b5` too. The 0.1b pins stay outside the car
 tree is proven by 5.1's checks; series rows follow when 0504 and 0573 land as pins for all.
 **Corrected 2026-11-23 (ticket 0639):** the 0.1b pins are now rows of the carry series (5.5); a take with
 `--carry series` on Release-5.4.8 gives both pins' trees exactly. (Replaced: "the 0.1b pins stay outside the carry series".)
+
+**A head switch needs the compile GAP again before the LTO slot [L, 2026-12-08, ticket 5381 step 0, impl-5381a].** The
+beta 8 pin batch moved from `249aac2a2` (compiled in GAP (a), 0 new) to the VP 5.5.1 head `077dc9808` (H1 stack) and
+went straight to its pgo-instr LTO slot (16:11): build.py stopped in 50 s with rc 3 at the narrowing gate, before the
+link (797 sites, baseline 808, **1 new**, 12 gone). The one new site is VP 5.5.1's City.Plots iterator (upstream #13648,
+`CvLuaCity::lPlotsAux`, `CvLuaCity.cpp:854` col 94: `lua_tointeger` into `std::set<int>::upper_bound`), benign [C]: the
+value is the plot index the iterator itself pushed. Row added for release and debug (`narrowing-baseline.tsv`, 809/809,
+accepted by lead-5381 #36830). The key ignores the line number and every release-like configuration (fast, pgo-instr,
+release-pgo) gates against the `release` rows, so the row covers arm U `b29f41ad5` and the 43-civ build too
+(`tools/release/evidence/5381/rowkey_5381.py`: same code text and column on both heads; every
+`#if defined(MOD_GLOBAL_MAX_MAJOR_CIVS)` block unchanged from `b2690b0e1`). Rule: after a head moves, run the fast
+compile of GAP (a) (`build.py --config fast --shorten` on the new tree, about 90 s) before asking for the LTO slot;
+otherwise the gate finds new sites only inside the LTO slot.
 
 ### 5.4 The proxy's purity test on the composed pins: allowed dropped rows [C: code and tests; L: rc0b, 2026-11-19]
 
@@ -1062,6 +1080,12 @@ that costs resources or changes stock has a key and the installer's page offers 
 tread key on; D270 QuickCombatAnimations 0; 0787's EnableGameplayChanges and DeferAIDiplomacy 0. `[Renderer]
 ServerRenderer` is never in the set (`vp64helper on` writes it; `descriptor.parse_options` refuses it).
 
+Offers beside the set (ticket 5388, D392, 2026-12-08): the descriptor's own field `option_offers` (same form as
+`options`, i3 only; for example `"option_offers": {"Extras": {"AirAnimationMaxSeconds": 3}}`) puts a value in an
+"a to b" radio button's number box on the installer's options page when the option's value is outside that range; it
+writes nothing by itself. The option's value stays the set's (or the table default). Details:
+[installer-notes.md](installer-notes.md) section 26.
+
 **5.4.8.** Every key of the set applies to 5.4.8 [I: none depends on the VP version: the renderer keys are the server's
 and the proxy's, the pacing keys the proxy's; HiddenEmbarks needs the DLL's `VP64_HIDDEN_EMBARK` marker, which beta 4's
 5.4.8 pins carry (section 7.2) and one-off 9087's 5.4.8 backport branches build on]. One-off 9087's own descriptor
@@ -1590,6 +1614,14 @@ count), not the check:
   (the lock's `pin` against the record's x64 pin), a FAIL line of the `profile` check; the asset, SHA256SUMS and dll.lock
   agreement checks still apply to `vp64-126d6de1a.profdata`.
 
+**Later uses of the same override [C: lock and descriptor, dates as given].** 0.1b6h2 (ticket 5148, 2026-12-02: 691d75577
+with the profile of 126d6de1a, `evidence/5148/Release-5.5-beta6h2.json`). **Beta 8 (ticket 5381 second run, MC #37206,
+2026-12-08):** the x64 pin moved from `077dc9808` to `22a12e2bc` (077dc9808 + ticket 5386's fix of upstream issue #13822's
+stop, one function, `CvTeam::updateTeamStatus`) and keeps `vp64-077dc9808.profdata` (`273a25dc...`, 30,168 functions):
+impl-5386's 43-civ release-pgo link of the fix had 17 of 30,168 functions unmatched against 16 without it. The key is in
+`tools/release/releases/Release-5.5.1.json` (`pgo_commit_override.commit` 22a12e2bc), the reason in `deps/dll.lock`'s
+comment; the 43-civ build is the same pin with the define (D146), so the one key covers both takes.
+
 ## 17. Beta 6 (0.1b6): a candidate handed over after the 1 h hotfix suite, then the intermediate tier on the same build (ticket 0905, D324, D349, 2026-11-30/12-01) [L]
 
 Beta 6's take (impl-0905, account B, workstation). Scripts and evidence: `tools/release/evidence/0905/` (`acceptance.txt`
@@ -2066,3 +2098,230 @@ server drops changed rectangles outside the world). 0.1b6h2 was taken a third ti
   5163's two forms (in-game load; Exit to Main Menu + mod re-activation + a smaller save) with the tap's new-load line
   and 0 refusals, the ice view, the smoke, and 5158's route with cdb on the deliverable: all PASS; no new crash or
   fatal box. From the merge to RETAKE2-LIVE-PASS: 2 h 11 min. The swap waits for the MC's word.
+
+## 20. The live terrain check in every tier: the stage `liveterrain` (ticket 5228, 2026-12-05) [C for the code and the hermetic tests; L for the live behaviour: the three proofs of 2026-12-05 below]
+
+**Why.** The owner, 2026-12-04 23:1x, after 0.1b7 (ticket 5227: lakes and mountains made with IGE were not drawn at
+once): "include a quick check in the acceptance procedure to have a test that changes terrain via lua and checks that
+the world renderer picks it up". Until this stage the tiers covered live terrain only offline (the suites' scenario
+tests of tools/scenario/mods/liveterrain and server/tests/render/liveterrain); no stage changed terrain in a running
+game, so 5227 reached the owner.
+
+**Where it runs (MC #30793, 2026-12-05 00:2x).** A stage of its own, right after `hi_journey`, in all four plans
+(tools/release/tiers/plans.py): hotfix and intermediate, and both their 43-civ plans (the plot-change feed comes from
+the DLL, and the 43-civ DLL is its own build). HOLDS game 1 + gpu 1. Minutes [L]: 9-11 (installer 1.5-4, load 3, setup and four edits 3-4,
+removal 0.5-1; proofs of 2026-12-05 on a busy workstation), about +10 per variant (the MC: acceptable). A FAIL fails the stage and with it the tier (GATE FAIL at
+liveterrain); no instance or no fixed save is a STOP (resumable), never a skip.
+
+**What it does** (tools/release/tiers/stages/liveterrain.py; its docstring is the full step list):
+- The take's TEST installer laid on a clean Goldberg instance of EXE build 26577625, mods form of the take's VP
+  release (`mods55` for a 5.5 tag, else `mods548`), as the modpack stage does (the tier hi_journey's helpers).
+- The fixed save: VP 5.5 `REL55-TINY_0008` (Tiny Continents, turn 8, SHA-256 6d1f3a10...; the instance stage's), the
+  43-civ take `HI-0766-BASIC55-M43-T0` (19bbfd71...), both from `C:/c5-64bit-work/keep/vp55-saves`; a 5.4.8 take the
+  instance stage's `REL548-TINY_0008`; a 5.4.8 43-civ take has none (STOP, `C5_RELEASE_LIVETERRAIN_SAVE`). Copied as
+  `ModdedSaves\single\C5H-<who>-LT` and deleted after; never overwritten.
+- After the load: the server's producer line of this load in `<My Games>\Logs\VP64\run\<newest>\render.log`
+  ("live terrain: load seq N: producer made"). "live terrain: off (...)", "no producer" or "could not be made" fails
+  every edit at once.
+- Setup through the Lua channel, read-write (a setup step as tools/harness/evidence/0554): `liveterrain_kit/check.lua`,
+  sent whole by `liveterrain_kit/probe.py` (every id checked before a call). `pick` reveals and makes visible the plots
+  within 7 of the active player's capital (a turn-0 save sees few plots; fogged plots are drawn darker), **never a
+  natural wonder** (its reveal opens "Natural Wonder Found!" over the plots: proof run 8 below), clears the unit
+  selection, puts the camera on the capital (UI.LookAt; the first unit when there is no city) and lists up to 12
+  candidates per edit kind 2-6 plots from it, nothing on them (no city, unit, improvement, resource, natural wonder,
+  river or feature), and up to 72 control candidates 2-7 from it (any plot without a city or unit, water marked).
+- **The zoom (2026-12-05, proof runs 3-5).** At the load's zoom (14.26) one hex spacing is about 300-322 px on the
+  2554 x 1411 client of a pool copy: five plots apart do not fit in the central area. `probe.py zoom --ticks -4 --near
+  <anchor>` sends the game's own zoom steps through the Lua channel, `Events.SerialEventCameraOut(Vector2(0, 0))` x 4
+  (what WorldView.lua's PageDown / minus key calls; the EXE clamps at 20.5), and checks the hex spacing at the anchor
+  by the EXE camera before and after: 301 -> 116 px [L]. **Negative result [L]:** posted WM_MOUSEWHEEL
+  (`tools/hi/actions.wheel`, 4 ticks) did not zoom on the workstation's guarded copy, neither at the client centre (the
+  capital's banner) nor at three map points (spacing unchanged); the HI journeys' posted wheel zooms were measured on
+  other hosts (human-input-testing.md). `C5_RELEASE_LIVETERRAIN_ZOOM` (default -4, 0 = none).
+- **The plot choice.** Each candidate's centre by the EXE camera's projection (`tools/hi/uimap.camera_pixel`: no mouse
+  move, so no tooltip in a picture) must lie in the central 60 % x 66 % of the client area; the edit kinds with the
+  fewest candidates choose first, each at least SPACING = 1.8 hex spacings from the edit plots taken (each edit's
+  before picture already shows the edits before it, so only the boxes must not overlap); the control is the
+  candidate farthest from every edit plot, at least CONTROL_SPACING = 2.3 away, land before water (water animates).
+  (Was: KINDS order, 2.6 spacings for every plot, control from flat plains 2-5 away: no setup on the Tiny save, runs
+  2-7.)
+- **The farm step (5227's condition).** A farm on the land plot nearest each map corner and more than 9 plots from the
+  capital (no water, mountain, city, unit, improvement, feature or resource; `CanHaveImprovement(farm)`). VP moves a
+  farm plot's continent art only from 1 or 2 (America, Asia) to art + 2 (CvPlot::setImprovementType), so a plot of art
+  3 or 4 is first given art 2 (from 3) or 1 (from 4) by `Plot:SetContinentArtType`; the farm then moves it to a value
+  other than its own and posts the plot change (SetContinentArtType alone posts nothing). The server sees exactly what
+  a farm on America art gives: a continent-only change. (Was: art-1/2 plots only. On REL55-TINY_0008 every such plot
+  lies on one continent 25 plots from the capital, a 26 x 8 box, far below the 1024 of TooLarge: 0.1b7 would have
+  passed, proof run 2 [L].) Recorded: the farms' grid box with the anchor and `reproduces_5227` when it is above
+  1024 plots (producer.h kMaxWindowPlots * 4): on the Tiny save 4 farms, box 4,4-47,28 = 1,100 plots, reproduced [L].
+  `C5_RELEASE_LIVETERRAIN_FARMS=0` leaves it out. Without it, a check right after a load would not have caught 5227:
+  every earlier live check changed terrain before any farm (11.12).
+- **Four edits, one after another, no camera move:** mountain (SetPlotType PLOT_MOUNTAIN + SetTerrainType
+  TERRAIN_MOUNTAIN, IGE's order), lake (SetPlotType PLOT_OCEAN on a flat plot whose six neighbours are land, the
+  lake rule of 4912), hills (SetPlotType PLOT_HILLS), forest (SetFeatureType FEATURE_FOREST on flat grass or plains).
+  Per edit: a composite back-buffer dump before (`tools/hi/capture.py`'s dump: the picture as the player sees it,
+  D112), the call, then within 10 s:
+  - the SERVER'S RECORD, read from render.log after the call: the first change line decides: `live terrain: load seq
+    N change M: live, field generation G` = drawn; `... wait for reload: <reason>`, `... error`, `the window was not
+    written` = not drawn (the line is the edit's `why`, naming the producer's reason and plots, e.g. TooLarge). For the
+    forest: the forest scene's record count above the count before the edit, from the load's `forest: N records from
+    the plot table` line or the 1 s stats line `forest 1s: ... records=N` (after a SetFeatureType the server writes no
+    table line, only the stats count + 1 and a `forest: merged N Tree_Shadow decals` line [L], proof run 8: the first
+    rule waited 10 s and failed a drawn forest); `render_forest=0` = not drawn.
+  - the PICTURE: a dump 1 s after the record (or at the limit) and the share of pixels in the plot's box (side = one
+    hex spacing in pixels) whose largest channel difference to the before dump is above 24; the same share in a
+    control plot's box is the noise floor. Drawn when share >= 10 % and share - control >= 5 %. **Kept after the PASS
+    proof (c) of 2026-12-05 [L]**: drawn edits 34-74 %, controls 4-13 %, edits not drawn (0.1b7) 0-1 %.
+  - Timing [L]: the server's record came 0.0-0.5 s after the call; the after picture's step ends 5-48 s after it on a
+    busy workstation (the composite dump itself takes 0.3-0.7 s; the rest is the probe process and the PNG), so the
+    picture shows the state well after the record: the "at once" proof is the server's line, the picture proves it
+    reached the screen without a camera move.
+  - PASS = both drawn. Each after picture goes into Visual Checks with the before one as its reference (COMMON 27).
+- A clean exit (turns.py ready, UI.ExitGame(), the EXE ends by itself), then the removal by hash as the modpack stage.
+- Outputs: `edits` {kind: {plot, verdict, server, picture, why}}, `edit_line` ("mountain PASS, lake FAIL, ..."),
+  `play.farms`, and `<work>/liveterrain/liveterrain-report.md` (one table row per edit).
+- `C5_RELEASE_LIVETERRAIN_SERVER_ENV=KEY=VALUE[,...]` passes a server switch to the launch for a proof run (the
+  negative proof's `C5_RENDER_LIVE_TERRAIN=0`); a take with it set never passes the stage.
+
+**Tests [C, 2026-12-05].** `tools/release/tests/test_tier_liveterrain.py`: the stage run by the tier driver against a
+fake mods-form instance and fake tools (the fake probe writes the server's lines into a fake render.log and paints the
+drawn plots into fake dumps): all four PASS; a wait-for-reload (TooLarge) and a silent server failing only those edits
+with a clean exit and a clean removal; a server that says live but a picture that does not change; live terrain off and
+no producer (every edit FAIL, nothing changed); a refused edit; a box after an edit (game left, claim kept); no instance,
+no save, another profile (STOPs, nothing installed); a proof switch that never passes; the pure parts (the log lines,
+the plot choice, the picture share, the farm box, the saves by release and variant) and probe.py's usage refusals.
+
+**The live proofs [L, 2026-12-05 12:07-13:57 EST, impl-5228b, MC-B's GO #31244; START #31257, END #31357].** Pool copy
+c5h-55-c (VP 5.5 mods form, EXE build 26577625; `provision.py verify` ok before and after, `cli.py leftovers` clean),
+the kept save REL55-TINY_0008 (copy `C5H-5228<arm>-LT`, deleted after each run). The stage itself, run by the tier
+driver (`TierDriver.run(only='liveterrain')`, real tools) through `tools/release/evidence/5228/proof_5228.py`: `seed`
+writes a proof work folder (`F:/c5-64bit-work/5228/proof-{a,b,c}`) with the build and pack entries of the 0.1b7 std
+hotfix take `C:/c5-64bit-work/5083r/std/hot` (read only; its paths kept) and the player's DLL; `run` takes the stage on
+it with the take's descriptor. Each arm builds the TEST installer from the take (96-227 s) and lays it as a tier does.
+- **(a) 0.1b7 as shipped (server.exe 65035121..., run 9): FAIL.** Mountain (46,10), lake (44,10), hills (49,8) each
+  `wait for reload: TooLarge: the freed cells span 43x25 / 41x25 / 46x25 plots [plots 7,4 <edit> 38,12 4,26 42,28]`
+  (the four farm plots and the edit), pictures 1.0 / 0.0 / 0.0 % changed (controls 4.2 / 2.0 / 1.2 %); forest (49,11)
+  PASS (records 173 -> 174, 60 % changed): the forest is not live terrain and 0.1b7 draws it. 5227's fault, caught.
+- **(b) the same with `C5_RELEASE_LIVETERRAIN_SERVER_ENV=C5_RENDER_LIVE_TERRAIN=0`: FAIL** at once: `live terrain is
+  OFF in the server (C5_RENDER_LIVE_TERRAIN=0)`, every edit FAIL, nothing edited, clean exit and removal.
+- **(c) the same take with 5227's fix: PASS 4/4.** server.exe 4faef059... = 0.1b7's cut3 e626876d1 + only 5227's
+  srv_liveterrain.cpp/.h change (merge 06891f55b's diff), `build_server.py --config release --offline --no-proxy`
+  against the take's own src and release-pgo deps (205 s, x64 DLL b6246f42 = 0.1b7's); `proof_5228.py seed
+  --server-exe` copies the take's pack, puts that server.exe in and replaces its SHA-256 in the pack manifest. Each
+  terrain edit `live, field generation 1/2/3` within 0.0-0.5 s, forest records 173 -> 174 within 0.5 s; changed shares
+  mountain 74 %, lake 61 %, hills 34 %, forest 54 % against controls 13 / 6 / 4 / 11 %. Stage time 10.7 min (installer
+  102 s, play 482 s, removal 26 s). Pictures: Visual Checks, issue 5228 (each after with its before).
+- The kit's faults found by the eight arm (a) runs before (each run ended with a clean removal and release): probe.py
+  could not import `tools.harness` under `python -I` (run 1); no plot setup at the load zoom (2-4, the zoom above, the
+  wheel's negative result); the plot choice (5-7); the Natural Wonder popup (8); the forest record line (8).
+- Not verified: the 43-civ save HI-0766-BASIC55-M43-T0 (a turn-0 save: the anchor may be the first unit) and a 5.4.8
+  take; the first real tier take with the stage confirms both.
+
+## 21. Hotfix 0.1b7h1: beta 7's cut plus twelve code parts on 0.1b7's own pins, built while no game may launch on the workstation (ticket 5264, 2026-12-05/06) [C; L where marked]
+
+impl-5264 (account B, workstation, EXE 26577625), 2026-12-05 23:2x-, brief MC-B #31953. Every number:
+`tools/release/evidence/5264/acceptance.txt`; scripts beside it. Work folder `C:/c5-64bit-work/5264` (cut worktree, fork
+clone, results store, takes); F: held only notes (the F: order of 2026-12-06 00:4x, MC #32059: nothing new on F:, the take
+under 20 GB on C:). From 2026-12-05 23:4x no game or test instance could launch on the workstation (the owner's input
+lag, ticket 5229; MC #31965): the tier ran without `hi_journey`, and the live checks were planned as laptop testbed jobs.
+
+**The cut [C].** `task-5264-h1-cut` f04aa2de0 (pushed) = 0.1b7's cut3 e626876d1 + one commit per code part (section 19's
+form: `git diff <merge>^1 <merge> -- <code paths>`, then `hunkcheck.py`). Six applied plain or by a conflict-free 3-way
+(5219, 5222, 5227, 5238, 5225, 5212). Four did not apply, each because a change merged on main after the cut sits in the
+hunk's context lines: 5248 next to 5245 (fork #59's root cause and message, which the MC took too) and to 5213's #include
+line; 5261 next to 5215 (D377, which the MC took too: a game-end fix of its own); 5246 next to 5234's first commit (fork
+#52, left for beta 8); 5233's two hunks inside P64MoveCompositeLogs, a function 5199 added after the cut. The MC's picks
+(#32066): 5245 + 5248, 5215 + 5261, 5246 alone, 5233 without the two hunks.
+- **`git apply -C1` does not help [L]** when the differing context line touches the added lines (the hunk then has no
+  matching context on that side); **GNU `patch -p1 --fuzz=3`** placed 5246, 5261 (alone) and 5248's #include with every
+  added and removed line landing whole (hunkcheck SAME on every file). Files GNU patch wrote are re-read from the commit
+  afterwards (line endings as git writes them). `git apply --reject` applied 5233's 14 other hunks and left the 2 in a
+  `.rej` (kept); hunkcheck then differs by exactly those lines (install.iss 90 / 84).
+- Trap [L]: a second `git apply` in the cut checkout while a background part script ran there interleaved with its
+  commits (a trial branch only; thrown away): never touch a checkout a running script writes.
+
+**Pins, descriptor, store [C].** No pin move: the descriptor is 0.1b7's file, byte for byte (its pins, options, PGO
+override), and SOURCE_DATE_EPOCH is 0.1b7's (5083r/EPOCH), so the hotfix tier runs DIRECTLY over 0.1b7's GATE PASS hotfix
+takes (5083r `{std,m43}/hot`) with no light intermediate stages first: DLLs adopted, server, proxy and composite built from
+the cut. **Trap [L]:** take_tier refuses a tier take as a base ("it reached no tier": a tier take's state.json has no
+`reached` entry although its tierreport is GATE PASS and its D162 line yes), so `--base-unaccepted` is needed, as 0.1b7's
+own hot.sh had it. **Trap [L]:** the results store beta 7 used (`C:/c5-64bit-work/0759/results`) is gone (C: clean-up);
+a take's own store is made with `store.py import <take> --results <dir> --repo <cut>` over the base takes (storeimp.sh:
+9 records from 5083r's four work folders, 1 s each).
+- **Trap: the build stage keys DLL adoption on the -ia patch's PATH [L, 2026-12-06 01:10].** The std hotfix tier over
+  0.1b7's take adopted nothing: "no adoption (build input ia_patch changed: base '...5083r\cut\tools\release\ia\
+  ia-74b8a6bf1.patch', this take '...5264\cut\tools\release\ia\ia-74b8a6bf1.patch')", although both files are the same
+  bytes (3b267270...). So the i0 and -ia DLLs were compiled again too (495 s + 445 s); build stage 01:10-02:03, 53 min.
+  The m43 variant was run with `--ia-patch` naming the BASE take's own file path (hotseq2.sh): "ADOPTION: DLLs only;
+  server, proxy and compositor built here (repository commit changed)", no i0 or -ia build, stage 02:24-02:5x. In both
+  the x64 release-pgo DLL is compiled again in full (std 896 s, m43 777 s: the "relink" is a whole build_all step) and
+  came out byte-equal to 0.1b7's (std b6246f42..., m43 1379442f...: same source, EPOCH and profile). Prevention: give a
+  hotfix over a take the base's `--ia-patch` path (saves about 16 min), or key that input on the patch's SHA-256 (a
+  tools change, for the MC).
+
+**Live checks of a take on the laptop instead of the workstation [L, 2026-12-06 02:45-04:08, MC-B GO #32235].** With no
+game allowed on the workstation, acceptance (4) ran on the laptop's tb1-55 as testbed jobs, one at a time
+(`tools/release/evidence/5264/lap/`): `lay5264.py` lays the take's TEST installer by `run_installer.py` with the variant's
+player x86 DLL set first (hi_journey's form: the DLL before kept as a copy and set back by `--dll <copy>`, checked by hash),
+copies every autosave first and puts them back by hash at the removal (moving the run's own saves into the job's out),
+lists My Games before and after (its own walk: `treehash.py` refuses roots outside the workstation's instance folders), and
+`live_session.py` jobs are driven from the workstation by `live.py` (`ready`, `lua --state InGame`, `turns 1`, `shot`,
+`stop`). 1 h 23 min for check, two installs, three sessions, logs, two removals.
+- **tb1-55 runs EXE build 4390913**, not 26577625 (vpproxy.log names it); a check that needs 26577625 cannot run there.
+- **A session's job ends with exit 7 while the patch is laid [L]:** live_session's restore runs `provision.py verify`,
+  which fails on the installed layout; the game, the stop and the logs are fine. Expected; read the session's own lines.
+- **Results:** 5248's 43-civ save path on HI-0580-LARGE-M43-SCENE-55 (map body 6.49 MB in 26 pieces, three pushes per
+  save, every save complete by cutsave.py, the manual save reloads) PASS; 5261's FxsEntryWithoutFile warning with VP's own
+  ambassador.fxsxml as the test copy (its TimedTrigger's file attribute removed; 0 of 231 rows failed, the game plays)
+  PASS.
+- **Negative result: Lua missions sent right after a load played no fight [L].** A ranged mission (5238's
+  ranged_attack.lua form) and a melee MISSION_MOVE_TO onto a Lua-placed barbarian, each sent through the Lua channel
+  within about 30 s of the load, and the same melee armed on the main thread (one LocalMachineAppUpdate), gave trigger
+  stats `fights=0` and no sound records; the first moved the unit's moves to 0. Cause not found (the main-thread form's
+  print never reached Lua.log, so it may not have run). For a fight right after a load use a save whose own state
+  holds a fight to resolve, or a driver that clicks the attack (5238's live record), not these Lua forms.
+- **The suites stage of a hotfix tier STOPs when a fix touches the installer [L, 05:02-05:17].** The diff selects the
+  installer suite, which alone runs about 890 s of the hotfix tier's 900 s budget, so safety-static and the export gate
+  are cut off (exit 4, stage STOP). The stage's budget has no command-line setting (`suites_budget_s` in the config only).
+  The three were run outside the tier (`run_suites.py --suites installer --budget 2400`: 253 + 55 passed, 925 s; the
+  export gate by `check.py --rev <cut> --since <base cut>`), and the tier report then reads STOP at suites (0734's form).
+- **An installer upgrade check needs no game [L, 05:21-05:26]:** `lapdrv.sh install-old` (the released installer, the
+  variant's player DLL) then `upgrade` (the new installer over it: `lay5264.py upgrade` keeps the install record and logs
+  the update lines and the options file's hash) then `remove`; on tb1-55 in 5 min.
+- **State at the hand-back (2026-12-06 05:3x):** cut, both packs, provisional TEST installer bd7e77a7, fix tests, laptop
+  checks (5248, 5261, upgrade), local export package 520560b5cf30 done. Left for the MC's window and the lifted no-launch
+  order: `window.sh` (std offline, savetest, the 20-turn smoke, std tierreport; savetest reads the descriptor's huge
+  reference save on F:, so F: must be open for that read), then hi_journey for std and m43, m43 tierreport, `installer.sh`
+  (the deliverable) and its upgrade re-check.
+
+**The resume of 2026-12-06 12:4x: 5237 into the cut, take 2 [C; L where marked] (the MC's #33217).** 5262 found that
+5237's walk-stop change is the intended picture, so 5237 joined the cut beside 5225 (fork #61's fix): 53f7de42e ->
+9c821ce03 and its ship tests 2081cb071 -> 7345445b8, both plain, hunkcheck SAME. Units on the new cut: 170 of 170 cases
+[L 13:2x] (162 on take 1). A new cut is a new take: take 2 (`TAKE=hot2`) runs the hotfix tier over take 1's own folders.
+Its descriptor `Release-5.5-beta7h1.json` is 0.1b7's with only `reference_saves.huge.path` and `stock_x86_dll` moved
+to C: copies of the same files (87fbdfec..., fd2fc01f...). With F: closed even to reads, testdata and savetest then
+read nothing on F:. The build stage's adoption keys only the descriptor's shell_config and purity_allowed_drops
+(stages/build.py), so the path moves do not cost an adoption. `stages.sh` follows the desk rules of the day
+(`tools/queue/desk_slots.py`, ticket 5275). Every stage but `build` runs in a plain GAP of the ticket. A build stage
+waits until nothing open blocks an LTO and runs alone between LTO START and LTO END, because an LTO is blocked by any
+open slot, its own GAP included (MC-B #33185).
+- **The D162 journeys miss a city click when the game's own camera move ends elsewhere [L, 2026-12-06, take 2 on
+  c5h-55-c].** Three stops in one afternoon, each "screen_open CityView ... reached its deadline": std basic product
+  step 10 (passed on the stage's own rerun), m43 large product AND m43 large stock step 12. In the m43 case the
+  picture after step 11 (the attack) equals 0.1b7's passing run pixel for pixel. Between step 11 and step 12 the game
+  pans the camera by itself to the next unit, and today it stopped elsewhere, so the recorded pixel (8,47 / client
+  643,295) hit an ocean plot (product) or a plot near Bursa (stock). Stock alike means a replay timing issue, not the
+  product. The stage plays the stock route after a product failure to tell the two apart. Pictures:
+  `C:/c5-64bit-work/5264/m43/hot2/hi_journey.try1/runs/release-large-m43-{product,stock}/stop_0012.png`;
+  0.1b7's `5083r/m43/hot/hi_journey/runs/release-large-m43-product/step_0012.png` shows Ankara's city screen. A fix in
+  the journey (re-centre the camera on the city before the click, or click the city banner by control) belongs to the
+  human-input tools' owner.
+- **K24 at every stock basic quit, again [L].** The dialog watcher's two crashes (pids 43996 and 59968, 0xC0000005, no box,
+  no proxy run folder) are the stock route's EXE at its quit with the `-ia` test DLL. instruments.log names each pid
+  with the test DLL's own instance names and not the proxy's Lua channel; the replay before each had passed. Test
+  DLL only, on no player path (known-crash-causes.md K24).
+- **Result of take 2 [L, 2026-12-06 18:52]:** std and m43 GATE PASS (hotfix tier). The window's legs (smoke 350 -> 370 in
+  158 s, offline with its Tiny verify, savetest 453 s, wholegames 433 s) read nothing on F:. Deliverable
+  `VP64-Patch-0.1b7h1-for-VP5.5.exe` 21,555,537 B, SHA-256 `b28b9ef0...c27a380`, payload equal to the TEST build's in
+  41 of 43 files (the notices' TEST BUILD line). Upgrade over 0.1b7 checked on tb1-55. From the MC's window GO (15:2x)
+  to the deliverable: 3 h 08 min; 45 min of it was m43's journey re-run and 13 min a wait behind another LTO.

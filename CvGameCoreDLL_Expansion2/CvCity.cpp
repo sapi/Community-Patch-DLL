@@ -849,6 +849,8 @@ void CvCity::init(int iID, PlayerTypes eOwner, int iX, int iY, bool bBumpUnits, 
 	}
 
 	// Update Proximity between this Player and all others
+	// The closest city map does not have this city yet (initCity marks it dirty only after init), so mark it dirty first
+	GC.getGame().SetClosestCityMapDirty();
 	kOwner.DoUpdateProximityToPlayers();
 
 	UpdateYieldsFromExistingFriendsAndAllies(false);
@@ -5095,7 +5097,7 @@ CvString CvCity::GetScaledSpyEffectText(CityEventChoiceTypes eEventChoice, bool 
 	localizedCoreText << (iGWID != -1 ? GC.getGame().GetGameCulture()->GetGreatWorkName(iGWID) : "");
 	localizedCoreText << iAmountStolen;
 	localizedCoreText << "";
-	if (pkEventChoiceInfo->Expires() && !bSpyMissionEnd)
+	if (pkEventChoiceInfo->getEventDuration() > 0 && !bSpyMissionEnd)
 	{
 		int iDuration = pkEventChoiceInfo->getEventDuration();
 		if (pkEventChoiceInfo->isEventDurationScaling())
@@ -10021,7 +10023,7 @@ void CvCity::GetPlotsBoostedByBuilding(std::vector<int>& aiPlotList, BuildingTyp
 	for (int iResourceLoop = 0; iResourceLoop < GC.getNumResourceInfos(); iResourceLoop++)
 	{
 		CvResourceInfo* pResourceInfo = GC.getResourceInfo((ResourceTypes)iResourceLoop);
-		int* yieldsArr = pkBuildingInfo->GetResourceYieldChangeArray(iResourceLoop);
+		const int* yieldsArr = pkBuildingInfo->GetResourceYieldChangeArray(iResourceLoop);
 		for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
 		{
 			// We only care about it being boosted so one yield type is sufficient, 
@@ -10038,8 +10040,8 @@ void CvCity::GetPlotsBoostedByBuilding(std::vector<int>& aiPlotList, BuildingTyp
 	std::set<int> iTerrainTypesBoosted;
 	for (int iTerrainLoop = 0; iTerrainLoop < GC.getNumTerrainInfos(); iTerrainLoop++)
 	{
-		int* yieldsArr = pkBuildingInfo->GetTerrainYieldChangeArray(iTerrainLoop);
-		int* xYieldsArr = pkBuildingInfo->GetYieldPerXTerrainArray(iTerrainLoop);
+		const int* yieldsArr = pkBuildingInfo->GetTerrainYieldChangeArray(iTerrainLoop);
+		const int* xYieldsArr = pkBuildingInfo->GetYieldPerXTerrainArray(iTerrainLoop);
 		for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
 		{
 			// We only care about it being boosted so one yield type is sufficient, 
@@ -10127,7 +10129,7 @@ void CvCity::GetPlotsBoostedByBuilding(std::vector<int>& aiPlotList, BuildingTyp
 	std::set<int> iImprovementTypesBoosted;
 	for (int iImprovementLoop = 0; iImprovementLoop < GC.getNumImprovementInfos(); iImprovementLoop++)
 	{
-		int* yieldsArr = pkBuildingInfo->GetImprovementYieldChangeArray(iImprovementLoop);
+		const int* yieldsArr = pkBuildingInfo->GetImprovementYieldChangeArray(iImprovementLoop);
 		for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
 		{
 			if (yieldsArr[iYieldLoop] > 0)
@@ -10142,8 +10144,8 @@ void CvCity::GetPlotsBoostedByBuilding(std::vector<int>& aiPlotList, BuildingTyp
 	std::set<int> iFeatureTypesBoosted;
 	for (int iFeatureLoop = 0; iFeatureLoop < GC.getNumFeatureInfos(); iFeatureLoop++)
 	{
-		int* yieldsArr = pkBuildingInfo->GetFeatureYieldChangeArray(iFeatureLoop);
-		int* xYieldsArr = pkBuildingInfo->GetYieldPerXFeatureArray(iFeatureLoop);
+		const int* yieldsArr = pkBuildingInfo->GetFeatureYieldChangeArray(iFeatureLoop);
+		const int* xYieldsArr = pkBuildingInfo->GetYieldPerXFeatureArray(iFeatureLoop);
 		for (int iYieldLoop = 0; iYieldLoop < NUM_YIELD_TYPES; iYieldLoop++)
 		{
 			if (yieldsArr[iYieldLoop] > 0 || xYieldsArr[iYieldLoop] > 0)
@@ -13901,7 +13903,7 @@ void CvCity::processBuilding(BuildingTypes eBuilding, int iChange, bool bFirst, 
 					{
 						plot()->AddArchaeologicalRecord(CvTypes::getARTIFACT_ANCIENT_RUIN(), GET_PLAYER(getOwner()).GetCurrentEra(), getOwner(), NO_PLAYER, /*bIgnoreNormalRestrictions*/ true);
 					}
-					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot());
+					GreatWorkType eGreatArtifact = CultureHelpers::GetArtifact(plot(), iI);
 					if (eGreatArtifact != NO_GREAT_WORK)
 					{
 						GreatWorkClass eClass = CultureHelpers::GetGreatWorkClass(eGreatArtifact);
@@ -16255,7 +16257,14 @@ bool CvCity::HasAccessToArea(int iAreaID) const
 			return true;
 		else
 		{
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 16260
 			std::vector<int> allAreas = pPlot->getAllAdjacentAreas();
+#else
+			// VP64 (ticket 5181): read the returned list in place (the find below calls nothing that refills it)
+			const std::vector<int>& allAreas = pPlot->getAllAdjacentAreas();
+#endif
+#line 16261
 			return std::find(allAreas.begin(), allAreas.end(), iAreaID) != allAreas.end();
 		}
 	}
@@ -23108,7 +23117,15 @@ int CvCity::getYieldRateTimes100(YieldTypes eYield, bool bIgnoreTrade, bool bIgn
 	VALIDATE_OBJECT();
 
 	const char* szIconString = GC.getYieldInfo(eYield)->getIconString();
+#if !defined(VP64_SPEED_SMALLHEAP)
+#line 23113
 	CvString strLineDivision = CvString("----------------[NEWLINE]");
+#else
+	// VP64 (ticket 5181): 25 characters do not fit the string's inline buffer, so the CvString cost a heap block on
+	// every call, tooltip or not; the text is only ever appended to the tooltip
+	const char* const strLineDivision = "----------------[NEWLINE]";
+#endif
+#line 23114
 	CvString strNewLine = CvString("[NEWLINE]");
 	bool bBuildTooltip = (tooltipSink != NULL);
 

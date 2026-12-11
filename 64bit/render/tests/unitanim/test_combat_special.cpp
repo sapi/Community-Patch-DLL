@@ -1149,6 +1149,7 @@ C5R_TEST(h3_melee_survivors_walk_home_inside_the_fight) {
     p.defender_waits_first_landing = false;   // 5057 W85: as written (before 5057); the default arm below takes it
     p.melee_reach = false;   // 0743 W137: as written (before 0743); the default arm below takes it
     p.defender_step = false;   // 5061 W139: as written (the defender stands, before 5061); the default arm below takes it
+    p.melee_stock_waves = false;   // 5190-knob: as written (before 5190; with the knobs above off its back figures walk in after the front one falls and the walk home meets the limit); the default arm below takes it
     const CombatInput in = record(30, 60, kCombatDefenderRetaliates);
     const CombatUnitFigures A = facingWay(placed(unit(0, 1, {soldier("S", 4)}), 0, 0), 1, 0);
     const CombatUnitFigures D = facingWay(placed(unit(63, 2, {soldier("W", 4)}), 128, 0), -1, 0);
@@ -1172,6 +1173,7 @@ C5R_TEST(h3_melee_survivors_walk_home_inside_the_fight) {
     q.defender_waits_first_landing = false;   // 5057 W85: as p
     q.melee_reach = false;   // 0743 W137: as p
     q.defender_step = false;   // 5061 W139: as p
+    q.melee_stock_waves = false;   // 5190-knob: as p
     q.walk_home = false;
     const CombatResult r0 = choreograph(in, A, D, clips, q);
     CHECK(r0.status.ok());
@@ -1383,6 +1385,7 @@ C5R_TEST(n1_survivors_walk_home_to_the_nearest_places_of_their_formation) {
         const CombatInput in = record(20 + 5 * static_cast<int32_t>(seed), 60, kCombatDefenderRetaliates);
         CombatParams on, off;
         on.seed = off.seed = seed;
+        on.melee_stock_waves = off.melee_stock_waves = false;   // 5190-knob: n1's fixture is the fight before 5190 (its deaths off the rank order)
         off.walk_home_nearest = false;
         const CombatResult r = choreograph(in, A, D, clips, on), r0 = choreograph(in, A, D, clips, off);
         CHECK(r.status.ok() && r0.status.ok() && !r.at_limit && !r0.at_limit);

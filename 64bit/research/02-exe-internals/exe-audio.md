@@ -805,3 +805,58 @@ W37's Tiny pair (stock arm a, route S arm b, 8 fights; 3D one-shot lives attribu
   kill case (a unit falling through 3 figures) is the check (`../05-graphics-composition/unit-combat-server.md` 10.10).
 - Reading (b) of 13.3: the Granny trigger walk (the `FGrannyTimedTriggerSystem` update) was not read.
 - Whether the Effect, Action and Transfer triggers' `tier` is tested anywhere (not by 0x53D890).
+
+## 14. Miles' Ogg Vorbis plug-in: a failed stream open crashes the game (ticket 5352, fork #66, 2026-12-07)
+
+**The report [C, the player's package].** 0.1b7h1, EXE 26577625, VP 5.5 + EUI, the 43-civ variant, YnAEMP's Giant
+Earth map (180 x 94), seven extra mods, Wine/Proton. Right after Next Turn at turn 615 (session 94 min, turns 603-615)
+the EXE ended 0xC0000005 on its main thread (the proxy's boot thread) in `mssogg.asi+0x6575`, a read of 0x000000DC.
+The server and the DLL were healthy (`PeerDied`, the EXE's exit code). The record's one EXE return address (esp+0x2E4)
+is a stale stack slot inside a Lua binding registration, not a frame; the ebp chain was empty.
+
+**The plug-in.** `miles/win32/mssogg.asi` is Miles' Ogg Vorbis decoder (a RIB provider of the `ASI_stream_*`
+functions); SHA-256 a648539f... is the same file in builds 4390913 and 26577625. The game's music (Peace, War and
+Either tracks by region) and leader music are its only users: 394 `.ogg` files under `Assets/**/Sounds/Streamed/Music`,
+plus 14 landship/airship unit loops `[D]`. It imports its allocator from mss32 (`_AIL_mem_alloc_lock@4`,
+`_AIL_mem_free_lock@4`) and nothing from a C runtime `[C, its import table]`.
+
+**The fault [C, the plug-in's code read locally; no byte of it is in this repository, D83].**
+- `ASI_stream_open(user, fetch, size)` allocates the stream (0x8050 bytes, cleared), then a 0x34-byte decoder context
+  through `AIL_mem_alloc_lock`, NOT cleared, then runs the header set-up.
+- The set-up's first steps allocate a 64 KiB read buffer and call the fetch for the first 8 KiB. If the buffer cannot
+  be allocated, or the fetch returns 0 bytes, it returns failure before it writes the context's first word (the
+  decoder's setup pointer).
+- On failure the open calls `ASI_stream_close` on the half-made stream. Close takes the context's first word as the
+  decoder's pointer when it is not 0 and frees the decoder's tables through it: the first read is `[word + 0xD4]`.
+  The player's word was 8 (whatever the heap block held before): the read of 0xDC at +0x6575.
+- So any failed open of an Ogg stream crashes, on stock as on the patch: the plug-in is the game's own.
+
+**Reproduced offline [C, 2026-12-07].** `proxy/tests/miles_guard/test_miles_guard.py --game <a game folder>` maps the
+install's plug-in, binds its mss32 imports to stand-ins (an allocator whose blocks start with the word 8, as the
+player's did) and opens a stream whose fetch returns nothing: access violation, read of 0x000000DC at
+`mssogg.asi+0x6575`, the player's record exactly (B1); the same when only the 64 KiB allocation fails (B2).
+
+**Why the player's open failed [I].** Not in the package: it carries no EXE memory figure. The candidates are (a) the
+64 KiB allocation failed because the 32-bit EXE's address space was used up or too fragmented late in this giant
+43-civ game under Wine: the same player's game on the same map already failed a 21 MB block at turn 604 (K62), and
+(b) the first read of the music file returned nothing (a file read error). (a) fits the player's "memory crash" and
+K62; nothing points at (b). What would confirm it: the address-space line the crash record and vpproxy.log now carry
+(below) in the player's next report. The music change at the turn change is what opened a stream at that moment `[I]`.
+
+**The fix (ticket 5352, `proxy/src/proxy_miles_guard.cpp`) [C, tests].** On a 64-bit start the proxy points the
+plug-in's own import slot of `mss32.dll!_AIL_mem_alloc_lock@4` at a wrapper that calls the previous function and
+clears the block (a data write in the plug-in's import table, found by name, D228; no code byte of the EXE or of
+Miles is touched). With the context cleared, close sees no decoder and only frees: the open returns 0, that track is
+not played, the game goes on. A NULL from the allocator is counted and the first three are logged LOUD with the
+address space. The wrapper also logs the address space at most once per 5 minutes at a Miles allocation (about once
+per music track), a time series of the EXE's memory in vpproxy.log. The proxy's crash record (`exe-crash.txt`) gains
+an `address space:` line (committed, private, free MB, the largest free block in KB) for every EXE crash. Checks:
+with the guard, both failure routes return 0 without a fault and free every block (B3); a real music file opens and
+decodes 1 MiB of PCM, every block freed (B4); the synthetic-image part (A, 32 checks) also under ASan. Off mode
+installs nothing (stock behind the proxy). The slot is given back at the proxy's unload (compare-and-swap; a hook
+written over it is left alone) after waiting up to 1 s for calls inside the wrapper; a call that read the slot just
+before the restore and has not entered the wrapper yet when the image unmaps is a window of instructions `[I]`.
+
+**Not done.** The other Miles plug-ins (`mssmp3.asi`, `mssvoice.asi`, `binkawin.asi`) were not read for the same
+pattern. The player's mods (YnAEMP, City Limits, Fast Marathon Train and Construct, Ingame Editor, RemoveBanLuxury, No
+Futuristic Units) are not on the test instances, so the save was not loaded.

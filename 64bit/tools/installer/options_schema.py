@@ -28,7 +28,12 @@ Rules (installer-notes section 16):
   - text options (ticket 0745, D255 G1; the schema's rows "t<n>", after the whole-number rows; the default file's block
     ends with '; <Key> = "<text>"'): each is one checkbox, kind T on the page: ticked (1, the start) = its text in
     force (the player's own, else the default), unticked (0) = the installer writes `<Key> = ""`. The release's option
-    set holds whole numbers only, so it never names one.
+    set holds whole numbers only, so it never names one;
+  - offers (ticket 5388, D392): the release's option offers (the descriptor's "option_offers", the manifest's
+    "option_offers") give an "a to b" radio button's number box the value it shows when the option's value lies
+    outside that range (for example 0 = off); choosing the range then writes the box's value. An offer must lie in
+    one "a to b" value line of a radio option (not a checkbox, a text option or [Renderer] ServerRenderer), else the
+    build is refused.
 Python standard library only.
 """
 from __future__ import annotations
@@ -74,6 +79,7 @@ class Opt:
     start: int = 0
     locked: bool = False
     text: str | None = None                       # ticket 0745: a text option's default text (None: a whole number)
+    offer: int | None = None                      # ticket 5388: the number box's value when the start is outside its range
 
     @property
     def binary(self) -> bool:
@@ -277,9 +283,19 @@ class Page:
         return None, None
 
 
-def build_page(schema_text: str, ini_text: str, option_set: dict, config: str) -> Page:
+def offer_range(o: Opt):
+    """(lo, hi) of the "a to b" value line that holds o.offer, or None (no offer)."""
+    if o.offer is None:
+        return None
+    for lo, hi, _c, _t in o.values:
+        if lo < hi and lo <= o.offer <= hi:
+            return lo, hi
+    return None
+
+
+def build_page(schema_text: str, ini_text: str, option_set: dict, config: str, offers: dict | None = None) -> Page:
     """Checks the two outputs of server.exe against each other and derives the page (module doc). SchemaError on any
-    mismatch."""
+    mismatch. offers (ticket 5388): {(section, key) lower case: int}, the release's option offers (module doc)."""
     opts = parse_schema(schema_text)
     order, blocks = parse_ini(ini_text)
     by = {o.key.lower(): o for o in opts}
@@ -375,6 +391,22 @@ def build_page(schema_text: str, ini_text: str, option_set: dict, config: str) -
         if not o.min <= v <= o.max:
             raise SchemaError(f'the release\'s option set gives {o.key} = {v}, outside {o.min} to {o.max}')
         o.start = v
+    for (s, k), v in (offers or {}).items():   # ticket 5388
+        o = by.get(k)
+        if o is None or o.section.lower() != s:
+            raise SchemaError(f'the release\'s option offers name [{s}] {k}, which the schema does not have')
+        if o is helper:
+            raise SchemaError(f'the release\'s option offers name [{hs}] {hk}, which `vp64helper on` sets')
+        if o.text is not None or o.binary:
+            raise SchemaError(f'the release\'s option offers name [{o.section}] {o.key}, which is a '
+                              f'{"text option" if o.text is not None else "checkbox"} (an offer fills an "a to b" '
+                              'radio button\'s number box)')
+        o.offer = v
+        if offer_range(o) is None:
+            rng = ', '.join(f'{lo} to {hi}' for lo, hi, _c, _t in o.values if lo < hi) or 'none'
+            o.offer = None
+            raise SchemaError(f'the release\'s option offers give {o.key} = {v}, which lies in none of its "a to b" '
+                              f'value lines ({rng})')
     helper.locked = True
     helper.start = 1 if config in HELPER_CONFIGS else 0
     # display order: sections as the default file has them; in each, the options in the file's order, children after
@@ -416,7 +448,9 @@ def pascal(page: Page) -> list:
               one row per option, in the table's order; ticket 0745: a text option is kind T (a checkbox, default
               1, min 0, max 1) with an eleventh field, its default text: '...|title|text'
        Help:  the option's help (line breaks CRLF), same index
-       Vals:  'option index|lo|hi|caption' per radio button
+       Vals:  'option index|lo|hi|caption' per radio button; ticket 5388: the "a to b" button that holds the option's
+              offer has a fifth field, the offer: 'option index|lo|hi|caption|offer' (its number box starts at it when
+              the option's value lies outside lo..hi)
        Items: 'S|section' or 'O|level|option index', in display order."""
     idx = {o.key: i for i, o in enumerate(page.opts)}
     out = ['procedure P64OptData(Opts, Help, Vals, Items: TStringList);', 'begin']
@@ -428,8 +462,10 @@ def pascal(page: Page) -> list:
         out.append(f'  Opts.Add({_pas(row)});')
         out.append(f'  Help.Add({_pas(o.help)});')
     for i, o in enumerate(page.opts):
+        orng = offer_range(o)
         for lo, hi, cap, _t in o.values:
-            out.append(f'  Vals.Add({_pas(f"{i}|{lo}|{hi}|{cap}")});')
+            extra = f'|{o.offer}' if orng == (lo, hi) else ''   # ticket 5388
+            out.append(f'  Vals.Add({_pas(f"{i}|{lo}|{hi}|{cap}{extra}")});')
     for it in page.items:
         out.append(f"  Items.Add({_pas('S|' + it[1] if it[0] == 'S' else f'O|{it[1]}|{it[2]}')});")
     out.append('end;')
@@ -446,5 +482,7 @@ def summary(page: Page) -> list:
             o = page.opts[it[2]]
             kind = f'text checkbox: "{o.text}" or ""' if o.text is not None else 'checkbox' if o.binary else 'radio ' + ', '.join(
                 (f'{lo}..{hi}' if hi != lo else str(lo)) for lo, hi, _c, _t in o.values)
+            if o.offer is not None:   # ticket 5388
+                kind += f', box offers {o.offer}'
             out.append('  ' * it[1] + f'{o.key} = {o.start} ({kind}{", locked" if o.locked else ""})')
     return out

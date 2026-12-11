@@ -18,7 +18,8 @@
 // kRubbleCellTexels / kRubbleAlphaMin (for studies of the look).
 //
 // PLOTS.bin (render/evidence/0454/4933/plotsbin.py): "C5RP", u32 version 1, u32 width, u32 height, u32 wrapX, then
-// width * height bytes of Band, then width * height bytes of the city mark.
+// width * height bytes of Band, then width * height bytes of the city mark; version 2 (ticket 5241, plotsbin.py --rivers)
+// a third array, the river edges (PlotIn::river). --river-gap G: LayoutOptions::riverGap (default 5; 0 off).
 // LINES.bin: the centre lines, "C5RL", u32 decals, then per decal u32 owner, u32 points, points x float2 (iso; NaN pairs
 // end pieces).
 // --repeat N: the production timed N times (median and range in STATS). --change X,Y,BAND: after the first production,
@@ -87,17 +88,20 @@ bool loadPlots(const std::string& p, MapIn& m, std::string& why)
 {
     std::vector<uint8_t> b;
     if (!readFile(p, b)) return why = "cannot read " + p, false;
-    if (b.size() < 20 || std::memcmp(b.data(), "C5RP", 4) || rd<uint32_t>(b, 4) != 1) return why = p + ": not a C5RP v1 file", false;
+    const uint32_t version = b.size() >= 8 ? rd<uint32_t>(b, 4) : 0;
+    if (b.size() < 20 || std::memcmp(b.data(), "C5RP", 4) || (version != 1 && version != 2))
+        return why = p + ": not a C5RP v1 or v2 file", false;
     m.width = rd<uint32_t>(b, 8);
     m.height = rd<uint32_t>(b, 12);
     m.wrapX = rd<uint32_t>(b, 16) != 0;
     const size_t n = static_cast<size_t>(m.width) * m.height;
-    if (!m.width || !m.height || m.width > kMaxPlotsPerAxis || m.height > kMaxPlotsPerAxis || b.size() != 20 + 2 * n)
+    if (!m.width || !m.height || m.width > kMaxPlotsPerAxis || m.height > kMaxPlotsPerAxis || b.size() != 20 + (version + 1) * n)
         return why = p + ": size does not match its header", false;
     m.plots.resize(n);
     for (size_t i = 0; i < n; ++i) {
         m.plots[i].band = b[20 + i];
         m.plots[i].city = b[20 + n + i];
+        if (version == 2) m.plots[i].river = b[20 + 2 * n + i];   // ticket 5241
     }
     return true;
 }
@@ -332,6 +336,7 @@ int main(int argc, char** argv)
         else if (a == "--conn-road-lanes") o.connectionLanes[0] = true;
         else if (a == "--conn-rail-lanes") o.connectionLanes[1] = true;
         else if (a == "--plain-connections") plainConnections = true;
+        else if (a == "--river-gap") o.riverGap = static_cast<float>(std::atof(next().c_str()));   // ticket 5241
         else if (a == "--clearance") clearancePath = next();   // ticket 4936
         else if (a == "--clearance-margin") o.clearanceMargin = static_cast<float>(std::atof(next().c_str()));
         else if (a == "--clearance-memo") o.clearanceMemo = std::make_shared<ClearanceMemo>();   // kept over --repeat
@@ -450,6 +455,16 @@ int main(int argc, char** argv)
                 lc.abruptEnds, lc.longCurves, curveMax, lc.maxCurve, lc.straightShare);
     std::printf("roadgen: connect %s, junction %s (from %u edges)\n", connectName(o.connect), junctionName(o.junction),
                 static_cast<unsigned>(o.junctionMin));
+    {   // ticket 5241: the river crossings the map carries and the piece ends that stop on their banks
+        uint32_t sides = 0;
+        for (const PlotIn& p : m.plots)
+            for (int d = 0; d < kDirs; ++d) sides += (p.river >> d) & 1u;
+        std::printf("roadgen: rivers: %u river edges between route plots, river gap %.1f, %u piece ends on a bank\n", sides / 2,
+                    o.riverGap, lc.riverEnds);
+        std::snprintf(buf, sizeof buf, ", \"river_edges\": %u, \"river_gap\": %.2f, \"river_ends\": %u", sides / 2, o.riverGap,
+                      lc.riverEnds);
+        js += buf;
+    }
     if (o.clearance) {   // ticket 4936
         const ClearanceStats& cs = roads.clearance;
         std::printf("roadgen: clearance: %u route plots with footprints, %u hit, %u moved (max %.1f), %u unresolved, %u city, %u style, "

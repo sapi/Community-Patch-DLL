@@ -27,3 +27,5 @@ proxy/src/proxy_route_s.cpp
 shell/composite/landmark_box.cpp
 # ticket 5125: the force-resync flag's clear site
 proxy/src/proxy_resync.h
+# ticket 5297: the terrain pool reserve (start-up site, reserve, the two pool resizes)
+proxy/src/proxy_terrainpool.h

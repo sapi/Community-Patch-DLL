@@ -174,8 +174,8 @@ numbers the notes cite are listed in
 
 ## Bug reports
 
-Please report problems with the 64-bit patch on the Community-Patch-DLL issue tracker:
-<https://github.com/LoneGazebo/Community-Patch-DLL/issues>.
+Please report problems with the 64-bit patch on its own issue tracker:
+<https://github.com/VoxPopuliTeam/VP64/issues/new>.
 
 ## Licence
 
