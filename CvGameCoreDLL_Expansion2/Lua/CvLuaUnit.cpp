@@ -650,7 +650,7 @@ void CvLuaUnit::CreateFunctable(lua_State* L)
 //bool isNone();
 int CvLuaUnit::lIsNone(lua_State* L)
 {
-	const bool bDoesNotExist = (GetInstance(L, false) == NULL);
+	const bool bDoesNotExist = (GetInstance(L, 1, false) == NULL);
 	lua_pushboolean(L, bDoesNotExist);
 
 	return 1;
@@ -2686,6 +2686,9 @@ int CvLuaUnit::lGetSquadMovementPreview(lua_State* L)
 
     std::vector<CvPlot*> pPlotList;
     pkUnit->GetSquadMovementPreview(pPlotList, pkDestPlot);
+
+    // One return value per plot: Lua guarantees a C function only LUA_MINSTACK free slots
+    luaL_checkstack(L, (int)pPlotList.size() + LUA_MINSTACK, "GetSquadMovementPreview");
 
     int iReturnValues = 0;
 

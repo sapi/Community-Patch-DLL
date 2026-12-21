@@ -7,6 +7,7 @@
 #include "../../shell/common/vp_adapters.h"  // ticket 0942: the DXGI adapters and each process's (header only, by path)
 #include "../../shell/common/vp_build_origin.h"  // ticket 0953: "DLL build: official | local (...)" (header only, by path)
 #include "../../shell/common/vp_native_machine.h"  // ticket 5365: the native machine (IsWow64Process2; header only, by path)
+#include "../../shell/common/vp_commit.h"  // ticket 5662: the commit charge and limit, the page file (header only, by path)
 #include "proxy_pack.h"
 #include "proxy_session.h"
 #include "proxy_u8.h"  // ticket 5212: PackFileState's wide file call
@@ -319,8 +320,11 @@ std::string SystemText()
 	MEMORYSTATUSEX ms;
 	ms.dwLength = sizeof(ms);
 	if (GlobalMemoryStatusEx(&ms))
+	{
 		s += Fmt("memory: physical %I64u MB, available %I64u MB; this process's virtual %I64u MB, available %I64u MB\n",
 		         ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ms.ullTotalVirtual >> 20, ms.ullAvailVirtual >> 20);
+		s += VpCommit::Line(ms);  // ticket 5662: the system's commit charge and limit, the page file setting (K80)
+	}
 	{
 		// the largest free block of this process's address space (the 32-bit EXE's limit, bug 0102)
 		SIZE_T largest = 0;
@@ -1082,5 +1086,34 @@ bool Write(const Input& in, const std::wstring& root, std::wstring* dir, std::ve
 	lines->push_back(Scrub(Fmt("report: written to %s (report.txt and %u attachment line(s))", ProxySession::Utf8(d).c_str(),
 	                           (unsigned)attached.size())));
 	return true;
+}
+
+// ================================================================================================ ticket 5414
+// The shared tail of the non-fatal reports: the lines and their order are those of the inline tails it replaces
+// (proxy_ui_bridge_rt.cpp WriteUiDrawReport, the four route S parts' ReportThread; the unit test compares them).
+bool ReportNonFatal(Input in, const std::string& proxyDir, const std::string& optionsIni, const NonFatalSink& sink)
+{
+	in.nonFatal = true;
+	in.d33 = false;
+	const std::string prefix = std::string(sink.prefix ? sink.prefix : "") + ": ";
+	std::wstring root, dir;
+	std::vector<std::string> lines;
+	if (!Root(&root))
+		lines.push_back("report: FAILED: the Documents folder could not be found; no report");
+	else
+		Write(in, root, &dir, &lines);
+	if (sink.log)
+		for (size_t i = 0; i < lines.size(); ++i) sink.log((prefix + lines[i]).c_str());
+	if (dir.empty()) dir = root;
+	std::string helperLine;
+	const bool started = (sink.startHelper ? sink.startHelper : ProxySession::StartHelper)(
+	    ProxySession::Widen(proxyDir), L"popup", dir, optionsIni.empty() ? std::wstring() : ProxySession::Widen(optionsIni),
+	    &helperLine);
+	if (sink.log)
+		sink.log((prefix + (started ? "" : (sink.popupFailed ? sink.popupFailed : "")) + Scrub(helperLine) +
+		          "; the game goes on (non-fatal)")
+		             .c_str());
+	if (sink.flush) sink.flush();
+	return started;
 }
 }  // namespace ProxyReport

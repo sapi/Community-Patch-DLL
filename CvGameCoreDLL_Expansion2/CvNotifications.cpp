@@ -14,6 +14,7 @@
 #include "ICvDLLUserInterface.h"
 #include "CvEnumSerialization.h"
 #include "CvDllPlot.h"
+#include "CvTextBound.h"
 #if defined(MOD_ACTIVE_DIPLOMACY)
 #include "CvDiplomacyRequests.h"
 #endif
@@ -251,6 +252,9 @@ int CvNotifications::Add(NotificationTypes eNotificationType, const char* strMes
 	newNotification.m_eNotificationType = eNotificationType;
 	newNotification.m_strMessage = strMessage;
 	newNotification.m_strSummary = strSummary;
+	// A text of 16 KB or more ends the game when the user interface shows it (CvTextBound.h)
+	BoundNotificationText(newNotification.m_strMessage);
+	BoundNotificationText(newNotification.m_strSummary);
 	newNotification.m_iX = iX;
 	newNotification.m_iY = iY;
 	newNotification.m_iGameDataIndex = iGameDataIndex;

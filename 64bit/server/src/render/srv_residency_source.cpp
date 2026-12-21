@@ -1146,7 +1146,11 @@ void ResidencySource::onPlotsChanged(const uint32_t* plotIndices, size_t count)
 
 void ResidencySource::beforeDraw(ID3D11DeviceContext* ctx, c5r::terrain::Renderer& r, const ViewInfo& view, double budgetMs)
 {
+	// ticket 5537: the predraw's laps (PredrawLap, srv_residency_source.h); one QPC read at each part's end
+	m_pdLap = PredrawLap();
+	m_pdLap.q0 = Qpc();
 	pumpHeldDecals();   // ticket 0642: a held set whose names are in is used before this frame's bakes
+	m_pdLap.qDecals = Qpc();
 	if(!m_ok || !m_field || !m_res.hasField())
 		return;
 	// ticket 0703: a camera came: the gap since the last pass's end is a sample when no bake ran in it
@@ -1172,11 +1176,17 @@ void ResidencySource::beforeDraw(ID3D11DeviceContext* ctx, c5r::terrain::Rendere
 	m_bakeKind = m_inSettle ? kKindSettle : kKindPredraw;   // ticket 0712
 	if(m_drawnSinceField)
 	{
+		m_pdLap.qHead = Qpc();
 		forwardDraw(ctx, r, view, budgetMs);
+		m_pdLap.qFwd = Qpc();
 		if(m_lastMoving && !m_inSettle)
 			m_fitMovingMs = camMs;   // ticket 0703
 		requestPrep(true);         // ticket 0712: the next frames' bakes, made beside this frame's pass
-		stepsLine(QpcToMs(Qpc()));
+		m_pdLap.qPrep = Qpc();
+		stepsLine(QpcToMs(m_pdLap.qPrep));
+		m_pdLap.qSteps = Qpc();
+		if(!m_inSettle)
+			predrawNote(view);     // ticket 5537
 		return;
 	}
 	// ticket 0424: the field's first drawn frame (Scene::draw; the held frames' preparations do not count): what it baked
@@ -1185,13 +1195,145 @@ void ResidencySource::beforeDraw(ID3D11DeviceContext* ctx, c5r::terrain::Rendere
 	m_firstDrawMs = camMs;   // ticket 0882: the post-load period's end is reported from here
 	const int64_t b0 = m_res.stats().bakes;
 	const int64_t q0 = Qpc();
+	m_pdLap.qHead = q0;   // ticket 5537
 	forwardDraw(ctx, r, view, budgetMs);
-	const double ms = QpcToMs(Qpc() - q0);
+	m_pdLap.qFwd = m_pdLap.qPrep = m_pdLap.qSteps = Qpc();
+	const double ms = QpcToMs(m_pdLap.qFwd - q0);
 	const c5r::bake::ResidencyStats& s = m_res.stats();
 	RNote("residency: first drawn frame of load %u (frame %lld): %lld bakes in %.1f ms before the draw; %u visible land tiles; "
 	      "%lld held frame(s) prepared before it (%lld bakes in %.1f ms; ticket 0424, held frames %s; held cameras dropped so far %lld)",
 	      m_artLoadSeq, (long long)view.frameId, (long long)(s.bakes - b0), ms, s.visibleLand, (long long)m_heldSinceField,
 	      (long long)m_heldBakesSinceField, m_heldMsSinceField, m_heldOn ? "on" : "off", (long long)heldDropped);
+	if(!m_inSettle)
+		predrawNote(view);   // ticket 5537: the first drawn frame too (its RNote falls in `rest`)
+}
+
+// ---- ticket 5537 (epic 0686 C2b): the predraw split (srv_residency_source.h, PredrawAgg). Counters and log lines only.
+void ResidencySource::predrawAdd(PredrawAgg& a, const PredrawAgg& f)
+{
+	a.n += f.n;
+	a.total += f.total;
+	a.totalMax = (std::max)(a.totalMax, f.totalMax);
+	a.decals += f.decals;
+	a.head += f.head;
+	a.fwd += f.fwd;
+	a.res += f.res;
+	a.prep += f.prep;
+	a.steps += f.steps;
+	a.line += f.line;
+	a.cull += f.cull;
+	a.rings += f.rings;
+	a.upres += f.upres;
+	a.scan += f.scan;
+	a.bake += f.bake;
+	a.copies += f.copies;
+	a.caches += f.caches;
+	a.count += f.count;
+	a.changed += f.changed;
+	a.handed += f.handed;
+	a.drawCopies += f.drawCopies;
+	a.bakes += f.bakes;
+	a.visible += f.visible;
+}
+
+// " n= total= max= decals= head= fwd= res= cull= rings= upres= scan= bake= copies= caches= count= resrest= prep= steps=
+// line= rest= changed= handed= dcopies= bakes= visible=": per frame (div = n; ms with 3 decimals, counts as means) or the
+// sums (div = 1; ms with 2 decimals, counts as totals)
+int ResidencySource::predrawText(char* out, size_t n, const PredrawAgg& a, bool means)
+{
+	const double d = means ? (a.n ? (double)a.n : 1.0) : 1.0;
+	const double resRest = a.res - a.cull - a.rings - a.upres - a.scan - a.bake - a.copies - a.caches - a.count;
+	const double rest = a.total - a.decals - a.head - a.fwd - a.res - a.prep - a.steps - a.line;
+	const char* f = means ? " n=%lld total=%.3f max=%.2f decals=%.3f head=%.3f fwd=%.3f res=%.3f cull=%.3f rings=%.3f upres=%.3f "
+	                        "scan=%.3f bake=%.3f copies=%.3f caches=%.3f count=%.3f resrest=%.3f prep=%.3f steps=%.3f line=%.3f "
+	                        "rest=%.3f changed=%.3f handed=%.1f dcopies=%.2f bakes=%.3f visible=%.1f"
+	                      : " n=%lld total=%.2f max=%.2f decals=%.2f head=%.2f fwd=%.2f res=%.2f cull=%.2f rings=%.2f upres=%.2f "
+	                        "scan=%.2f bake=%.2f copies=%.2f caches=%.2f count=%.2f resrest=%.2f prep=%.2f steps=%.2f line=%.2f "
+	                        "rest=%.2f changed=%.0f handed=%.0f dcopies=%.0f bakes=%.0f visible=%.0f";
+	return _snprintf_s(out, n, _TRUNCATE, f, (long long)a.n, a.total / d, a.totalMax, a.decals / d, a.head / d, a.fwd / d, a.res / d,
+	                   a.cull / d, a.rings / d, a.upres / d, a.scan / d, a.bake / d, a.copies / d, a.caches / d, a.count / d,
+	                   resRest / d, a.prep / d, a.steps / d, a.line / d, rest / d, (double)a.changed / d, (double)a.handed / d,
+	                   (double)a.drawCopies / d, (double)a.bakes / d, (double)a.visible / d);
+}
+
+void ResidencySource::predrawNote(const ViewInfo& view)
+{
+	const PredrawLap& L = m_pdLap;
+	const int64_t qEnd = Qpc();
+	PredrawAgg f;
+	f.n = 1;
+	// the last frame's own lines ran under its mark after its total was taken: they are counted here, so that the sums
+	// over frames equal the sums of the scene's predraw marks
+	f.total = QpcToMs(qEnd - L.q0) + m_pdLineCost;
+	f.totalMax = f.total;
+	f.decals = QpcToMs(L.qDecals - L.q0);
+	f.head = QpcToMs(L.qHead - L.qDecals);
+	f.res = QpcToMs(L.resTicks);
+	f.fwd = QpcToMs(L.qFwd - L.qHead) - f.res;
+	f.prep = QpcToMs(L.qPrep - L.qFwd);
+	f.steps = QpcToMs(L.qSteps - L.qPrep);
+	f.line = m_pdLineCost;
+	if(L.counted)
+	{
+		const c5r::bake::DrawLaps& d = m_res.lastDrawLaps();
+		f.cull = d.cull;
+		f.rings = d.rings;
+		f.upres = d.upres;
+		f.scan = d.scan;
+		f.bake = d.bake;
+		f.copies = d.copies;
+		f.caches = d.caches;
+		f.count = d.count;
+		f.changed = d.changed ? 1 : 0;
+		f.handed = d.handed;
+		f.drawCopies = d.drawCopies;
+		f.bakes = d.bakes;
+		f.visible = d.visible;
+	}
+	const int k = m_lastMoving ? 1 : 0;
+	predrawAdd(m_pdSec[k], f);
+	predrawAdd(m_pdTot[k], f);
+	// the frame's own lines: their time goes into the next frame's `line` (this frame's total is taken above)
+	const int64_t qLine0 = Qpc();
+	const double nowMs = QpcToMs(qLine0);
+	if(m_pdLineMs >= 0 && nowMs - m_pdLineMs >= 1000.0)
+		m_pdFrameLines = 0;
+	if(f.total >= 8.0 && m_pdFrameLines < 5)
+	{
+		m_pdFrameLines++;
+		char b[640];
+		predrawText(b, sizeof(b), f, false);
+		RLog("predraw frame: frame=%lld moving=%d qpc0=%lld |%s", (long long)view.frameId, k, (long long)L.q0, b);
+	}
+	predrawLine(nowMs);
+	m_pdLineCost = QpcToMs(Qpc() - qLine0);
+}
+
+void ResidencySource::predrawLine(double nowMs)
+{
+	if(m_pdLineMs < 0)
+	{
+		m_pdLineMs = nowMs;
+		return;
+	}
+	if(nowMs - m_pdLineMs < 1000.0)
+		return;
+	static const char* const kClass[2] = {"still", "moving"};
+	std::string line = "predraw split 1s: qpc_now=" + std::to_string((long long)Qpc());
+	char b[640];
+	for(int k = 1; k >= 0; --k)
+	{
+		predrawText(b, sizeof(b), m_pdSec[k], true);
+		line += std::string(" | ") + kClass[k] + b;
+	}
+	for(int k = 1; k >= 0; --k)
+	{
+		predrawText(b, sizeof(b), m_pdTot[k], false);
+		line += std::string(" | tot ") + kClass[k] + b;
+	}
+	RLog("%s", line.c_str());
+	m_pdSec[0] = m_pdSec[1] = PredrawAgg();
+	m_pdLineMs = nowMs;
 }
 
 // ticket 0424 (srv_residency_source.h): the camera of a frame the fog holds, as Scene::draw would make its ViewInfo (the
@@ -1285,7 +1427,10 @@ void ResidencySource::forwardDraw(ID3D11DeviceContext* ctx, c5r::terrain::Render
 	m_haveLastCam = true;
 	m_lastMoving = rv.moving;   // ticket 0703
 	(rv.moving ? m_movingFrames : m_settledFrames)++;
+	const int64_t calls0 = m_res.lastDrawLaps().calls, q0 = Qpc();   // ticket 5537
 	m_res.beforeDraw(ctx, r, rv, budgetMs);
+	m_pdLap.resTicks += Qpc() - q0;
+	m_pdLap.counted = m_res.lastDrawLaps().calls != calls0;
 	m_res.takeVisibleChanged();   // this draw shows them
 }
 
@@ -2461,7 +2606,99 @@ bool ResidencySource::loadFarmTypes(std::string& why)
 	return true;
 }
 
-bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why)
+// ---- ticket 5858: one decal without its texture is left out, the game goes on (srv_residency_source.h) ----
+
+// The set's names that cannot be had are so many that the install is broken (distinct names, DecalNamesBroken): why.
+bool ResidencySource::decalNamesBroken(const std::vector<std::string>& names, const std::vector<std::string>& bad, std::string& why)
+{
+	std::set<std::string> all, lost;
+	const std::string* first = nullptr;
+	for(size_t k = 0; k < names.size(); ++k)
+	{
+		all.insert(Lower(names[k]));
+		if(bad[k].empty())
+			continue;
+		lost.insert(Lower(names[k]));
+		first = first ? first : &bad[k];
+	}
+	if(!first || !DecalNamesBroken(lost.size(), all.size()))
+		return false;
+	why = *first + "; " + std::to_string(lost.size()) + " of the set's " + std::to_string(all.size()) + " names cannot be had";
+	return true;
+}
+
+// Marks the decals that use a bad name (no pass draws them; indices, grid and walk stay) and says each name once.
+void ResidencySource::leaveOutDecals(c5r::decal::DecalSet& set, const std::vector<std::string>& bad)
+{
+	std::vector<size_t> uses(bad.size(), 0);
+	for(c5r::decal::Decal& d : set.decals)
+	{
+		bool out = false;
+		for(int k = 0; k < 3; ++k)
+		{
+			const uint32_t t = d.texture[k];
+			if(t >= bad.size() || bad[t].empty() || (k > 0 && t == d.texture[0]) || (k > 1 && t == d.texture[1]))
+				continue;
+			uses[t]++;
+			out = true;
+		}
+		if(out)
+			d.pass = kDecalPassLeftOut;
+	}
+	for(size_t t = 0; t < bad.size(); ++t)
+	{
+		if(bad[t].empty() || !m_leftOutTold.insert(Lower(set.textures[t])).second)
+			continue;
+		m_dc.namesLeftOut++;
+		std::string mods;
+		for(const std::wstring& r : m_cfg.decalLooseRoots)
+		{
+			if(mods.size() > 400)
+			{
+				mods += "; ...";
+				break;
+			}
+			mods += (mods.empty() ? "" : "; ") + BareName(Utf8(r));
+		}
+		RNote("LOUD: decals: %s: looked for in '%s' and %zu mod folders above it (%s); the %zu decals of set generation %u that use "
+		      "it are left out (nothing is drawn there), every other decal is drawn; said once for this name (ticket 5858)",
+		      bad[t].c_str(), Utf8(m_cfg.install).c_str(), m_cfg.decalLooseRoots.size(), mods.empty() ? "none" : mods.c_str(), uses[t],
+		      set.generation);
+	}
+}
+
+// Once per set, when it is used and its names are in: the decals whose file is there but could not be read or decoded on the
+// decal pass's loader (which read it once, off this thread; nothing is read or decoded here). Not the device's failures
+// (removed, out of memory) and not a broken install: the set stays as it is then, and its bakes fail LOUD as before 5858.
+std::shared_ptr<const c5r::decal::DecalSet> ResidencySource::leaveOutUnloadable(const std::shared_ptr<const c5r::decal::DecalSet>& set)
+{
+	c5r::decal::DecalPass* dp = loaderPass();
+	if(!dp || dp->loaderCounters().failed == 0 || !m_dev || m_dev->GetDeviceRemovedReason() != S_OK)
+		return set;
+	std::vector<char> used(set->textures.size(), 0);   // by a decal a pass draws (a name left out already is not asked again)
+	for(const c5r::decal::Decal& d : set->decals)
+		for(int k = 0; k < 3 && d.pass != kDecalPassLeftOut; ++k)
+			if(d.texture[k] < used.size())
+				used[d.texture[k]] = 1;
+	std::vector<std::string> bad(set->textures.size());
+	bool any = false;
+	for(size_t t = 0; t < used.size(); ++t)
+	{
+		c5r::Status st;
+		if(!used[t] || !dp->loadFailed(set->textures[t], &st) || st.code == c5r::Err::OutOfMemory)
+			continue;
+		bad[t] = "texture '" + set->textures[t] + "' is there but cannot be read or decoded (" + st.str() + ")";
+		any = true;
+	}
+	std::string why;
+	if(!any || decalNamesBroken(set->textures, bad, why))
+		return set;
+	std::shared_ptr<c5r::decal::DecalSet> copy = std::make_shared<c5r::decal::DecalSet>(*set);
+	leaveOutDecals(*copy, bad);
+	return copy;
+}
+
+bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet>& raw, std::string& why, bool everyName)
 {
 	if(!raw)
 		return true;
@@ -2471,17 +2708,26 @@ bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet
 	for(const std::string& t : raw->textures)
 		refs = refs || (!t.empty() && t[0] == '@');
 	std::vector<std::string> names = raw->textures;
+	std::vector<std::string> bad(names.size());   // ticket 5858: why a name cannot be had ("": it can)
+	size_t nBad = 0;
+	auto refuse = [&]() {
+		m_dc.setsRefused++;
+		why = "decal set generation " + std::to_string(raw->generation) + ": " + why;
+		return false;
+	};
 	int64_t resolved = 0;
-	for(std::string& t : names)
+	for(size_t k = 0; k < names.size(); ++k)
 	{
+		std::string& t = names[k];
 		if(t.empty() || t[0] != '@')
 			continue;
+		if(!loadFarmTypes(why))
+			return refuse();   // the file itself, not an entry
 		std::string out;
-		if(!loadFarmTypes(why) || !ResolveDecalName(t, m_farm, out, why))
+		if(!ResolveDecalName(t, m_farm, out, bad[k]))
 		{
-			m_dc.setsRefused++;
-			why = "decal set generation " + std::to_string(raw->generation) + ": " + why;
-			return false;
+			nBad++;
+			continue;
 		}
 		t = out;
 		resolved++;
@@ -2492,19 +2738,26 @@ bool ResidencySource::setDecals(const std::shared_ptr<const c5r::decal::DecalSet
 		for(size_t k = 0; k < names.size(); ++k)
 		{
 			const std::string bare = Lower(BareName(names[k]));
-			if(bare.empty() || !fs->exists(bare))
-			{
-				m_dc.setsRefused++;
-				why = "decal set generation " + std::to_string(raw->generation) + ": texture '" + names[k] + "'" +
-				      (names[k] != raw->textures[k] ? " (from '" + raw->textures[k] + "')" : std::string()) +
-				      " is not in the install or the mods' folders";
-				return false;
-			}
+			if(!bad[k].empty() || (!bare.empty() && fs->exists(bare)))
+				continue;
+			bad[k] = "texture '" + names[k] + "'" +
+			         (names[k] != raw->textures[k] ? " (from '" + raw->textures[k] + "')" : std::string()) +
+			         " is not in the install or the mods' folders";
+			nBad++;
 		}
-	if(refs)
+	if(nBad && everyName)
+	{
+		why = *std::find_if(bad.begin(), bad.end(), [](const std::string& b) { return !b.empty(); });
+		return refuse();
+	}
+	if(nBad && decalNamesBroken(names, bad, why))
+		return refuse();
+	if(refs || nBad)
 	{
 		std::shared_ptr<c5r::decal::DecalSet> copy = std::make_shared<c5r::decal::DecalSet>(*raw);
 		copy->textures.swap(names);
+		if(nBad)
+			leaveOutDecals(*copy, bad);
 		use = copy;
 	}
 	// ticket 0642: every name of the set to the decal pass's loader; the set is used once they are all in (mode 2 holds
@@ -2581,8 +2834,9 @@ bool ResidencySource::pumpHeldDecals()
 	return true;
 }
 
-void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalSet>& use, int64_t resolved, int64_t q0)
+void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalSet>& set, int64_t resolved, int64_t q0)
 {
+	const std::shared_ptr<const c5r::decal::DecalSet> use = leaveOutUnloadable(set);   // ticket 5858
 	if(m_decals && use->generation < m_decals->generation)
 		m_decalGenAtField = 0;   // a new reader (a new EXE): its generations start again
 	// 0365: the set the bake-ahead waited for; with nothing resident yet every bake reads it (or a newer one), so its change
@@ -2600,8 +2854,15 @@ void ResidencySource::applyDecals(const std::shared_ptr<const c5r::decal::DecalS
 	m_decalsAppliedQpc = Qpc();
 	m_dc.sets++;
 	m_dc.namesResolved += resolved;
-	RNote("decals: set generation %u (load %u) in use: %zu decals, %zu names (%lld farm references resolved), %.1f ms", use->generation,
-	      use->loadSeq, use->decals.size(), use->textures.size(), (long long)resolved, QpcToMs(Qpc() - q0));
+	m_dc.decalsLeftOut = 0;   // ticket 5858
+	if(!m_leftOutTold.empty())
+		for(const c5r::decal::Decal& d : use->decals)
+			m_dc.decalsLeftOut += d.pass == kDecalPassLeftOut;
+	char left[64] = {};
+	if(m_dc.decalsLeftOut)
+		_snprintf_s(left, sizeof(left), _TRUNCATE, ", %lld decals left out (ticket 5858)", (long long)m_dc.decalsLeftOut);
+	RNote("decals: set generation %u (load %u) in use: %zu decals, %zu names (%lld farm references resolved), %.1f ms%s", use->generation,
+	      use->loadSeq, use->decals.size(), use->textures.size(), (long long)resolved, QpcToMs(Qpc() - q0), left);
 }
 
 void ResidencySource::decalChanges(const std::vector<DecalChange>& ch, double signalMs)

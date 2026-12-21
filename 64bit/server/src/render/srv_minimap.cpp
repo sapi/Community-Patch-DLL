@@ -147,8 +147,11 @@ void MinimapDotCall(int kind, int x, int y, int id)
 	g_dotCalls.push_back(DotCall{kind, x, y, id});
 }
 
-void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, mm::Inputs* in)
+void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, mm::Inputs* in, const MinimapFogOverride* over)
 {
+	// ticket 5472: an explored EXE-side whole-map override of this table's size (MinimapFogOverride)
+	const uint8_t* ov = over && over->explored && over->plots && w > 0 && h > 0 && over->width == (uint32_t)w &&
+	                            over->height == (uint32_t)h ? over->plots : nullptr;
 	in->map.width = w;
 	in->map.height = h;
 	in->plots.assign((size_t)w * h, mm::Plot());
@@ -158,7 +161,7 @@ void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, m
 		const SrvFeed::PlotRecord& r = t[i];
 		mm::Plot& p = in->plots[i];
 		p.terrainClass = r.terrain == 5 ? mm::kCoast : (r.terrain == 6 ? mm::kOcean : mm::kLand);
-		p.flags = (uint8_t)((r.plotType == 0 ? mm::kMountain : 0) | ((r.fow & 1) ? mm::kExplored : 0));
+		p.flags = (uint8_t)((r.plotType == 0 ? mm::kMountain : 0) | (((r.fow & 1) || (ov && ov[i])) ? mm::kExplored : 0));
 		p.owner = (p.terrainClass == mm::kLand && r.owner >= 0 && r.owner < mm::kMaxPlayers) ? r.owner : (int8_t)-1;
 		p.riverEdges = (r.known & SrvFeed::kPlotKnownRiverEdges) ? (uint8_t)(r.riverEdges & 7) : 0;
 	}
@@ -245,6 +248,10 @@ struct MinimapPass::Impl
 	bool havePlayer[mm::kMaxPlayers] = {};
 	std::vector<CityEntry> cities;
 	uint64_t cityEvents = 0, cityNoXY = 0;
+	// ticket 5472: the fog scene's EXE-side whole-map override at the last tick (0 none, 1 taken, 2 unexplored: not taken,
+	// 3 another table size: not taken) and the lines written at its changes (at most 40)
+	int overLast = 0;
+	uint64_t overNotes = 0;
 	// colours from the database
 	std::wstring dbPath;
 	uint32_t dbGen = 0;
@@ -622,7 +629,7 @@ void MinimapPass::releaseDevice()
 	m->closeSlots();
 }
 
-void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeader* hdr)
+void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeader* hdr, const MinimapFogOverride* fog)
 {
 	if(!m_on || !hdr || !dev || !ctx)
 		return;
@@ -694,7 +701,25 @@ void MinimapPass::tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeade
 	in.panel.height = (int)b.height;
 	in.panel.paddingX = b.paddingX < 0 ? 0 : b.paddingX;
 	in.panel.drawnWidth = (int)b.width - 2 * in.panel.paddingX;
-	MinimapFillPlots(s.plots, (int)s.plotW, (int)s.plotH, &in);
+	// ticket 5472: the EXE-side whole-map override (InGame Editor+'s Glance at map) is drawn as the EXE's minimap draws it
+	{
+		const int over = !fog || !fog->plots ? 0 : (!fog->explored ? 2 : (fog->width != s.plotW || fog->height != s.plotH ? 3 : 1));
+		if(over != s.overLast)
+		{
+			if(s.overNotes < 40)
+			{
+				s.overNotes++;
+				static const char* const kOver[] = {"none: the DLL's fog only",
+				                                    "taken: the plots that hold it are drawn explored, as the EXE's minimap does",
+				                                    "unexplored: not taken (the EXE's minimap ignores it)",
+				                                    "of another table size: not taken"};
+				RNote("minimap: the fog's EXE-side whole-map override (ticket 5472): %s (fog table %ux%u, plots %ux%u)", kOver[over],
+				      fog ? fog->width : 0, fog ? fog->height : 0, s.plotW, s.plotH);
+			}
+			s.overLast = over;
+		}
+	}
+	MinimapFillPlots(s.plots, (int)s.plotW, (int)s.plotH, &in, fog);
 	in.map.wrapX = pl.wrap != 0;
 	VPShellCamera cam;
 	const bool haveCam = SnapCamera(hdr, cam);

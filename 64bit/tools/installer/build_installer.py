@@ -363,9 +363,14 @@ def read_table(path):
         if not ln.strip() or ln.startswith('#'):
             continue
         parts = ln.split('\t')
-        if len(parts) != 5 or not re.match(r'^[0-9a-f]{64}$', parts[0]):
-            raise Refused(f'{path}: a row that is not sha256<TAB>size<TAB>release<TAB>major_civs<TAB>link: {ln[:80]!r}')
-        rows.append({'sha256': parts[0], 'release': parts[2], 'major': int(parts[3]), 'link': parts[4]})
+        # ticket 5493: a sixth column, modinfo (the release's (1)/(2) .modinfo SHA-256s, comma-separated, or '-');
+        # a five-column table (an older one, a test fixture) checks no .modinfo
+        if len(parts) not in (5, 6) or not re.match(r'^[0-9a-f]{64}$', parts[0]) or (
+                len(parts) == 6 and not re.match(r'^(-|[0-9a-f]{64}(,[0-9a-f]{64})*)$', parts[5])):
+            raise Refused(f'{path}: a row that is not sha256<TAB>size<TAB>release<TAB>major_civs<TAB>link'
+                          f'[<TAB>modinfo]: {ln[:80]!r}')
+        rows.append({'sha256': parts[0], 'release': parts[2], 'major': int(parts[3]), 'link': parts[4],
+                     'modinfo': parts[5] if len(parts) == 6 else '-'})
     return rows
 
 
@@ -513,30 +518,33 @@ def own_fixes_shipped() -> bool:
     return bool(own_fixes_mod().SHIPPED)
 
 
-def vpfix_texts(vp_version: str, count: int, prs, own_whats):
+def vpfix_texts(vp_version: str, count: int, prs, own_whats, lua_only: bool = True):
     """Ticket 0917: the installer's words about the Vox Populi files it can replace, as Pascal string text (quotes
     doubled) for payload.iss: report, caption, text, memo_on (3 lines), memo_off (head), finished (head). Upstream's
     fixes alone (0638's build for 5.4.8) give 0638's words unchanged. Ticket 5113: the upstream part is named by
     vp_lua_fixes.fix_words ('fixes for three crashes and slow map generation'); 0638's words while only its three
-    crash fixes are in."""
+    crash fixes are in. Ticket 5476: lua_only False (a text file, VPUI_tips_en_us.xml, among the files) says 'files'
+    for 'Lua files'."""
     v = vp_version
+    kind = 'Lua ' if lua_only else ''
     vlf = vp_lua_fixes_mod()
     pr = f" (pull request{'s' if len(prs) != 1 else ''} {pr_words(prs)})" if prs else ''
     words = vlf.fix_words(prs) if prs else ''
     if prs and not own_whats:
-        t = {'report': f"Vox Populi's own {words}{pr} can be put in place: up to {count} Lua files "
+        # ticket 5535: 'files' once an upstream .xml file (#13841's LoadScreen.xml) is among them (lua_only False)
+        t = {'report': f"Vox Populi's own {words}{pr} can be put in place: up to {count} {kind}files "
                        f"of Vox Populi {v} (the box below).",
              'caption': f"Put in Vox Populi's own {words} (recommended)",
-             'text': f"This replaces up to {count} Lua files of Vox Populi {v} with Vox Populi's own later fixes{pr}, "
+             'text': f"This replaces up to {count} {kind}files of Vox Populi {v} with Vox Populi's own later fixes{pr}, "
                      "only where your file is Vox Populi's own; each is backed up, and removing the patch puts them "
                      "back. Untick the box to leave Vox Populi's files untouched.",
              'memo_on': [f"Vox Populi's own {words}{pr}:",
-                         f"up to {count} Lua files of Vox Populi {v} are replaced by Vox Populi's fixed versions,",
+                         f"up to {count} {kind}files of Vox Populi {v} are replaced by Vox Populi's fixed versions,",
                          "each only where it is Vox Populi's own file, backed up first; removing the patch puts them back"],
              'memo_off': f"Vox Populi's own {words}:",
              'finished': "Vox Populi's own crash fixes" if vlf.only_crash_fixes(prs) else "Vox Populi's own fixes"}
     else:
-        files = f"{count} Lua file{'s' if count != 1 else ''}"
+        files = f"{count} {kind}file{'s' if count != 1 else ''}"
         what = '; '.join(own_whats)
         up = ("crash fixes" if vlf.only_crash_fixes(prs) else words) if prs else ''
         short = ("The patch's own change" + ('s' if len(own_whats) > 1 else '') + " to Vox Populi's interface"
@@ -767,7 +775,8 @@ def payload_iss(*, release, vp_version, vp_link, config, has_m43, mvc, test_buil
         for h in hashes:
             lines.append(f"  X86{'Std' if v == 'std' else 'M43'}.Add('{h}');")
     for r in rows:
-        lines.append(f"  VerRows.Add('{r['sha256']}|{pas(r['release'])}|{r['major']}|{pas(r['link'])}');")
+        # ticket 5493: the fifth field is the release's .modinfo SHA-256s ('-': not checked)
+        lines.append(f"  VerRows.Add('{r['sha256']}|{pas(r['release'])}|{r['major']}|{pas(r['link'])}|{r['modinfo']}');")
     for v, rel, h, _n in files:
         lines.append(f"  FileRows.Add('{v}|{pas(rel)}|{h}');")
     lines += ['end;', '']
@@ -944,7 +953,8 @@ def build(a):
                          'crash_only': vlf.only_crash_fixes(fix_prs),
                          'authors': {p: a for p, a in vlf.PR_AUTHORS.items() if p in fix_prs},
                          'open': sorted(p for p in vlf.OPEN_PRS if p in fix_prs)}
-        fix_texts = vpfix_texts(vp_version, len(fix_files), fix_prs, [f['label'] for f in fix_own])
+        fix_texts = vpfix_texts(vp_version, len(fix_files), fix_prs, [f['label'] for f in fix_own],
+                                lua_only=all(f['path'].endswith('.lua') for f in fix_files))   # ticket 5476
     fork43 = works['m43'].build.get('x64_commit') if 'm43' in works else None
     source = source_of(a)    # D261 (ticket 0767): the public source the notice names; a release refuses without it
     notice_bytes = notices.notice(source=source,release_name=release, vp_version=vp_version,
@@ -1048,7 +1058,7 @@ def main(argv=None):
     ap.add_argument('--out', required=True, help='a new or empty folder')
     ap.add_argument('--test-build', action='store_true', help='no D162 check; the name and welcome text say TEST')
     ap.add_argument('--release-name', help='the patch release\'s name (default: the standard build\'s layout name)')
-    ap.add_argument('--deps', help='a folder with lua-5.1.4.tar.gz and zlib-1.2.3.tar.gz (default: the deps cache)')
+    ap.add_argument('--deps', help='a folder with lua-5.1.4.tar.gz, zlib-1.2.3.tar.gz and zlib-1.3.1.tar.gz (default: the deps cache)')
     ap.add_argument('--install-inc', default='install.iss',
                     help='the include with P64Install & co. in tools/installer/: install.iss (issue 2603), or the '
                          'stand-in install_stub.iss of the tests')

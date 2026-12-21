@@ -1727,6 +1727,9 @@ int CvLuaCity::lGetPlotsBoostedByBuilding(lua_State* L)
 	std::vector<int> aiPlotList;
 	pkCity->GetPlotsBoostedByBuilding(aiPlotList, eBuildingType);
 
+	// One return value per plot (up to 91): Lua guarantees a C function only LUA_MINSTACK free slots
+	luaL_checkstack(L, (int)aiPlotList.size() + LUA_MINSTACK, "GetPlotsBoostedByBuilding");
+
 	int iReturnValues = 0;
 
 	for (uint ui = 0; ui < aiPlotList.size(); ui++)

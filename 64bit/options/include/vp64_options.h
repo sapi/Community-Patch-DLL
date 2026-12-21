@@ -295,18 +295,28 @@ enum Id
 	                             // empty, so the map build allocates only its map's blocks instead of keeping the 178 MiB
 	                             // start-up reserve (proxy/src/proxy_terrainpool.h); 0 = off (default until the owner's word
 	                             // on the live numbers): the EXE keeps its reserve, as before
-	// ids 60-66 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06; after the upstream
+	kAircraftDamageSmoke = 60,   // [Extras] AircraftDamageSmoke (ticket 4989, epic 0455 X8; research/05 extras-units.md 4989):
+	                             // visual addition, 0 = off (default), 1 = a damaged aircraft (at or below half its hit
+	                             // points) trails the game's own fire-and-smoke trail while it flies (an air strike, or the
+	                             // flights of AirInterceptPatrol / AirRebaseFlight), drawn by the server's particle route
+	                             // (server/src/extras/units/srv_unit_damage_smoke.*). Needs ServerUnits and ServerCombat = 1
+	kWonderPlacement = 61,       // [Extras] WonderPlacement (ticket 5512, fork #78; research/05 wonder-placement.md 3 and 7):
+	                             // visual addition, 0 = off (default: every wonder where the game puts it), 1 = the server
+	                             // moves a wonder the game put on a corner over water (DisplayPosition classes 2 and 4) to a
+	                             // land corner of the same class, chosen once per city for the session
+	                             // (server/src/render/landmarks/srv_wonder_place.*). Needs ServerCities = 1
+	// ids 62-68 (research/05-graphics-composition/plan-ui-scale-option.md, the owner 2026-12-06; after the upstream
 	// branch's ids until the UI scale is submitted there, the owner 2026-12-11): the UI scale. Not extras
 	// (CONTRIBUTING-extras.md 1.1: the interface). Consumers ask UIScaleInForce(), not the raw lines. The proxy reads them
 	// at start; the in-game control changes the size during a game through the proxy, which saves UIScale with
 	// SetValueInFile (the file itself is never re-read during a game)
-	kUIScaling = 60,             // [Interface] UIScaling: 1 = on (default), the ticked sizes can be chosen; 0 = off
-	kUIScale125 = 61,            // [Interface] UIScale125: 1 = 1.25x is offered (scaled art built for it); default 0
-	kUIScale150 = 62,            // [Interface] UIScale150: 1.5x offered; default 1
-	kUIScale200 = 63,            // [Interface] UIScale200: 2x offered; default 1
-	kUIScale250 = 64,            // [Interface] UIScale250: 2.5x offered; default 0
-	kUIScale300 = 65,            // [Interface] UIScale300: 3x offered; default 0
-	kUIScale = 66,               // [Interface] UIScale: the size in use, 0 = off (default), 1 = 1.25x, 2 = 1.5x, 3 = 2x,
+	kUIScaling = 62,             // [Interface] UIScaling: 1 = on (default), the ticked sizes can be chosen; 0 = off
+	kUIScale125 = 63,            // [Interface] UIScale125: 1 = 1.25x is offered (scaled art built for it); default 0
+	kUIScale150 = 64,            // [Interface] UIScale150: 1.5x offered; default 1
+	kUIScale200 = 65,            // [Interface] UIScale200: 2x offered; default 1
+	kUIScale250 = 66,            // [Interface] UIScale250: 2.5x offered; default 0
+	kUIScale300 = 67,            // [Interface] UIScale300: 3x offered; default 0
+	kUIScale = 68,               // [Interface] UIScale: the size in use, 0 = off (default), 1 = 1.25x, 2 = 1.5x, 3 = 2x,
 	                             // 4 = 2.5x, 5 = 3x; in force only when UIScaling = 1 and that size is offered
 	kCount
 };
@@ -455,7 +465,7 @@ int QuickCombatAnimationsState(const Options& o, char* buf, size_t cap);
 // the cap in force in seconds (0 = off: every air fight at its stock length) and writes the one log line.
 int AirAnimationMaxSecondsState(const Options& o, char* buf, size_t cap);
 
-// ================================================================================================ the UI scale (60-66)
+// ================================================================================================ the UI scale (62-68)
 // research/05-graphics-composition/plan-ui-scale-option.md 3. The sizes are indexes 1..kUIScaleSizes of UIScale.
 enum { kUIScaleSizes = 5 };
 // The percent of a size index (1 -> 125, 2 -> 150, 3 -> 200, 4 -> 250, 5 -> 300); 0 for 0 or an index out of range.
