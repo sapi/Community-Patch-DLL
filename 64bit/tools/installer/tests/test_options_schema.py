@@ -93,7 +93,7 @@ class VerbOutput(unittest.TestCase):
         self.assertNotIn(3, ids)   # a reserved id (empty key); 14 is FixUnknownWonderBase since 0613
         self.assertNotIn(39, ids)   # ticket 0896 (D316): reserved, was 0784's HideTreadEffect
         self.assertTrue(all(len(r) == 10 for r in rows + text_rows))
-        self.assertEqual(ids[-33:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66])   # plan-ui-scale-option.md: UIScaling, the five sizes, UIScale (60-66, after the upstream branch's ids); 5297: FreeTerrainReserve (59); 5252: SaveStreamReadAhead (58); 5242: PlotYieldsOneCrossing (57); 5260: ProtonDescriptorHeapOff (56); 5213: ExperimentBriefMovement (55); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
+        self.assertEqual(ids[-35:], [33, 34, 35, 36, 37, 38, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68])   # plan-ui-scale-option.md: UIScaling, the five sizes, UIScale (62-68, after the upstream branch's ids); 5512: WonderPlacement (61); 4989: AircraftDamageSmoke (60); 5297: FreeTerrainReserve (59); 5252: SaveStreamReadAhead (58); 5242: PlotYieldsOneCrossing (57); 5260: ProtonDescriptorHeapOff (56); 5213: ExperimentBriefMovement (55); 5175: FixFieldsOverRoads (54); 5159: FixHitlessCityStrike (53); 5146: RoadConnectionAnyOwner (52); 5203: ServerMinimap (51); 4988: AirAnimationMaxSeconds (50); 0959: MaxFrameRate (49); 0925: ModelCaptureStaging (48); 4987: AirRebaseFlight (47); 0891: FixPillageAtOnce (46); ticket 0745: KeyboardHookThread,
                                                                    # LeaderScenes, RenderFrameJobs; ticket 0755: FixSmoothWheel;
                                                                    # 0747: KeepRuns; 39 reserved since 0896 (D316); ticket 0789:
                                                                    # ModelStore; ticket 0787: DeferAIDiplomacy (41) and
@@ -128,7 +128,7 @@ class ThePage(unittest.TestCase):
         # [Renderer] three times in the file; [Shell] since ticket 0680's WindowTitlePrefix (main 964849f24; this pin was
         # not updated then and failed on main until ticket 4984, 2026-11-24); [Logs] since ticket 0747's KeepRuns;
         # [Compatibility] since ticket 5260's ProtonDescriptorHeapOff; [Interface] since plan-ui-scale-option.md's UI scale
-        # (ids 60-66, after [Memory]; the whole-number sections come before the text ones)
+        # (ids 62-68, after [Memory]; the whole-number sections come before the text ones)
         self.assertEqual(order, ['Renderer', 'Performance', 'Proxy', 'Logs', 'Compatibility', 'Memory', 'Interface', 'Shell',
                                  'Extras'])   # 5297: [Memory]
 

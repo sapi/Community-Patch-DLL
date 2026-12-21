@@ -153,13 +153,14 @@ class StagingTests(unittest.TestCase):
     def test_notice_names_the_generator_in_the_licence_line(self):
         # VP64-NOTICE.txt lists every shipped binary under the GPL; vp64fonts.exe is staged into every payload
         import notices
-        saved = notices.licence_texts
+        saved = notices.licence_texts, notices.helper_zlib_text   # ticket 5456: vp64helper.exe's zlib too
         notices.licence_texts = lambda deps_dir=None: ('lua text', 'zlib text')
+        notices.helper_zlib_text = lambda deps_dir=None: ('1.3.1', 'helper zlib text')
         try:
             text = notices.notice(release_name='r', vp_version='1', tools_commit='a' * 40, fork_commit='b' * 40,
                                   shell_config='release', inno_licence='inno text')
         finally:
-            notices.licence_texts = saved
+            notices.licence_texts, notices.helper_zlib_text = saved
         text = text.decode('utf-8') if isinstance(text, bytes) else text
         licence = text[text.index('Licence: the patch'):].split('is free', 1)[0]
         for name in ('CvGameCore_Expansion2.dll', 'vp64helper.exe', 'vp64fonts.exe', 'VP64Server.exe'):

@@ -9804,13 +9804,13 @@ void CvPlayer::UpdateDangerPlots()
 	m_pDangerPlots->UpdateDanger();
 }
 
-/// Rebuild the danger plots if a war state change made them stale, but only on the game core thread.
+/// Rebuild the danger plots if a war state change made them stale, but only in the game core's update.
 /// A rebuild remembers which enemy units are known and which have vanished at that moment. In a network game the UI thread
 /// (path preview, plot and combat tooltips) runs on each machine at its own time, so a rebuild there would give this player
 /// different danger plots on each machine, and the units it moves would take different paths. The UI reads the last danger plots instead.
 void CvPlayer::UpdateDangerPlotsIfDirty()
 {
-	if (m_pDangerPlots->IsDirty() && gDLL->IsGameCoreThread())
+	if (m_pDangerPlots->IsDirty() && CvGame::IsGameCoreUpdate())
 		m_pDangerPlots->UpdateDanger();
 }
 
@@ -29914,6 +29914,7 @@ void CvPlayer::DoSpawnGreatPerson(PlayerTypes eMinor, bool bIsFree)
 			if (!pNewGreatPeople->jumpToNearestValidPlot())
 			{
 				pNewGreatPeople->kill(false); // Could not find a spot!
+				return;
 			}
 		}
 
@@ -38080,10 +38081,14 @@ void CvPlayer::DoCivilianReturnLogic(bool bReturn, PlayerTypes eToPlayer, int iU
 		pUnit->kill(true);
 		CvUnit* pNewUnit = GET_PLAYER(eToPlayer).initUnit(eNewUnitType, iX, iY);
 		ASSERT(pNewUnit != NULL);
+		bool bSettler = pNewUnit ? pNewUnit->getUnitInfo().GetUnitAIType(UNITAI_SETTLE) : false;
 		if (pNewUnit)
 		{
 			if (!pNewUnit->jumpToNearestValidPlot())
+			{
 				pNewUnit->kill(false);	// Could not find a spot!
+				pNewUnit = NULL;
+			}
 		}
 
 		// Returned to a city-state
@@ -38105,7 +38110,6 @@ void CvPlayer::DoCivilianReturnLogic(bool bReturn, PlayerTypes eToPlayer, int iU
 		else if (!GET_PLAYER(eToPlayer).isHuman(ISHUMAN_AI_DIPLOMACY))
 		{
 			// Additional diplo bonus for returning civilians in the early game, especially Settlers
-			bool bSettler = pNewUnit ? pNewUnit->getUnitInfo().GetUnitAIType(UNITAI_SETTLE) : false;
 			int iTheirEra = GET_PLAYER(eToPlayer).GetCurrentEra();
 			if (iTheirEra <= GD_INT_GET(ANCIENT_ERA))
 				GET_PLAYER(eToPlayer).GetDiplomacyAI()->ChangeNumCiviliansReturnedToMe(GetID(), bSettler ? 5 : 3);
@@ -47688,11 +47692,11 @@ void CvPlayer::ChangeUnitPurchaseCostModifier(int iChange)
 	m_iUnitPurchaseCostModifier += iChange;
 }
 
-int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, AirActionType iAirAction)
+int CvPlayer::GetPlotDanger(const CvPlot& pPlot, const CvUnit* pUnit, const SUnitIDValueContainer& unitDamageDealt, int iExtraDamage, AirActionType iAirAction, CDangerCache* pCache)
 {
 	UpdateDangerPlotsIfDirty();
 
-	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction);
+	return m_pDangerPlots->GetDanger(pPlot, pUnit, unitDamageDealt, iExtraDamage, iAirAction, pCache);
 }
 
 int CvPlayer::GetPlotDanger(const CvCity* pCity, const CvUnit* pPretendGarrison, const SUnitIDValueContainer& unitDamageDealt)

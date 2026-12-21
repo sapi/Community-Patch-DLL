@@ -62,8 +62,21 @@ void MinimapDotCall(int kind, int x, int y, int id);
 
 const float kMinimapWaterZ = 10.1167f;   // the grid's water height (minimap-server.md 2.6, the huge save) [I: not read per map]
 
-// The feed's plot record to the minimap's plot (3.1); exposed for the scene-bundle test.
-void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, c5r::minimap::Inputs* in);
+// Ticket 5472 (minimap-server.md section 7): the EXE-side whole-map fog override as the fog scene holds it (ticket 0865,
+// FowScene::exeOverrideMask: InGame Editor+'s Glance at map and Reveal map, the '~' panel's Reveal All). plots: one byte
+// per plot of a width x height table, 1 = the plot still takes the override's state (until its own per-plot event);
+// explored: the override's state is seen or visible (fowType 1 or 2). The EXE's minimap handler marks every cell explored
+// on such an event and ignores an unexplored one (observer-switch-minimap.md 6.6), so only an explored override is taken.
+struct MinimapFogOverride
+{
+	const uint8_t* plots = nullptr;
+	uint32_t width = 0, height = 0;
+	bool explored = false;
+};
+// The feed's plot record to the minimap's plot (3.1); exposed for the scene-bundle test. over (ticket 5472): null, or an
+// override taken only when explored and of the table's size (w x h); a plot under it is drawn explored.
+void MinimapFillPlots(const std::vector<SrvFeed::PlotRecord>& t, int w, int h, c5r::minimap::Inputs* in,
+                      const MinimapFogOverride* over = nullptr);
 // A colour byte as the EXE makes it: (int)(float32 value x 255), clamped to 0..255.
 uint8_t MinimapColourByte(double value);
 // The map's grid for the pass from the camera block's grid constants (minimap-server.md 4.11): ox = the grid's ox (32 W);
@@ -94,7 +107,8 @@ public:
 	void meshes(const std::shared_ptr<const c5r::ice::Mesh>& ice, uint32_t iceGen, const std::vector<WaterTapRecordCopy>* water,
 	            int64_t waterAccepted);
 	// After the polls of every pass: inputs, draw on change, publish; the heartbeat. hdr: the main section (null: nothing).
-	void tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeader* hdr);
+	// fog (ticket 5472): the fog scene's EXE-side whole-map override while it is on (null: none), for MinimapFillPlots.
+	void tick(ID3D11Device* dev, ID3D11DeviceContext* ctx, VPShellHeader* hdr, const MinimapFogOverride* fog = nullptr);
 	// The device is released or rebuilt: the shared textures are dropped (the next tick makes new ones, epoch + 1).
 	void releaseDevice();
 	// "minimap: seq S full F partial P frame-only R unchanged U; published N, skipped K, waits W (why), state X"

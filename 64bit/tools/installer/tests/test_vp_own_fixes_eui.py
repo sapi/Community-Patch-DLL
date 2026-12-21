@@ -107,7 +107,8 @@ def git_show(rev, path):
 
 class TestOnTheRelease(unittest.TestCase):
     def test_both_releases_have_a_row(self):
-        self.assertEqual(sorted(f['release'] for f in FIXES), ['Release-5.4.8', 'Release-5.5'])
+        # ticket 5384 added Release-5.5.1's copy (corrected under 5415, MC #38941)
+        self.assertEqual(sorted(f['release'] for f in FIXES), ['Release-5.4.8', 'Release-5.5', 'Release-5.5.1'])
 
     def test_fixed_file_is_the_tables_and_compiles(self):
         table = vp_lua_fixes.read(INST / 'vp_lua_fixes.tsv')['file']

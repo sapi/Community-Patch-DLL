@@ -254,7 +254,8 @@ class TestOnTheRelease(unittest.TestCase):
         # ticket 0981: the file's row holds the fixes of that file joined ('unitpanel-sort+unitpanel-actions'), this
         # fix's edits first
         rows = [f for f in vp_lua_fixes.read(INST / 'vp_lua_fixes.tsv')['file']
-                if FIX['id'] in (f.get('own') or '').split(vp_own_fixes.JOIN)]
+                if FIX['id'] in (f.get('own') or '').split(vp_own_fixes.JOIN)
+                and f['release'] == FIX['release']]   # 5384 added Release-5.5.1's copy (corrected under 5415, MC #39099)
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row['own'].split(vp_own_fixes.JOIN)[0], FIX['id'])

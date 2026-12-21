@@ -1,5 +1,7 @@
-"""Changes of the patch's own making to Vox Populi's Lua files, placed by the installer like Vox Populi's own fixes
-(ticket 0917; the route of ticket 0638, D225; research/03-dll-engine-boundary/upstream-lua-fixes.md section 9).
+"""Changes of the patch's own making to Vox Populi's Lua files (and, since ticket 5476, one text file of the player's My
+Games folder), placed by the installer like Vox Populi's own fixes (ticket 0917; the route of ticket 0638, D225;
+research/03-dll-engine-boundary/upstream-lua-fixes.md section 9; 5476: research/06-tooling-and-workflows/
+installer-notes.md 28.5).
 
 Vox Populi's files are GPL-3.0 (VoxPopuliTeam/Vox-Populi, formerly LoneGazebo/Community-Patch-DLL, D378), as this
 repository (D22, COMMON rule 13). Nothing here is a file of Vox Populi: each fix is a list of exact text edits, each made on the release's own
@@ -140,12 +142,142 @@ _EUI_TRAITS_NEW = (
     "\t\t\ttrait = row;\n"
     "\t\tend\n")
 
+# Ticket 5415: Community Patch's research panel refreshes itself at every SerialEventGameDataDirty, also while it is
+# hidden (ticket 5034 measured it: research/03-dll-engine-boundary/ui-lua-lock-holds.md 7.3). The fix is the form ticket
+# 0750 proved equal live (7.6): the refresh body is renamed, and a new OnTechPanelUpdated, which every caller of the
+# release's file reaches, only marks a refresh pending while the panel is hidden; the show-hide handler, which the game
+# runs inside SetHide and so before the next frame is drawn, then refreshes once. The fixed file is 0750's candidate.
+_TECHPANEL_BODY_OLD = (
+    "local function OnTechPanelUpdated()\n"
+    "\t-- Empty the UI when there's no active player")
+_TECHPANEL_BODY_NEW = (
+    "local function RefreshTechPanel()\n"
+    "\t-- Empty the UI when there's no active player")
+_TECHPANEL_LISTEN_OLD = (
+    "Events.SerialEventGameDataDirty.Add(OnTechPanelUpdated);\n")
+_TECHPANEL_LISTEN_NEW = (
+    "-- No refresh while the panel is hidden: mark it pending and refresh once when the panel is shown.\n"
+    "local bRefreshPending = false;\n"
+    "local function OnTechPanelUpdated()\n"
+    "\tif ContextPtr:IsHidden() then\n"
+    "\t\tbRefreshPending = true;\n"
+    "\t\treturn;\n"
+    "\tend\n"
+    "\tRefreshTechPanel();\n"
+    "end\n"
+    "\n"
+    "ContextPtr:SetShowHideHandler(function (bIsHide)\n"
+    "\tif not bIsHide and bRefreshPending then\n"
+    "\t\tbRefreshPending = false;\n"
+    "\t\tRefreshTechPanel();\n"
+    "\tend\n"
+    "end);\n"
+    "\n"
+    "Events.SerialEventGameDataDirty.Add(OnTechPanelUpdated);\n")
+
+# Ticket 5476 (D411, VP64 only): EUI's interface option Highlight Building Bonuses is on unless the player turned it
+# off, and its tooltip loses the red crash warning (the crash was the stock 32-bit game's: research/06-tooling-and-
+# workflows/installer-notes.md 28.2). The option is read in two places: VP's EUI compatibility CityView.lua (the value the
+# City View's building hover uses, read once when the City View loads) and EUI's OptionsMenu.lua in the game folder (the
+# box shown); both read an unset key as on ('~= 0', the form of EUI's own default-on boxes AutoClose, CityAdvisor,
+# CityRibbon). EUI's OK saves every box, so a player who ever pressed OK has 0 stored: the owner's 'once at install'
+# (MC #40352) switches a stored 0 on ONCE per profile: whichever of the two files runs first with the mark key
+# VP64HighlightBuildingBonusesOnce unset sets the option to 1 where 0 is stored, then sets the mark; once the mark is
+# set nothing is switched again (a later off is kept, also over a removal and a reinstall). Removal puts VP's files
+# back by hash and leaves both stored values as they are.
+_HBB_MARK = (
+    "if {o}.GetValue( \"VP64HighlightBuildingBonusesOnce\" ) ~= 1 then\n"
+    "\tif {o}.GetValue( \"HighlightBuildingBonuses\" ) == 0 then\n"
+    "\t\t{o}.SetValue( \"HighlightBuildingBonuses\", 1 )\n"
+    "\tend\n"
+    "\t{o}.SetValue( \"VP64HighlightBuildingBonusesOnce\", 1 )\n"
+    "end\n")
+_HBB_COMMENT = (
+    "-- VP64: Highlight Building Bonuses is on unless the player turned it off (a stored 0). A 0 stored before VP64\n"
+    "-- (OK in the options saves every box) is switched on once; the mark key keeps any later choice.\n")
+_HBB_CITYVIEW_OLD = (
+    "local g_isHighlightBuildingBonuses = g_options.GetValue( \"HighlightBuildingBonuses\" ) == 1\n")
+_HBB_CITYVIEW_NEW = (
+    _HBB_COMMENT + _HBB_MARK.format(o='g_options')
+    + "local g_isHighlightBuildingBonuses = g_options.GetValue( \"HighlightBuildingBonuses\" ) ~= 0\n")
+_HBB_OPTIONS_OPEN_OLD = (
+    "local EUI_options = Modding.OpenUserData( \"Enhanced User Interface Options\", 1);\n")
+_HBB_OPTIONS_OPEN_NEW = (
+    _HBB_OPTIONS_OPEN_OLD + _HBB_COMMENT + _HBB_MARK.format(o='EUI_options'))
+_HBB_OPTIONS_BOX_OLD = (
+    "\tControls.HighlightBuildingBonusesCheckbox:SetCheck( EUI_options.GetValue( \"HighlightBuildingBonuses\" ) == 1 )\n")
+_HBB_OPTIONS_BOX_NEW = (
+    "\tControls.HighlightBuildingBonusesCheckbox:SetCheck( EUI_options.GetValue( \"HighlightBuildingBonuses\" ) ~= 0 )\n")
+_HBB_TIP_OLD = (
+    "[COLOR_NEGATIVE_TEXT](Requires reload to take effect. May cause crashes for some players when hovering over "
+    "buildings in the City Screen.)[ENDCOLOR]")
+_HBB_TIP_NEW = "[COLOR_NEGATIVE_TEXT](Requires reload to take effect.)[ENDCOLOR]"
+
+# Ticket 5496: upstream #13689 (JohnsterID, merged 2026-12-11 as 3d60b6dcc): EUI's unit flags keep the unit object they
+# were made for, and some unit events still arrive after the game has deleted the unit, before SerialEventUnitDestroyed
+# removes its flag; the flag handlers then stop with a Lua error. The edits are the pull request's four changes, the
+# same lines on Release-5.5.1's file (which differs from the pull request's base elsewhere: the sleep icons). NOT
+# shipped: the guard is unit:IsNone(), and the DLL of Release-5.5.1 and of the x64 pin reads Lua stack index 0 there
+# (GetInstance(L, false), idx 0 with errors raised; upstream master has GetInstance(L, 1, false) since #13776), so on
+# those DLLs the guard raises or answers for whatever lies above the arguments (research/06-tooling-and-workflows/
+# installer-notes.md section 30). Ship it ('shipped' True) only with a pin whose Unit.IsNone reads its argument.
+# Ticket 5498: the installer picks own fixes by VP release only and does not check the packaged DLL's commit, so the
+# flip ('shipped' True, the table row by vp_lua_fixes.py, TestNotShipped turned round) goes into the SAME commit that
+# moves the VP 5.5.1 x64 pin onto a commit holding VP64 branch task-5498-isnone-551's IsNone fix (MC, 2026-12-11).
+_UNITFLAGS_FINISH_OLD = (
+    "\t-- DebugFlag( flag, \"FinishMove\" ) end\n"
+    "\t-- Have we changed carrier ?\n"
+    "\tlocal unit = flag.m_Unit\n")
+_UNITFLAGS_FINISH_NEW = (
+    "\t-- DebugFlag( flag, \"FinishMove\" ) end\n"
+    "\tlocal unit = flag.m_Unit\n"
+    "\t-- The unit can be gone already: events for it can still arrive before SerialEventUnitDestroyed removes its flag\n"
+    "\tif unit:IsNone() or unit:IsDead() then\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\t-- Have we changed carrier ?\n")
+_UNITFLAGS_CARRIER_OLD = (
+    "\tif flag.m_TransportUnit ~= transportUnit then\n"
+    "\t\tif flag.m_TransportUnit then\n")
+_UNITFLAGS_CARRIER_NEW = (
+    "\tif flag.m_TransportUnit ~= transportUnit then\n"
+    "\t\t-- An upgrade moves the cargo to the new unit and deletes the old carrier before SerialEventUnitDestroyed "
+    "removes its flag\n"
+    "\t\tif flag.m_TransportUnit and not flag.m_TransportUnit:IsNone() then\n")
+_UNITFLAGS_TYPE_OLD = (
+    "\t-- DebugFlag( flag, \"UpdateFlagType\" ) end\n"
+    "\n"
+    "\tlocal unit = flag.m_Unit\n"
+    "\tlocal textureName, maskName\n")
+_UNITFLAGS_TYPE_NEW = (
+    "\t-- DebugFlag( flag, \"UpdateFlagType\" ) end\n"
+    "\n"
+    "\tlocal unit = flag.m_Unit\n"
+    "\tif unit:IsNone() or unit:IsDead() then\n"
+    "\t\treturn\n"
+    "\tend\n"
+    "\tlocal textureName, maskName\n")
+_UNITFLAGS_POSITION_OLD = (
+    "\t\t\tlocal targetPlot = flag.m_Unit:GetPlot()\n"
+    "\t\t\tif targetPlot ~= plot then\n")
+_UNITFLAGS_POSITION_NEW = (
+    "\t\t\tlocal unit = flag.m_Unit\n"
+    "\t\t\tif not unit:IsNone() and not unit:IsDead() and unit:GetPlot() ~= plot then\n")
+
 # The files of the game install that an own fix may change (ticket 5158; the MC's narrow exception to #9044 (2), #28561:
-# exactly this one file, only on Vox Populi 5.5's shipped hash, backed up and put back by hash). The row's mod folder is
-# the path's first part (UI_bc1); the installer puts the file under <game folder>\Assets\DLC (Vox Populi's installer puts
-# EUI there in both forms), not under MODS, and install.iss refuses any other game-folder row.
-GAME_FILES = ('UI_bc1/GameSetup/PopulateUniques.lua',)
+# exactly these files, only on Vox Populi's shipped hash, backed up and put back by hash; ticket 5476 widens it by EUI's
+# OptionsMenu.lua, D411). The row's mod folder is the path's first part (UI_bc1); the installer puts the file under
+# <game folder>\Assets\DLC (Vox Populi's installer puts EUI there in both forms), not under MODS, and install.iss refuses
+# any other game-folder row.
+GAME_FILES = ('UI_bc1/GameSetup/PopulateUniques.lua', 'UI_bc1/Options/OptionsMenu.lua')
 GAME_FOLDERS = tuple(sorted({p.split('/', 1)[0] for p in GAME_FILES}))
+# Ticket 5476 (D411; the MC's route: a new kind of own-fix entry): the files of the player's My Games folder that an
+# own fix may change. Vox Populi's installer puts its 'VPUI Text' files into <My Games>\Text in both forms; the row's
+# mod folder is 'VPUI Text', install.iss places the file under <My Games>\Text, only on Vox Populi's hash, backed up and
+# put back by hash on removal, and refuses any other such row. Vox Populi's .gitattributes has `*.xml eol=crlf`, so the
+# installed form is CRLF as for the Lua files (c5h-551-a, -b, -mpk: equal by SHA-256, 2026-12-11).
+MYGAMES_TEXT = 'VPUI Text'
+MYGAMES_FILES = ('VPUI Text/VPUI_tips_en_us.xml',)
 
 OWN_FIXES = [
     {
@@ -191,6 +323,67 @@ OWN_FIXES.append(dict(OWN_FIXES[-1], release='Release-5.4.8'))
 # UI_bc1/GameSetup/PopulateUniques.lua are the same files as 5.5's (GitHub compare Release-5.5...Release-5.5.1 changes
 # neither; apply() refuses an edit whose old text is not found exactly once, so a changed file would stop the table)
 OWN_FIXES += [dict(f, release='Release-5.5.1') for f in OWN_FIXES if f['release'] == 'Release-5.5']
+# Ticket 5415: for Release-5.5.1 only (D407: later installers are for VP 5.5.1 only), so it stands after the copies above
+OWN_FIXES.append({
+    'id': 'techpanel-hidden',
+    'ticket': '5415',
+    'release': 'Release-5.5.1',
+    'path': '(1) Community Patch/Core Files/Overrides/TechPanel.lua',
+    'what': "the research panel is not refreshed while it is hidden; showing it refreshes it once (the same panel "
+            "whenever it is shown)",
+    'label': "the research panel refreshed when it is shown, not while it is hidden",
+    'edits': [(_TECHPANEL_BODY_OLD, _TECHPANEL_BODY_NEW), (_TECHPANEL_LISTEN_OLD, _TECHPANEL_LISTEN_NEW)],
+})
+# Ticket 5476 (D411): Release-5.5.1 only. Release-5.4.8's CityView.lua is another file and carries upstream #13539's
+# row, so 5.4.8 gets none of the three (a box shown on while the City View reads it as off would disagree; D410: 5.4.8
+# gets crash fixes only, MC #40352).
+OWN_FIXES += [
+    {
+        'id': 'highlight-bonuses-cityview',
+        'ticket': '5476',
+        'changes_game': True,   # what the game shows changes (an option's default): the notice does not say otherwise
+        'release': 'Release-5.5.1',
+        'path': '(3a) VP - EUI Compatibility Files/LUA/CityView.lua',
+        'what': "the City View uses Highlight Building Bonuses unless the player turned it off (on by default; a 0 "
+                "stored before is switched on once)",
+        'label': "Highlight Building Bonuses on by default in the City View",
+        'edits': [(_HBB_CITYVIEW_OLD, _HBB_CITYVIEW_NEW)],
+    },
+    {
+        'id': 'highlight-bonuses-options',
+        'ticket': '5476',
+        'changes_game': True,
+        'release': 'Release-5.5.1',
+        'path': 'UI_bc1/Options/OptionsMenu.lua',
+        'what': "EUI's options show Highlight Building Bonuses ticked unless the player turned it off (a 0 stored "
+                "before is switched on once)",
+        'label': "Highlight Building Bonuses shown on by default in the options",
+        'edits': [(_HBB_OPTIONS_OPEN_OLD, _HBB_OPTIONS_OPEN_NEW), (_HBB_OPTIONS_BOX_OLD, _HBB_OPTIONS_BOX_NEW)],
+    },
+    {
+        'id': 'highlight-bonuses-text',
+        'ticket': '5476',
+        'changes_game': True,
+        'release': 'Release-5.5.1',
+        'path': 'VPUI Text/VPUI_tips_en_us.xml',
+        'what': "the tooltip of Highlight Building Bonuses without the crash warning (the crash was the 32-bit game's)",
+        'label': "the tooltip of Highlight Building Bonuses without its crash warning",
+        'edits': [(_HBB_TIP_OLD, _HBB_TIP_NEW)],
+    },
+]
+# Ticket 5496: Release-5.5.1 only, not shipped (see _UNITFLAGS_FINISH_OLD's comment); D410: not for 5.4.8 (no crash fix)
+OWN_FIXES.append({
+    'id': 'eui-unitflags-gone',
+    'ticket': '5496',
+    'shipped': False,
+    'release': 'Release-5.5.1',
+    'path': '(3a) VP - EUI Compatibility Files/LUA/UnitFlagManager.lua',
+    'what': "EUI's unit flags skip their updates for a unit that is already gone (as upstream #13689 does), instead of "
+            "stopping with a Lua error",
+    'label': "EUI's unit flags no longer stop with an error for a unit that is already gone",
+    'edits': [(_UNITFLAGS_FINISH_OLD, _UNITFLAGS_FINISH_NEW), (_UNITFLAGS_CARRIER_OLD, _UNITFLAGS_CARRIER_NEW),
+              (_UNITFLAGS_TYPE_OLD, _UNITFLAGS_TYPE_NEW), (_UNITFLAGS_POSITION_OLD, _UNITFLAGS_POSITION_NEW)],
+})
 
 
 class EditRefused(Exception):
@@ -230,6 +423,7 @@ def joined(fixes) -> dict:
             'release': fixes[0]['release'],
             'path': fixes[0]['path'],
             'parts': [f['id'] for f in fixes],
+            'changes_game': any(f.get('changes_game') for f in fixes),   # ticket 5476
             'what': '; '.join(f['what'] for f in fixes),
             'label': '; '.join(f['label'] for f in fixes),
             'edits': [e for f in fixes for e in f['edits']]}

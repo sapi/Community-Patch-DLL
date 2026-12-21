@@ -191,8 +191,10 @@ class VpuiInstallerTests(unittest.TestCase):
         # ticket 5158 (MC #28561): the text names the one game-folder file the installer may change; ticket 5295 (MC
         # #34915): and the one file its Lua fixes may add to this very folder. Ticket 5384: that sentence only in a build
         # whose fixes add the file (P64VpFixAddsFile, test_vp55); these fixture DLLs have no fix rows, so it is not said
-        self.assertIn('This installer does not change that folder. The only file of the game folder it may change is '
-                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua, only when it is Vox Populi's own, as "
+        # ticket 5476 (D411): and EUI's OptionsMenu.lua
+        self.assertIn('This installer does not change that folder. The only files of the game folder it may change are '
+                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua and "
+                      "Assets\\DLC\\UI_bc1\\Options\\OptionsMenu.lua, each only when it is Vox Populi's own, as "
                       'one of its Lua fixes. (Silent install: installed anyway.)', ln)
         self.assertNotIn('LoadMenu.lua', ln)
         self.assertIn('with or without this patch.', ln)
@@ -206,8 +208,8 @@ class VpuiInstallerTests(unittest.TestCase):
         self.assertIn('text|Click Next to install the patch anyway, or Cancel to stop here: nothing has been changed yet.',
                       body)
         self.assertIn(WARN + str(t.vpui), fin)
-        self.assertIn('This installer does not change that folder. The only file of the game folder it may change is '
-                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua", fin)   # ticket 5295, 5384
+        self.assertIn('This installer does not change that folder. The only files of the game folder it may change are '
+                      "EUI's Assets\\DLC\\UI_bc1\\GameSetup\\PopulateUniques.lua", fin)   # ticket 5295, 5384, 5476
         return ln
 
     def not_warned(self, t, key='55', want=None):
