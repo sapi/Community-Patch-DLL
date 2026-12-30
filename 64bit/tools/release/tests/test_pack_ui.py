@@ -198,9 +198,12 @@ class PackUi(unittest.TestCase):
             self.assertEqual(rc, 0, said)
             helper = self.tmp / 'vp64helper.exe'
             helper.write_bytes(pe(0x14C, b'helper'))
+            fonts, uiart = self.tmp / 'vp64fonts.exe', self.tmp / 'vp64uiart.exe'
+            fonts.write_bytes(pe(0x8664, b'fonts'))
+            uiart.write_bytes(pe(0x8664, b'uiart'))
             mb = (pk / 'manifest.json').read_bytes()
             w = types.SimpleNamespace(manifest=json.loads(mb), manifest_bytes=mb, pack=pk, path=pk, proxy=self.x86,
-                                      helper=helper, config='thin')
+                                      helper=helper, fonts=fonts, uiart=uiart, config='thin')
             build_installer.Work.check_pack(w)
             dst = self.tmp / 'payload' / variant
             build_installer.stage_variant(w, dst, b'notice')
