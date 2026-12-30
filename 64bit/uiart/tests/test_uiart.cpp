@@ -1185,12 +1185,6 @@ void TestInterfaceFilesOnly()
 	CHECK(e.seen == 26 && e.seen == e.todo.size() + e.excluded.size());
 }
 
-size_t CountOf(const std::string& s, const std::string& sub)
-{
-	size_t n = 0;
-	for (size_t p = s.find(sub); p != std::string::npos; p = s.find(sub, p + 1)) ++n;
-	return n;
-}
 std::vector<std::string> Split(const std::string& s, char sep)
 {
 	std::vector<std::string> v;

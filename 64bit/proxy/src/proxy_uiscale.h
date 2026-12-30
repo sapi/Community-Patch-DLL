@@ -75,6 +75,9 @@ uint32_t ClientHeight();
 // size not applied now; it is empty when the size changed now and was saved. Fits: a client height of 0 is unknown (the
 // composite has not reported one yet; it keeps its last good size while the window is minimised) and fits.
 int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap);
+// The options file's UIScale changed in the running game (proxy_live_sinks.cpp): Choose and publish as Set, nothing saved (the
+// file has it). o = the start's options (the offered sizes). *text: one clause, what was done or why not. A Result.
+int Live(const Vp64Opt::Options& o, int index, char* text, size_t cap);
 // Task 31: the game closed a load screen (VP64UIScale.LoadScreenClosed): CountLoadScreenClose, publish. Returns the count.
 unsigned long LoadScreenClosed(const Vp64Opt::Options& o);
 

@@ -239,6 +239,30 @@ int Set(const Vp64Opt::Options& o, int index, bool* saved, char* why, size_t cap
 	return kOk;
 }
 
+int Live(const Vp64Opt::Options& o, int index, char* text, size_t cap)
+{
+	Lock l;
+	Boot(o, NULL);
+	const int pct = Vp64Opt::UIScalePercent(index);
+	if (index == (int)g.core.block.index)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "the interface already has this size (%d %%)", pct ? pct : 100);
+		return kOk;
+	}
+	bool fresh = false;
+	const VPShellUiScale* b = Target(&fresh);
+	const int r = Choose(g.core, index, b ? b->clientH : 0u);
+	if (r != kOk)
+	{
+		_snprintf_s(text, cap, _TRUNCATE, "%s", ResultText(r));
+		return r;
+	}
+	g.dirty = true;
+	if (Publish()) _snprintf_s(text, cap, _TRUNCATE, "the interface is drawn at %d %% from now on", pct ? pct : 100);
+	else _snprintf_s(text, cap, _TRUNCATE, "nothing is drawn differently now: the game runs without VP64's compositor");
+	return kOk;
+}
+
 unsigned long LoadScreenClosed(const Vp64Opt::Options& o)
 {
 	Lock l;
