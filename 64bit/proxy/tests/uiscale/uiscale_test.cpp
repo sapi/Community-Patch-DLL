@@ -173,6 +173,20 @@ static void TestProduct(const std::wstring& scratch)
 	Check("Set off: set, saved as UIScale = 0", r == kOk && saved && blk.pct == 0 && blk.changes == 2 &&
 	      text.find("\r\nUIScale = 0\r\n") != std::string::npos && text.find("\r\nUIScale = 2\r\n") == std::string::npos, why);
 	Check("Index 0 after Set off", Index() == 0);
+	// the options file's UIScale changed in the running game (ProxyLive::SinkUIScale): applied as Set, nothing saved
+	{
+		const uint32_t h = blk.clientH, ch = blk.changes;
+		const std::string before = ReadText(file);
+		Check("Live: the size in force already: said, nothing changes", Live(o, 0, why, sizeof(why)) == kOk && strstr(why, "already") &&
+		      blk.changes == ch, why);
+		blk.clientH = 1440;
+		Check("Live 1.5x: published at once", Live(o, 2, why, sizeof(why)) == kOk && blk.pct == 150 && blk.changes == ch + 1 &&
+		      strstr(why, "150 %") && Index() == 2, why);
+		Check("Live 2x in 1440 rows: refused, the size kept", Live(o, 3, why, sizeof(why)) == kTooTall && blk.pct == 150 && strstr(why, "768"), why);
+		Check("Live 1.25x: refused (not offered)", Live(o, 1, why, sizeof(why)) == kNotOffered && blk.pct == 150 && strstr(why, "install"), why);
+		Check("Live: off again, the options file untouched", Live(o, 0, why, sizeof(why)) == kOk && blk.pct == 0 && ReadText(file) == before, why);
+		blk.clientH = h;
+	}
 
 	const std::wstring bad = scratch + L"\\no such folder\\VP64Options.ini";
 	Test::UseFile(bad.c_str());
